@@ -73,10 +73,32 @@ export interface MathEventPayload {
   color: string;
 }
 
+export type StickerId =
+  | 'first-rally'
+  | 'count-to-five'
+  | 'count-to-ten'
+  | 'four-wheel-drive'
+  | 'friend-combiner'
+  | 'ramp-jumper'
+  | 'blob-collector'
+  | 'double-dipper-hero'
+  | 'one-lifts-trophy'
+  | 'ten-rocket-star';
+
+export interface StickerSpec {
+  id: StickerId;
+  title: string;
+  subtitle: string;
+  badgeText: string;
+  color: string;
+  accentColor: string;
+}
+
 export interface PitStopQuestion {
   prompt: string;
   voicePrompt: string;
-  visualType: 'count-blocks' | 'count-wheels' | 'equation';
+  visualType: 'count-blocks' | 'count-wheels' | 'equation' | 'tap-count';
+  tapItemKind?: 'blocks' | 'wheels';
   visualCount: number;
   leftNum?: number;
   operator?: '+' | '-';
@@ -111,6 +133,7 @@ export interface PodiumResult {
   equationsSolved: number;
   highestCount: number;
   isOneSurpriseWin: boolean;
+  newlyUnlockedStickers?: StickerId[];
 }
 
 export interface InputState {
@@ -119,6 +142,7 @@ export interface InputState {
   jump: boolean;
   boost: boolean;
   steerAnalog: number; // -1 to 1
+  dragSteerX?: number | null; // normalized -1..1 target lane from 1-finger drag
 }
 
 export type TrackFeatureType =

@@ -8,6 +8,7 @@ import {
   NUMBER_WORDS,
   RACE_LENGTH_PRESETS,
 } from '../data/numberblocks';
+import { StickerStore } from '../data/stickers';
 import {
   GameMode,
   GameScreen,
@@ -17,6 +18,7 @@ import {
   ParentSettings,
   PitStopQuestion,
   PodiumResult,
+  StickerId,
 } from '../types/game';
 import { UIManager } from '../ui/UIManager';
 import { NumberblockAnimState } from './NumberblockMesh';
@@ -62,6 +64,7 @@ export class GameSimulation {
   private readonly ui: UIManager;
   private readonly sound: SoundEngine;
   private readonly particles: ParticleSystem;
+  private readonly stickerStore = new StickerStore();
 
   private settings: ParentSettings;
   private screen: GameScreen = 'title';
@@ -93,6 +96,7 @@ export class GameSimulation {
     jump: false,
     boost: false,
     steerAnalog: 0,
+    dragSteerX: null,
   };
   private prevJumpPressed = false;
   private prevBoostPressed = false;
@@ -106,6 +110,7 @@ export class GameSimulation {
   private playerVy = 0;
   private playerSpeed = 0;
   private wasAirborne = false;
+  private launchedFromRamp = false;
 
   private boostTimer = 0;
   private boostCharge = 0;
@@ -114,6 +119,7 @@ export class GameSimulation {
   private sneezeAnimTimer = 0;
   private slowMoTimer = 0;
   private dustEmitTimer = 0;
+  private boostTrailTimer = 0;
 
   private poppedActors: PoppedActor[] = [];
 
@@ -126,6 +132,13 @@ export class GameSimulation {
   private commentary = 'Ready, steady, pedal!';
   private commentaryIndex = 0;
   private commentaryTimer = 0;
+
+  // Per-race StickerBook milestone flags
+  private usedRampThisRace = false;
+  private combinedFriendThisRace = false;
+  private passedDoubleDipperThisRace = false;
+  private reachedTenThisRace = false;
+  private racedWithFourThisRace = false;
 
   // Scripted race moments & story beats
   private storyBeatIndex = 0;
@@ -140,7 +153,7 @@ export class GameSimulation {
   private countdownStage = -1;
   private countdownHideTimer = 0;
 
-  // Garage block count tour state
+  // Garage block/wheel count tour state
   private garageTourTimers: number[] = [];
   private garageTourSession = 0;
 
@@ -161,8 +174,11 @@ export class GameSimulation {
   private hudSyncTimer = 0;
   private disposed = false;
 
-  // Reusable scratch vectors (zero per-frame allocations)
+  // Reusable raycaster & scratch vectors (zero per-frame allocations)
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly pointerNdc = new THREE.Vector2();
   private readonly tempPos = new THREE.Vector3();
+  private readonly tempTailPos = new THREE.Vector3();
   private readonly tempForward = new THREE.Vector3();
   private readonly tempLookTarget = new THREE.Vector3();
   private readonly tempPodiumPos = new THREE.Vector3();
@@ -201,6 +217,7 @@ export class GameSimulation {
     this.garageTurntableSpin.add(this.garageKart.group);
 
     this.setupTitleLineup();
+    this.ui.updateStickerBook(this.stickerStore.getUnlocked());
   }
 
   // =========================================================================
@@ -361,6 +378,150 @@ export class GameSimulation {
     this.garageTourTimers.push(endTimer);
   }
 
+  public startGarageWheelCount(id: NumberblockId): void {
+    if (this.disposed || this.screen !== 'garage') return;
+
+    this.cancelGarageTour();
+    if (this.selectedRacer !== id) {
+      this.selectedRacer = id;
+      this.ui.setSelectedRacer(id);
+      this.garageKart.setDriver(id);
+    }
+
+    const session = ++this.garageTourSession;
+    const wheelCount = Math.max(1, this.garageKart.wheels.length);
+    const stepDelay = 520;
+
+    for (let i = 0; i < wheelCount; i++) {
+      const timerId = window.setTimeout(() => {
+        if (this.disposed || this.screen !== 'garage' || session !== this.garageTourSession) {
+          return;
+        }
+        this.garageKart.highlightWheel(i);
+        this.sound.speakNumber(i + 1, id);
+        this.ui.updateGarageCountHighlight(i + 1, id);
+
+        const wheelObj = this.garageKart.wheels[i];
+        if (wheelObj) {
+          wheelObj.getWorldPosition(this.tempPos);
+        } else {
+          this.tempPos.copy(GARAGE_ORIGIN).add(new THREE.Vector3(0, 0.7, 0));
+        }
+        this.particles.emitMathMagic(this.tempPos, '#FFD54F', 14);
+      }, i * stepDelay);
+
+      this.garageTourTimers.push(timerId);
+    }
+
+    const endTimer = window.setTimeout(() => {
+      if (this.disposed || this.screen !== 'garage' || session !== this.garageTourSession) {
+        return;
+      }
+      this.garageKart.highlightWheel(null);
+      this.ui.updateGarageCountHighlight(null, id);
+      this.sound.playCombineMagic();
+      const wheelWord = id === 1 ? '1 wheel' : `${id} wheels`;
+      this.sound.speakCharacter(id, `${NUMBER_WORDS[id]}! ${wheelWord}!`, undefined, 'high');
+      this.tempPos.copy(GARAGE_ORIGIN).add(new THREE.Vector3(0, 1.8, 0));
+      this.particles.emitConfetti(this.tempPos, 28);
+    }, wheelCount * stepDelay + 620);
+
+    this.garageTourTimers.push(endTimer);
+  }
+
+  public handleCanvasTap(clientX: number, clientY: number): void {
+    if (this.disposed || this.paused) return;
+    if (this.screen !== 'garage' && this.screen !== 'playing') return;
+
+    const rect = this.sceneManager.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    this.pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.pointerNdc, this.sceneManager.camera);
+
+    if (this.screen === 'garage') {
+      const blockHits = this.raycaster.intersectObjects(
+        this.garageKart.driverRig.blockMeshes,
+        false
+      );
+      if (blockHits.length > 0) {
+        const idx = this.garageKart.driverRig.blockMeshes.indexOf(
+          blockHits[0].object as THREE.Mesh
+        );
+        if (idx >= 0) {
+          this.cancelGarageTour();
+          const session = this.garageTourSession;
+          const spec = NUMBERBLOCK_SPECS[this.selectedRacer];
+          this.garageKart.driverRig.highlightBlock(idx);
+          this.particles.emitTapPop(blockHits[0].point, spec.primaryColor);
+          this.sound.speakNumber(idx + 1, this.selectedRacer);
+          this.ui.updateGarageCountHighlight(idx + 1, this.selectedRacer);
+
+          const clearId = window.setTimeout(() => {
+            if (
+              this.disposed ||
+              this.screen !== 'garage' ||
+              session !== this.garageTourSession
+            ) {
+              return;
+            }
+            this.garageKart.driverRig.highlightBlock(null);
+            this.ui.updateGarageCountHighlight(null, this.selectedRacer);
+          }, 900);
+          this.garageTourTimers.push(clearId);
+          return;
+        }
+      }
+
+      const chassisHits = this.raycaster.intersectObject(this.garageKart.chassisGroup, true);
+      if (chassisHits.length > 0) {
+        const spec = NUMBERBLOCK_SPECS[this.selectedRacer];
+        this.garageKart.triggerHappyHop();
+        this.sound.playJump();
+        this.particles.emitTapPop(chassisHits[0].point, spec.primaryColor);
+        this.startGarageWheelCount(this.selectedRacer);
+        return;
+      }
+      return;
+    }
+
+    // Playing: tap uncollected Numberblobs directly on the road, or quick-tap to hop!
+    const activeBlobMeshes: THREE.Object3D[] = [];
+    for (const blob of this.track.blobPickups) {
+      if (!blob.collected && blob.mesh.visible) {
+        activeBlobMeshes.push(blob.mesh);
+      }
+    }
+
+    if (activeBlobMeshes.length > 0) {
+      const blobHits = this.raycaster.intersectObjects(activeBlobMeshes, true);
+      if (blobHits.length > 0) {
+        const hitObj = blobHits[0].object;
+        const matched = this.track.blobPickups.find((b) => {
+          if (b.collected) return false;
+          let cur: THREE.Object3D | null = hitObj;
+          while (cur) {
+            if (cur === b.mesh) return true;
+            cur = cur.parent;
+          }
+          return false;
+        });
+        if (matched) {
+          matched.collected = true;
+          matched.mesh.visible = false;
+          this.blobsCollected++;
+          this.boostCharge = Math.min(1, this.boostCharge + 0.22);
+          this.sound.playBlobPickup();
+          this.particles.emitTapPop(blobHits[0].point, matched.color);
+          return;
+        }
+      }
+    }
+
+    this.tryJump();
+  }
+
   public backToTitle(): void {
     if (this.disposed) return;
     this.sound.playUiClick();
@@ -393,6 +554,7 @@ export class GameSimulation {
     this.playerVy = 0;
     this.playerSpeed = 0;
     this.wasAirborne = false;
+    this.launchedFromRamp = false;
 
     this.boostTimer = 0;
     this.boostCharge = 0;
@@ -401,6 +563,7 @@ export class GameSimulation {
     this.sneezeAnimTimer = 0;
     this.slowMoTimer = 0;
     this.dustEmitTimer = 0;
+    this.boostTrailTimer = 0;
 
     this.countProgress = 0;
     this.highestCount = this.mode === 'count-cruise' ? 1 : this.selectedRacer;
@@ -411,6 +574,12 @@ export class GameSimulation {
     this.commentaryTimer = 0;
     this.commentary = 'Welcome to the Numberblock Rally!';
 
+    this.usedRampThisRace = false;
+    this.combinedFriendThisRace = false;
+    this.passedDoubleDipperThisRace = false;
+    this.reachedTenThisRace = this.selectedRacer === 10;
+    this.racedWithFourThisRace = this.selectedRacer === 4;
+
     this.storyBeatIndex = 0;
     this.pitStopCountTriggered = 0;
     this.pitStopSecondTriggered = false;
@@ -418,6 +587,7 @@ export class GameSimulation {
     this.currentPitStop = null;
     this.prevJumpPressed = false;
     this.prevBoostPressed = false;
+    this.touchInput.dragSteerX = null;
 
     this.playerKart.setDriver(this.currentNumber);
     this.playerKart.group.visible = true;
@@ -530,6 +700,55 @@ export class GameSimulation {
         'high'
       );
     }
+  }
+
+  public handleTapCountStep(step: number, total: number): void {
+    if (this.disposed || this.screen !== 'pitstop') return;
+    void total;
+    this.sound.speakNumber(step);
+  }
+
+  public handleTapCountComplete(total: number): void {
+    if (this.disposed || this.screen !== 'pitstop' || this.pitStopSolved) return;
+
+    this.pitStopSolved = true;
+    this.equationsSolved++;
+    this.bonusStars = Math.min(2, this.bonusStars + 1);
+
+    const clampedTotal = Math.max(1, Math.min(10, Math.round(total))) as NumberblockId;
+    const word = NUMBER_WORDS[clampedTotal];
+
+    this.ui.showPitStopFeedback(true, `Yay! You counted ${total}! Super Boost!`);
+    this.sound.playCombineMagic();
+    this.sound.playCrowdCheer();
+    this.sound.playClip(
+      'cheer_hooray',
+      `Hooray! ${word}! Super counting!`,
+      'announcer',
+      'high'
+    );
+
+    const worldPos = this.track.getWorldPosition(
+      this.playerS,
+      this.playerLane / this.track.roadHalfWidth,
+      this.playerY + 1.2
+    );
+    this.particles.emitConfetti(worldPos, 40);
+
+    const session = this.raceSessionId;
+    this.clearPitStopTimer();
+    this.pitStopResumeTimerId = window.setTimeout(() => {
+      this.pitStopResumeTimerId = null;
+      if (this.disposed || this.screen !== 'pitstop' || session !== this.raceSessionId) {
+        return;
+      }
+      this.screen = 'playing';
+      this.ui.setScreen('playing');
+      this.boostTimer = Math.max(this.boostTimer, 2.5);
+      this.boostCharge = 0;
+      this.sound.playBoost();
+      this.setCommentary('Pit-Stop Boost! Zoom zoom!');
+    }, 1150);
   }
 
   public celebratePodiumNumber(id: NumberblockId): void {
@@ -910,7 +1129,7 @@ export class GameSimulation {
 
     for (let i = 0; i < this.titleKarts.length; i++) {
       const kart = this.titleKarts[i];
-      kart.update(dt, this.elapsedTime + i * 0.35, 2.2, 0, false, 'idle');
+      kart.update(dt, this.elapsedTime + i * 0.35, 2.2, 0, false, 'idle', 0);
     }
 
     const gantrySample = this.track.sampleAt(12);
@@ -934,7 +1153,7 @@ export class GameSimulation {
 
   private updateGarage(dt: number): void {
     this.garageTurntableSpin.rotation.y += dt * 0.55;
-    this.garageKart.update(dt, this.elapsedTime, 2.0, 0.08, false, 'idle');
+    this.garageKart.update(dt, this.elapsedTime, 2.0, 0.08, false, 'idle', 0);
 
     for (let i = 0; i < this.garageOrbitStars.length; i++) {
       const obj = this.garageOrbitStars[i];
@@ -1007,18 +1226,18 @@ export class GameSimulation {
       }
     }
 
-    this.playerKart.update(dt, this.elapsedTime, 1.2, 0, false, 'idle');
+    this.playerKart.update(dt, this.elapsedTime, 1.2, 0, false, 'idle', 0);
     for (const ai of this.aiRacers) {
-      ai.kart.update(dt, this.elapsedTime + ai.phase, 1.2, 0, false, 'idle');
+      ai.kart.update(dt, this.elapsedTime + ai.phase, 1.2, 0, false, 'idle', 0);
     }
 
     const sample = this.track.sampleAt(this.playerS);
-    this.sceneManager.setCameraFollow(
+    const sweepProgress = Math.min(1, this.countdownElapsed / (COUNTDOWN_STEP_SECONDS * 3));
+    this.sceneManager.setCameraCinematicStart(
       this.playerKart.group.position,
       sample.tangent,
-      dt,
-      0.15,
-      false
+      sweepProgress,
+      dt
     );
     this.sceneManager.updateEnvironment(dt, this.elapsedTime, this.playerKart.group.position);
   }
@@ -1088,7 +1307,7 @@ export class GameSimulation {
     // Advance forward along track
     this.playerS += this.playerSpeed * simDt;
 
-    // Lateral steering (+ Toddler Auto-Steer Assist when idle)
+    // Lateral steering (+ 1-Finger Drag-to-Steer & Toddler Auto-Steer Assist)
     const maxLane = this.track.roadHalfWidth - 1.9;
     let effectiveSteer = manualSteer;
     let lateralDelta = 0;
@@ -1101,6 +1320,22 @@ export class GameSimulation {
         -maxLane,
         maxLane
       );
+    } else if (
+      this.touchInput.dragSteerX !== null &&
+      this.touchInput.dragSteerX !== undefined
+    ) {
+      const dragHalf = Math.max(1, this.track.roadHalfWidth - 2.0);
+      const targetLane = THREE.MathUtils.clamp(this.touchInput.dragSteerX, -1, 1) * dragHalf;
+      const diff = targetLane - this.playerLane;
+      const dragAlpha = 1 - Math.exp(-8.5 * simDt);
+      const nextLane = THREE.MathUtils.clamp(
+        THREE.MathUtils.lerp(this.playerLane, targetLane, dragAlpha),
+        -maxLane,
+        maxLane
+      );
+      lateralDelta = nextLane - this.playerLane;
+      this.playerLane = nextLane;
+      effectiveSteer = THREE.MathUtils.clamp(diff * 0.28, -1, 1);
     } else if (this.settings.autoSteerAssist) {
       const desiredLane = this.computeAssistTargetLane();
       const diff = desiredLane - this.playerLane;
@@ -1115,29 +1350,8 @@ export class GameSimulation {
     }
 
     // Jump & Turbo Boost trigger
-    const isGrounded = this.playerY <= 0.001 && this.playerVy <= 0.01;
-    if (jumpJustPressed && isGrounded) {
-      this.playerVy = 13.8;
-      this.sound.playJump();
-      const dustPos = this.track.getWorldPosition(
-        this.playerS,
-        this.playerLane / this.track.roadHalfWidth,
-        0.15
-      );
-      this.particles.emitDust(dustPos, 5);
-    }
-
-    if ((jumpJustPressed || boostJustPressed) && this.boostCharge >= 0.85) {
-      this.boostCharge = 0;
-      this.boostTimer = Math.max(this.boostTimer, 2.2);
-      this.sound.playBoost();
-      const magicPos = this.track.getWorldPosition(
-        this.playerS,
-        this.playerLane / this.track.roadHalfWidth,
-        this.playerY + 0.9
-      );
-      this.particles.emitMathMagic(magicPos, spec.primaryColor, 22);
-      this.setCommentary('Turbo Rainbow Boost!');
+    if (jumpJustPressed || boostJustPressed) {
+      this.tryJump(jumpJustPressed);
     }
 
     // Vertical jump physics
@@ -1151,9 +1365,13 @@ export class GameSimulation {
           0.1
         );
         this.particles.emitDust(landPos, 6);
+        if (this.launchedFromRamp) {
+          this.sceneManager.triggerCameraShake(0.24, 0.25);
+        }
       }
       this.playerY = 0;
       this.playerVy = 0;
+      this.launchedFromRamp = false;
     }
     const isAirborne = this.playerY > 0.08;
     this.wasAirborne = isAirborne;
@@ -1184,16 +1402,27 @@ export class GameSimulation {
       this.playerSpeed,
       -effectiveSteer * 0.65,
       isAirborne,
-      animState
+      animState,
+      this.playerY
     );
 
-    // Emit boost sparkles / wheel dust trail
-    this.dustEmitTimer += simDt;
-    if (this.dustEmitTimer >= (this.boostTimer > 0 ? 0.07 : 0.16) && !isAirborne) {
-      this.dustEmitTimer = 0;
-      if (this.boostTimer > 0) {
-        this.particles.emitMathMagic(this.playerKart.group.position, spec.primaryColor, 3);
-      } else {
+    // Emit glowing boost trail every ~0.06s while boosting, and wheel dust on the road
+    if (this.boostTimer > 0) {
+      this.boostTrailTimer += simDt;
+      if (this.boostTrailTimer >= 0.06) {
+        this.boostTrailTimer = 0;
+        const boostSample = this.track.sampleAt(this.playerS);
+        this.tempTailPos
+          .copy(this.playerKart.group.position)
+          .addScaledVector(boostSample.tangent, -1.25);
+        this.tempTailPos.y += 0.42;
+        this.particles.emitBoostTrail(this.tempTailPos, spec.primaryColor);
+      }
+    } else {
+      this.boostTrailTimer = 0;
+      this.dustEmitTimer += simDt;
+      if (this.dustEmitTimer >= 0.16 && !isAirborne) {
+        this.dustEmitTimer = 0;
         this.particles.emitDust(this.playerKart.group.position, 2);
       }
     }
@@ -1282,10 +1511,11 @@ export class GameSimulation {
       0.5,
       0,
       false,
-      this.pitStopSolved ? 'celebrate' : 'idle'
+      this.pitStopSolved ? 'celebrate' : 'idle',
+      this.playerY
     );
     for (const ai of this.aiRacers) {
-      ai.kart.update(dt, this.elapsedTime + ai.phase, 0.5, 0, false, 'idle');
+      ai.kart.update(dt, this.elapsedTime + ai.phase, 0.5, 0, false, 'idle', ai.yOffset);
     }
 
     const sample = this.track.sampleAt(this.playerS);
@@ -1303,12 +1533,12 @@ export class GameSimulation {
     this.track.update(dt, this.elapsedTime);
     this.podiumOrbitAngle += dt * 0.42;
 
-    this.playerKart.update(dt, this.elapsedTime, 0, 0, false, 'celebrate');
+    this.playerKart.update(dt, this.elapsedTime, 0, 0, false, 'celebrate', 0);
 
     // Keep AI buddies cheering near the finish area
     for (let i = 0; i < this.aiRacers.length; i++) {
       const ai = this.aiRacers[i];
-      ai.kart.update(dt, this.elapsedTime + ai.phase, 0, 0, false, 'celebrate');
+      ai.kart.update(dt, this.elapsedTime + ai.phase, 0, 0, false, 'celebrate', 0);
     }
 
     this.podiumConfettiTimer += dt;
@@ -1414,6 +1644,8 @@ export class GameSimulation {
             const rampLane = feature.laneX * roadHalf;
             if (Math.abs(this.playerLane - rampLane) < 2.95 && this.playerY < 1.9) {
               feature.triggered = true;
+              this.usedRampThisRace = true;
+              this.launchedFromRamp = true;
               this.playerVy = 17.5;
               this.boostTimer = Math.max(this.boostTimer, 2.0);
               this.sound.playRampLaunch();
@@ -1438,6 +1670,8 @@ export class GameSimulation {
             const val = clampNumberblockId(feature.value ?? 1);
             this.countProgress = Math.max(this.countProgress, val);
             this.highestCount = Math.max(this.highestCount, val);
+            if (val === 4) this.racedWithFourThisRace = true;
+            if (val === 10) this.reachedTenThisRace = true;
             this.currentNumber = val;
             this.playerKart.setDriver(val);
             this.boostTimer = Math.max(this.boostTimer, 1.35);
@@ -1479,6 +1713,7 @@ export class GameSimulation {
               } else {
                 const drop = feature.value ?? 1;
                 const prev = this.currentNumber;
+                this.sceneManager.triggerCameraShake(0.32, 0.30);
                 if (prev === 1) {
                   this.bumpAnimTimer = 0.65;
                   this.bumpSlowTimer = 0.45;
@@ -1491,6 +1726,7 @@ export class GameSimulation {
                   const oldColor = NUMBERBLOCK_SPECS[prev].primaryColor;
 
                   this.currentNumber = nextVal;
+                  if (nextVal === 4) this.racedWithFourThisRace = true;
                   this.playerKart.setDriver(nextVal);
                   this.bumpAnimTimer = 0.75;
                   this.bumpSlowTimer = 0.55;
@@ -1529,6 +1765,7 @@ export class GameSimulation {
         case 'double-dipper': {
           if (this.playerS >= feature.z) {
             feature.triggered = true;
+            this.passedDoubleDipperThisRace = true;
             const onSideBypassRamp = Math.abs(this.playerLane) > 5.0;
             if (this.playerY >= 1.4 || onSideBypassRamp) {
               this.boostTimer = Math.max(this.boostTimer, 1.8);
@@ -1542,10 +1779,12 @@ export class GameSimulation {
               const oldColor = NUMBERBLOCK_SPECS[prev].primaryColor;
 
               this.currentNumber = nextVal;
+              if (nextVal === 4) this.racedWithFourThisRace = true;
               this.playerKart.setDriver(nextVal);
               this.bumpAnimTimer = 0.75;
               this.slowMoTimer = 0.7;
               this.equationsSolved++;
+              this.sceneManager.triggerCameraShake(0.32, 0.30);
 
               this.spawnPoppedActor(actualDrop, playerWorldPos);
               this.particles.emitPoppedBlocks(playerWorldPos, actualDrop, oldColor);
@@ -1584,6 +1823,7 @@ export class GameSimulation {
             const gateLane = feature.laneX * roadHalf;
             if (Math.abs(this.playerLane - gateLane) < 3.6) {
               feature.triggered = true;
+              this.combinedFriendThisRace = true;
               const addAmt = feature.value ?? 1;
               const prev = this.currentNumber;
               const nextVal = clampNumberblockId(prev + addAmt);
@@ -1591,8 +1831,11 @@ export class GameSimulation {
 
               this.currentNumber = nextVal;
               this.highestCount = Math.max(this.highestCount, nextVal);
+              if (nextVal === 4) this.racedWithFourThisRace = true;
+              if (nextVal === 10) this.reachedTenThisRace = true;
               this.playerKart.setDriver(nextVal);
               this.boostTimer = Math.max(this.boostTimer, 2.2);
+              this.sceneManager.triggerCameraShake(0.16, 0.20);
 
               this.sound.playCombineMagic();
               this.particles.emitMathMagic(
@@ -1784,10 +2027,14 @@ export class GameSimulation {
           this.currentNumber = nextVal;
           this.countProgress = Math.max(this.countProgress, nextVal);
           this.highestCount = Math.max(this.highestCount, nextVal);
+          if (nextVal === 4) this.racedWithFourThisRace = true;
+          if (nextVal === 10) this.reachedTenThisRace = true;
+          this.combinedFriendThisRace = true;
           this.playerKart.setDriver(nextVal);
           this.boostTimer = Math.max(this.boostTimer, 1.5);
           this.slowMoTimer = 0.65;
           this.equationsSolved++;
+          this.sceneManager.triggerCameraShake(0.16, 0.20);
 
           const spec = NUMBERBLOCK_SPECS[nextVal];
           this.sound.playCombineMagic();
@@ -1822,10 +2069,14 @@ export class GameSimulation {
         const C = clampNumberblockId(A + B);
         this.currentNumber = C;
         this.highestCount = Math.max(this.highestCount, C);
+        if (C === 4) this.racedWithFourThisRace = true;
+        if (C === 10) this.reachedTenThisRace = true;
+        this.combinedFriendThisRace = true;
         this.playerKart.setDriver(C);
         this.boostTimer = Math.max(this.boostTimer, 2.1);
         this.slowMoTimer = 0.65;
         this.equationsSolved++;
+        this.sceneManager.triggerCameraShake(0.16, 0.20);
 
         const spec = NUMBERBLOCK_SPECS[C];
         this.sound.playCombineMagic();
@@ -1859,10 +2110,13 @@ export class GameSimulation {
         const rem = Math.max(1, B - added) as NumberblockId;
         this.currentNumber = 10;
         this.highestCount = 10;
+        this.reachedTenThisRace = true;
+        this.combinedFriendThisRace = true;
         this.playerKart.setDriver(10);
         this.boostTimer = Math.max(this.boostTimer, 2.4);
         this.slowMoTimer = 0.65;
         this.equationsSolved++;
+        this.sceneManager.triggerCameraShake(0.16, 0.20);
 
         ai.id = rem;
         ai.kart.setDriver(rem);
@@ -2072,7 +2326,8 @@ export class GameSimulation {
         ai.currentSpeed,
         steerVisual,
         ai.yOffset > 0.1,
-        'racing'
+        'racing',
+        ai.yOffset
       );
     }
   }
@@ -2087,7 +2342,14 @@ export class GameSimulation {
 
     // Clear held inputs cleanly
     this.keyboardInput = { left: false, right: false, jump: false, boost: false, steerAnalog: 0 };
-    this.touchInput = { left: false, right: false, jump: false, boost: false, steerAnalog: 0 };
+    this.touchInput = {
+      left: false,
+      right: false,
+      jump: false,
+      boost: false,
+      steerAnalog: 0,
+      dragSteerX: null,
+    };
 
     const question = this.buildPitStopQuestion();
     this.currentPitStop = question;
@@ -2102,30 +2364,29 @@ export class GameSimulation {
     const spec = NUMBERBLOCK_SPECS[this.currentNumber];
 
     if (this.mode === 'count-cruise') {
-      const targetMax = this.settings.maxCountTarget;
-      if (this.pitStopCountTriggered >= 2) {
-        return {
-          prompt: `Count the wheels on ${spec.name}'s car! How many?`,
-          voicePrompt: `Count the wheels on ${spec.name}'s car! How many?`,
-          visualType: 'count-wheels',
-          visualCount: this.currentNumber,
-          correctAnswer: this.currentNumber,
-          choices: this.buildChoices(this.currentNumber, 1, targetMax),
-          accentColor: spec.primaryColor,
-        };
-      }
-      const count = 2 + Math.floor(Math.random() * Math.max(2, targetMax - 1));
-      const clampedCount = Math.min(targetMax, Math.max(2, count)) as NumberblockId;
-      const choices = this.buildChoices(clampedCount, 1, targetMax);
+      const maxTapCount = Math.min(this.settings.maxCountTarget, 6);
+      const tapCount = Math.min(
+        maxTapCount,
+        Math.max(2, 2 + Math.floor(Math.random() * Math.max(1, maxTapCount - 1)))
+      ) as NumberblockId;
+      const tapItemKind: 'blocks' | 'wheels' =
+        this.pitStopCountTriggered % 2 === 1 ? 'blocks' : 'wheels';
 
       return {
-        prompt: 'Pit-Stop! How many blocks do you see?',
-        voicePrompt: 'Pit stop! Count the colorful blocks!',
-        visualType: 'count-blocks',
-        visualCount: clampedCount,
-        correctAnswer: clampedCount,
-        choices,
-        accentColor: NUMBERBLOCK_SPECS[clampedCount].primaryColor,
+        prompt:
+          tapItemKind === 'blocks'
+            ? `Tap each block to count! (${tapCount})`
+            : `Tap each wheel to count! (${tapCount})`,
+        voicePrompt:
+          tapItemKind === 'blocks'
+            ? 'Pit stop! Tap each colorful block to count!'
+            : 'Pit stop! Tap each wheel to count!',
+        visualType: 'tap-count',
+        tapItemKind,
+        visualCount: tapCount,
+        correctAnswer: tapCount,
+        choices: this.buildChoices(tapCount, 1, maxTapCount),
+        accentColor: NUMBERBLOCK_SPECS[tapCount].primaryColor,
       };
     }
 
@@ -2204,6 +2465,28 @@ export class GameSimulation {
       starsEarned = Math.max(2, starsEarned); // Warm & encouraging for young players!
     }
 
+    const earnedStickers: StickerId[] = ['first-rally'];
+    if (this.highestCount >= 5) earnedStickers.push('count-to-five');
+    if (this.highestCount >= 10) earnedStickers.push('count-to-ten');
+    if (
+      this.racedWithFourThisRace ||
+      this.currentNumber === 4 ||
+      this.startingNumber === 4
+    ) {
+      earnedStickers.push('four-wheel-drive');
+    }
+    if (this.combinedFriendThisRace) earnedStickers.push('friend-combiner');
+    if (this.usedRampThisRace) earnedStickers.push('ramp-jumper');
+    if (this.blobsCollected >= 10) earnedStickers.push('blob-collector');
+    if (this.passedDoubleDipperThisRace) earnedStickers.push('double-dipper-hero');
+    if (this.currentNumber === 1) earnedStickers.push('one-lifts-trophy');
+    if (this.reachedTenThisRace || this.currentNumber === 10) {
+      earnedStickers.push('ten-rocket-star');
+    }
+
+    const newlyUnlockedStickers = this.stickerStore.unlockMany(earnedStickers);
+    this.ui.updateStickerBook(this.stickerStore.getUnlocked());
+
     const result: PodiumResult = {
       mode: this.mode,
       finisherNumber: this.currentNumber,
@@ -2214,6 +2497,7 @@ export class GameSimulation {
       equationsSolved: this.equationsSolved,
       highestCount: this.highestCount,
       isOneSurpriseWin,
+      newlyUnlockedStickers,
     };
 
     // Place player kart proudly beside the spinning Golden Trophy
@@ -2343,6 +2627,37 @@ export class GameSimulation {
     this.commentaryTimer = 0;
   }
 
+  private tryJump(canHop = true): void {
+    if (this.disposed || this.screen !== 'playing' || this.paused) return;
+
+    const isGrounded = this.playerY <= 0.001 && this.playerVy <= 0.01;
+    if (canHop && isGrounded) {
+      this.playerVy = 13.8;
+      this.sound.playJump();
+      this.playerKart.triggerHappyHop();
+      const dustPos = this.track.getWorldPosition(
+        this.playerS,
+        this.playerLane / this.track.roadHalfWidth,
+        0.15
+      );
+      this.particles.emitDust(dustPos, 5);
+    }
+
+    if (this.boostCharge >= 0.85) {
+      const spec = NUMBERBLOCK_SPECS[this.currentNumber];
+      this.boostCharge = 0;
+      this.boostTimer = Math.max(this.boostTimer, 2.2);
+      this.sound.playBoost();
+      const magicPos = this.track.getWorldPosition(
+        this.playerS,
+        this.playerLane / this.track.roadHalfWidth,
+        this.playerY + 0.9
+      );
+      this.particles.emitMathMagic(magicPos, spec.primaryColor, 22);
+      this.setCommentary('Turbo Rainbow Boost!');
+    }
+  }
+
   private cancelGarageTour(): void {
     this.garageTourSession++;
     for (const id of this.garageTourTimers) {
@@ -2350,6 +2665,7 @@ export class GameSimulation {
     }
     this.garageTourTimers = [];
     this.garageKart.driverRig.highlightBlock(null);
+    this.garageKart.highlightWheel(null);
     this.ui.updateGarageCountHighlight(null, this.selectedRacer);
   }
 

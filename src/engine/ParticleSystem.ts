@@ -270,7 +270,208 @@ export class ParticleSystem {
       slot.swirlPhase = 0;
       slot.swirlSpeed = 0;
 
+      slot.material.color.set('#FFF6E5');
       slot.material.opacity = 0.55;
+      slot.mesh.scale.setScalar(slot.startScale);
+      slot.mesh.visible = true;
+    }
+  }
+
+  public emitBoostTrail(pos: THREE.Vector3, colorHex: string): void {
+    if (this.disposed) return;
+
+    // Sparkling golden & character-colored star puffs trailing behind the kart
+    for (let i = 0; i < 4; i++) {
+      const slot = this.acquireSlot('magic');
+      if (!slot) break;
+
+      const isGold = i % 2 === 0;
+      const spreadAngle = Math.random() * Math.PI * 2;
+      slot.active = true;
+      slot.age = 0;
+      slot.maxAge = 0.42 + Math.random() * 0.22;
+      slot.mesh.position.set(
+        pos.x + (Math.random() - 0.5) * 1.25,
+        pos.y + 0.35 + Math.random() * 0.55,
+        pos.z + (Math.random() - 0.5) * 1.0
+      );
+      slot.mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+      slot.velocity.set(
+        Math.cos(spreadAngle) * (1.2 + Math.random() * 2.2),
+        1.6 + Math.random() * 2.4,
+        -2.5 - Math.random() * 3.0
+      );
+      slot.rotVel.set(7, 9, 6);
+      slot.gravity = -1.5;
+      slot.groundY = -999;
+      slot.bounceFactor = 0;
+      slot.startScale = 0.72 + Math.random() * 0.45;
+      slot.endScale = 0.05;
+      slot.fadeOut = true;
+      slot.swirlPhase = spreadAngle;
+      slot.swirlSpeed = 10.0;
+
+      const col = isGold ? '#FFE066' : colorHex;
+      slot.material.color.set(col);
+      if (slot.material instanceof THREE.MeshStandardMaterial) {
+        slot.material.emissive.set(isGold ? '#FFAB00' : colorHex);
+      }
+      slot.material.opacity = 1;
+      slot.mesh.scale.setScalar(slot.startScale);
+      slot.mesh.visible = true;
+    }
+
+    // Crisp trailing ribbon flakes
+    for (let i = 0; i < 3; i++) {
+      const slot = this.acquireSlot('confetti');
+      if (!slot) break;
+
+      slot.active = true;
+      slot.age = 0;
+      slot.maxAge = 0.48 + Math.random() * 0.22;
+      slot.mesh.position.set(
+        pos.x + (Math.random() - 0.5) * 1.1,
+        pos.y + 0.3 + Math.random() * 0.5,
+        pos.z - 0.4 + (Math.random() - 0.5) * 0.6
+      );
+      slot.mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+      slot.velocity.set(
+        (Math.random() - 0.5) * 3.2,
+        1.8 + Math.random() * 2.4,
+        -2.8 - Math.random() * 2.6
+      );
+      slot.rotVel.set(
+        (Math.random() - 0.5) * 14,
+        (Math.random() - 0.5) * 14,
+        (Math.random() - 0.5) * 14
+      );
+      slot.gravity = -4.5;
+      slot.groundY = -999;
+      slot.bounceFactor = 0;
+      slot.startScale = 0.85 + Math.random() * 0.35;
+      slot.endScale = 0.15;
+      slot.fadeOut = true;
+      slot.swirlPhase = Math.random() * Math.PI * 2;
+      slot.swirlSpeed = 8;
+
+      const col = i === 0 ? '#FFD54F' : i === 1 ? colorHex : '#FFFFFF';
+      slot.material.color.set(col);
+      slot.material.opacity = 1;
+      slot.mesh.scale.setScalar(slot.startScale);
+      slot.mesh.visible = true;
+    }
+
+    // Warm sunlit speed puff
+    const dustSlot = this.acquireSlot('dust');
+    if (dustSlot) {
+      dustSlot.active = true;
+      dustSlot.age = 0;
+      dustSlot.maxAge = 0.36 + Math.random() * 0.14;
+      dustSlot.mesh.position.set(
+        pos.x + (Math.random() - 0.5) * 0.9,
+        pos.y + 0.22,
+        pos.z - 0.5
+      );
+      dustSlot.velocity.set((Math.random() - 0.5) * 1.8, 0.9 + Math.random() * 1.0, -1.6);
+      dustSlot.rotVel.set(0, 0, 0);
+      dustSlot.gravity = 0.4;
+      dustSlot.groundY = -999;
+      dustSlot.bounceFactor = 0;
+      dustSlot.startScale = 0.6;
+      dustSlot.endScale = 1.45;
+      dustSlot.fadeOut = true;
+      dustSlot.swirlPhase = 0;
+      dustSlot.swirlSpeed = 0;
+
+      dustSlot.material.color.set('#FFF3C4');
+      dustSlot.material.opacity = 0.5;
+      dustSlot.mesh.scale.setScalar(dustSlot.startScale);
+      dustSlot.mesh.visible = true;
+    }
+  }
+
+  public emitTapPop(pos: THREE.Vector3, colorHex: string): void {
+    if (this.disposed) return;
+
+    // Snappy golden & character-colored starburst gems
+    const starCount = 14;
+    for (let i = 0; i < starCount; i++) {
+      const slot = this.acquireSlot('magic');
+      if (!slot) break;
+
+      const angle = (i / starCount) * Math.PI * 2 + Math.random() * 0.25;
+      const speed = 2.8 + Math.random() * 3.4;
+      const isGold = i % 2 === 0;
+
+      slot.active = true;
+      slot.age = 0;
+      slot.maxAge = 0.55 + Math.random() * 0.25;
+      slot.mesh.position.set(
+        pos.x + Math.cos(angle) * 0.18,
+        pos.y + Math.sin(angle) * 0.18,
+        pos.z + (Math.random() - 0.5) * 0.25
+      );
+      slot.mesh.rotation.set(Math.random() * 3, Math.random() * 3, 0);
+      slot.velocity.set(
+        Math.cos(angle) * speed,
+        2.4 + Math.random() * 3.2,
+        Math.sin(angle) * speed
+      );
+      slot.rotVel.set(8, 10, 8);
+      slot.gravity = -8.5;
+      slot.groundY = -999;
+      slot.bounceFactor = 0;
+      slot.startScale = 0.78 + Math.random() * 0.4;
+      slot.endScale = 0.05;
+      slot.fadeOut = true;
+      slot.swirlPhase = angle;
+      slot.swirlSpeed = 5.0;
+
+      slot.material.color.set(isGold ? '#FFE066' : colorHex);
+      if (slot.material instanceof THREE.MeshStandardMaterial) {
+        slot.material.emissive.set(isGold ? '#FFB300' : colorHex);
+      }
+      slot.material.opacity = 1;
+      slot.mesh.scale.setScalar(slot.startScale);
+      slot.mesh.visible = true;
+    }
+
+    // Crisp celebratory confetti pop flakes
+    const flakeCount = 10;
+    for (let i = 0; i < flakeCount; i++) {
+      const slot = this.acquireSlot('confetti');
+      if (!slot) break;
+
+      const angle = (i / flakeCount) * Math.PI * 2 + Math.random() * 0.3;
+      const speed = 2.4 + Math.random() * 3.6;
+
+      slot.active = true;
+      slot.age = 0;
+      slot.maxAge = 0.65 + Math.random() * 0.3;
+      slot.mesh.position.copy(pos);
+      slot.mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+      slot.velocity.set(
+        Math.cos(angle) * speed,
+        3.2 + Math.random() * 3.5,
+        Math.sin(angle) * speed
+      );
+      slot.rotVel.set(
+        (Math.random() - 0.5) * 14,
+        (Math.random() - 0.5) * 14,
+        (Math.random() - 0.5) * 14
+      );
+      slot.gravity = -9.5;
+      slot.groundY = -999;
+      slot.bounceFactor = 0;
+      slot.startScale = 0.8 + Math.random() * 0.35;
+      slot.endScale = 0.2;
+      slot.fadeOut = true;
+      slot.swirlPhase = Math.random() * Math.PI * 2;
+      slot.swirlSpeed = 6;
+
+      const col = i % 3 === 0 ? '#FFFFFF' : i % 2 === 0 ? colorHex : CONFETTI_COLORS[i % CONFETTI_COLORS.length];
+      slot.material.color.set(col);
+      slot.material.opacity = 1;
       slot.mesh.scale.setScalar(slot.startScale);
       slot.mesh.visible = true;
     }

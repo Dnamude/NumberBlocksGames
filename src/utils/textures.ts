@@ -830,3 +830,192 @@ export function createTrackNumberDecalTexture(num: number): THREE.CanvasTexture 
     anisotropy: 8,
   });
 }
+
+/**
+ * Crisp tileable grayscale tarmac pebble micro-bump map (256x256)
+ * so sunlight catches realistic subtle road grain.
+ */
+export function createAsphaltBumpTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const { canvas, ctx } = makeCanvas(size, size);
+  const rand = mulberry32(4242);
+
+  // Neutral mid-gray height base
+  const imgData = ctx.createImageData(size, size);
+  const data = imgData.data;
+
+  // Fine tileable high-frequency mineral noise
+  for (let i = 0; i < data.length; i += 4) {
+    const n = 112 + Math.floor((rand() - 0.5) * 44);
+    data[i] = n;
+    data[i + 1] = n;
+    data[i + 2] = n;
+    data[i + 3] = 255;
+  }
+  ctx.putImageData(imgData, 0, 0);
+
+  // Subtle tileable pebble bumps & micro-pits (wrapped across edges for zero seams)
+  for (let i = 0; i < 1900; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const r = 0.65 + rand() * 1.85;
+    const isRaised = rand() > 0.44;
+    const shade = isRaised
+      ? Math.floor(155 + rand() * 80)
+      : Math.floor(45 + rand() * 55);
+    const alpha = 0.25 + rand() * 0.4;
+    ctx.fillStyle = `rgba(${shade}, ${shade}, ${shade}, ${alpha})`;
+
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oy = -1; oy <= 1; oy++) {
+        const px = x + ox * size;
+        const py = y + oy * size;
+        if (px + r < 0 || px - r > size || py + r < 0 || py - r > size) continue;
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  return finalizeTexture(canvas, {
+    wrapS: THREE.RepeatWrapping,
+    wrapT: THREE.RepeatWrapping,
+    repeatX: 4,
+    repeatY: 64,
+    anisotropy: 8,
+    srgb: false,
+  });
+}
+
+/**
+ * Smooth radial soft-edged dark shadow gradient (128x128)
+ * with alpha 0.52 at center feathering smoothly to 0 at edge.
+ */
+export function createContactShadowTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const { canvas, ctx } = makeCanvas(size, size);
+  const cx = size * 0.5;
+  const cy = size * 0.5;
+  const radius = size * 0.48;
+
+  ctx.clearRect(0, 0, size, size);
+
+  const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
+  grad.addColorStop(0, 'rgba(10, 18, 34, 0.52)');
+  grad.addColorStop(0.28, 'rgba(10, 18, 34, 0.44)');
+  grad.addColorStop(0.56, 'rgba(12, 20, 38, 0.24)');
+  grad.addColorStop(0.8, 'rgba(12, 20, 38, 0.08)');
+  grad.addColorStop(1, 'rgba(12, 20, 38, 0)');
+
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.fill();
+
+  return finalizeTexture(canvas, {
+    wrapS: THREE.ClampToEdgeWrapping,
+    wrapT: THREE.ClampToEdgeWrapping,
+    anisotropy: 4,
+  });
+}
+
+/**
+ * Sparkling cerulean Pixar river water texture with gentle
+ * turquoise & white stylized wave ripples (tileable, SRGBColorSpace).
+ */
+export function createWaterTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const { canvas, ctx } = makeCanvas(size, size);
+  const rand = mulberry32(31415);
+
+  // Lush cerulean-turquoise water base
+  const baseGrad = ctx.createLinearGradient(0, 0, size, size);
+  baseGrad.addColorStop(0, '#18A8E8');
+  baseGrad.addColorStop(0.5, '#22BBE8');
+  baseGrad.addColorStop(1, '#149CE0');
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(0, 0, size, size);
+
+  // Soft seamless caustic / sunlit turquoise bands (integer frequencies tile cleanly)
+  const twoPi = Math.PI * 2;
+  for (let band = 0; band < 10; band++) {
+    const baseY = (band / 10) * size;
+    const amp = 12 + (band % 3) * 5;
+    const freq = 2 + (band % 2);
+    const phase = band * 0.9;
+    ctx.strokeStyle =
+      band % 2 === 0 ? 'rgba(102, 234, 255, 0.24)' : 'rgba(11, 128, 196, 0.2)';
+    ctx.lineWidth = 22 + (band % 3) * 8;
+    ctx.lineCap = 'round';
+
+    for (let oy = -1; oy <= 1; oy++) {
+      ctx.beginPath();
+      for (let x = 0; x <= size; x += 8) {
+        const y =
+          baseY +
+          oy * size +
+          Math.sin((x / size) * twoPi * freq + phase) * amp;
+        if (x === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  }
+
+  // Stylized Pixar bright turquoise & crisp white wave ripple arcs (wrapped seamlessly)
+  for (let i = 0; i < 42; i++) {
+    const cx = rand() * size;
+    const cy = rand() * size;
+    const len = 36 + rand() * 52;
+    const curve = 6 + rand() * 8;
+    const isWhiteFoam = i % 3 === 0;
+
+    ctx.strokeStyle = isWhiteFoam
+      ? `rgba(255, 255, 255, ${0.42 + rand() * 0.28})`
+      : `rgba(178, 245, 255, ${0.35 + rand() * 0.25})`;
+    ctx.lineWidth = isWhiteFoam ? 3.2 + rand() * 2.0 : 4.5 + rand() * 3.0;
+    ctx.lineCap = 'round';
+
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oy = -1; oy <= 1; oy++) {
+        const px = cx + ox * size;
+        const py = cy + oy * size;
+        if (px + len < 0 || px - len > size || py + 24 < 0 || py - 24 > size) {
+          continue;
+        }
+        ctx.beginPath();
+        ctx.moveTo(px - len * 0.5, py);
+        ctx.quadraticCurveTo(px, py - curve, px + len * 0.5, py);
+        ctx.stroke();
+      }
+    }
+  }
+
+  // Playful sunlit water sparkle glints
+  for (let i = 0; i < 28; i++) {
+    const sx = rand() * size;
+    const sy = rand() * size;
+    const sr = 3.5 + rand() * 4.5;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oy = -1; oy <= 1; oy++) {
+        const px = sx + ox * size;
+        const py = sy + oy * size;
+        if (px + sr < 0 || px - sr > size || py + sr < 0 || py - sr > size) continue;
+        ctx.beginPath();
+        ctx.ellipse(px, py, sr * 1.5, sr * 0.55, -0.25, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  return finalizeTexture(canvas, {
+    wrapS: THREE.RepeatWrapping,
+    wrapT: THREE.RepeatWrapping,
+    repeatX: 2,
+    repeatY: 16,
+    anisotropy: 8,
+    srgb: true,
+  });
+}

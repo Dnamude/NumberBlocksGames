@@ -2,7 +2,11 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { NUMBERBLOCK_SPECS } from '../data/numberblocks';
 import { NumberblockId } from '../types/game';
-import { createDiceFaceTexture, createNumberBadgeTexture } from '../utils/textures';
+import {
+  createContactShadowTexture,
+  createDiceFaceTexture,
+  createNumberBadgeTexture,
+} from '../utils/textures';
 import { NumberblockAnimState, NumberblockRig } from './NumberblockMesh';
 
 const RAINBOW_COLORS = [
@@ -185,7 +189,14 @@ export class RallyKartRig {
 
   private readonly frontWheelSteerPivots: THREE.Group[] = [];
   private readonly wheelSpinEntries: WheelSpinEntry[] = [];
+  private readonly wheelHighlightMats: Array<{
+    rimMat: THREE.MeshPhysicalMaterial;
+    spokeMat: THREE.MeshPhysicalMaterial;
+    tireMat: THREE.MeshPhysicalMaterial;
+  }> = [];
   private readonly disposableTextures: THREE.Texture[] = [];
+  private readonly contactShadowMesh: THREE.Mesh;
+  private readonly contactShadowMaterial: THREE.MeshBasicMaterial;
 
   private pedalCrankPivot: THREE.Group | null = null;
   private leftPedalArm: THREE.Group | null = null;
@@ -203,6 +214,8 @@ export class RallyKartRig {
   private wheelDistance = 0;
   private pedalAngle = 0;
   private swapPopTimer = 0;
+  private happyHopTimer = 0;
+  private highlightedWheelIndex: number | null = null;
   private smoothedSteer = 0;
   private smoothedAirborne = 0;
 
@@ -211,6 +224,26 @@ export class RallyKartRig {
 
     this.group = new THREE.Group();
     this.group.name = `rally-kart-${id}`;
+
+    // Grounded soft contact shadow disc mounted on this.group at road level
+    const shadowTex = createContactShadowTexture();
+    this.contactShadowMaterial = new THREE.MeshBasicMaterial({
+      map: shadowTex,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    this.contactShadowMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.2, 3.8),
+      this.contactShadowMaterial
+    );
+    this.contactShadowMesh.rotation.x = -Math.PI / 2;
+    this.contactShadowMesh.position.set(0, 0.03, 0);
+    this.contactShadowMesh.renderOrder = 1;
+    this.group.add(this.contactShadowMesh);
 
     this.chassisGroup = new THREE.Group();
     this.group.add(this.chassisGroup);
@@ -303,6 +336,8 @@ export class RallyKartRig {
     this.wheels.length = 0;
     this.frontWheelSteerPivots.length = 0;
     this.wheelSpinEntries.length = 0;
+    this.wheelHighlightMats.length = 0;
+    this.highlightedWheelIndex = null;
     this.octoLegs = [];
     this.sneezePipes = [];
     this.rocketFlames = [];
@@ -361,9 +396,11 @@ export class RallyKartRig {
     const spinPivot = new THREE.Group();
     wheelPivot.add(spinPivot);
 
+    const wheelTireMat = mats.tire.clone();
+
     const tireCyl = new THREE.Mesh(
       new THREE.CylinderGeometry(cfg.radius, cfg.radius, cfg.width, 24),
-      mats.tire
+      wheelTireMat
     );
     tireCyl.rotation.z = Math.PI / 2;
     tireCyl.castShadow = true;
@@ -372,7 +409,7 @@ export class RallyKartRig {
 
     const sidewall = new THREE.Mesh(
       new THREE.TorusGeometry(cfg.radius * 0.74, cfg.radius * 0.25, 10, 24),
-      mats.tire
+      wheelTireMat
     );
     sidewall.rotation.y = Math.PI / 2;
     spinPivot.add(sidewall);
@@ -384,7 +421,7 @@ export class RallyKartRig {
         const angle = (i / studCount) * Math.PI * 2;
         const stud = new THREE.Mesh(
           new RoundedBoxGeometry(cfg.width * 0.86, 0.045, 0.08, 2, 0.015),
-          mats.tire
+          wheelTireMat
         );
         stud.position.set(0, Math.cos(angle) * cfg.radius, Math.sin(angle) * cfg.radius);
         stud.rotation.x = -angle;
@@ -471,6 +508,7 @@ export class RallyKartRig {
 
     this.chassisGroup.add(wheelPivot);
     this.wheels.push(wheelPivot);
+    this.wheelHighlightMats.push({ rimMat, spokeMat, tireMat: wheelTireMat });
     this.wheelSpinEntries.push({ pivot: spinPivot, radius: cfg.radius });
     if (cfg.isFront) {
       this.frontWheelSteerPivots.push(wheelPivot);
@@ -2086,13 +2124,52 @@ export class RallyKartRig {
     this.driverMount.position.set(0, 0.53, -0.18);
   }
 
+  public highlightWheel(index: number | null): void {
+    // Reset previously highlighted wheel (or all wheels for safety)
+    for (let i = 0; i < this.wheels.length; i++) {
+      this.wheels[i].scale.setScalar(1.0);
+      const matSet = this.wheelHighlightMats[i];
+      if (matSet) {
+        matSet.rimMat.emissive.setHex(0x000000);
+        matSet.rimMat.emissiveIntensity = 0;
+        matSet.spokeMat.emissive.setHex(0x000000);
+        matSet.spokeMat.emissiveIntensity = 0;
+        matSet.tireMat.emissive.setHex(0x000000);
+        matSet.tireMat.emissiveIntensity = 0;
+      }
+    }
+
+    this.highlightedWheelIndex =
+      index !== null && index >= 0 && index < this.wheels.length ? index : null;
+
+    if (this.highlightedWheelIndex !== null) {
+      const targetWheel = this.wheels[this.highlightedWheelIndex];
+      targetWheel.scale.setScalar(1.28);
+
+      const matSet = this.wheelHighlightMats[this.highlightedWheelIndex];
+      if (matSet) {
+        matSet.rimMat.emissive.setHex(0xffd54f);
+        matSet.rimMat.emissiveIntensity = 0.78;
+        matSet.spokeMat.emissive.setHex(0xffd54f);
+        matSet.spokeMat.emissiveIntensity = 0.65;
+        matSet.tireMat.emissive.setHex(0x8c6200);
+        matSet.tireMat.emissiveIntensity = 0.25;
+      }
+    }
+  }
+
+  public triggerHappyHop(): void {
+    this.happyHopTimer = 0.55;
+  }
+
   public update(
     dt: number,
     time: number,
     speed: number,
     steerAngle: number,
     isAirborne: boolean,
-    animState?: NumberblockAnimState
+    animState?: NumberblockAnimState,
+    altitude = 0
   ): void {
     const clampedDt = Math.min(dt, 0.05);
 
@@ -2146,9 +2223,31 @@ export class RallyKartRig {
     const leanRoll = -this.smoothedSteer * (0.14 + 0.06 * speedNorm) * leanMultiplier;
     const pitchTilt = this.smoothedAirborne * -0.14 + (speed > 2 ? -0.025 * speedNorm : 0);
 
-    this.chassisGroup.position.y = roadBounce;
-    this.chassisGroup.rotation.z = leanRoll;
-    this.chassisGroup.rotation.x = pitchTilt;
+    // Playful 0.55s Happy Hop in Garage when tapped
+    let hopY = 0;
+    let hopWiggleZ = 0;
+    let hopPitchX = 0;
+    let hopSquashY = 1;
+    if (this.happyHopTimer > 0) {
+      this.happyHopTimer = Math.max(0, this.happyHopTimer - clampedDt);
+      const p = 1 - this.happyHopTimer / 0.55;
+      hopY = Math.sin(p * Math.PI) * 0.54;
+      hopWiggleZ = Math.sin(p * Math.PI * 4) * (1 - p) * 0.16;
+      hopPitchX = -Math.sin(p * Math.PI * 2) * (1 - p) * 0.08;
+      hopSquashY = 1 + Math.sin(p * Math.PI * 2) * 0.09 * (1 - p * 0.25);
+    }
+
+    this.chassisGroup.position.y = roadBounce + hopY;
+    this.chassisGroup.rotation.z = leanRoll + hopWiggleZ;
+    this.chassisGroup.rotation.x = pitchTilt + hopPitchX;
+
+    // Grounded Contact Shadow stays pinned to road ground level underneath the kart
+    const effectiveAlt = Math.max(0, altitude);
+    const shadowTotalAlt = effectiveAlt + hopY * 0.85;
+    this.contactShadowMesh.position.y = 0.03 - effectiveAlt;
+    const shadowScale = Math.max(0.55, 1 - shadowTotalAlt * 0.075);
+    this.contactShadowMesh.scale.set(shadowScale, shadowScale, 1);
+    this.contactShadowMaterial.opacity = Math.max(0.18, 0.85 - shadowTotalAlt * 0.08);
 
     // Character-specific car extras animation
     if (this.jesterTailFin) {
@@ -2184,16 +2283,26 @@ export class RallyKartRig {
       flame.scale.set(1, baseLen * flicker, 1);
     }
 
-    // Springy pop-in scale animation on driver swap
+    // Springy pop-in scale animation on driver swap + happy hop squash/stretch
+    const hopSquashXZ = 1 / Math.sqrt(Math.max(0.7, hopSquashY));
     if (this.swapPopTimer > 0) {
       this.swapPopTimer = Math.max(0, this.swapPopTimer - clampedDt);
       const progress = 1 - this.swapPopTimer / 0.42;
       const overshoot = 1 + Math.sin(progress * Math.PI) * 0.24 * (1 - progress * 0.4);
       this.driverMount.scale.setScalar(overshoot);
-      this.chassisGroup.scale.set(1 + (overshoot - 1) * 0.25, overshoot, 1);
+      this.chassisGroup.scale.set(
+        (1 + (overshoot - 1) * 0.25) * hopSquashXZ,
+        overshoot * hopSquashY,
+        hopSquashXZ
+      );
     } else {
       this.driverMount.scale.setScalar(1);
-      this.chassisGroup.scale.set(1, 1, 1);
+      this.chassisGroup.scale.set(hopSquashXZ, hopSquashY, hopSquashXZ);
+    }
+
+    // Keep highlighted wheel popped cleanly
+    if (this.highlightedWheelIndex !== null && this.wheels[this.highlightedWheelIndex]) {
+      this.wheels[this.highlightedWheelIndex].scale.setScalar(1.28);
     }
 
     // Delegate animation to driver NumberblockRig
@@ -2235,5 +2344,11 @@ export class RallyKartRig {
     this.driverMount.remove(this.driverRig.group);
     this.driverRig.dispose();
     this.disposeChassisContents();
+
+    this.contactShadowMesh.geometry.dispose();
+    if (this.contactShadowMaterial.map) {
+      this.contactShadowMaterial.map.dispose();
+    }
+    this.contactShadowMaterial.dispose();
   }
 }

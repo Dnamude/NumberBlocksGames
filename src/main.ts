@@ -85,6 +85,10 @@ function bootstrap(): void {
       sound.unlock();
       sim?.startGarageBlockCount(id);
     },
+    onCountRacerWheels: (id) => {
+      sound.unlock();
+      sim?.startGarageWheelCount(id);
+    },
     onStartRace: () => {
       sound.unlock();
       sim?.startRace();
@@ -100,6 +104,14 @@ function bootstrap(): void {
     onPitStopAnswer: (choice) => {
       sound.unlock();
       sim?.handlePitStopAnswer(choice);
+    },
+    onTapCountStep: (step, total) => {
+      sound.unlock();
+      sim?.handleTapCountStep(step, total);
+    },
+    onTapCountComplete: (total) => {
+      sound.unlock();
+      sim?.handleTapCountComplete(total);
     },
     onPodiumTapNumber: (id) => {
       sound.unlock();
@@ -221,11 +233,71 @@ function bootstrap(): void {
       boost: false,
       steerAnalog: 0,
     });
+    sim?.setTouchInput({ dragSteerX: null });
+  };
+
+  // Direct 3D canvas tap & 1-finger drag-to-steer for Ages 2-4 tactile play
+  let activePointerId: number | null = null;
+  let pointerStartX = 0;
+  let pointerStartY = 0;
+  let pointerStartTime = 0;
+  let pointerDragging = false;
+
+  const mapPointerToDragSteer = (clientX: number): number => {
+    const rect = canvas.getBoundingClientRect();
+    const width = Math.max(1, rect.width || window.innerWidth);
+    const norm = ((clientX - rect.left) / width) * 2 - 1;
+    return Math.max(-1, Math.min(1, norm));
+  };
+
+  const onCanvasPointerDown = (e: PointerEvent): void => {
+    sound.unlock();
+    if (!sim || activePointerId !== null) return;
+    activePointerId = e.pointerId;
+    pointerStartX = e.clientX;
+    pointerStartY = e.clientY;
+    pointerStartTime = performance.now();
+    pointerDragging = false;
+  };
+
+  const onCanvasPointerMove = (e: PointerEvent): void => {
+    if (!sim || activePointerId !== e.pointerId) return;
+    if (sim.getScreen() !== 'playing') return;
+
+    const dx = e.clientX - pointerStartX;
+    if (!pointerDragging && Math.abs(dx) > 12) {
+      pointerDragging = true;
+    }
+    if (pointerDragging) {
+      sim.setTouchInput({ dragSteerX: mapPointerToDragSteer(e.clientX) });
+    }
+  };
+
+  const onCanvasPointerEnd = (e: PointerEvent): void => {
+    if (!sim || activePointerId !== e.pointerId) return;
+    const dx = e.clientX - pointerStartX;
+    const dy = e.clientY - pointerStartY;
+    const dist = Math.hypot(dx, dy);
+    const duration = performance.now() - pointerStartTime;
+    const wasDragging = pointerDragging;
+
+    activePointerId = null;
+    pointerDragging = false;
+    sim.setTouchInput({ dragSteerX: null });
+
+    if (e.type === 'pointerup' && !wasDragging && dist < 14 && duration < 350) {
+      sim.handleCanvasTap(e.clientX, e.clientY);
+    }
   };
 
   const onResize = (): void => {
     sim?.resize();
   };
+
+  canvas.addEventListener('pointerdown', onCanvasPointerDown);
+  canvas.addEventListener('pointermove', onCanvasPointerMove);
+  canvas.addEventListener('pointerup', onCanvasPointerEnd);
+  canvas.addEventListener('pointercancel', onCanvasPointerEnd);
 
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
@@ -235,6 +307,10 @@ function bootstrap(): void {
   window.visualViewport?.addEventListener('resize', onResize);
 
   window.addEventListener('beforeunload', () => {
+    canvas.removeEventListener('pointerdown', onCanvasPointerDown);
+    canvas.removeEventListener('pointermove', onCanvasPointerMove);
+    canvas.removeEventListener('pointerup', onCanvasPointerEnd);
+    canvas.removeEventListener('pointercancel', onCanvasPointerEnd);
     window.removeEventListener('pointerdown', unlockAudio);
     window.removeEventListener('keydown', unlockAudio);
     window.removeEventListener('keydown', onKeyDown);

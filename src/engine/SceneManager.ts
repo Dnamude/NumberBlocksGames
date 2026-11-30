@@ -9,6 +9,16 @@ interface CloudEntry {
   radius: number;
 }
 
+interface BalloonEntry {
+  group: THREE.Group;
+  speed: number;
+  baseY: number;
+  phase: number;
+  angle: number;
+  radius: number;
+  spinSpeed: number;
+}
+
 export class SceneManager {
   public scene: THREE.Scene;
   public camera: THREE.PerspectiveCamera;
@@ -22,6 +32,13 @@ export class SceneManager {
   private mountainsGroup: THREE.Group;
   private clouds: CloudEntry[] = [];
   private cloudsGroup: THREE.Group;
+  private balloons: BalloonEntry[] = [];
+  private balloonsGroup: THREE.Group;
+  private envRT: THREE.WebGLRenderTarget | null = null;
+
+  private shakeIntensity = 0;
+  private shakeDuration = 0;
+  private shakeElapsed = 0;
 
   private readonly sunOffset = new THREE.Vector3(48, 72, 34);
   private readonly desiredCamPos = new THREE.Vector3();
@@ -56,6 +73,11 @@ export class SceneManager {
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    // Procedural HDR Sunlit Numberland Studio Environment Map for rich clearcoat & chrome reflections
+    this.envRT = this.createStudioEnvironmentMap();
+    this.scene.environment = this.envRT.texture;
+    this.scene.environmentIntensity = 0.82;
 
     // Sunny Numberland lighting
     this.hemiLight = new THREE.HemisphereLight('#87CEFA', '#66BB6A', 0.85);
@@ -97,6 +119,117 @@ export class SceneManager {
     this.cloudsGroup = new THREE.Group();
     this.createClouds(18);
     this.scene.add(this.cloudsGroup);
+
+    // 4 stylized colorful striped hot-air balloons drifting across the Numberland sky
+    this.balloonsGroup = new THREE.Group();
+    this.createHotAirBalloons();
+    this.scene.add(this.balloonsGroup);
+  }
+
+  private createStudioEnvironmentMap(): THREE.WebGLRenderTarget {
+    const envScene = new THREE.Scene();
+
+    // Warm sky gradient dome inside the studio capture sphere
+    const domeGeom = new THREE.SphereGeometry(50, 24, 16);
+    const domeMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: {
+        topColor: { value: new THREE.Color('#3BA9FF') },
+        horizonColor: { value: new THREE.Color('#E8FAFF') },
+        bottomColor: { value: new THREE.Color('#6AD176') },
+      },
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 topColor;
+        uniform vec3 horizonColor;
+        uniform vec3 bottomColor;
+        varying vec3 vDir;
+        void main() {
+          float h = vDir.y;
+          vec3 col = h >= 0.0
+            ? mix(horizonColor, topColor, smoothstep(0.0, 0.78, h))
+            : mix(horizonColor, bottomColor, smoothstep(0.0, -0.45, h));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    const domeMesh = new THREE.Mesh(domeGeom, domeMat);
+    envScene.add(domeMesh);
+
+    // Bright golden sun disc light-panel for crisp glossy specular highlights
+    const sunDiscGeom = new THREE.CircleGeometry(7.5, 24);
+    const sunDiscMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(3.6, 3.1, 2.1),
+      side: THREE.DoubleSide,
+    });
+    const sunDisc = new THREE.Mesh(sunDiscGeom, sunDiscMat);
+    sunDisc.position.set(22, 30, 16);
+    sunDisc.lookAt(0, 0, 0);
+    envScene.add(sunDisc);
+
+    // Warm overhead softbox bounce panel
+    const keyPanelGeom = new THREE.PlaneGeometry(24, 16);
+    const keyPanelMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(1.9, 1.85, 1.65),
+      side: THREE.DoubleSide,
+    });
+    const keyPanel = new THREE.Mesh(keyPanelGeom, keyPanelMat);
+    keyPanel.position.set(10, 36, -6);
+    keyPanel.lookAt(0, 0, 0);
+    envScene.add(keyPanel);
+
+    // Cool-blue sky fill bounce panels
+    const coolPanelMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(1.15, 1.55, 2.05),
+      side: THREE.DoubleSide,
+    });
+    const coolPanelGeom = new THREE.PlaneGeometry(26, 14);
+    const coolLeft = new THREE.Mesh(coolPanelGeom, coolPanelMat);
+    coolLeft.position.set(-28, 16, 12);
+    coolLeft.lookAt(0, 0, 0);
+    envScene.add(coolLeft);
+
+    const coolBack = new THREE.Mesh(coolPanelGeom, coolPanelMat);
+    coolBack.position.set(-14, 14, -28);
+    coolBack.lookAt(0, 0, 0);
+    envScene.add(coolBack);
+
+    // Lush meadow green ground bounce plane
+    const groundGeom = new THREE.CircleGeometry(42, 24);
+    const groundMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0.46, 0.85, 0.42),
+      side: THREE.DoubleSide,
+    });
+    const groundPlane = new THREE.Mesh(groundGeom, groundMat);
+    groundPlane.rotation.x = -Math.PI / 2;
+    groundPlane.position.y = -18;
+    envScene.add(groundPlane);
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    pmrem.compileEquirectangularShader();
+    const rt = pmrem.fromScene(envScene, 0.04);
+
+    // Clean up temporary generator and offscreen studio scene
+    pmrem.dispose();
+    domeGeom.dispose();
+    domeMat.dispose();
+    sunDiscGeom.dispose();
+    sunDiscMat.dispose();
+    keyPanelGeom.dispose();
+    keyPanelMat.dispose();
+    coolPanelGeom.dispose();
+    coolPanelMat.dispose();
+    groundGeom.dispose();
+    groundMat.dispose();
+
+    return rt;
   }
 
   private createSkyDome(): THREE.Mesh {
@@ -291,6 +424,198 @@ export class SceneManager {
     }
   }
 
+  private createBalloonTexture(
+    primaryColor: string,
+    stripeColor: string,
+    badgeNumber: number
+  ): THREE.CanvasTexture {
+    const w = 512;
+    const h = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const stripes = 8;
+      const stripeW = w / stripes;
+      for (let s = 0; s < stripes; s++) {
+        ctx.fillStyle = s % 2 === 0 ? primaryColor : stripeColor;
+        ctx.fillRect(s * stripeW, 0, stripeW + 1, h);
+      }
+
+      // Crisp cream-white equatorial racing ribbon
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.fillRect(0, h * 0.41, w, h * 0.18);
+
+      // Painted numeral badges on front & back of envelope
+      const label = String(badgeNumber);
+      for (const bx of [w * 0.25, w * 0.75]) {
+        ctx.fillStyle = primaryColor;
+        ctx.beginPath();
+        ctx.arc(bx, h * 0.5, 34, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#1E293B';
+        ctx.lineWidth = 4;
+        ctx.stroke();
+
+        ctx.font = '900 42px "Fredoka", "Nunito", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = primaryColor === '#FDD835' ? '#1E293B' : '#FFFFFF';
+        ctx.fillText(label, bx, h * 0.51);
+      }
+    }
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.wrapT = THREE.ClampToEdgeWrapping;
+    texture.needsUpdate = true;
+    return texture;
+  }
+
+  private createHotAirBalloons(): void {
+    // Chunky Pixar teardrop profile via LatheGeometry
+    const lathePoints = [
+      new THREE.Vector2(0.01, -4.4),
+      new THREE.Vector2(1.25, -4.1),
+      new THREE.Vector2(2.35, -2.8),
+      new THREE.Vector2(3.65, -0.7),
+      new THREE.Vector2(4.25, 1.3),
+      new THREE.Vector2(3.95, 3.1),
+      new THREE.Vector2(2.65, 4.45),
+      new THREE.Vector2(0.95, 5.05),
+      new THREE.Vector2(0.01, 5.15),
+    ];
+    const envelopeGeom = new THREE.LatheGeometry(lathePoints, 24);
+    const collarGeom = new THREE.CylinderGeometry(1.15, 0.9, 0.65, 16);
+    const basketGeom = new THREE.CylinderGeometry(1.05, 0.85, 1.45, 12);
+    const ropeGeom = new THREE.CylinderGeometry(0.055, 0.055, 2.2, 6);
+
+    const collarMat = new THREE.MeshStandardMaterial({
+      color: '#F8FAFC',
+      roughness: 0.45,
+      metalness: 0.05,
+    });
+    const basketMat = new THREE.MeshStandardMaterial({
+      color: '#C68642',
+      roughness: 0.85,
+      metalness: 0.04,
+    });
+    const ropeMat = new THREE.MeshStandardMaterial({
+      color: '#6D4C41',
+      roughness: 0.9,
+      metalness: 0.0,
+    });
+    const burnerMat = new THREE.MeshBasicMaterial({
+      color: '#FFAB40',
+    });
+    const burnerGeom = new THREE.SphereGeometry(0.42, 10, 8);
+
+    const specs = [
+      {
+        primary: '#E53935', // Red (1)
+        stripe: '#FFFFFF',
+        num: 1,
+        angle: 0.45,
+        radius: 175,
+        baseY: 64,
+        scale: 1.55,
+        speed: 0.016,
+      },
+      {
+        primary: '#FDD835', // Yellow (3)
+        stripe: '#FB8C00',
+        num: 3,
+        angle: 1.95,
+        radius: 215,
+        baseY: 76,
+        scale: 1.75,
+        speed: 0.013,
+      },
+      {
+        primary: '#29B6F6', // Blue (5)
+        stripe: '#FFFFFF',
+        num: 5,
+        angle: 3.65,
+        radius: 190,
+        baseY: 68,
+        scale: 1.65,
+        speed: 0.015,
+      },
+      {
+        primary: '#43A047', // Green (4)
+        stripe: '#FFEE58',
+        num: 4,
+        angle: 5.15,
+        radius: 230,
+        baseY: 82,
+        scale: 1.8,
+        speed: 0.011,
+      },
+    ];
+
+    specs.forEach((spec, idx) => {
+      const balloon = new THREE.Group();
+
+      const envTex = this.createBalloonTexture(spec.primary, spec.stripe, spec.num);
+      const envMat = new THREE.MeshStandardMaterial({
+        map: envTex,
+        roughness: 0.34,
+        metalness: 0.05,
+      });
+
+      const envelope = new THREE.Mesh(envelopeGeom, envMat);
+      envelope.position.y = 3.2;
+      balloon.add(envelope);
+
+      const collar = new THREE.Mesh(collarGeom, collarMat);
+      collar.position.y = -1.25;
+      balloon.add(collar);
+
+      const burner = new THREE.Mesh(burnerGeom, burnerMat);
+      burner.position.y = -1.75;
+      balloon.add(burner);
+
+      const basket = new THREE.Mesh(basketGeom, basketMat);
+      basket.position.y = -3.7;
+      balloon.add(basket);
+
+      // 4 suspension ropes connecting envelope collar to wicker basket
+      const ropeOffsets: Array<[number, number]> = [
+        [0.82, 0.82],
+        [-0.82, 0.82],
+        [0.82, -0.82],
+        [-0.82, -0.82],
+      ];
+      for (const [rx, rz] of ropeOffsets) {
+        const rope = new THREE.Mesh(ropeGeom, ropeMat);
+        rope.position.set(rx, -2.35, rz);
+        rope.rotation.z = rx * 0.09;
+        rope.rotation.x = -rz * 0.09;
+        balloon.add(rope);
+      }
+
+      balloon.scale.setScalar(spec.scale);
+      balloon.position.set(
+        Math.cos(spec.angle) * spec.radius,
+        spec.baseY,
+        Math.sin(spec.angle) * spec.radius + 90
+      );
+
+      this.balloonsGroup.add(balloon);
+      this.balloons.push({
+        group: balloon,
+        speed: spec.speed,
+        baseY: spec.baseY,
+        phase: idx * 1.65,
+        angle: spec.angle,
+        radius: spec.radius,
+        spinSpeed: idx % 2 === 0 ? 0.14 : -0.12,
+      });
+    });
+  }
+
   public updateEnvironment(dt: number, time: number, focusPos: THREE.Vector3): void {
     if (this.disposed) return;
 
@@ -317,6 +642,17 @@ export class SceneManager {
       c.group.position.set(cx, cy, cz);
       c.group.lookAt(focusPos.x, cy, focusPos.z);
     }
+
+    // Lazily bob & drift colorful hot-air balloons across the distant Numberland sky
+    for (const b of this.balloons) {
+      b.angle += b.speed * dt;
+      const bx = focusPos.x * 0.4 + Math.cos(b.angle) * b.radius;
+      const bz = focusPos.z * 0.6 + Math.sin(b.angle) * b.radius + 70;
+      const by = b.baseY + Math.sin(time * 0.65 + b.phase) * 3.4;
+      b.group.position.set(bx, by, bz);
+      b.group.rotation.y += b.spinSpeed * dt;
+      b.group.rotation.z = Math.sin(time * 0.9 + b.phase) * 0.04;
+    }
   }
 
   public getAspect(): number {
@@ -326,6 +662,17 @@ export class SceneManager {
 
   public getPortraitFactor(): number {
     return THREE.MathUtils.clamp((1.0 - this.getAspect()) / 0.55, 0, 1);
+  }
+
+  public triggerCameraShake(intensity: number, duration = 0.28): void {
+    if (this.disposed) return;
+    const safeIntensity = Math.max(0, Math.min(0.85, intensity));
+    const safeDuration = Math.max(0.05, duration);
+    if (safeIntensity >= this.shakeIntensity * 0.6 || this.shakeElapsed >= this.shakeDuration) {
+      this.shakeIntensity = safeIntensity;
+      this.shakeDuration = safeDuration;
+      this.shakeElapsed = 0;
+    }
   }
 
   public setCameraFollow(
@@ -374,6 +721,36 @@ export class SceneManager {
       this.currentLookAt.lerp(this.desiredLookAt, lookAlpha);
     }
 
+    // Apply subtle damped sinusoidal camera shake for tactile ramp landings, bumps & boosts
+    if (this.shakeDuration > 0 && this.shakeElapsed < this.shakeDuration && this.shakeIntensity > 0.001) {
+      this.shakeElapsed += Math.min(dt, 0.05);
+      const t = Math.min(1, this.shakeElapsed / this.shakeDuration);
+      const decay = (1 - t) * (1 - t);
+      const amp = this.shakeIntensity * decay;
+      const phase = this.shakeElapsed * 44;
+
+      // Compute camera-right vector so shake feels crisp in screen space
+      const right = this.tempVecB.set(-fwd.z, 0, fwd.x);
+      if (right.lengthSq() > 0.0001) {
+        right.normalize();
+      } else {
+        right.set(1, 0, 0);
+      }
+
+      const offsetX = Math.sin(phase) * amp * 0.85;
+      const offsetY = Math.cos(phase * 1.37) * amp * 0.65;
+
+      this.camera.position.addScaledVector(right, offsetX);
+      this.camera.position.y += offsetY;
+      this.currentLookAt.addScaledVector(right, offsetX * 0.35);
+      this.currentLookAt.y += offsetY * 0.3;
+
+      if (t >= 1) {
+        this.shakeIntensity = 0;
+        this.shakeDuration = 0;
+      }
+    }
+
     this.camera.lookAt(this.currentLookAt);
 
     // Dynamic Mario-Kart FOV kick scaled for wide road visibility on portrait & foldables
@@ -382,6 +759,87 @@ export class SceneManager {
     const fovAlpha = 1 - Math.exp(-Math.min(dt, 0.1) * 7.0);
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, fovAlpha);
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  public setCameraCinematicStart(
+    targetPos: THREE.Vector3,
+    targetForward: THREE.Vector3,
+    progress: number,
+    dt: number
+  ): void {
+    if (this.disposed) return;
+
+    const clamped = THREE.MathUtils.clamp(progress, 0, 1);
+    const eased = clamped * clamped * (3 - 2 * clamped); // smoothstep
+    const portraitFactor = this.getPortraitFactor();
+
+    const fwd = this.tempVecA.copy(targetForward);
+    if (fwd.lengthSq() < 0.0001) {
+      fwd.set(0, 0, 1);
+    } else {
+      fwd.normalize();
+    }
+
+    // Right vector orthogonal to forward on XZ plane
+    const right = this.tempVecB.set(-fwd.z, 0, fwd.x).normalize();
+
+    // Sweeping Mario-Kart style arc:
+    // Start (eased = 0): heroic front-quarter view looking back at player & grid
+    // End   (eased = 1): exact chase camera pose matching setCameraFollow(speedRatio=0, airborne=false)
+    const startAngle = -Math.PI * 0.28; // front-right quarter facing back toward kart
+    const endAngle = Math.PI; // directly behind kart (-fwd)
+    const orbitAngle = THREE.MathUtils.lerp(startAngle, endAngle, eased);
+
+    const startRadius = 11.2 + portraitFactor * 4.2;
+    const endRadius = 9.2 + portraitFactor * 3.8;
+    const radius = THREE.MathUtils.lerp(startRadius, endRadius, eased);
+
+    const startHeight = 3.2 + portraitFactor * 1.1;
+    const endHeight = 4.5 + portraitFactor * 1.4;
+    const arcLift = Math.sin(eased * Math.PI) * 2.1;
+    const height = THREE.MathUtils.lerp(startHeight, endHeight, eased) + arcLift;
+
+    const fwdComponent = Math.cos(orbitAngle) * radius;
+    const sideComponent = Math.sin(orbitAngle) * radius;
+
+    this.desiredCamPos
+      .copy(targetPos)
+      .addScaledVector(fwd, fwdComponent)
+      .addScaledVector(right, sideComponent);
+    this.desiredCamPos.y += height;
+
+    // Look target transitions smoothly from hero kart face to road-ahead chase target
+    const startLookForward = -0.35;
+    const endLookForward = 7.5 + portraitFactor * 1.5;
+    const lookAhead = THREE.MathUtils.lerp(startLookForward, endLookForward, eased);
+    const lookY = THREE.MathUtils.lerp(1.55, 1.35 + portraitFactor * 0.25, eased);
+
+    this.desiredLookAt
+      .copy(targetPos)
+      .addScaledVector(fwd, lookAhead);
+    this.desiredLookAt.y += lookY;
+
+    const safeDt = Math.min(Math.max(dt, 0.001), 0.1);
+    const blend = !this.cameraInitialized ? 1 : 1 - Math.exp(-safeDt * 14);
+    if (!this.cameraInitialized) {
+      this.camera.position.copy(this.desiredCamPos);
+      this.currentLookAt.copy(this.desiredLookAt);
+      this.cameraInitialized = true;
+    } else {
+      this.camera.position.lerp(this.desiredCamPos, blend);
+      this.currentLookAt.lerp(this.desiredLookAt, blend);
+    }
+
+    this.camera.lookAt(this.currentLookAt);
+
+    // Subtle cinematic FOV pull-back into the race chase FOV
+    const baseFov = 58 + portraitFactor * 14;
+    const startFov = 50 + portraitFactor * 10;
+    const targetFov = THREE.MathUtils.lerp(startFov, baseFov, eased);
+    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, blend);
       this.camera.updateProjectionMatrix();
     }
   }
@@ -438,6 +896,12 @@ export class SceneManager {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+
+    if (this.envRT) {
+      this.scene.environment = null;
+      this.envRT.dispose();
+      this.envRT = null;
+    }
 
     this.scene.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {

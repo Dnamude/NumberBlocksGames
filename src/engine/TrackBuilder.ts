@@ -2,12 +2,14 @@ import * as THREE from 'three';
 import { NUMBERBLOCK_SPECS } from '../data/numberblocks';
 import { GameMode, NumberblockId, TrackFeature } from '../types/game';
 import {
+  createAsphaltBumpTexture,
   createCheckerTexture,
   createGrassTexture,
   createMudTexture,
   createNumberBadgeTexture,
   createRoadTexture,
   createTrackNumberDecalTexture,
+  createWaterTexture,
   createWoodRampTexture,
 } from '../utils/textures';
 
@@ -54,6 +56,12 @@ const BLOB_COLORS = [
   '#EC407A',
 ];
 
+interface AnimatedFlower {
+  mesh: THREE.Object3D;
+  phase: number;
+  baseRotZ: number;
+}
+
 export class RallyTrack {
   public group: THREE.Group;
   public length: number;
@@ -66,6 +74,39 @@ export class RallyTrack {
   private windmills: THREE.Object3D[] = [];
   private animatedBadges: AnimatedBadge[] = [];
   private spectators: AnimatedSpectator[] = [];
+  private animatedFlowers: AnimatedFlower[] = [];
+  private riverTexture: THREE.CanvasTexture | null = null;
+  private treeSphereCache: Map<number, THREE.SphereGeometry> = new Map();
+  private pineResources: {
+    trunkMat: THREE.MeshStandardMaterial;
+    lowerTrunkGeom: THREE.CylinderGeometry;
+    upperTrunkGeom: THREE.CylinderGeometry;
+    deepGreen: THREE.MeshStandardMaterial;
+    sunnyGreen: THREE.MeshStandardMaterial;
+    highlightGreen: THREE.MeshStandardMaterial;
+  } | null = null;
+  private lollipopResources: {
+    trunkMat: THREE.MeshStandardMaterial;
+    baseTrunkGeom: THREE.CylinderGeometry;
+    upperTrunkGeom: THREE.CylinderGeometry;
+    canopyMats: Map<
+      string,
+      {
+        main: THREE.MeshStandardMaterial;
+        highlight: THREE.MeshStandardMaterial;
+        shade: THREE.MeshStandardMaterial;
+      }
+    >;
+  } | null = null;
+  private daisyResources: {
+    stemMat: THREE.MeshStandardMaterial;
+    petalMat: THREE.MeshStandardMaterial;
+    centerMats: Map<string, THREE.MeshStandardMaterial>;
+    stemGeom: THREE.CylinderGeometry;
+    leafGeom: THREE.SphereGeometry;
+    buttonGeom: THREE.SphereGeometry;
+    petalGeom: THREE.SphereGeometry;
+  } | null = null;
   private disposed = false;
 
   constructor(mode: GameMode, maxCountTarget: 5 | 10, trackLength = 1950) {
@@ -172,8 +213,16 @@ export class RallyTrack {
     roadTex.wrapS = THREE.RepeatWrapping;
     roadTex.wrapT = THREE.RepeatWrapping;
     roadTex.repeat.set(1, 1);
+
+    const roadBumpTex = createAsphaltBumpTexture();
+    roadBumpTex.wrapS = THREE.RepeatWrapping;
+    roadBumpTex.wrapT = THREE.RepeatWrapping;
+    roadBumpTex.repeat.set(3, 5);
+
     const roadMat = new THREE.MeshStandardMaterial({
       map: roadTex,
+      bumpMap: roadBumpTex,
+      bumpScale: 0.04,
       roughness: 0.72,
       metalness: 0.05,
     });
@@ -765,29 +814,53 @@ export class RallyTrack {
   }
 
   private buildScenicProps(): void {
-    // Pine trees, lollipop trees, windmills, crowd bleachers, and rainbow arches along the valley
-    for (let s = 30; s < this.length - 54; s += 24) {
-      const sample = this.sampleAt(s);
+    const riverS = this.length * 0.3;
+
+    // 1. Multi-puff sculpted Pixar trees along the sunny valley hillsides (~45–65 scaled gently with trackLength)
+    const treeStartS = 30;
+    const treeEndS = this.length - 54;
+    const treeSpan = Math.max(100, treeEndS - treeStartS);
+    const lengthFactor = THREE.MathUtils.clamp((this.length - 1150) / (2850 - 1150), 0, 1);
+    const treeRowCount = Math.round(THREE.MathUtils.lerp(23, 33, lengthFactor));
+    const treeStep = treeSpan / Math.max(1, treeRowCount - 1);
+
+    for (let i = 0; i < treeRowCount; i++) {
       for (const side of [-1, 1]) {
-        const dist = this.roadHalfWidth + 6.5 + ((s * 7 + (side > 0 ? 13 : 3)) % 14);
+        const s = treeStartS + i * treeStep + (side > 0 ? treeStep * 0.42 : 0);
+        if (s >= treeEndS) continue;
+        // Leave clear sightline right at the river crossing
+        if (Math.abs(s - riverS) < 22) continue;
+
+        const sample = this.sampleAt(s);
+        const dist = this.roadHalfWidth + 6.5 + ((Math.round(s) * 7 + (side > 0 ? 13 : 3)) % 14);
         const pos = sample.position.clone().addScaledVector(sample.right, side * dist);
         pos.y += (dist - this.roadHalfWidth) * 0.08;
 
-        if ((s + (side > 0 ? 12 : 0)) % 48 === 0) {
-          const colorIdx =
-            Math.floor(s / 24 + (side > 0 ? 2 : 0)) % BLOB_COLORS.length;
+        if ((i + (side > 0 ? 1 : 0)) % 2 === 0) {
+          const colorIdx = (i + (side > 0 ? 2 : 0)) % BLOB_COLORS.length;
           const tree = this.createLollipopTree(BLOB_COLORS[colorIdx]);
           tree.position.copy(pos);
+          tree.rotation.y = (s * 0.37 + side) % (Math.PI * 2);
           this.group.add(tree);
         } else {
-          const pine = this.createPineTree(0.9 + ((s % 5) * 0.14));
+          const pine = this.createPineTree(0.92 + (i % 5) * 0.14);
           pine.position.copy(pos);
+          pine.rotation.y = (s * 0.51 + side * 1.3) % (Math.PI * 2);
           this.group.add(pine);
         }
       }
     }
 
-    // Windmills on scenic hillsides scaled proportionally to track length
+    // 2. Giant cheerful roadside Numberland daisies & flowers swaying along grass edges
+    this.buildRoadsideFlowers(riverS);
+
+    // 3. White toy-box wooden picket fence sections curving gracefully along scenic outer bends
+    this.buildScenicPicketFences(riverS);
+
+    // 4. Sparkling Blue River & Wooden Boardwalk Bridge crossing under the road around s ≈ 0.30 * length
+    this.buildRiverAndBoardwalkBridge(riverS);
+
+    // 5. Windmills on scenic hillsides scaled proportionally to track length
     const windmillCount = Math.max(4, Math.round(this.length / 320));
     for (let i = 0; i < windmillCount; i++) {
       const t = i / Math.max(1, windmillCount - 1);
@@ -804,7 +877,7 @@ export class RallyTrack {
       this.group.add(mill);
     }
 
-    // Rainbow celebration arches over scenic track sections
+    // 6. Rainbow celebration arches over scenic track sections
     const rainbowFractions =
       this.length >= 2400
         ? [0.18, 0.38, 0.72, 0.90]
@@ -819,7 +892,7 @@ export class RallyTrack {
       this.group.add(arch);
     }
 
-    // Mid-track cheering bleachers scaled proportionally to track length
+    // 7. Mid-track cheering bleachers scaled proportionally to track length
     const midBleacherSpecs =
       this.length >= 2400
         ? [
@@ -850,53 +923,554 @@ export class RallyTrack {
     }
   }
 
+  private buildRoadsideFlowers(riverS: number): void {
+    const centerPalette = ['#FFD54F', '#FF80AB', '#FFB74D', '#F06292'];
+    const flowerStartS = 28;
+    const flowerEndS = this.length - 58;
+    const lengthFactor = THREE.MathUtils.clamp((this.length - 1150) / (2850 - 1150), 0, 1);
+    const clusterCount = Math.round(THREE.MathUtils.lerp(21, 31, lengthFactor));
+    const flowerStep = Math.max(18, (flowerEndS - flowerStartS) / Math.max(1, clusterCount - 1));
+
+    for (let i = 0; i < clusterCount; i++) {
+      const s = flowerStartS + i * flowerStep;
+      if (Math.abs(s - riverS) < 18) continue;
+
+      const side: -1 | 1 = i % 2 === 0 ? -1 : 1;
+      const sample = this.sampleAt(s);
+      const baseLat = this.roadHalfWidth + 2.2 + ((i * 3 + (side > 0 ? 5 : 1)) % 3) * 0.75;
+      const clusterSize = i % 3 === 0 ? 2 : 1;
+
+      for (let c = 0; c < clusterSize; c++) {
+        const sOffset = c === 0 ? 0 : 2.3;
+        const localSample = c === 0 ? sample : this.sampleAt(s + sOffset);
+        const lat = baseLat + c * 0.65;
+        const pos = localSample.position
+          .clone()
+          .addScaledVector(localSample.right, side * lat);
+        pos.y -= 0.05;
+
+        const centerColor = centerPalette[(i + c + (side > 0 ? 1 : 0)) % centerPalette.length];
+        const flower = this.createNumberlandDaisy(centerColor, 0.85 + ((i + c) % 3) * 0.14);
+        flower.position.copy(pos);
+        flower.rotation.y = Math.atan2(localSample.right.x * -side, localSample.right.z * -side);
+        this.group.add(flower);
+
+        this.animatedFlowers.push({
+          mesh: flower,
+          phase: s * 0.13 + side * 1.1 + c * 0.8,
+          baseRotZ: flower.rotation.z,
+        });
+      }
+    }
+  }
+
+  private getDaisyResources() {
+    if (!this.daisyResources) {
+      this.daisyResources = {
+        stemMat: new THREE.MeshStandardMaterial({
+          color: '#43A047',
+          roughness: 0.65,
+          metalness: 0.0,
+          envMapIntensity: 0.45,
+        }),
+        petalMat: new THREE.MeshStandardMaterial({
+          color: '#FFFFFF',
+          roughness: 0.55,
+          metalness: 0.0,
+          envMapIntensity: 0.45,
+        }),
+        centerMats: new Map(),
+        stemGeom: new THREE.CylinderGeometry(0.085, 0.12, 1.35, 8),
+        leafGeom: new THREE.SphereGeometry(0.24, 8, 6),
+        buttonGeom: new THREE.SphereGeometry(0.27, 10, 8),
+        petalGeom: new THREE.SphereGeometry(0.22, 8, 6),
+      };
+    }
+    return this.daisyResources;
+  }
+
+  private createNumberlandDaisy(centerHex: string, scale = 1): THREE.Group {
+    const g = new THREE.Group();
+    const res = this.getDaisyResources();
+
+    let centerMat = res.centerMats.get(centerHex);
+    if (!centerMat) {
+      centerMat = new THREE.MeshStandardMaterial({
+        color: centerHex,
+        roughness: 0.55,
+        metalness: 0.0,
+        envMapIntensity: 0.45,
+        emissive: centerHex,
+        emissiveIntensity: 0.08,
+      });
+      res.centerMats.set(centerHex, centerMat);
+    }
+
+    // Tapered green stem + two cheerful leaves (shadow casting off for mobile 60fps)
+    const stem = new THREE.Mesh(res.stemGeom, res.stemMat);
+    stem.position.y = 0.67;
+    stem.castShadow = false;
+    g.add(stem);
+
+    for (const side of [-1, 1]) {
+      const leaf = new THREE.Mesh(res.leafGeom, res.stemMat);
+      leaf.scale.set(1.5, 0.35, 0.75);
+      leaf.position.set(side * 0.24, 0.45 + (side > 0 ? 0.12 : 0), 0);
+      leaf.rotation.z = side * 0.45;
+      leaf.castShadow = false;
+      g.add(leaf);
+    }
+
+    // Flower head tilted slightly toward the road
+    const head = new THREE.Group();
+    head.position.set(0, 1.38, 0.06);
+    head.rotation.x = 0.35;
+
+    const button = new THREE.Mesh(res.buttonGeom, centerMat);
+    button.scale.set(1, 1, 0.55);
+    button.castShadow = false;
+    head.add(button);
+
+    const petalCount = 7;
+    for (let i = 0; i < petalCount; i++) {
+      const angle = (i / petalCount) * Math.PI * 2;
+      const petal = new THREE.Mesh(res.petalGeom, res.petalMat);
+      petal.scale.set(0.82, 1.42, 0.42);
+      petal.position.set(Math.cos(angle) * 0.4, Math.sin(angle) * 0.4, -0.04);
+      petal.rotation.z = angle - Math.PI / 2;
+      petal.castShadow = false;
+      head.add(petal);
+    }
+
+    g.add(head);
+    g.scale.setScalar(scale);
+    return g;
+  }
+
+  private buildScenicPicketFences(riverS: number): void {
+    const whitePaint = new THREE.MeshStandardMaterial({
+      color: '#FFFDF7',
+      roughness: 0.56,
+      metalness: 0.0,
+      envMapIntensity: 0.45,
+    });
+    const capGold = new THREE.MeshStandardMaterial({
+      color: '#FFE082',
+      roughness: 0.55,
+      metalness: 0.0,
+      envMapIntensity: 0.45,
+    });
+
+    // Place 4–6 curved white toy-box picket fence runs along scenic outer bends
+    const fenceSections: Array<{ startS: number; endS: number; side: -1 | 1 }> = [];
+    const spanLen = 44;
+    const targetRuns = this.length >= 2400 ? 6 : this.length >= 1500 ? 5 : 4;
+    const minS = 55;
+    const maxS = this.length - 140;
+    const usableSpan = Math.max(spanLen, maxS - minS);
+
+    for (let i = 0; i < targetRuns; i++) {
+      const t = i / (targetRuns - 1);
+      let s = minS + t * usableSpan;
+      if (Math.abs(s + spanLen * 0.5 - riverS) < 34) {
+        s = s + spanLen * 0.5 < riverS ? riverS - spanLen - 18 : riverS + 26;
+      }
+      if (s < 35 || s + spanLen > this.length - 60) continue;
+
+      // Pick the outer side of the primary track curve at this section
+      const dxdS = Math.cos(s * 0.0075) * 34 * 0.0075;
+      const side: -1 | 1 = dxdS >= 0 ? -1 : 1;
+      fenceSections.push({ startS: s, endS: s + spanLen, side });
+    }
+
+    const postStep = 2.6;
+    const picketGeo = new THREE.BoxGeometry(0.32, 1.32, 0.14);
+    const picketCapGeo = new THREE.ConeGeometry(0.22, 0.32, 4);
+    const postGeo = new THREE.BoxGeometry(0.42, 1.56, 0.42);
+    const finialGeo = new THREE.SphereGeometry(0.24, 8, 6);
+    const railUnitGeo = new THREE.BoxGeometry(0.14, 0.18, 1);
+
+    for (const sec of fenceSections) {
+      const fenceGroup = new THREE.Group();
+      const latDist = this.roadHalfWidth + 3.0;
+      const pts: THREE.Vector3[] = [];
+
+      for (let s = sec.startS; s <= sec.endS; s += postStep) {
+        const smp = this.sampleAt(s);
+        const pos = smp.position.clone().addScaledVector(smp.right, sec.side * latDist);
+        pos.y += 0.02;
+        pts.push(pos);
+
+        const yaw = Math.atan2(smp.tangent.x, smp.tangent.z);
+        const isAnchorPost = Math.round((s - sec.startS) / postStep) % 3 === 0;
+
+        if (isAnchorPost) {
+          const post = new THREE.Mesh(postGeo, whitePaint);
+          post.position.set(pos.x, pos.y + 0.78, pos.z);
+          post.rotation.y = yaw;
+          post.castShadow = false;
+          post.receiveShadow = true;
+          fenceGroup.add(post);
+
+          const finial = new THREE.Mesh(finialGeo, capGold);
+          finial.position.set(pos.x, pos.y + 1.66, pos.z);
+          finial.castShadow = false;
+          fenceGroup.add(finial);
+        } else {
+          const picket = new THREE.Mesh(picketGeo, whitePaint);
+          picket.position.set(pos.x, pos.y + 0.66, pos.z);
+          picket.rotation.y = yaw + Math.PI / 2;
+          picket.castShadow = false;
+          fenceGroup.add(picket);
+
+          const tip = new THREE.Mesh(picketCapGeo, whitePaint);
+          tip.position.set(pos.x, pos.y + 1.48, pos.z);
+          tip.rotation.y = yaw + Math.PI / 4;
+          tip.castShadow = false;
+          fenceGroup.add(tip);
+        }
+      }
+
+      // Curved upper & lower horizontal fence rails connecting consecutive posts
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dz = b.z - a.z;
+        const segLen = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        const midX = (a.x + b.x) * 0.5;
+        const midY = (a.y + b.y) * 0.5;
+        const midZ = (a.z + b.z) * 0.5;
+        const yaw = Math.atan2(dx, dz);
+        const pitch = -Math.atan2(dy, Math.sqrt(dx * dx + dz * dz));
+
+        for (const railY of [0.46, 1.02]) {
+          const rail = new THREE.Mesh(railUnitGeo, whitePaint);
+          rail.scale.z = segLen + 0.08;
+          rail.position.set(midX, midY + railY, midZ);
+          rail.rotation.order = 'YXZ';
+          rail.rotation.y = yaw;
+          rail.rotation.x = pitch;
+          rail.castShadow = false;
+          fenceGroup.add(rail);
+        }
+      }
+
+      this.group.add(fenceGroup);
+    }
+  }
+
+  private buildRiverAndBoardwalkBridge(s: number): void {
+    const sample = this.sampleAt(s);
+    const bridgeGroup = new THREE.Group();
+    this.orientToTrack(bridgeGroup, sample);
+
+    // 1. Sparkling Blue Animated River Ribbon crossing smoothly beneath the road
+    const waterTex = createWaterTexture();
+    waterTex.wrapS = THREE.RepeatWrapping;
+    waterTex.wrapT = THREE.RepeatWrapping;
+    waterTex.repeat.set(9, 2);
+    this.riverTexture = waterTex;
+
+    const waterMat = new THREE.MeshPhysicalMaterial({
+      map: waterTex,
+      roughness: 0.14,
+      metalness: 0.08,
+      clearcoat: 0.9,
+      clearcoatRoughness: 0.08,
+      emissive: '#0288D1',
+      emissiveIntensity: 0.14,
+    });
+
+    const riverWidth = 22;
+    const riverSpan = 160;
+    const riverMesh = new THREE.Mesh(new THREE.PlaneGeometry(riverSpan, riverWidth), waterMat);
+    riverMesh.rotation.x = -Math.PI / 2;
+    riverMesh.position.set(0, -1.65, 0);
+    riverMesh.receiveShadow = true;
+    bridgeGroup.add(riverMesh);
+
+    // Sandy pebble riverbanks framing both edges of the stream
+    const bankMat = new THREE.MeshStandardMaterial({ color: '#E6C288', roughness: 0.85 });
+    for (const bankSide of [-1, 1]) {
+      const bank = new THREE.Mesh(new THREE.BoxGeometry(riverSpan, 1.35, 3.2), bankMat);
+      bank.position.set(0, -1.6, bankSide * (riverWidth * 0.5 + 1.1));
+      bank.receiveShadow = true;
+      bridgeGroup.add(bank);
+    }
+
+    // 2. Wooden Boardwalk Bridge Deck Edge Beams, Railings & Festive Red/White Flags
+    const woodMat = new THREE.MeshStandardMaterial({ color: '#A96B31', roughness: 0.62 });
+    const darkWoodMat = new THREE.MeshStandardMaterial({ color: '#6D421B', roughness: 0.72 });
+    const redFlagMat = new THREE.MeshStandardMaterial({
+      color: '#E53935',
+      roughness: 0.35,
+      side: THREE.DoubleSide,
+    });
+    const whiteFlagMat = new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      roughness: 0.35,
+      side: THREE.DoubleSide,
+    });
+    const goldCapMat = new THREE.MeshStandardMaterial({
+      color: '#FFD54F',
+      roughness: 0.25,
+      metalness: 0.35,
+    });
+
+    const bridgeLength = 26;
+    const railX = this.roadHalfWidth + 1.35;
+
+    // Crosswise boardwalk wooden deck planks slightly proud along the outer shoulders
+    const plankCount = 18;
+    for (let i = 0; i < plankCount; i++) {
+      const pz = THREE.MathUtils.lerp(-bridgeLength * 0.5, bridgeLength * 0.5, i / (plankCount - 1));
+      for (const side of [-1, 1]) {
+        const shoulderPlank = new THREE.Mesh(
+          new THREE.BoxGeometry(1.9, 0.22, 1.15),
+          i % 2 === 0 ? woodMat : darkWoodMat
+        );
+        shoulderPlank.position.set(side * (this.roadHalfWidth + 0.65), 0.04, pz);
+        shoulderPlank.castShadow = true;
+        shoulderPlank.receiveShadow = true;
+        bridgeGroup.add(shoulderPlank);
+      }
+    }
+
+    // Bridge support pilings dipping down into the sparkling river
+    for (const side of [-1, 1]) {
+      for (const pz of [-9.5, -3.2, 3.2, 9.5]) {
+        const piling = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.42, 0.48, 3.2, 12),
+          darkWoodMat
+        );
+        piling.position.set(side * (this.roadHalfWidth + 0.9), -1.1, pz);
+        piling.castShadow = true;
+        bridgeGroup.add(piling);
+      }
+
+      // Heavy timber bridge side girders
+      const girder = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.52, bridgeLength), darkWoodMat);
+      girder.position.set(side * railX, 0.22, 0);
+      girder.castShadow = true;
+      bridgeGroup.add(girder);
+
+      // Top & mid wooden handrails
+      for (const ry of [0.95, 1.68]) {
+        const handrail = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.2, bridgeLength), woodMat);
+        handrail.position.set(side * railX, ry, 0);
+        handrail.castShadow = true;
+        bridgeGroup.add(handrail);
+      }
+
+      // Bridge railing posts with alternating red & white festive triangular flags!
+      const postCount = 9;
+      for (let p = 0; p < postCount; p++) {
+        const pz = THREE.MathUtils.lerp(-bridgeLength * 0.48, bridgeLength * 0.48, p / (postCount - 1));
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.36, 2.05, 0.36), darkWoodMat);
+        post.position.set(side * railX, 1.02, pz);
+        post.castShadow = true;
+        bridgeGroup.add(post);
+
+        const cap = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), goldCapMat);
+        cap.position.set(side * railX, 2.15, pz);
+        bridgeGroup.add(cap);
+
+        // Tall flagstaff on every other post with crisp red/white bunting pennant
+        if (p % 2 === 0) {
+          const staff = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.055, 0.065, 2.5, 8),
+            goldCapMat
+          );
+          staff.position.set(side * railX, 3.2, pz);
+          bridgeGroup.add(staff);
+
+          const flagShape = new THREE.Shape();
+          flagShape.moveTo(0, 0.45);
+          flagShape.lineTo(1.25, 0.08);
+          flagShape.lineTo(0, -0.35);
+          flagShape.closePath();
+
+          const flag = new THREE.Mesh(
+            new THREE.ShapeGeometry(flagShape),
+            (p / 2) % 2 === 0 ? redFlagMat : whiteFlagMat
+          );
+          flag.position.set(side * railX, 3.95, pz);
+          flag.rotation.y = side === 1 ? Math.PI * 0.82 : -Math.PI * 0.18;
+          bridgeGroup.add(flag);
+        }
+      }
+    }
+
+    this.group.add(bridgeGroup);
+  }
+
+  private getTreeSphereGeometry(radius: number): THREE.SphereGeometry {
+    let geom = this.treeSphereCache.get(radius);
+    if (!geom) {
+      geom = new THREE.SphereGeometry(radius, 10, 8);
+      this.treeSphereCache.set(radius, geom);
+    }
+    return geom;
+  }
+
+  private getPineResources() {
+    if (!this.pineResources) {
+      this.pineResources = {
+        trunkMat: new THREE.MeshStandardMaterial({
+          color: '#7D5239',
+          roughness: 0.72,
+          metalness: 0.0,
+          envMapIntensity: 0.45,
+        }),
+        lowerTrunkGeom: new THREE.CylinderGeometry(0.38, 0.62, 1.5, 10),
+        upperTrunkGeom: new THREE.CylinderGeometry(0.24, 0.39, 1.4, 10),
+        deepGreen: new THREE.MeshStandardMaterial({
+          color: '#2E8B3E',
+          roughness: 0.66,
+          metalness: 0.0,
+          envMapIntensity: 0.45,
+        }),
+        sunnyGreen: new THREE.MeshStandardMaterial({
+          color: '#48B849',
+          roughness: 0.60,
+          metalness: 0.0,
+          envMapIntensity: 0.45,
+        }),
+        highlightGreen: new THREE.MeshStandardMaterial({
+          color: '#6FD956',
+          roughness: 0.56,
+          metalness: 0.0,
+          envMapIntensity: 0.45,
+        }),
+      };
+    }
+    return this.pineResources;
+  }
+
   private createPineTree(scale: number): THREE.Group {
     const tree = new THREE.Group();
-    const trunk = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.42, 0.58, 2.2, 10),
-      new THREE.MeshStandardMaterial({ color: '#795548', roughness: 0.8 })
-    );
-    trunk.position.y = 1.1;
-    trunk.castShadow = true;
-    tree.add(trunk);
+    const res = this.getPineResources();
 
-    const leafMat = new THREE.MeshStandardMaterial({ color: '#2E7D32', roughness: 0.6 });
-    const leafLight = new THREE.MeshStandardMaterial({ color: '#43A047', roughness: 0.55 });
-    const tiers = [
-      { y: 3.1, r: 2.3, h: 2.8, mat: leafMat },
-      { y: 4.8, r: 1.75, h: 2.4, mat: leafLight },
-      { y: 6.2, r: 1.15, h: 2.0, mat: leafMat },
+    // Curved tapered wooden trunk (lower + upper gently tilted segments)
+    const lowerTrunk = new THREE.Mesh(res.lowerTrunkGeom, res.trunkMat);
+    lowerTrunk.position.set(0, 0.75, 0);
+    lowerTrunk.rotation.z = 0.06;
+    lowerTrunk.castShadow = true;
+    tree.add(lowerTrunk);
+
+    const upperTrunk = new THREE.Mesh(res.upperTrunkGeom, res.trunkMat);
+    upperTrunk.position.set(-0.08, 2.0, 0.04);
+    upperTrunk.rotation.z = -0.07;
+    upperTrunk.castShadow = true;
+    tree.add(upperTrunk);
+
+    // Multi-puff sculpted Pixar foliage in 3 sunny greens (shared geometries & bright MeshStandardMaterial)
+    const puffs: Array<{ x: number; y: number; z: number; r: number; sx?: number; sy?: number; mat: THREE.Material }> = [
+      { x: 0, y: 3.1, z: 0, r: 1.75, sx: 1.12, sy: 0.88, mat: res.deepGreen },
+      { x: -1.15, y: 2.9, z: 0.55, r: 1.25, sy: 0.92, mat: res.sunnyGreen },
+      { x: 1.15, y: 2.95, z: -0.45, r: 1.28, sy: 0.92, mat: res.deepGreen },
+      { x: 0.35, y: 3.15, z: 1.1, r: 1.18, sy: 0.9, mat: res.sunnyGreen },
+      { x: -0.35, y: 3.2, z: -1.05, r: 1.15, sy: 0.9, mat: res.sunnyGreen },
+      { x: -0.55, y: 4.35, z: 0.35, r: 1.22, sy: 0.95, mat: res.sunnyGreen },
+      { x: 0.62, y: 4.4, z: -0.25, r: 1.18, sy: 0.95, mat: res.highlightGreen },
+      { x: 0, y: 5.35, z: 0.05, r: 1.05, sy: 1.04, mat: res.highlightGreen },
     ];
-    for (const t of tiers) {
-      const cone = new THREE.Mesh(new THREE.ConeGeometry(t.r, t.h, 12), t.mat);
-      cone.position.y = t.y;
-      cone.castShadow = true;
-      tree.add(cone);
+
+    for (const p of puffs) {
+      const puff = new THREE.Mesh(this.getTreeSphereGeometry(p.r), p.mat);
+      puff.position.set(p.x, p.y, p.z);
+      puff.scale.set(p.sx ?? 1, p.sy ?? 1, p.sx ?? 1);
+      puff.castShadow = true;
+      puff.receiveShadow = true;
+      tree.add(puff);
     }
 
     tree.scale.setScalar(scale);
     return tree;
   }
 
+  private getLollipopResources() {
+    if (!this.lollipopResources) {
+      this.lollipopResources = {
+        trunkMat: new THREE.MeshStandardMaterial({
+          color: '#8D5B42',
+          roughness: 0.70,
+          metalness: 0.0,
+          envMapIntensity: 0.45,
+        }),
+        baseTrunkGeom: new THREE.CylinderGeometry(0.36, 0.56, 2.0, 10),
+        upperTrunkGeom: new THREE.CylinderGeometry(0.24, 0.37, 2.0, 10),
+        canopyMats: new Map(),
+      };
+    }
+    return this.lollipopResources;
+  }
+
   private createLollipopTree(colorHex: string): THREE.Group {
     const tree = new THREE.Group();
-    const trunk = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.35, 0.48, 3.6, 10),
-      new THREE.MeshStandardMaterial({ color: '#8D6E63', roughness: 0.7 })
-    );
-    trunk.position.y = 1.8;
-    trunk.castShadow = true;
-    tree.add(trunk);
+    const res = this.getLollipopResources();
 
-    const candyMat = new THREE.MeshStandardMaterial({
-      color: colorHex,
-      roughness: 0.3,
-      metalness: 0.05,
-    });
-    const canopy = new THREE.Mesh(new THREE.SphereGeometry(2.1, 16, 14), candyMat);
-    canopy.position.y = 4.6;
-    canopy.castShadow = true;
-    tree.add(canopy);
+    // Curved tapered wooden trunk
+    const baseTrunk = new THREE.Mesh(res.baseTrunkGeom, res.trunkMat);
+    baseTrunk.position.set(0, 1.0, 0);
+    baseTrunk.rotation.z = -0.07;
+    baseTrunk.castShadow = true;
+    tree.add(baseTrunk);
+
+    const upperTrunk = new THREE.Mesh(res.upperTrunkGeom, res.trunkMat);
+    upperTrunk.position.set(0.11, 2.85, 0);
+    upperTrunk.rotation.z = 0.08;
+    upperTrunk.castShadow = true;
+    tree.add(upperTrunk);
+
+    // Build & cache 3 harmonious sunny shades blended from the cheerful canopy color & sunny green
+    let mats = res.canopyMats.get(colorHex);
+    if (!mats) {
+      const baseCol = new THREE.Color(colorHex);
+      const brightCol = baseCol.clone().lerp(new THREE.Color('#FFF59D'), 0.28);
+      const deepCol = baseCol.clone().lerp(new THREE.Color('#2E7D32'), 0.24);
+
+      mats = {
+        main: new THREE.MeshStandardMaterial({
+          color: baseCol,
+          roughness: 0.58,
+          metalness: 0.0,
+          envMapIntensity: 0.45,
+        }),
+        highlight: new THREE.MeshStandardMaterial({
+          color: brightCol,
+          roughness: 0.55,
+          metalness: 0.0,
+          envMapIntensity: 0.45,
+        }),
+        shade: new THREE.MeshStandardMaterial({
+          color: deepCol,
+          roughness: 0.64,
+          metalness: 0.0,
+          envMapIntensity: 0.45,
+        }),
+      };
+      res.canopyMats.set(colorHex, mats);
+    }
+
+    // Sculpted multi-puff cluster canopy
+    const puffs: Array<{ x: number; y: number; z: number; r: number; mat: THREE.Material }> = [
+      { x: 0.05, y: 4.55, z: 0, r: 1.65, mat: mats.main },
+      { x: -1.15, y: 4.25, z: 0.45, r: 1.15, mat: mats.shade },
+      { x: 1.2, y: 4.3, z: -0.35, r: 1.18, mat: mats.main },
+      { x: 0.2, y: 4.35, z: 1.1, r: 1.08, mat: mats.highlight },
+      { x: -0.25, y: 4.3, z: -1.05, r: 1.05, mat: mats.shade },
+      { x: 0.15, y: 5.7, z: 0.15, r: 1.12, mat: mats.highlight },
+    ];
+    for (const p of puffs) {
+      const sphere = new THREE.Mesh(this.getTreeSphereGeometry(p.r), p.mat);
+      sphere.position.set(p.x, p.y, p.z);
+      sphere.castShadow = true;
+      sphere.receiveShadow = true;
+      tree.add(sphere);
+    }
 
     return tree;
   }
@@ -1832,32 +2406,96 @@ export class RallyTrack {
         badge.mesh.rotation.y = Math.sin(time * 1.4 + badge.phase) * 0.35;
       }
     }
+
+    // Gentle sunny breeze sway on roadside daisies
+    for (const fl of this.animatedFlowers) {
+      fl.mesh.rotation.z = fl.baseRotZ + Math.sin(time * 2.4 + fl.phase) * 0.08;
+    }
+
+    // Subtle animated river UV scroll
+    if (this.riverTexture) {
+      this.riverTexture.offset.x = (time * 0.22) % 1;
+      this.riverTexture.offset.y = Math.sin(time * 0.65) * 0.04;
+    }
   }
 
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
 
+    const geometries = new Set<THREE.BufferGeometry>();
+    const materials = new Set<THREE.Material>();
+    const textures = new Set<THREE.Texture>();
+
     this.group.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
-        obj.geometry.dispose();
+        geometries.add(obj.geometry);
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (const m of mats) {
-          if (m && typeof m.dispose === 'function') {
-            const anyMat = m as unknown as { map?: THREE.Texture | null };
-            if (anyMat.map) {
-              anyMat.map.dispose();
-            }
-            m.dispose();
-          }
+          if (m) materials.add(m);
         }
       }
     });
 
+    for (const geom of this.treeSphereCache.values()) {
+      geometries.add(geom);
+    }
+    if (this.pineResources) {
+      geometries.add(this.pineResources.lowerTrunkGeom);
+      geometries.add(this.pineResources.upperTrunkGeom);
+      materials.add(this.pineResources.trunkMat);
+      materials.add(this.pineResources.deepGreen);
+      materials.add(this.pineResources.sunnyGreen);
+      materials.add(this.pineResources.highlightGreen);
+    }
+    if (this.lollipopResources) {
+      geometries.add(this.lollipopResources.baseTrunkGeom);
+      geometries.add(this.lollipopResources.upperTrunkGeom);
+      materials.add(this.lollipopResources.trunkMat);
+      for (const triplet of this.lollipopResources.canopyMats.values()) {
+        materials.add(triplet.main);
+        materials.add(triplet.highlight);
+        materials.add(triplet.shade);
+      }
+    }
+    if (this.daisyResources) {
+      geometries.add(this.daisyResources.stemGeom);
+      geometries.add(this.daisyResources.leafGeom);
+      geometries.add(this.daisyResources.buttonGeom);
+      geometries.add(this.daisyResources.petalGeom);
+      materials.add(this.daisyResources.stemMat);
+      materials.add(this.daisyResources.petalMat);
+      for (const m of this.daisyResources.centerMats.values()) {
+        materials.add(m);
+      }
+    }
+
+    for (const geom of geometries) {
+      geom.dispose();
+    }
+    for (const mat of materials) {
+      const anyMat = mat as unknown as {
+        map?: THREE.Texture | null;
+        bumpMap?: THREE.Texture | null;
+      };
+      if (anyMat.map) textures.add(anyMat.map);
+      if (anyMat.bumpMap) textures.add(anyMat.bumpMap);
+      mat.dispose();
+    }
+    for (const tex of textures) {
+      tex.dispose();
+    }
+
+    this.treeSphereCache.clear();
+    this.pineResources = null;
+    this.lollipopResources = null;
+    this.daisyResources = null;
     this.featureMeshes.clear();
     this.blobPickups = [];
     this.windmills = [];
     this.animatedBadges = [];
     this.spectators = [];
+    this.animatedFlowers = [];
+    this.riverTexture = null;
   }
 }

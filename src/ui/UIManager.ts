@@ -4,6 +4,7 @@ import {
   NUMBERBLOCK_SPECS,
   NUMBER_WORDS,
 } from '../data/numberblocks';
+import { STICKER_CATALOG, STICKER_MAP, StickerStore } from '../data/stickers';
 import { FAMILY_VOICE_SLOTS, FamilyVoiceSlot } from '../data/voiceManifest';
 import {
   CarSpeedSetting,
@@ -17,6 +18,7 @@ import {
   PitStopQuestion,
   PodiumResult,
   RaceLengthSetting,
+  StickerId,
 } from '../types/game';
 
 export interface UIHandlers {
@@ -24,10 +26,13 @@ export interface UIHandlers {
   onOpenGarage: () => void;
   onSelectRacer: (id: NumberblockId) => void;
   onCountRacerBlocks: (id: NumberblockId) => void;
+  onCountRacerWheels?: (id: NumberblockId) => void;
   onStartRace: () => void;
   onBackToTitle: () => void;
   onPlayAgain: () => void;
   onPitStopAnswer: (choice: number) => void;
+  onTapCountStep?: (step: number, total: number) => void;
+  onTapCountComplete?: (total: number) => void;
   onPodiumTapNumber: (id: NumberblockId) => void;
   onSettingsChange: (settings: ParentSettings) => void;
   onFamilyVoiceChanged?: () => void;
@@ -253,6 +258,7 @@ export class UIManager {
   private modeMathCard!: HTMLButtonElement;
   private titleRacerChipNum!: HTMLElement;
   private titleRacerChipLabel!: HTMLElement;
+  private titleStickersCountEl!: HTMLElement;
 
   // Garage elements
   private garageNumBadge!: HTMLElement;
@@ -289,20 +295,31 @@ export class UIManager {
   private hudMathTitle!: HTMLElement;
   private hudMathEquation!: HTMLElement;
   private hudMathSubtitle!: HTMLElement;
+  private hudTouchHint!: HTMLElement;
   private jumpTouchBtn!: HTMLButtonElement;
   private jumpBoostSub!: HTMLElement;
 
   // Pit-Stop elements
+  private pitStopCardEl!: HTMLElement;
   private pitStopPromptEl!: HTMLElement;
+  private pitStopProgressPillEl!: HTMLElement;
   private pitStopVisualsEl!: HTMLElement;
   private pitStopChoicesEl!: HTMLElement;
   private pitStopFeedbackEl!: HTMLElement;
+  private pitStopCleanups: Array<() => void> = [];
 
   // Podium elements
   private podiumStarsEl!: HTMLElement;
   private podiumOneBadge!: HTMLElement;
   private podiumTitleEl!: HTMLElement;
+  private podiumNewStickersEl!: HTMLElement;
   private podiumStatsEl!: HTMLElement;
+
+  // Sticker Book Modal elements
+  private stickerBackdrop!: HTMLElement;
+  private stickerModalCountEl!: HTMLElement;
+  private stickerGridEl!: HTMLElement;
+  private unlockedStickers = new Set<StickerId>(new StickerStore().getUnlocked());
 
   // Settings drawer elements
   private settingsBackdrop!: HTMLElement;
@@ -346,6 +363,7 @@ export class UIManager {
   private mathBannerTimer: number | null = null;
   private countPopupTimer: number | null = null;
   private commentaryTimer: number | null = null;
+  private touchHintTimer: number | null = null;
   private lastCommentary = '';
   private readonly leftPointers = new Set<number>();
   private readonly rightPointers = new Set<number>();
@@ -369,6 +387,7 @@ export class UIManager {
     const pitStopScreen = this.buildPitStopScreen();
     const podiumScreen = this.buildPodiumScreen();
     const settingsBackdrop = this.buildSettingsDrawer();
+    const stickerBackdrop = this.buildStickerModal();
 
     // Countdown and Playing share the HUD container
     this.screens = {
@@ -386,12 +405,14 @@ export class UIManager {
       hudScreen,
       pitStopScreen,
       podiumScreen,
+      stickerBackdrop,
       settingsBackdrop
     );
 
     this.setSelectedMode(this.selectedMode);
     this.setSelectedRacer(this.selectedRacer);
     this.updateSettings(this.settings);
+    this.updateStickerBook(Array.from(this.unlockedStickers));
     this.setScreen('title');
     void this.refreshFamilyVoices();
   }
@@ -404,8 +425,26 @@ export class UIManager {
     const screen = el('section', 'nb-screen nb-title-screen');
     screen.setAttribute('aria-label', 'Title Screen');
 
-    // Top Emblem + Gear
+    // Top Stickers Pill (left) + Emblem (center) + Gear (right)
     const top = el('div', 'nb-title-top');
+
+    const stickersWrap = el('div', 'nb-title-stickers-wrap');
+    const stickersBtn = el(
+      'button',
+      'nb-btn nb-btn--sun nb-title-stickers-btn'
+    ) as HTMLButtonElement;
+    stickersBtn.type = 'button';
+    stickersBtn.setAttribute('aria-label', 'Open Sticker Book');
+    const stickerStar = createStarIcon('nb-title-stickers-star');
+    const stickerText = el('span', 'nb-hide-xs', 'Stickers');
+    this.titleStickersCountEl = el(
+      'span',
+      'nb-title-stickers-count',
+      `0/${STICKER_CATALOG.length}`
+    );
+    stickersBtn.append(stickerStar, stickerText, this.titleStickersCountEl);
+    this.listen(stickersBtn, 'click', () => this.openStickerModal());
+    stickersWrap.appendChild(stickersBtn);
 
     const logoStack = el('div', 'nb-logo-stack');
     const wordRow = el('div', 'nb-logo-word-row nb-logo-words');
@@ -443,7 +482,7 @@ export class UIManager {
     this.listen(gearBtn, 'click', () => this.openSettingsDrawer());
     gearWrap.appendChild(gearBtn);
 
-    top.append(logoStack, gearWrap);
+    top.append(stickersWrap, logoStack, gearWrap);
 
     // Bottom Mode Cards + Play Actions
     const bottom = el('div', 'nb-title-bottom');
@@ -562,6 +601,8 @@ export class UIManager {
     info.append(nameRow, this.garageCatchphraseEl);
     banner.append(this.garageNumBadge, info);
 
+    const topActions = el('div', 'nb-garage-top-actions');
+
     const countBtn = el(
       'button',
       'nb-btn nb-btn--sun nb-garage-count-btn'
@@ -575,7 +616,21 @@ export class UIManager {
       this.handlers.onCountRacerBlocks(this.selectedRacer)
     );
 
-    top.append(backBtn, banner, countBtn);
+    const wheelsBtn = el(
+      'button',
+      'nb-btn nb-btn--white nb-garage-wheels-btn'
+    ) as HTMLButtonElement;
+    wheelsBtn.type = 'button';
+    wheelsBtn.setAttribute('aria-label', 'Count Wheels');
+    const wheelsIcon = el('span', 'nb-garage-wheels-icon', '🛞');
+    const wheelsLabel = el('span', undefined, 'Wheels!');
+    wheelsBtn.append(wheelsIcon, wheelsLabel);
+    this.listen(wheelsBtn, 'click', () =>
+      this.handlers.onCountRacerWheels?.(this.selectedRacer)
+    );
+
+    topActions.append(countBtn, wheelsBtn);
+    top.append(backBtn, banner, topActions);
 
     // Floating Count Highlight Pill
     this.garageCountPill = el('div', 'nb-garage-count-pill');
@@ -767,6 +822,12 @@ export class UIManager {
       '← → Steer • SPACE Jump'
     );
 
+    this.hudTouchHint = el(
+      'div',
+      'nb-touch-hint',
+      'Slide road to steer • Tap blobs!'
+    );
+
     this.jumpTouchBtn = el(
       'button',
       'nb-touch-btn nb-jump-btn'
@@ -781,7 +842,7 @@ export class UIManager {
     });
 
     bottom.append(steerPad, desktopHint, this.jumpTouchBtn);
-    screen.append(top, overlays, bottom);
+    screen.append(top, overlays, this.hudTouchHint, bottom);
 
     return screen;
   }
@@ -835,6 +896,7 @@ export class UIManager {
     screen.setAttribute('aria-label', 'Pit-Stop Counting Challenge');
 
     const card = el('div', 'nb-card nb-pitstop-card');
+    this.pitStopCardEl = card;
 
     const header = el('div', 'nb-pitstop-header');
     const tag = el('span', 'nb-major-three-tag', '3');
@@ -842,6 +904,7 @@ export class UIManager {
     header.append(tag, title);
 
     this.pitStopPromptEl = el('h2', 'nb-pitstop-prompt', 'Count the blocks!');
+    this.pitStopProgressPillEl = el('div', 'nb-pitstop-progress-pill', '0 / 1');
     this.pitStopVisualsEl = el('div', 'nb-pitstop-visuals');
     this.pitStopChoicesEl = el('div', 'nb-pitstop-choices');
     this.pitStopFeedbackEl = el('div', 'nb-pitstop-feedback');
@@ -849,6 +912,7 @@ export class UIManager {
     card.append(
       header,
       this.pitStopPromptEl,
+      this.pitStopProgressPillEl,
       this.pitStopVisualsEl,
       this.pitStopChoicesEl,
       this.pitStopFeedbackEl
@@ -869,6 +933,7 @@ export class UIManager {
       'ONLY ONE CAN LIFT THE TROPHY!'
     );
     this.podiumTitleEl = el('h2', 'nb-podium-title', 'Hooray! Champion!');
+    this.podiumNewStickersEl = el('div', 'nb-podium-new-stickers');
     this.podiumStatsEl = el('div', 'nb-podium-stats');
 
     const tapSection = el('div', 'nb-podium-tap-section');
@@ -920,6 +985,17 @@ export class UIManager {
     pickRacerBtn.type = 'button';
     this.listen(pickRacerBtn, 'click', () => this.handlers.onOpenGarage());
 
+    const stickerBookBtn = el(
+      'button',
+      'nb-btn nb-btn--orange nb-podium-stickers-btn'
+    ) as HTMLButtonElement;
+    stickerBookBtn.type = 'button';
+    stickerBookBtn.append(
+      createStarIcon('nb-podium-stickers-star'),
+      el('span', undefined, 'Sticker Book')
+    );
+    this.listen(stickerBookBtn, 'click', () => this.openStickerModal());
+
     const homeBtn = el(
       'button',
       'nb-btn nb-btn--white',
@@ -928,18 +1004,114 @@ export class UIManager {
     homeBtn.type = 'button';
     this.listen(homeBtn, 'click', () => this.handlers.onBackToTitle());
 
-    actions.append(playAgainBtn, pickRacerBtn, homeBtn);
+    actions.append(playAgainBtn, pickRacerBtn, stickerBookBtn, homeBtn);
 
     card.append(
       this.podiumStarsEl,
       this.podiumOneBadge,
       this.podiumTitleEl,
+      this.podiumNewStickersEl,
       this.podiumStatsEl,
       tapSection,
       actions
     );
     screen.appendChild(card);
     return screen;
+  }
+
+  private buildStickerModal(): HTMLElement {
+    this.stickerBackdrop = el('div', 'nb-sticker-backdrop');
+    this.stickerBackdrop.setAttribute('role', 'dialog');
+    this.stickerBackdrop.setAttribute('aria-modal', 'true');
+    this.stickerBackdrop.setAttribute('aria-label', 'Sticker Book');
+
+    this.listen(this.stickerBackdrop, 'click', (e) => {
+      if (e.target === this.stickerBackdrop) {
+        this.closeStickerModal();
+      }
+    });
+
+    const modal = el('div', 'nb-card nb-sticker-modal');
+
+    const head = el('div', 'nb-sticker-head');
+    const titleWrap = el('div', 'nb-sticker-head-left');
+    const titleIcon = createStarIcon('nb-sticker-head-star');
+    const titleGroup = el('div', 'nb-sticker-head-text');
+    const title = el('h2', 'nb-sticker-title', 'Sticker Book');
+    this.stickerModalCountEl = el(
+      'div',
+      'nb-sticker-subtitle',
+      `0 / ${STICKER_CATALOG.length} Stickers Collected`
+    );
+    titleGroup.append(title, this.stickerModalCountEl);
+    titleWrap.append(titleIcon, titleGroup);
+
+    const closeBtn = el('button', 'nb-icon-btn') as HTMLButtonElement;
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', 'Close Sticker Book');
+    closeBtn.appendChild(createCloseIcon());
+    this.listen(closeBtn, 'click', () => this.closeStickerModal());
+
+    head.append(titleWrap, closeBtn);
+
+    this.stickerGridEl = el('div', 'nb-sticker-grid');
+    modal.append(head, this.stickerGridEl);
+    this.stickerBackdrop.appendChild(modal);
+    return this.stickerBackdrop;
+  }
+
+  private openStickerModal(): void {
+    this.renderStickerGrid();
+    this.stickerBackdrop.classList.add('is-open');
+  }
+
+  private closeStickerModal(): void {
+    this.stickerBackdrop.classList.remove('is-open');
+  }
+
+  private renderStickerGrid(): void {
+    this.stickerGridEl.replaceChildren();
+    const total = STICKER_CATALOG.length;
+    const unlockedCount = STICKER_CATALOG.filter((s) =>
+      this.unlockedStickers.has(s.id)
+    ).length;
+    this.stickerModalCountEl.textContent = `${unlockedCount} / ${total} Stickers Collected`;
+
+    for (const sticker of STICKER_CATALOG) {
+      const unlocked = this.unlockedStickers.has(sticker.id);
+      const card = el(
+        'div',
+        `nb-sticker-card ${unlocked ? 'is-unlocked' : 'is-locked'}`
+      );
+
+      const badge = el('div', 'nb-sticker-badge');
+      if (unlocked) {
+        badge.textContent = sticker.badgeText;
+        badge.style.background =
+          sticker.id === 'count-to-ten'
+            ? '#ffffff'
+            : `linear-gradient(155deg, ${sticker.color} 0%, ${sticker.accentColor} 100%)`;
+        badge.style.color =
+          sticker.id === 'count-to-ten'
+            ? '#E53935'
+            : getReadableBadgeTextColor(sticker.color);
+        badge.style.borderColor =
+          sticker.id === 'count-to-ten' ? '#E53935' : '#ffffff';
+        card.style.borderColor = sticker.accentColor;
+      } else {
+        badge.textContent = '?';
+      }
+
+      const star = unlocked
+        ? createStarIcon('nb-sticker-card-star')
+        : el('span', 'nb-sticker-lock-pill', '🔒');
+
+      const name = el('div', 'nb-sticker-card-title', sticker.title);
+      const hint = el('div', 'nb-sticker-card-hint', sticker.subtitle);
+
+      card.append(star, badge, name, hint);
+      this.stickerGridEl.appendChild(card);
+    }
   }
 
   private buildSettingsDrawer(): HTMLElement {
@@ -1440,6 +1612,7 @@ export class UIManager {
   // =========================================================================
 
   public setScreen(screen: GameScreen): void {
+    const prevScreen = this.currentScreen;
     this.currentScreen = screen;
     const activeNode = this.screens[screen];
 
@@ -1453,6 +1626,9 @@ export class UIManager {
     if (screen !== 'playing' && screen !== 'countdown') {
       this.clearHeldTouchInputs();
       this.clearCommentaryToast();
+      this.hideTouchHint();
+    } else if (screen === 'playing' && prevScreen !== 'playing') {
+      this.showTouchHintBriefly();
     }
     if (screen !== 'garage') {
       this.updateGarageCountHighlight(null, NUMBERBLOCK_SPECS[this.selectedRacer].id);
@@ -1669,19 +1845,36 @@ export class UIManager {
       this.countPopupTimer = null;
     }
 
-    this.hudCountPopupNum.textContent = String(num);
-    this.hudCountPopupNum.style.color =
+    const clamped = Math.max(1, Math.min(10, Math.round(num))) as NumberblockId;
+    const displayColor =
       color.toLowerCase() === '#ffffff' ? '#E53935' : color;
-    this.hudCountPopupWord.textContent = word;
-    this.hudCountPopup.style.borderColor = color;
 
+    this.hudCountPopupNum.textContent = String(num);
+    this.hudCountPopupNum.style.color = displayColor;
+    this.hudCountPopupWord.textContent = word;
+    this.hudCountPopup.style.borderColor = displayColor;
+
+    // Subitizing visual blocks: up to 5 per row so toddlers connect numeral <-> quantity
     this.hudCountPopupDots.replaceChildren();
-    const dotCount = Math.max(1, Math.min(10, num));
-    for (let i = 0; i < dotCount; i += 1) {
-      const dot = el('span', 'nb-count-popup-dot');
-      dot.style.backgroundColor =
-        color.toLowerCase() === '#ffffff' ? '#E53935' : color;
-      this.hudCountPopupDots.appendChild(dot);
+    this.hudCountPopupDots.className = 'nb-count-popup-dots nb-count-popup-blocks';
+    const cols = Math.min(5, clamped);
+    this.hudCountPopupDots.style.gridTemplateColumns = `repeat(${cols}, auto)`;
+
+    const spec = NUMBERBLOCK_SPECS[clamped];
+    for (let i = 0; i < clamped; i += 1) {
+      const block = el('span', 'nb-count-popup-block');
+      const blockSpec = spec?.blocks[i];
+      const chipColor =
+        clamped === 7 && blockSpec ? blockSpec.color : color;
+      if (chipColor.toLowerCase() === '#ffffff') {
+        block.style.backgroundColor = '#ffffff';
+        block.style.borderColor = '#E53935';
+      } else {
+        block.style.backgroundColor = chipColor;
+        block.style.borderColor = '#ffffff';
+      }
+      block.style.animationDelay = `${i * 45}ms`;
+      this.hudCountPopupDots.appendChild(block);
     }
 
     this.hudCountPopup.classList.remove('is-visible');
@@ -1695,12 +1888,146 @@ export class UIManager {
   }
 
   public showPitStopQuiz(question: PitStopQuestion): void {
+    this.clearPitStopListeners();
+
     this.pitStopPromptEl.textContent = question.prompt;
     this.pitStopFeedbackEl.className = 'nb-pitstop-feedback';
     this.pitStopFeedbackEl.textContent = '';
 
+    const isTapCount = question.visualType === 'tap-count';
+    const total = Math.max(1, Math.min(10, Math.round(question.visualCount)));
+    let countedSoFar = 0;
+    let tapCompleted = false;
+
+    this.pitStopCardEl.classList.toggle('is-tap-count', isTapCount);
+    this.pitStopChoicesEl.style.display = isTapCount ? 'none' : '';
+
+    this.pitStopProgressPillEl.className = isTapCount
+      ? 'nb-pitstop-progress-pill is-visible'
+      : 'nb-pitstop-progress-pill is-visible is-aid';
+    this.pitStopProgressPillEl.textContent = isTapCount
+      ? `0 / ${total}`
+      : `Tap to count: 0 / ${total}`;
+
+    const registerTapItem = (
+      btn: HTMLButtonElement,
+      stampEl: HTMLElement
+    ): void => {
+      const onTap = (): void => {
+        if (btn.dataset.counted === 'true') return;
+        if (isTapCount && tapCompleted) return;
+
+        btn.dataset.counted = 'true';
+        countedSoFar += 1;
+        btn.classList.add('is-counted');
+        stampEl.textContent = String(countedSoFar);
+
+        if (isTapCount) {
+          if (countedSoFar < total) {
+            this.pitStopProgressPillEl.textContent = `${countedSoFar} / ${total}`;
+          } else {
+            this.pitStopProgressPillEl.textContent = `${total}!`;
+            this.pitStopProgressPillEl.classList.add('is-complete');
+          }
+        } else {
+          this.pitStopProgressPillEl.textContent =
+            countedSoFar >= total
+              ? `Counted: ${countedSoFar}!`
+              : `Tap to count: ${countedSoFar} / ${total}`;
+          if (countedSoFar >= total) {
+            this.pitStopProgressPillEl.classList.add('is-complete');
+          }
+        }
+
+        this.handlers.onTapCountStep?.(countedSoFar, total);
+
+        if (isTapCount && countedSoFar === total) {
+          tapCompleted = true;
+          const word =
+            NUMBER_WORDS[total as NumberblockId] ?? String(total);
+          const celebration =
+            total === 1
+              ? `1 — ${word}! Super counting!`
+              : `1..${total} — ${word}! Super counting!`;
+          this.showPitStopFeedback(true, celebration);
+          this.handlers.onTapCountComplete?.(total);
+        }
+      };
+
+      btn.addEventListener('click', onTap);
+      this.pitStopCleanups.push(() => btn.removeEventListener('click', onTap));
+    };
+
+    const makeTapBlock = (
+      color: string,
+      sizeClass: string,
+      ariaLabel: string
+    ): HTMLButtonElement => {
+      const blockBtn = el(
+        'button',
+        `nb-pitstop-tap-item nb-pitstop-tap-item--block ${sizeClass}`
+      ) as HTMLButtonElement;
+      blockBtn.type = 'button';
+      blockBtn.setAttribute('aria-label', ariaLabel);
+      if (color.toLowerCase() === '#ffffff') {
+        blockBtn.style.backgroundColor = '#ffffff';
+        blockBtn.style.borderColor = '#E53935';
+        blockBtn.style.color = '#E53935';
+      } else {
+        blockBtn.style.backgroundColor = color;
+        blockBtn.style.color = getReadableBadgeTextColor(color);
+      }
+      const stamp = el('span', 'nb-pitstop-tap-stamp');
+      blockBtn.appendChild(stamp);
+      registerTapItem(blockBtn, stamp);
+      return blockBtn;
+    };
+
+    const makeTapWheel = (
+      sizeClass: string,
+      ariaLabel: string
+    ): HTMLButtonElement => {
+      const wheelBtn = el(
+        'button',
+        `nb-pitstop-tap-item nb-pitstop-tap-item--wheel ${sizeClass}`
+      ) as HTMLButtonElement;
+      wheelBtn.type = 'button';
+      wheelBtn.setAttribute('aria-label', ariaLabel);
+      wheelBtn.appendChild(createWheelSvg());
+      const stamp = el('span', 'nb-pitstop-tap-stamp');
+      wheelBtn.appendChild(stamp);
+      registerTapItem(wheelBtn, stamp);
+      return wheelBtn;
+    };
+
     this.pitStopVisualsEl.replaceChildren();
-    if (question.visualType === 'equation' && question.leftNum !== undefined && question.rightNum !== undefined) {
+    this.pitStopVisualsEl.className = isTapCount
+      ? 'nb-pitstop-visuals is-tap-count'
+      : 'nb-pitstop-visuals';
+
+    if (isTapCount) {
+      const itemKind = question.tapItemKind ?? 'blocks';
+      const spec = NUMBERBLOCK_SPECS[total as NumberblockId];
+      for (let i = 0; i < total; i += 1) {
+        if (itemKind === 'wheels') {
+          this.pitStopVisualsEl.appendChild(
+            makeTapWheel('is-giant', `Wheel ${i + 1}`)
+          );
+        } else {
+          const blockColor =
+            total === 7 && spec?.blocks[i]
+              ? spec.blocks[i].color
+              : question.accentColor || spec?.primaryColor || '#29B6F6';
+          this.pitStopVisualsEl.appendChild(
+            makeTapBlock(blockColor, 'is-giant', `Block ${i + 1}`)
+          );
+        }
+      }
+    } else if (
+      question.visualType === 'equation' &&
+      question.leftNum !== undefined &&
+      question.rightNum !== undefined
+    ) {
       const eq = el('div', 'nb-pitstop-eq-group');
       eq.append(
         this.createMathChip(question.leftNum),
@@ -1710,31 +2037,77 @@ export class UIManager {
         el('span', undefined, '?')
       );
       this.pitStopVisualsEl.appendChild(eq);
+
+      // Tactile counting aid row beneath the equation
+      const aidsRow = el('div', 'nb-pitstop-eq-aids');
+      const leftId = Math.max(
+        1,
+        Math.min(10, Math.round(question.leftNum))
+      ) as NumberblockId;
+      const rightId = Math.max(
+        1,
+        Math.min(10, Math.round(question.rightNum))
+      ) as NumberblockId;
+      const leftColor = NUMBERBLOCK_SPECS[leftId].primaryColor;
+      const rightColor = NUMBERBLOCK_SPECS[rightId].primaryColor;
+
+      if (question.operator === '-') {
+        for (let i = 0; i < total; i += 1) {
+          aidsRow.appendChild(
+            makeTapBlock(leftColor, 'is-aid-sm', `Remaining block ${i + 1}`)
+          );
+        }
+        for (let i = 0; i < question.rightNum; i += 1) {
+          const ghost = el('span', 'nb-pitstop-aid-ghost', '−');
+          aidsRow.appendChild(ghost);
+        }
+      } else {
+        for (let i = 0; i < question.leftNum; i += 1) {
+          aidsRow.appendChild(
+            makeTapBlock(leftColor, 'is-aid-sm', `Left block ${i + 1}`)
+          );
+        }
+        aidsRow.appendChild(el('span', 'nb-pitstop-aid-op', '+'));
+        for (let i = 0; i < question.rightNum; i += 1) {
+          aidsRow.appendChild(
+            makeTapBlock(rightColor, 'is-aid-sm', `Right block ${i + 1}`)
+          );
+        }
+      }
+      this.pitStopVisualsEl.appendChild(aidsRow);
     } else if (question.visualType === 'count-wheels') {
-      for (let i = 0; i < question.visualCount; i += 1) {
-        const wheelWrap = el('span', 'nb-pitstop-wheel');
-        wheelWrap.appendChild(createWheelSvg());
-        this.pitStopVisualsEl.appendChild(wheelWrap);
+      for (let i = 0; i < total; i += 1) {
+        this.pitStopVisualsEl.appendChild(
+          makeTapWheel('is-standard', `Wheel ${i + 1}`)
+        );
       }
     } else {
-      const count = Math.max(1, Math.min(10, question.visualCount));
-      for (let i = 0; i < count; i += 1) {
-        const block = el('span', 'nb-pitstop-block');
-        block.style.backgroundColor = question.accentColor || '#29B6F6';
-        this.pitStopVisualsEl.appendChild(block);
+      const spec = NUMBERBLOCK_SPECS[total as NumberblockId];
+      for (let i = 0; i < total; i += 1) {
+        const blockColor =
+          total === 7 && spec?.blocks[i]
+            ? spec.blocks[i].color
+            : question.accentColor || '#29B6F6';
+        this.pitStopVisualsEl.appendChild(
+          makeTapBlock(blockColor, 'is-standard', `Block ${i + 1}`)
+        );
       }
     }
 
     this.pitStopChoicesEl.replaceChildren();
-    for (const choice of question.choices) {
-      const btn = el(
-        'button',
-        'nb-btn nb-btn--sun nb-pitstop-choice-btn',
-        String(choice)
-      ) as HTMLButtonElement;
-      btn.type = 'button';
-      this.listen(btn, 'click', () => this.handlers.onPitStopAnswer(choice));
-      this.pitStopChoicesEl.appendChild(btn);
+    if (!isTapCount) {
+      for (const choice of question.choices) {
+        const btn = el(
+          'button',
+          'nb-btn nb-btn--sun nb-pitstop-choice-btn',
+          String(choice)
+        ) as HTMLButtonElement;
+        btn.type = 'button';
+        const onPick = (): void => this.handlers.onPitStopAnswer(choice);
+        btn.addEventListener('click', onPick);
+        this.pitStopCleanups.push(() => btn.removeEventListener('click', onPick));
+        this.pitStopChoicesEl.appendChild(btn);
+      }
     }
   }
 
@@ -1743,6 +2116,19 @@ export class UIManager {
     this.pitStopFeedbackEl.className = `nb-pitstop-feedback ${
       correct ? 'is-correct' : 'is-wrong'
     }`;
+  }
+
+  public updateStickerBook(unlockedIds: StickerId[]): void {
+    this.unlockedStickers = new Set(unlockedIds);
+    const count = STICKER_CATALOG.filter((s) =>
+      this.unlockedStickers.has(s.id)
+    ).length;
+    if (this.titleStickersCountEl) {
+      this.titleStickersCountEl.textContent = `${count}/${STICKER_CATALOG.length}`;
+    }
+    if (this.stickerBackdrop?.classList.contains('is-open')) {
+      this.renderStickerGrid();
+    }
   }
 
   public showPodium(result: PodiumResult): void {
@@ -1767,6 +2153,45 @@ export class UIManager {
       this.podiumTitleEl.textContent = `${finisherName} finished ${formatOrdinal(
         result.place
       )}!`;
+    }
+
+    this.podiumNewStickersEl.replaceChildren();
+    const newlyUnlocked = result.newlyUnlockedStickers ?? [];
+    if (newlyUnlocked.length > 0) {
+      for (const id of newlyUnlocked) {
+        this.unlockedStickers.add(id);
+      }
+      this.updateStickerBook(Array.from(this.unlockedStickers));
+
+      const ribbonTitle = el(
+        'div',
+        'nb-podium-sticker-ribbon-title',
+        '★ NEW STICKER UNLOCKED! ★'
+      );
+      const chipsRow = el('div', 'nb-podium-sticker-chips');
+      for (const stickerId of newlyUnlocked) {
+        const spec = STICKER_MAP[stickerId];
+        if (!spec) continue;
+        const chip = el('div', 'nb-podium-sticker-chip');
+        const badge = el('span', 'nb-podium-sticker-chip-badge', spec.badgeText);
+        badge.style.background =
+          spec.id === 'count-to-ten'
+            ? '#ffffff'
+            : `linear-gradient(155deg, ${spec.color}, ${spec.accentColor})`;
+        badge.style.color =
+          spec.id === 'count-to-ten'
+            ? '#E53935'
+            : getReadableBadgeTextColor(spec.color);
+        if (spec.id === 'count-to-ten') {
+          badge.style.borderColor = '#E53935';
+        }
+        chip.append(badge, el('span', 'nb-podium-sticker-chip-name', spec.title));
+        chipsRow.appendChild(chip);
+      }
+      this.podiumNewStickersEl.append(ribbonTitle, chipsRow);
+      this.podiumNewStickersEl.classList.add('is-visible');
+    } else {
+      this.podiumNewStickersEl.classList.remove('is-visible');
     }
 
     this.podiumStatsEl.replaceChildren();
@@ -1814,7 +2239,9 @@ export class UIManager {
       window.clearTimeout(this.countPopupTimer);
       this.countPopupTimer = null;
     }
+    this.hideTouchHint();
     this.clearCommentaryToast();
+    this.clearPitStopListeners();
     this.clearHeldTouchInputs();
     for (const off of this.cleanups) {
       off();
@@ -1829,6 +2256,33 @@ export class UIManager {
   // =========================================================================
   // Helpers
   // =========================================================================
+
+  private clearPitStopListeners(): void {
+    for (const off of this.pitStopCleanups) {
+      off();
+    }
+    this.pitStopCleanups.length = 0;
+  }
+
+  private showTouchHintBriefly(): void {
+    this.hideTouchHint();
+    if (!this.hudTouchHint) return;
+    this.hudTouchHint.classList.add('is-visible');
+    this.touchHintTimer = window.setTimeout(() => {
+      this.hudTouchHint.classList.remove('is-visible');
+      this.touchHintTimer = null;
+    }, 5000);
+  }
+
+  private hideTouchHint(): void {
+    if (this.touchHintTimer !== null) {
+      window.clearTimeout(this.touchHintTimer);
+      this.touchHintTimer = null;
+    }
+    if (this.hudTouchHint) {
+      this.hudTouchHint.classList.remove('is-visible');
+    }
+  }
 
   private showCommentaryToast(text: string): void {
     this.lastCommentary = text;
