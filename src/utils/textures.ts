@@ -50,64 +50,73 @@ function mulberry32(seed: number): () => number {
 }
 
 /**
- * Warm slate rally asphalt with crisp white dashed lane dividers,
- * subtle tarmac pebble grain, and clean edge lines.
+ * Crisp Mario Kart 8 slate rally asphalt (#384454) with subtle tire wear lines,
+ * crisp high-contrast white dashed lane dividers, and bright red/white shoulder curbs.
  */
 export function createRoadTexture(): THREE.CanvasTexture {
   const size = 512;
   const { canvas, ctx } = makeCanvas(size, size);
   const rand = mulberry32(1042);
 
-  // Warm slate base gradient across width
+  // Crisp Mario Kart 8 slate base gradient across width (#384454)
   const baseGrad = ctx.createLinearGradient(0, 0, size, 0);
-  baseGrad.addColorStop(0, '#3e4552');
-  baseGrad.addColorStop(0.12, '#48505e');
-  baseGrad.addColorStop(0.5, '#4e5766');
-  baseGrad.addColorStop(0.88, '#48505e');
-  baseGrad.addColorStop(1, '#3e4552');
+  baseGrad.addColorStop(0, '#2B3543');
+  baseGrad.addColorStop(0.12, '#354151');
+  baseGrad.addColorStop(0.5, '#384454');
+  baseGrad.addColorStop(0.88, '#354151');
+  baseGrad.addColorStop(1, '#2B3543');
   ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, size, size);
 
-  // Subtle tire-track wear bands
-  ctx.fillStyle = 'rgba(34, 39, 48, 0.18)';
-  ctx.fillRect(size * 0.24, 0, size * 0.12, size);
-  ctx.fillRect(size * 0.64, 0, size * 0.12, size);
+  // Subtle tire-track wear lines along the 3 racing lanes
+  ctx.fillStyle = 'rgba(18, 24, 34, 0.24)';
+  ctx.fillRect(size * 0.14, 0, size * 0.055, size);
+  ctx.fillRect(size * 0.24, 0, size * 0.055, size);
+  ctx.fillRect(size * 0.45, 0, size * 0.04, size);
+  ctx.fillRect(size * 0.51, 0, size * 0.04, size);
+  ctx.fillRect(size * 0.705, 0, size * 0.055, size);
+  ctx.fillRect(size * 0.805, 0, size * 0.055, size);
 
   // Subtle tarmac pebble grain
   for (let i = 0; i < 4200; i++) {
     const x = rand() * size;
     const y = rand() * size;
-    const r = 0.7 + rand() * 1.6;
-    const light = rand() > 0.5;
+    const r = 0.7 + rand() * 1.5;
+    const light = rand() > 0.52;
     ctx.fillStyle = light
-      ? `rgba(180, 192, 210, ${0.06 + rand() * 0.09})`
-      : `rgba(24, 28, 36, ${0.08 + rand() * 0.1})`;
+      ? `rgba(148, 166, 190, ${0.05 + rand() * 0.07})`
+      : `rgba(16, 20, 28, ${0.10 + rand() * 0.12})`;
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Crisp outer edge lines (warm white with subtle yellow shoulder accent)
-  ctx.fillStyle = '#FFD54F';
-  ctx.fillRect(10, 0, 8, size);
-  ctx.fillRect(size - 18, 0, 8, size);
+  // Bright alternating red & white shoulder curbs along road edges
+  const curbSegs = 4;
+  const curbSegLen = size / curbSegs;
+  for (let c = 0; c < curbSegs; c++) {
+    ctx.fillStyle = c % 2 === 0 ? '#F44336' : '#FFFFFF';
+    ctx.fillRect(0, c * curbSegLen, 18, curbSegLen);
+    ctx.fillRect(size - 18, c * curbSegLen, 18, curbSegLen);
+  }
 
+  // Crisp high-contrast white outer edge boundary stripes
   ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(24, 0, 12, size);
-  ctx.fillRect(size - 36, 0, 12, size);
+  ctx.fillRect(22, 0, 12, size);
+  ctx.fillRect(size - 34, 0, 12, size);
 
-  // Crisp white dashed lane dividers (3 lanes -> 2 divider lines)
+  // Crisp high-contrast white dashed lane dividers (3 lanes -> 2 divider lines)
   const lanePositions = [size / 3, (size * 2) / 3];
   const dashCount = 4;
   const step = size / dashCount;
-  const dashLen = step * 0.56;
+  const dashLen = step * 0.58;
 
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+  ctx.fillStyle = '#FFFFFF';
   for (const lx of lanePositions) {
     for (let d = 0; d < dashCount; d++) {
       const y = d * step + (step - dashLen) * 0.5;
       ctx.beginPath();
-      ctx.roundRect(lx - 5, y, 10, dashLen, 5);
+      ctx.roundRect(lx - 6, y, 12, dashLen, 6);
       ctx.fill();
     }
   }
@@ -122,23 +131,23 @@ export function createRoadTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Vibrant sunny Numberland meadow grass with soft mown stripes
- * and subtle clover / blade texture.
+ * Lush sunny Pixar emerald Numberland meadow grass (#47B34B / #3E9E44)
+ * with soft mown stripes so bright Numberblock karts pop vividly.
  */
 export function createGrassTexture(): THREE.CanvasTexture {
   const size = 512;
   const { canvas, ctx } = makeCanvas(size, size);
   const rand = mulberry32(2026);
 
-  // Sunny meadow base
-  ctx.fillStyle = '#6BCB4B';
+  // Lush sunny Pixar emerald base
+  ctx.fillStyle = '#47B34B';
   ctx.fillRect(0, 0, size, size);
 
-  // Soft mown lawn stripes
+  // Soft mown lawn stripes (#47B34B / #3E9E44)
   const stripeCount = 4;
   const stripeW = size / stripeCount;
   for (let i = 0; i < stripeCount; i++) {
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(139, 224, 82, 0.34)' : 'rgba(67, 160, 71, 0.24)';
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(92, 198, 88, 0.28)' : 'rgba(62, 158, 68, 0.45)';
     ctx.fillRect(i * stripeW, 0, stripeW, size);
   }
 
@@ -149,7 +158,7 @@ export function createGrassTexture(): THREE.CanvasTexture {
     const radius = 24 + rand() * 48;
     const grad = ctx.createRadialGradient(x, y, 2, x, y, radius);
     const bright = rand() > 0.45;
-    grad.addColorStop(0, bright ? 'rgba(198, 255, 118, 0.16)' : 'rgba(46, 125, 50, 0.12)');
+    grad.addColorStop(0, bright ? 'rgba(130, 224, 108, 0.16)' : 'rgba(38, 118, 46, 0.16)');
     grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = grad;
     ctx.beginPath();
@@ -164,7 +173,7 @@ export function createGrassTexture(): THREE.CanvasTexture {
     const h = 4 + rand() * 8;
     const tilt = (rand() - 0.5) * 4;
     ctx.strokeStyle =
-      rand() > 0.5 ? 'rgba(165, 240, 100, 0.38)' : 'rgba(46, 138, 56, 0.32)';
+      rand() > 0.5 ? 'rgba(116, 214, 96, 0.36)' : 'rgba(36, 118, 44, 0.36)';
     ctx.lineWidth = 1.4;
     ctx.beginPath();
     ctx.moveTo(x, y);
@@ -176,7 +185,7 @@ export function createGrassTexture(): THREE.CanvasTexture {
   for (let i = 0; i < 36; i++) {
     const cx = rand() * size;
     const cy = rand() * size;
-    ctx.fillStyle = 'rgba(56, 142, 60, 0.45)';
+    ctx.fillStyle = 'rgba(42, 126, 48, 0.48)';
     for (let l = 0; l < 3; l++) {
       const a = (l * Math.PI * 2) / 3 + rand() * 0.4;
       ctx.beginPath();

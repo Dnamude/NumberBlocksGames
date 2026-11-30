@@ -112,6 +112,26 @@ export class RallyTrack {
     buttonGeom: THREE.SphereGeometry;
     petalGeom: THREE.SphereGeometry;
   } | null = null;
+  private buntingResources: {
+    poleMat: THREE.MeshStandardMaterial;
+    cordMat: THREE.MeshStandardMaterial;
+    goldMat: THREE.MeshStandardMaterial;
+    flagMats: THREE.MeshStandardMaterial[];
+    poleGeom: THREE.CylinderGeometry;
+    capGeom: THREE.SphereGeometry;
+    flagGeom: THREE.ConeGeometry;
+    cordSegGeom: THREE.CylinderGeometry;
+  } | null = null;
+  private windmillResources: {
+    whiteMat: THREE.MeshStandardMaterial;
+    darkTrimMat: THREE.MeshStandardMaterial;
+    towerGeom: THREE.CylinderGeometry;
+    collarGeom: THREE.CylinderGeometry;
+    roofGeom: THREE.ConeGeometry;
+    hubGeom: THREE.SphereGeometry;
+    armSpokeGeom: THREE.CylinderGeometry;
+    sailGeom: THREE.BoxGeometry;
+  } | null = null;
   private disposed = false;
 
   constructor(mode: GameMode, maxCountTarget: CountTargetSetting, trackLength = 1950) {
@@ -419,9 +439,9 @@ export class RallyTrack {
     const uvs = new Float32Array(rows * cols * 2);
     const indices: number[] = [];
 
-    const lightGrass = new THREE.Color('#9CE87A');
-    const midGrass = new THREE.Color('#7AD957');
-    const hillGrass = new THREE.Color('#5EC249');
+    const lightGrass = new THREE.Color('#80DB68');
+    const midGrass = new THREE.Color('#64C250');
+    const hillGrass = new THREE.Color('#4BA83E');
     const tempCol = new THREE.Color();
     const p = new THREE.Vector3();
 
@@ -761,21 +781,21 @@ export class RallyTrack {
     const trophyGoldMat = new THREE.MeshStandardMaterial({
       color: '#FFE082',
       emissive: '#FFC107',
-      emissiveIntensity: 0.9,
+      emissiveIntensity: 1.82,
       roughness: 0.16,
       metalness: 0.72,
     });
     const trophyCrownMat = new THREE.MeshStandardMaterial({
       color: '#FFF8E1',
       emissive: '#FFD54F',
-      emissiveIntensity: 1.1,
+      emissiveIntensity: 2.05,
       roughness: 0.12,
       metalness: 0.5,
     });
 
     const podiumGlowRing = new THREE.Mesh(
-      new THREE.TorusGeometry(2.76, 0.11, 10, 32),
-      trophyGoldMat
+      new THREE.TorusGeometry(2.76, 0.12, 10, 32),
+      trophyCrownMat
     );
     podiumGlowRing.rotation.x = Math.PI / 2;
     podiumGlowRing.position.y = 1.98;
@@ -890,21 +910,37 @@ export class RallyTrack {
     // 4. Sparkling Blue River & Wooden Boardwalk Bridge crossing under the road around s ≈ 0.30 * length
     this.buildRiverAndBoardwalkBridge(riverS);
 
-    // 5. Windmills on scenic hillsides scaled proportionally to track length
-    const windmillCount = Math.max(4, Math.round(this.length / 320));
-    for (let i = 0; i < windmillCount; i++) {
-      const t = i / Math.max(1, windmillCount - 1);
-      const s = THREE.MathUtils.lerp(this.length * 0.13, this.length * 0.90, t);
-      const side = i % 2 === 0 ? -1 : 1;
+    // 5. Four colorful animated Numberland Windmills placed cleanly off the roadside (±28m at 20%, 45%, 70%, 88%)
+    const windmillPlacements: Array<{
+      frac: number;
+      side: -1 | 1;
+      towerColor: string;
+      accentColor: string;
+    }> = [
+      { frac: 0.20, side: -1, towerColor: '#FFF8E7', accentColor: '#FF6B6B' },
+      { frac: 0.45, side: 1, towerColor: '#E8F7FF', accentColor: '#29B6F6' },
+      { frac: 0.70, side: -1, towerColor: '#FFF3E0', accentColor: '#AB47BC' },
+      { frac: 0.88, side: 1, towerColor: '#F3FCEB', accentColor: '#FFA726' },
+    ];
+    for (const wp of windmillPlacements) {
+      const s = this.length * wp.frac;
       const sample = this.sampleAt(s);
-      const pos = sample.position
-        .clone()
-        .addScaledVector(sample.right, side * (this.roadHalfWidth + 16));
-      pos.y += 1.4;
-      const mill = this.createWindmill();
+      const pos = sample.position.clone().addScaledVector(sample.right, wp.side * 28);
+      pos.y += 1.25;
+      const mill = this.createWindmill(wp.towerColor, wp.accentColor);
       mill.position.copy(pos);
-      mill.rotation.y = side === 1 ? -0.5 : 0.5;
+      mill.rotation.y = wp.side === 1 ? -0.52 : 0.52;
       this.group.add(mill);
+    }
+
+    // 5b. Three festive overhead Pennant Bunting Garlands strung across scenic milestones
+    const buntingFractions = [0.16, 0.54, 0.82];
+    for (const frac of buntingFractions) {
+      const s = this.length * frac;
+      const sample = this.sampleAt(s);
+      const garland = this.createPennantBuntingGarland();
+      this.orientToTrack(garland, sample);
+      this.group.add(garland);
     }
 
     // 6. Rainbow celebration arches over scenic track sections
@@ -1505,34 +1541,81 @@ export class RallyTrack {
     return tree;
   }
 
-  private createWindmill(): THREE.Group {
-    const mill = new THREE.Group();
-    const whiteMat = new THREE.MeshStandardMaterial({ color: '#FFFFFF', roughness: 0.45 });
-    const redMat = new THREE.MeshStandardMaterial({ color: '#E53935', roughness: 0.35 });
+  private getWindmillResources() {
+    if (!this.windmillResources) {
+      this.windmillResources = {
+        whiteMat: new THREE.MeshStandardMaterial({
+          color: '#FFFFFF',
+          roughness: 0.42,
+        }),
+        darkTrimMat: new THREE.MeshStandardMaterial({
+          color: '#5D4037',
+          roughness: 0.68,
+        }),
+        towerGeom: new THREE.CylinderGeometry(1.35, 2.25, 9.2, 16),
+        collarGeom: new THREE.CylinderGeometry(1.48, 1.48, 0.45, 16),
+        roofGeom: new THREE.ConeGeometry(1.85, 2.7, 16),
+        hubGeom: new THREE.SphereGeometry(0.62, 12, 10),
+        armSpokeGeom: new THREE.CylinderGeometry(0.08, 0.1, 4.1, 8),
+        sailGeom: new THREE.BoxGeometry(0.95, 3.65, 0.14),
+      };
+    }
+    return this.windmillResources;
+  }
 
-    const tower = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 2.05, 8.5, 14), whiteMat);
-    tower.position.y = 4.25;
+  private createWindmill(towerHex = '#FFF8E7', accentHex = '#FF6B6B'): THREE.Group {
+    const mill = new THREE.Group();
+    const res = this.getWindmillResources();
+    const towerMat = new THREE.MeshStandardMaterial({
+      color: towerHex,
+      roughness: 0.46,
+    });
+    const accentMat = new THREE.MeshStandardMaterial({
+      color: accentHex,
+      roughness: 0.34,
+    });
+    const sailAltColors = ['#FFD54F', '#4FC3F7', '#FF6B6B', '#81C784'];
+
+    const tower = new THREE.Mesh(res.towerGeom, towerMat);
+    tower.position.y = 4.6;
     tower.castShadow = true;
+    tower.receiveShadow = true;
     mill.add(tower);
 
-    const roof = new THREE.Mesh(new THREE.ConeGeometry(1.65, 2.4, 14), redMat);
-    roof.position.y = 9.7;
+    const collar = new THREE.Mesh(res.collarGeom, accentMat);
+    collar.position.y = 9.05;
+    mill.add(collar);
+
+    const roof = new THREE.Mesh(res.roofGeom, accentMat);
+    roof.position.y = 10.55;
     roof.castShadow = true;
     mill.add(roof);
 
+    // Cute wooden door at tower base
+    const door = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.9, 0.3), res.darkTrimMat);
+    door.position.set(0, 0.95, 2.02);
+    mill.add(door);
+
     const bladesPivot = new THREE.Group();
-    bladesPivot.position.set(0, 7.6, 1.45);
-    const hub = new THREE.Mesh(new THREE.SphereGeometry(0.55, 12, 10), redMat);
+    bladesPivot.position.set(0, 8.15, 1.65);
+    const hub = new THREE.Mesh(res.hubGeom, accentMat);
     bladesPivot.add(hub);
 
     for (let i = 0; i < 4; i++) {
       const arm = new THREE.Group();
       arm.rotation.z = (i * Math.PI) / 2;
-      const sail = new THREE.Mesh(
-        new THREE.BoxGeometry(0.75, 3.8, 0.14),
-        i % 2 === 0 ? redMat : whiteMat
-      );
-      sail.position.y = 2.1;
+
+      const spoke = new THREE.Mesh(res.armSpokeGeom, res.darkTrimMat);
+      spoke.position.y = 2.05;
+      arm.add(spoke);
+
+      const sailMat = new THREE.MeshStandardMaterial({
+        color: i % 2 === 0 ? accentHex : sailAltColors[i % sailAltColors.length],
+        roughness: 0.36,
+      });
+      const sail = new THREE.Mesh(res.sailGeom, sailMat);
+      sail.position.set(0.32, 2.45, 0.06);
+      sail.rotation.y = 0.14;
       sail.castShadow = true;
       arm.add(sail);
       bladesPivot.add(arm);
@@ -1541,6 +1624,97 @@ export class RallyTrack {
     mill.add(bladesPivot);
     this.windmills.push(bladesPivot);
     return mill;
+  }
+
+  private getBuntingResources() {
+    if (!this.buntingResources) {
+      const palette = ['#FF5252', '#FFD54F', '#4FC3F7', '#66BB6A', '#BA68C8', '#FF9800'];
+      this.buntingResources = {
+        poleMat: new THREE.MeshStandardMaterial({
+          color: '#FFFFFF',
+          roughness: 0.42,
+        }),
+        cordMat: new THREE.MeshStandardMaterial({
+          color: '#FFF8E1',
+          roughness: 0.55,
+        }),
+        goldMat: new THREE.MeshStandardMaterial({
+          color: '#FFD54F',
+          roughness: 0.28,
+          metalness: 0.35,
+        }),
+        flagMats: palette.map(
+          (color) =>
+            new THREE.MeshStandardMaterial({
+              color,
+              roughness: 0.38,
+            })
+        ),
+        poleGeom: new THREE.CylinderGeometry(0.28, 0.36, 9.4, 10),
+        capGeom: new THREE.SphereGeometry(0.46, 10, 8),
+        flagGeom: new THREE.ConeGeometry(0.46, 0.96, 3),
+        cordSegGeom: new THREE.CylinderGeometry(0.055, 0.055, 1, 6),
+      };
+    }
+    return this.buntingResources;
+  }
+
+  private createPennantBuntingGarland(): THREE.Group {
+    const g = new THREE.Group();
+    const res = this.getBuntingResources();
+    const span = this.roadHalfWidth + 1.2;
+
+    for (const side of [-1, 1]) {
+      const pole = new THREE.Mesh(res.poleGeom, res.poleMat);
+      pole.position.set(side * span, 4.7, 0);
+      pole.castShadow = false;
+      g.add(pole);
+
+      const cap = new THREE.Mesh(res.capGeom, res.goldMat);
+      cap.position.set(side * span, 9.5, 0);
+      cap.castShadow = false;
+      g.add(cap);
+    }
+
+    // Catenary rope & colorful pennant triangles strung overhead
+    const segCount = 16;
+    const anchorY = 9.05;
+    const sag = 1.65;
+    const pts: THREE.Vector3[] = [];
+    for (let i = 0; i <= segCount; i++) {
+      const t = i / segCount;
+      const x = THREE.MathUtils.lerp(-span, span, t);
+      const y = anchorY - Math.sin(t * Math.PI) * sag;
+      pts.push(new THREE.Vector3(x, y, 0));
+    }
+
+    for (let i = 0; i < segCount; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len = Math.hypot(dx, dy);
+
+      const cord = new THREE.Mesh(res.cordSegGeom, res.cordMat);
+      cord.scale.y = len + 0.04;
+      cord.position.set((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, 0);
+      cord.rotation.z = Math.atan2(dy, dx) - Math.PI / 2;
+      cord.castShadow = false;
+      g.add(cord);
+
+      // Hang one cheerful triangular pennant from the midpoint of each cord segment
+      const flag = new THREE.Mesh(
+        res.flagGeom,
+        res.flagMats[i % res.flagMats.length]
+      );
+      flag.position.set((a.x + b.x) * 0.5, (a.y + b.y) * 0.5 - 0.5, 0);
+      flag.rotation.x = Math.PI;
+      flag.rotation.z = Math.atan2(dy, dx) * 0.45;
+      flag.castShadow = false;
+      g.add(flag);
+    }
+
+    return g;
   }
 
   private createRainbowGateArch(): THREE.Group {
@@ -1637,6 +1811,13 @@ export class RallyTrack {
       color: '#FFB300',
       roughness: 0.35,
     });
+    const chevronGlowMat = new THREE.MeshStandardMaterial({
+      color: '#FFF9C4',
+      emissive: '#FFC400',
+      emissiveIntensity: 1.9,
+      roughness: 0.15,
+      metalness: 0.1,
+    });
 
     // Wedge prism built with ExtrudeGeometry for crisp bevels
     const shape = new THREE.Shape();
@@ -1663,12 +1844,31 @@ export class RallyTrack {
     wedge.receiveShadow = true;
     g.add(wedge);
 
-    // Yellow glowing side rails
+    // Luminous HDR boost chevrons along the ramp surface (emissive > 1.28 bloom threshold)
+    const barGeom = new THREE.BoxGeometry(1.35, 0.08, 0.26);
+    for (const zOff of [-1.25, 0.15, 1.55]) {
+      const ySurf = THREE.MathUtils.lerp(0.18, 1.32, (zOff + 2.4) / 4.8) + 0.05;
+      for (const side of [-1, 1]) {
+        const bar = new THREE.Mesh(barGeom, chevronGlowMat);
+        bar.position.set(side * 0.44, ySurf, zOff);
+        bar.rotation.order = 'YXZ';
+        bar.rotation.y = side * -0.58;
+        bar.rotation.x = -0.255;
+        g.add(bar);
+      }
+    }
+
+    // Yellow glowing side rails + HDR edge strips
     for (const side of [-1, 1]) {
       const rail = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.35, 5.2), sideMat);
       rail.position.set(side * 2.45, 0.45, 0);
       rail.rotation.x = -0.24;
       g.add(rail);
+
+      const glowStrip = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 5.15), chevronGlowMat);
+      glowStrip.position.set(side * 2.45, 0.66, 0);
+      glowStrip.rotation.x = -0.24;
+      g.add(glowStrip);
     }
 
     return g;
@@ -1774,13 +1974,13 @@ export class RallyTrack {
     });
     const whiteMat = new THREE.MeshStandardMaterial({ color: '#FFFFFF', roughness: 0.25 });
 
-    // High-luminance HDR glow accent for UnrealBloomPass
+    // High-luminance HDR glow accent for selective UnrealBloomPass (threshold 1.28)
     const glowBase = primaryColor.toUpperCase() === '#FFFFFF' ? '#FF5252' : primaryColor;
-    const bloomColor = new THREE.Color(glowBase).lerp(new THREE.Color('#FFFFFF'), 0.52);
+    const bloomColor = new THREE.Color(glowBase).lerp(new THREE.Color('#FFFFFF'), 0.45);
     const haloMat = new THREE.MeshStandardMaterial({
       color: '#FFFFFF',
       emissive: bloomColor,
-      emissiveIntensity: 0.94,
+      emissiveIntensity: 1.85,
       roughness: 0.16,
       metalness: 0.1,
     });
@@ -1862,12 +2062,15 @@ export class RallyTrack {
       spin: true,
     });
 
-    // Painted road decal (oriented upright & un-mirrored toward approaching player)
+    // Painted road decal (oriented upright & un-mirrored toward approaching player) with subtle HDR neon numeral glow
     const decalTex = createTrackNumberDecalTexture(num);
     const decalMat = new THREE.MeshStandardMaterial({
       map: decalTex,
+      emissive: bloomColor,
+      emissiveMap: decalTex,
+      emissiveIntensity: 1.78,
       transparent: true,
-      roughness: 0.65,
+      roughness: 0.5,
       depthWrite: false,
     });
     const decal = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 7.2), decalMat);
@@ -2286,25 +2489,25 @@ export class RallyTrack {
       metalness: 0.35,
     });
 
-    // High-luminance HDR neon rings for UnrealBloomPass (emissiveIntensity 0.75-1.15)
+    // High-luminance HDR neon rings for selective UnrealBloomPass (threshold 1.28)
     const primaryNeonMat = new THREE.MeshStandardMaterial({
       color: isMultiply ? '#FFE082' : '#B2FEFA',
       emissive: isMultiply ? '#FFC107' : '#00E5FF',
-      emissiveIntensity: isMultiply ? 0.98 : 0.95,
+      emissiveIntensity: isMultiply ? 1.95 : 1.9,
       roughness: 0.15,
       metalness: 0.1,
     });
     const secondaryNeonMat = new THREE.MeshStandardMaterial({
       color: isMultiply ? '#E0B0FF' : '#A7FFEB',
       emissive: isMultiply ? '#D500F9' : '#1DE9B6',
-      emissiveIntensity: isMultiply ? 0.88 : 0.86,
+      emissiveIntensity: isMultiply ? 1.82 : 1.8,
       roughness: 0.18,
       metalness: 0.1,
     });
     const haloMat = new THREE.MeshStandardMaterial({
       color: '#FFFFFF',
       emissive: isMultiply ? '#FFD54F' : '#84FFFF',
-      emissiveIntensity: isMultiply ? 1.05 : 1.02,
+      emissiveIntensity: isMultiply ? 2.05 : 2.0,
       roughness: 0.14,
       metalness: 0.1,
     });
@@ -2813,9 +3016,16 @@ export class RallyTrack {
     const combineRingNeonMat = new THREE.MeshStandardMaterial({
       color: '#FFF59D',
       emissive: '#FFD600',
-      emissiveIntensity: 0.94,
+      emissiveIntensity: 1.92,
       roughness: 0.15,
       metalness: 0.2,
+    });
+    const emeraldGlowStripMat = new THREE.MeshStandardMaterial({
+      color: '#B9F6CA',
+      emissive: '#00E676',
+      emissiveIntensity: 1.82,
+      roughness: 0.16,
+      metalness: 0.15,
     });
 
     const halfW = 3.2;
@@ -2844,6 +3054,13 @@ export class RallyTrack {
     const topBar = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2 + 0.6, 0.5, 0.5), goldMat);
     topBar.position.set(0, 5.2, 0);
     g.add(topBar);
+
+    const topGlowStrip = new THREE.Mesh(
+      new THREE.BoxGeometry(halfW * 2 + 0.2, 0.14, 0.56),
+      emeraldGlowStripMat
+    );
+    topGlowStrip.position.set(0, 5.2, 0);
+    g.add(topGlowStrip);
 
     const signCanvas = document.createElement('canvas');
     signCanvas.width = 256;
@@ -3113,6 +3330,28 @@ export class RallyTrack {
         materials.add(m);
       }
     }
+    if (this.buntingResources) {
+      geometries.add(this.buntingResources.poleGeom);
+      geometries.add(this.buntingResources.capGeom);
+      geometries.add(this.buntingResources.flagGeom);
+      geometries.add(this.buntingResources.cordSegGeom);
+      materials.add(this.buntingResources.poleMat);
+      materials.add(this.buntingResources.cordMat);
+      materials.add(this.buntingResources.goldMat);
+      for (const m of this.buntingResources.flagMats) {
+        materials.add(m);
+      }
+    }
+    if (this.windmillResources) {
+      geometries.add(this.windmillResources.towerGeom);
+      geometries.add(this.windmillResources.collarGeom);
+      geometries.add(this.windmillResources.roofGeom);
+      geometries.add(this.windmillResources.hubGeom);
+      geometries.add(this.windmillResources.armSpokeGeom);
+      geometries.add(this.windmillResources.sailGeom);
+      materials.add(this.windmillResources.whiteMat);
+      materials.add(this.windmillResources.darkTrimMat);
+    }
 
     for (const geom of geometries) {
       geom.dispose();
@@ -3121,9 +3360,11 @@ export class RallyTrack {
       const anyMat = mat as unknown as {
         map?: THREE.Texture | null;
         bumpMap?: THREE.Texture | null;
+        emissiveMap?: THREE.Texture | null;
       };
       if (anyMat.map) textures.add(anyMat.map);
       if (anyMat.bumpMap) textures.add(anyMat.bumpMap);
+      if (anyMat.emissiveMap) textures.add(anyMat.emissiveMap);
       mat.dispose();
     }
     for (const tex of textures) {
@@ -3134,6 +3375,8 @@ export class RallyTrack {
     this.pineResources = null;
     this.lollipopResources = null;
     this.daisyResources = null;
+    this.buntingResources = null;
+    this.windmillResources = null;
     this.featureMeshes.clear();
     this.blobPickups = [];
     this.windmills = [];

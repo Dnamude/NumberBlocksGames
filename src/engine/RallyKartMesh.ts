@@ -128,25 +128,95 @@ interface SharedCarMaterials {
   chrome: THREE.MeshPhysicalMaterial;
   cushion: THREE.MeshPhysicalMaterial;
   tire: THREE.MeshPhysicalMaterial;
-  headlight: THREE.MeshBasicMaterial;
+  headlight: THREE.MeshStandardMaterial;
 }
 
 /**
- * Lightweight tumbling mini-Numberblock + loose rubber wheel actor
- * used when blocks/wheels pop off during subtraction events (e.g., 10 - 1 = 9).
+ * Expressive 3D Numberblock flight actor used both when blocks/wheels pop off
+ * during subtraction/division (`mode === 'pop'`) and when friendly Numberblocks
+ * leap onto the player's kart during addition/multiplication (`mode === 'leap'`).
  */
-export function createPoppedNumberblockActor(id: NumberblockId): THREE.Group {
+export function createPoppedNumberblockActor(
+  id: NumberblockId,
+  mode: 'pop' | 'leap' = 'pop'
+): THREE.Group {
   const group = new THREE.Group();
-  group.name = `popped-numberblock-${id}`;
+  group.name = `popped-numberblock-${id}-${mode}`;
 
   const spec = NUMBERBLOCK_SPECS[id];
-  const miniBlock = new NumberblockRig(id, 0.34);
-  miniBlock.group.position.set(-0.2, 0, 0);
+  const blockSize = id >= 10 ? 0.25 : id >= 6 ? 0.3 : mode === 'leap' ? 0.35 : 0.34;
+  const miniBlock = new NumberblockRig(id, blockSize);
+
+  // Pose hero close-up expressions cleanly with eyes wide open:
+  // 'leap' = excited arms raised cheering, 'pop' = arms stretched out tumbling
+  if (mode === 'leap') {
+    miniBlock.update(0, Math.PI / 24 - id * 0.93, 'celebrate');
+    miniBlock.group.position.set(0, -miniBlock.totalHeight * 0.45, 0);
+  } else {
+    miniBlock.update(0, 0.15 - id * 0.93, 'bump');
+    miniBlock.group.position.set(-0.2, -miniBlock.totalHeight * 0.35, 0);
+  }
   group.add(miniBlock.group);
 
-  // Chunky loose toy tire beside the popped Numberblock
+  if (mode === 'leap') {
+    // Glowing HDR ring + orbiting star halo that shimmers under selective bloom (threshold 1.28)
+    const spanCols = Math.max(1, spec.columns);
+    const haloRadius = Math.max(0.56, Math.max(miniBlock.totalHeight, spanCols * blockSize) * 0.58);
+
+    const haloGroup = new THREE.Group();
+    haloGroup.rotation.set(Math.PI * 0.36, 0.18, 0);
+
+    const haloMat = new THREE.MeshStandardMaterial({
+      color: '#FFF9C4',
+      emissive: spec.primaryColor,
+      emissiveIntensity: 1.9,
+      roughness: 0.14,
+      metalness: 0.2,
+      transparent: true,
+      opacity: 0.92,
+    });
+
+    const haloRing = new THREE.Mesh(
+      new THREE.TorusGeometry(haloRadius, 0.03, 10, 32),
+      haloMat
+    );
+    haloRing.castShadow = false;
+    haloGroup.add(haloRing);
+
+    const starGeo = new THREE.ExtrudeGeometry(createStarShape(0.11, 0.048, 5), {
+      depth: 0.03,
+      bevelEnabled: true,
+      bevelThickness: 0.006,
+      bevelSize: 0.006,
+      bevelSegments: 1,
+    });
+    starGeo.center();
+
+    const starMat = new THREE.MeshStandardMaterial({
+      color: '#FFFDE7',
+      emissive: '#FFD54F',
+      emissiveIntensity: 1.9,
+      roughness: 0.12,
+      metalness: 0.25,
+    });
+
+    const starCount = 5;
+    for (let i = 0; i < starCount; i++) {
+      const ang = (i / starCount) * Math.PI * 2;
+      const star = new THREE.Mesh(starGeo, starMat);
+      star.position.set(Math.cos(ang) * haloRadius, Math.sin(ang) * haloRadius, 0);
+      star.rotation.z = ang;
+      star.castShadow = false;
+      haloGroup.add(star);
+    }
+
+    group.add(haloGroup);
+    return group;
+  }
+
+  // Chunky loose toy tire beside the popped Numberblock during split/subtraction
   const wheelGroup = new THREE.Group();
-  wheelGroup.position.set(0.24, 0.22, 0.04);
+  wheelGroup.position.set(0.24, -0.04, 0.04);
   wheelGroup.rotation.set(0.22, 0.35, -0.18);
 
   const tireMat = new THREE.MeshPhysicalMaterial({
@@ -154,8 +224,11 @@ export function createPoppedNumberblockActor(id: NumberblockId): THREE.Group {
     roughness: 0.72,
     clearcoat: 0.12,
   });
+  const rimColor = spec.id === 10 ? '#E53935' : spec.primaryColor;
   const rimMat = new THREE.MeshPhysicalMaterial({
-    color: spec.id === 10 ? '#E53935' : spec.primaryColor,
+    color: rimColor,
+    emissive: rimColor,
+    emissiveIntensity: 1.35,
     clearcoat: 0.72,
     roughness: 0.2,
   });
@@ -244,6 +317,7 @@ export class RallyKartRig {
   private swapPopTimer = 0;
   private happyHopTimer = 0;
   private transformFlashTimer = 0;
+  private transformBounceTimer = 0;
   private readonly transformFlashColor = new THREE.Color('#FFD54F');
   private readonly tempFlashColor = new THREE.Color();
   private highlightedWheelIndex: number | null = null;
@@ -355,7 +429,12 @@ export class RallyKartRig {
         roughness: 0.74,
         clearcoat: 0.1,
       }),
-      headlight: new THREE.MeshBasicMaterial({ color: '#FFFDE7' }),
+      headlight: new THREE.MeshStandardMaterial({
+        color: '#FFFDE7',
+        emissive: '#FFF59D',
+        emissiveIntensity: 1.65,
+        roughness: 0.12,
+      }),
     };
   }
 
@@ -525,7 +604,7 @@ export class RallyKartRig {
     const rimMat = new THREE.MeshPhysicalMaterial({
       color: cfg.rimColor,
       emissive: cfg.glowingRim ? cfg.rimColor : '#000000',
-      emissiveIntensity: cfg.glowingRim ? 0.55 : 0,
+      emissiveIntensity: cfg.glowingRim ? 1.8 : 0,
       clearcoat: 0.78,
       clearcoatRoughness: 0.14,
       roughness: 0.18,
@@ -621,7 +700,7 @@ export class RallyKartRig {
       spokeMat,
       tireMat: wheelTireMat,
       baseRimEmissive: cfg.glowingRim ? new THREE.Color(cfg.rimColor).getHex() : 0x000000,
-      baseRimEmissiveIntensity: cfg.glowingRim ? 0.55 : 0,
+      baseRimEmissiveIntensity: cfg.glowingRim ? 1.8 : 0,
     });
     this.wheelSpinEntries.push({ pivot: spinPivot, radius: cfg.radius });
     if (cfg.isFront) {
@@ -1657,7 +1736,7 @@ export class RallyKartRig {
     const goldMat = new THREE.MeshPhysicalMaterial({
       color: '#FFD54F',
       emissive: '#FF8F00',
-      emissiveIntensity: 0.16,
+      emissiveIntensity: 1.45,
       clearcoat: 0.78,
       roughness: 0.18,
       metalness: 0.22,
@@ -2073,10 +2152,20 @@ export class RallyKartRig {
       clearcoatRoughness: 0.14,
       roughness: 0.18,
     });
-    const flameMat = new THREE.MeshBasicMaterial({ color: '#FFAB00' });
-    const innerFlameMat = new THREE.MeshBasicMaterial({ color: '#FF3D00' });
+    const flameMat = new THREE.MeshStandardMaterial({
+      color: '#FFF59D',
+      emissive: '#FFAB00',
+      emissiveIntensity: 1.9,
+      roughness: 0.2,
+    });
+    const innerFlameMat = new THREE.MeshStandardMaterial({
+      color: '#FF5722',
+      emissive: '#FF3D00',
+      emissiveIntensity: 1.8,
+      roughness: 0.2,
+    });
 
-    // 5 pairs neatly spaced along left & right sides = 10 spinning wheels with bright red rims!
+    // 5 pairs neatly spaced along left & right sides = 10 spinning wheels with glowing HDR red rims!
     const zPairs = [1.1, 0.55, 0.0, -0.55, -1.1];
     for (let i = 0; i < zPairs.length; i++) {
       for (const side of [-1, 1]) {
@@ -2090,6 +2179,7 @@ export class RallyKartRig {
             rimColor: '#E53935',
             hubColor: '#FFFFFF',
             isFront: i === 0,
+            glowingRim: true,
           },
           mats
         );
@@ -2247,8 +2337,18 @@ export class RallyKartRig {
     flameColor: string,
     mats: SharedCarMaterials
   ): void {
-    const outerMat = new THREE.MeshBasicMaterial({ color: flameColor });
-    const coreMat = new THREE.MeshBasicMaterial({ color: '#FFF59D' });
+    const outerMat = new THREE.MeshStandardMaterial({
+      color: flameColor,
+      emissive: flameColor,
+      emissiveIntensity: 1.8,
+      roughness: 0.2,
+    });
+    const coreMat = new THREE.MeshStandardMaterial({
+      color: '#FFF9C4',
+      emissive: '#FFF59D',
+      emissiveIntensity: 2.0,
+      roughness: 0.15,
+    });
     for (const side of [-1, 1]) {
       const exhaust = new THREE.Group();
       exhaust.position.set(side * xSpread, yPos, zPos);
@@ -2400,7 +2500,7 @@ export class RallyKartRig {
     const goldMat = new THREE.MeshPhysicalMaterial({
       color: '#FFD54F',
       emissive: '#FFAB00',
-      emissiveIntensity: 0.48,
+      emissiveIntensity: 1.8,
       clearcoat: 0.85,
       roughness: 0.15,
       metalness: 0.32,
@@ -2620,7 +2720,7 @@ export class RallyKartRig {
     const goldMat = new THREE.MeshPhysicalMaterial({
       color: '#FFD54F',
       emissive: '#FF8F00',
-      emissiveIntensity: 0.35,
+      emissiveIntensity: 1.55,
       clearcoat: 0.8,
       roughness: 0.18,
     });
@@ -2698,7 +2798,7 @@ export class RallyKartRig {
     const goldMat = new THREE.MeshPhysicalMaterial({
       color: '#FFD54F',
       emissive: '#FFA000',
-      emissiveIntensity: 0.3,
+      emissiveIntensity: 1.45,
       clearcoat: 0.8,
       roughness: 0.18,
     });
@@ -2837,7 +2937,7 @@ export class RallyKartRig {
     const boltYellowMat = new THREE.MeshPhysicalMaterial({
       color: '#FFEA00',
       emissive: '#FFC400',
-      emissiveIntensity: 0.62,
+      emissiveIntensity: 1.85,
       clearcoat: 0.85,
       roughness: 0.14,
     });
@@ -2922,7 +3022,7 @@ export class RallyKartRig {
     const goldMat = new THREE.MeshPhysicalMaterial({
       color: '#FFD54F',
       emissive: '#FFAB00',
-      emissiveIntensity: 0.35,
+      emissiveIntensity: 1.5,
       clearcoat: 0.8,
       roughness: 0.18,
     });
@@ -2979,7 +3079,7 @@ export class RallyKartRig {
     const goldMat = new THREE.MeshPhysicalMaterial({
       color: '#FFD54F',
       emissive: '#FFAB00',
-      emissiveIntensity: 0.52,
+      emissiveIntensity: 1.8,
       clearcoat: 0.88,
       roughness: 0.14,
       metalness: 0.36,
@@ -3109,9 +3209,9 @@ export class RallyKartRig {
       const matSet = this.wheelHighlightMats[this.highlightedWheelIndex];
       if (matSet) {
         matSet.rimMat.emissive.setHex(0xffd54f);
-        matSet.rimMat.emissiveIntensity = 0.78;
+        matSet.rimMat.emissiveIntensity = 1.8;
         matSet.spokeMat.emissive.setHex(0xffd54f);
-        matSet.spokeMat.emissiveIntensity = 0.65;
+        matSet.spokeMat.emissiveIntensity = 1.45;
         matSet.tireMat.emissive.setHex(0x8c6200);
         matSet.tireMat.emissiveIntensity = 0.25;
       }
@@ -3124,7 +3224,9 @@ export class RallyKartRig {
 
   public triggerTransformFlash(colorHex: string): void {
     this.transformFlashTimer = 0.85;
+    this.transformBounceTimer = 0.45;
     this.transformFlashColor.set(colorHex);
+    this.chassisGroup.scale.set(1.18, 0.84, 1.18);
   }
 
   public update(
@@ -3212,7 +3314,7 @@ export class RallyKartRig {
       const pulse = Math.sin(p * Math.PI);
       flashHoverY = pulse * 0.72;
       flashSpinY = (1 - Math.pow(1 - p, 2)) * Math.PI * 2;
-      flashPopScale = 1 + pulse * 0.14;
+      flashPopScale = 1 + pulse * 0.1;
 
       this.tempFlashColor.set('#FFF8E1').lerp(this.transformFlashColor, 0.35);
       for (const entry of this.flashChassisMaterials) {
@@ -3225,6 +3327,30 @@ export class RallyKartRig {
           entry.mat.emissive.copy(entry.baseEmissive);
           entry.mat.emissiveIntensity = entry.baseIntensity;
         }
+      }
+    }
+
+    // Juicy Pixar squash-and-stretch elastic bounce over ~0.45s:
+    // (1.18, 0.84, 1.18) -> (0.94, 1.12, 0.94) -> (1, 1, 1)
+    let bounceScaleX = 1;
+    let bounceScaleY = 1;
+    let bounceScaleZ = 1;
+    const hasTransformBounce = this.transformBounceTimer > 0;
+    if (hasTransformBounce) {
+      this.transformBounceTimer = Math.max(0, this.transformBounceTimer - clampedDt);
+      const bp = 1 - this.transformBounceTimer / 0.45;
+      if (bp < 0.42) {
+        const u = bp / 0.42;
+        const s = u * u * (3 - 2 * u);
+        bounceScaleX = THREE.MathUtils.lerp(1.18, 0.94, s);
+        bounceScaleY = THREE.MathUtils.lerp(0.84, 1.12, s);
+        bounceScaleZ = THREE.MathUtils.lerp(1.18, 0.94, s);
+      } else {
+        const u = (bp - 0.42) / 0.58;
+        const s = u * u * (3 - 2 * u);
+        bounceScaleX = THREE.MathUtils.lerp(0.94, 1.0, s);
+        bounceScaleY = THREE.MathUtils.lerp(1.12, 1.0, s);
+        bounceScaleZ = THREE.MathUtils.lerp(0.94, 1.0, s);
       }
     }
 
@@ -3275,24 +3401,33 @@ export class RallyKartRig {
       flame.scale.set(1, baseLen * flicker, 1);
     }
 
-    // Springy pop-in scale animation on driver swap + happy hop squash/stretch
+    // Springy pop-in scale animation on driver swap + happy hop squash/stretch + transform elastic bounce
     const hopSquashXZ = 1 / Math.sqrt(Math.max(0.7, hopSquashY));
     if (this.swapPopTimer > 0) {
       this.swapPopTimer = Math.max(0, this.swapPopTimer - clampedDt);
       const progress = 1 - this.swapPopTimer / 0.42;
       const overshoot = 1 + Math.sin(progress * Math.PI) * 0.24 * (1 - progress * 0.4);
       this.driverMount.scale.setScalar(overshoot);
-      this.chassisGroup.scale.set(
-        (1 + (overshoot - 1) * 0.25) * hopSquashXZ * flashPopScale,
-        overshoot * hopSquashY * flashPopScale,
-        hopSquashXZ * flashPopScale
-      );
+      if (hasTransformBounce) {
+        this.chassisGroup.scale.set(
+          hopSquashXZ * bounceScaleX,
+          hopSquashY * bounceScaleY,
+          hopSquashXZ * bounceScaleZ
+        );
+      } else {
+        this.chassisGroup.scale.set(
+          (1 + (overshoot - 1) * 0.25) * hopSquashXZ * flashPopScale,
+          overshoot * hopSquashY * flashPopScale,
+          hopSquashXZ * flashPopScale
+        );
+      }
     } else {
       this.driverMount.scale.setScalar(1);
+      const popFactor = hasTransformBounce ? 1 : flashPopScale;
       this.chassisGroup.scale.set(
-        hopSquashXZ * flashPopScale,
-        hopSquashY * flashPopScale,
-        hopSquashXZ * flashPopScale
+        hopSquashXZ * bounceScaleX * popFactor,
+        hopSquashY * bounceScaleY * popFactor,
+        hopSquashXZ * bounceScaleZ * popFactor
       );
     }
 

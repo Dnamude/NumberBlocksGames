@@ -653,4 +653,5 @@ export const DEFAULT_PARENT_SETTINGS: ParentSettings = {
   carSpeed: 'normal',
   raceLength: 'medium',
   dramaticSlowMo: true,
+  numberMagnet: true,
 };

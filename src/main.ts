@@ -28,6 +28,10 @@ function loadSavedSettings(): ParentSettings {
     const merged: ParentSettings = {
       ...DEFAULT_PARENT_SETTINGS,
       ...parsed,
+      numberMagnet:
+        typeof parsed.numberMagnet === 'boolean'
+          ? parsed.numberMagnet
+          : DEFAULT_PARENT_SETTINGS.numberMagnet,
     };
     if (
       merged.maxCountTarget !== 5 &&

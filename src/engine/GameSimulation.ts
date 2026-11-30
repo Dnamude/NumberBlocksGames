@@ -67,6 +67,20 @@ interface ActiveDramaSequence {
   poppedColor: string;
   isSubtraction: boolean;
   grantBoost: boolean;
+  transformAt: number;
+}
+
+interface DramaActorFlight {
+  mesh: THREE.Group;
+  kind: 'leap-in' | 'fly-off';
+  elapsed: number;
+  duration: number;
+  startOffset: THREE.Vector3; // local (right, up, forward) relative to playerKart
+  endOffset: THREE.Vector3;
+  arcHeight: number;
+  spinVel: THREE.Vector3;
+  colorHex: string;
+  trailAccum: number;
 }
 
 const GARAGE_ORIGIN = new THREE.Vector3(0, 240, -180);
@@ -144,6 +158,7 @@ export class GameSimulation {
   private dramaSideSign: 1 | -1 = 1;
 
   private poppedActors: PoppedActor[] = [];
+  private dramaFlights: DramaActorFlight[] = [];
 
   // Race progression & stats
   private countProgress = 0;
@@ -308,6 +323,8 @@ export class GameSimulation {
 
     this.particles.clear();
     this.clearPoppedActors();
+    this.clearDramaFlights();
+    this.sceneManager.setFogEnabled(false);
     this.track.group.visible = false;
     this.playerKart.group.visible = false;
     this.setAiRacersVisible(false);
@@ -563,7 +580,9 @@ export class GameSimulation {
     this.sound.playUiClick();
     this.particles.clear();
     this.clearPoppedActors();
+    this.clearDramaFlights();
     this.cancelDramaSequence();
+    this.sceneManager.setFogEnabled(true);
 
     // Rebuild fresh track for the selected mode, count goal & race length
     this.rebuildTrack(this.mode, this.settings.maxCountTarget);
@@ -817,6 +836,7 @@ export class GameSimulation {
     this.disposeTitleKarts();
     this.disposeAiRacers();
     this.clearPoppedActors();
+    this.clearDramaFlights();
 
     this.sceneManager.scene.remove(this.playerKart.group);
     this.playerKart.dispose();
@@ -854,7 +874,9 @@ export class GameSimulation {
 
     this.particles.clear();
     this.clearPoppedActors();
+    this.clearDramaFlights();
     this.cancelDramaSequence();
+    this.sceneManager.setFogEnabled(true);
     if (rebuildTrack) {
       this.rebuildTrack(this.mode, this.settings.maxCountTarget);
     }
@@ -1018,26 +1040,41 @@ export class GameSimulation {
       '#FDD835',
     ];
 
-    // Sunny sky base island below turntable
+    // Rich Pixar showroom base island (deep sky-royal blue for vivid white-block contrast!)
     const cloudDeck = new THREE.Mesh(
-      new THREE.CylinderGeometry(8.5, 6.2, 1.1, 32),
+      new THREE.CylinderGeometry(9.2, 6.8, 1.15, 36),
       new THREE.MeshPhysicalMaterial({
-        color: '#E8F7FF',
-        roughness: 0.45,
-        clearcoat: 0.35,
+        color: '#1976D2',
+        roughness: 0.36,
+        clearcoat: 0.45,
       })
     );
     cloudDeck.position.y = -0.85;
     cloudDeck.receiveShadow = true;
     this.garageGroup.add(cloudDeck);
 
-    // Pedestal outer collar
+    // Outer metallic gold showroom trim ring
+    const outerGoldRim = new THREE.Mesh(
+      new THREE.TorusGeometry(8.9, 0.22, 12, 48),
+      new THREE.MeshStandardMaterial({
+        color: '#FFCA28',
+        emissive: '#FF8F00',
+        emissiveIntensity: 0.32,
+        metalness: 0.55,
+        roughness: 0.22,
+      })
+    );
+    outerGoldRim.rotation.x = Math.PI / 2;
+    outerGoldRim.position.y = -0.28;
+    this.garageGroup.add(outerGoldRim);
+
+    // Pedestal outer collar (rich cobalt navy)
     const collar = new THREE.Mesh(
-      new THREE.CylinderGeometry(3.85, 4.2, 0.55, 36),
+      new THREE.CylinderGeometry(3.95, 4.35, 0.58, 36),
       new THREE.MeshPhysicalMaterial({
-        color: '#FFFFFF',
-        clearcoat: 0.7,
-        roughness: 0.18,
+        color: '#1E3A5F',
+        clearcoat: 0.65,
+        roughness: 0.24,
       })
     );
     collar.position.y = -0.15;
@@ -1045,14 +1082,14 @@ export class GameSimulation {
     collar.castShadow = true;
     this.garageGroup.add(collar);
 
-    // Turntable spinning disc
+    // Turntable spinning disc (crisp matte racing-slate center so wheels & white blocks pop!)
     const topDisc = new THREE.Mesh(
       new THREE.CylinderGeometry(3.55, 3.65, 0.28, 36),
       new THREE.MeshPhysicalMaterial({
-        color: '#FFFDF5',
-        clearcoat: 0.8,
-        clearcoatRoughness: 0.12,
-        roughness: 0.16,
+        color: '#34495E',
+        clearcoat: 0.55,
+        clearcoatRoughness: 0.18,
+        roughness: 0.28,
       })
     );
     topDisc.position.y = 0.14;
@@ -1075,7 +1112,7 @@ export class GameSimulation {
       const wedgeMat = new THREE.MeshPhysicalMaterial({
         color: rainbowColors[i],
         clearcoat: 0.7,
-        roughness: 0.2,
+        roughness: 0.22,
       });
       const wedge = new THREE.Mesh(wedgeGeom, wedgeMat);
       wedge.position.y = 0.15;
@@ -1083,16 +1120,16 @@ export class GameSimulation {
       this.garageTurntableSpin.add(wedge);
     }
 
-    // Center golden star ring
+    // Center golden star ring (subtle selective HDR sheen)
     const starRing = new THREE.Mesh(
-      new THREE.TorusGeometry(2.35, 0.08, 10, 40),
+      new THREE.TorusGeometry(2.35, 0.09, 10, 40),
       new THREE.MeshPhysicalMaterial({
         color: '#FFD54F',
         emissive: '#FFA000',
-        emissiveIntensity: 0.25,
-        metalness: 0.35,
-        roughness: 0.22,
-        clearcoat: 0.7,
+        emissiveIntensity: 0.85,
+        metalness: 0.45,
+        roughness: 0.2,
+        clearcoat: 0.75,
       })
     );
     starRing.rotation.x = Math.PI / 2;
@@ -1471,7 +1508,7 @@ export class GameSimulation {
 
     // Check pickups, gates, rocks, ramps, Double-Dipper, multiply/divide, mud & story beats
     if (!this.activeDrama) {
-      this.evaluateTrackInteractions(trackProgress);
+      this.evaluateTrackInteractions(trackProgress, simDt);
     }
 
     // Update AI rivals & check racer-to-racer bump addition (A + B = C)
@@ -1490,6 +1527,9 @@ export class GameSimulation {
 
     // Camera follow (or Neon's Bullet-Time Drama Camera Director!) & live pedal-kart audio
     const sample = this.track.sampleAt(this.playerS);
+    if (this.dramaFlights.length > 0) {
+      this.updateDramaFlights(dt, this.playerKart.group.position, sample.right, sample.tangent);
+    }
     const speedRatio = THREE.MathUtils.clamp(
       (this.playerSpeed - 10) / 24 + (this.boostTimer > 0 ? 0.28 : 0),
       0,
@@ -1623,6 +1663,7 @@ export class GameSimulation {
 
   private computeAssistTargetLane(): number {
     const roadHalf = this.track.roadHalfWidth;
+    const magnetOn = this.settings.numberMagnet;
 
     // 1. In Rally Math, dodge rocks directly ahead
     if (this.mode === 'rally-math') {
@@ -1637,52 +1678,79 @@ export class GameSimulation {
         }
       }
 
-      // Steer gently toward upcoming merge gate or ramp
-      for (const f of this.track.features) {
-        if (f.triggered) continue;
-        if (f.type !== 'merge-gate' && f.type !== 'ramp') continue;
-        const ds = f.z - this.playerS;
-        if (ds > 2 && ds < 34) {
-          return f.laneX * roadHalf;
+      // Only pull toward upcoming merge gates or ramps when Number Magnet is enabled
+      if (magnetOn) {
+        for (const f of this.track.features) {
+          if (f.triggered) continue;
+          if (f.type !== 'merge-gate' && f.type !== 'ramp') continue;
+          const ds = f.z - this.playerS;
+          if (ds > 2 && ds < 34) {
+            return f.laneX * roadHalf;
+          }
         }
       }
     }
 
-    // 2. Steer gently toward nearest uncollected Numberblob ahead
-    let bestBlobDist = 28;
-    let bestBlobLane: number | null = null;
-    for (const blob of this.track.blobPickups) {
-      if (blob.collected) continue;
-      const ds = blob.s - this.playerS;
-      if (ds > 1 && ds < bestBlobDist) {
-        bestBlobDist = ds;
-        bestBlobLane = blob.laneX * roadHalf;
+    // 2. Steer gently toward nearest uncollected Numberblob ahead ONLY when Number Magnet is ON
+    if (magnetOn) {
+      let bestBlobDist = 28;
+      let bestBlobLane: number | null = null;
+      for (const blob of this.track.blobPickups) {
+        if (blob.collected) continue;
+        const ds = blob.s - this.playerS;
+        if (ds > 1 && ds < bestBlobDist) {
+          bestBlobDist = ds;
+          bestBlobLane = blob.laneX * roadHalf;
+        }
+      }
+      if (bestBlobLane !== null) {
+        return bestBlobLane;
       }
     }
-    if (bestBlobLane !== null) {
-      return bestBlobLane;
-    }
 
-    // 3. In Count & Cruise, glide smoothly toward center of counting gates
+    // 3. Keep gently centered on the road
     return 0;
   }
 
-  private evaluateTrackInteractions(trackProgress: number): void {
+  private evaluateTrackInteractions(trackProgress: number, dt: number): void {
     const roadHalf = this.track.roadHalfWidth;
+    const magnetOn = this.settings.numberMagnet;
     const playerWorldPos = this.track.getWorldPosition(
       this.playerS,
       this.playerLane / roadHalf,
       this.playerY + 0.6
     );
 
-    // 1. Numberblobs
+    // 1. Numberblobs — magnetically zip toward player when Number Magnet is ON, or stay strictly in lane when OFF
     for (const blob of this.track.blobPickups) {
       if (blob.collected) continue;
-      const ds = Math.abs(this.playerS - blob.s);
-      if (ds > 2.6) continue;
+      const signedDs = blob.s - this.playerS;
+      const absDs = Math.abs(signedDs);
+
+      if (magnetOn && signedDs > -1.5 && signedDs < 14.5) {
+        const blobLane = blob.laneX * roadHalf;
+        const laneGap = Math.abs(this.playerLane - blobLane);
+        if (laneGap < 6.5) {
+          const pullAlpha = 1 - Math.exp(-Math.min(dt, 0.08) * 9.5);
+          blob.mesh.position.lerp(playerWorldPos, pullAlpha);
+          if (blob.mesh.position.distanceTo(playerWorldPos) < 2.65) {
+            blob.collected = true;
+            blob.mesh.visible = false;
+            this.blobsCollected++;
+            this.boostCharge = Math.min(1, this.boostCharge + 0.22);
+            this.sound.playBlobPickup();
+            this.particles.emitMathMagic(blob.mesh.position, blob.color, 12);
+            continue;
+          }
+        }
+      }
+
+      const pickupDs = magnetOn ? 2.8 : 2.15;
+      const pickupLane = magnetOn ? 3.1 : 2.0;
+      if (absDs > pickupDs) continue;
 
       const blobLane = blob.laneX * roadHalf;
-      if (Math.abs(this.playerLane - blobLane) < 3.0 && this.playerY < 3.4) {
+      if (Math.abs(this.playerLane - blobLane) < pickupLane && this.playerY < 3.4) {
         blob.collected = true;
         blob.mesh.visible = false;
         this.blobsCollected++;
@@ -2263,31 +2331,6 @@ export class GameSimulation {
     }
   }
 
-  private spawnPoppedActor(droppedCount: NumberblockId, origin: THREE.Vector3): void {
-    const mesh = createPoppedNumberblockActor(droppedCount);
-    const side = Math.random() > 0.5 ? 1 : -1;
-    mesh.position.set(origin.x + side * 0.9, origin.y + 0.9, origin.z);
-    this.sceneManager.scene.add(mesh);
-
-    const sample = this.track.sampleAt(this.playerS);
-    const velocity = new THREE.Vector3()
-      .addScaledVector(sample.right, side * (4.2 + Math.random() * 2.5))
-      .addScaledVector(sample.tangent, -2.5)
-      .add(new THREE.Vector3(0, 8.5, 0));
-
-    this.poppedActors.push({
-      mesh,
-      velocity,
-      rotVel: new THREE.Vector3(
-        (Math.random() - 0.5) * 6,
-        (Math.random() - 0.5) * 7,
-        (Math.random() - 0.5) * 6
-      ),
-      life: 2.3,
-      groundY: sample.position.y + 0.35,
-    });
-  }
-
   private updatePoppedActors(dt: number): void {
     if (this.poppedActors.length === 0) return;
     for (let i = this.poppedActors.length - 1; i >= 0; i--) {
@@ -2389,11 +2432,20 @@ export class GameSimulation {
       );
       ai.s = Math.min(this.track.length - 12, ai.s + ai.currentSpeed * dt);
 
-      // Periodic smooth lane weaving + rock avoidance
+      // Periodic smooth lane weaving + optional Number Magnet attraction for friendly helpers
       ai.laneTimer -= dt;
       if (ai.laneTimer <= 0) {
         ai.laneTimer = 1.6 + ((ai.id * 0.37) % 1.4);
         ai.targetLaneX = Math.sin(this.elapsedTime * 0.7 + ai.phase) * (maxLane * 0.72);
+      }
+      if (
+        this.settings.numberMagnet &&
+        ai.isFriendlyHelper &&
+        ai.bumpCooldown <= 0 &&
+        deltaS > 3 &&
+        deltaS < 26
+      ) {
+        ai.targetLaneX = THREE.MathUtils.clamp(this.playerLane, -maxLane, maxLane);
       }
 
       for (const f of this.track.features) {
@@ -2804,7 +2856,11 @@ export class GameSimulation {
       grantBoost: boolean;
     }
   ): void {
-    // If parent disabled Dramatic Slow-Mo, execute instant snappy transformation
+    const sample = this.track.sampleAt(this.playerS);
+    const side = this.dramaSideSign === 1 ? -1 : 1;
+    this.dramaSideSign = side;
+
+    // If parent disabled Dramatic Slow-Mo, still show snappy physical jump-on / fly-off 3D animation!
     if (!this.settings.dramaticSlowMo) {
       this.applyPlayerNumberChange(targetId);
       this.playerKart.triggerTransformFlash(event.color);
@@ -2813,12 +2869,13 @@ export class GameSimulation {
         this.boostTimer = Math.max(this.boostTimer, 2.0);
       }
       if (opts.isSubtraction) {
+        this.launchSplitFlights(event, targetId, side, 1.05, sample);
         if (opts.poppedCount > 0) {
-          this.spawnPoppedActor(clampNumberblockId(opts.poppedCount), worldPos);
           this.particles.emitPoppedBlocks(worldPos, opts.poppedCount, opts.poppedColor);
         }
         this.sound.playBumpSubtract();
       } else {
+        this.launchCombineFlights(event, side, 0.36, sample);
         this.sound.playCombineMagic();
         this.particles.emitMathMagic(worldPos, event.color, 26);
         this.particles.emitConfetti(worldPos, 24);
@@ -2829,20 +2886,22 @@ export class GameSimulation {
     }
 
     this.cancelDramaSequence();
-    this.dramaSideSign = this.dramaSideSign === 1 ? -1 : 1;
+    const isCombineOp = event.operator === '+' || event.operator === '×';
+    const transformAt = isCombineOp ? 0.56 : 0.24;
 
     this.activeDrama = {
       elapsed: 0,
-      duration: 2.15,
+      duration: 2.20,
       event,
       targetId,
       transformed: false,
       revealed: false,
-      sideSign: this.dramaSideSign,
+      sideSign: side,
       poppedCount: opts.poppedCount,
       poppedColor: opts.poppedColor,
       isSubtraction: opts.isSubtraction,
       grantBoost: opts.grantBoost,
+      transformAt,
     };
 
     // Beat 0: Bullet-time entry — duck music, bass whoosh, shockwave ring, cinema overlay & voiceover
@@ -2854,6 +2913,209 @@ export class GameSimulation {
     this.particles.emitDramaShockwave(worldPos, event.color);
     this.ui.showDramaCutscene(event);
     this.ui.setSpeedLines(false);
+
+    // For + and ×: immediately spawn incoming 3D Numberblock(s) leaping in an arc ONTO the player's car!
+    if (isCombineOp) {
+      this.launchCombineFlights(event, side, transformAt, sample);
+    }
+  }
+
+  private launchCombineFlights(
+    event: MathEventPayload,
+    sideSign: 1 | -1,
+    duration: number,
+    sample: { right: THREE.Vector3; tangent: THREE.Vector3 }
+  ): void {
+    if (event.operator === '×') {
+      // Multiplication (A × M = C): spawn M - 1 glowing clones of A leaping symmetrically from left & right!
+      const cloneCount = Math.min(4, Math.max(1, event.right - 1));
+      const cloneId = clampNumberblockId(event.left);
+      const colorHex = NUMBERBLOCK_SPECS[cloneId].primaryColor;
+      for (let i = 0; i < cloneCount; i++) {
+        const sign = i % 2 === 0 ? sideSign : -sideSign;
+        const spread = 4.2 + Math.floor(i / 2) * 2.1;
+        const fwd = 3.8 + (i % 2) * 1.1;
+        this.spawnDramaFlight({
+          id: cloneId,
+          kind: 'leap-in',
+          duration,
+          startOffset: new THREE.Vector3(sign * spread, 1.0 + i * 0.25, fwd),
+          endOffset: new THREE.Vector3(0, 1.9, 0.1),
+          arcHeight: 4.5 + (i % 2) * 0.9,
+          spinVel: new THREE.Vector3(1.4, sign * 7.5, -sign * 2.2),
+          colorHex,
+          sample,
+        });
+      }
+    } else {
+      // Addition (A + B = C): spawn exact Numberblock B leaping excitedly ONTO the driver's car!
+      const addId = clampNumberblockId(event.right);
+      const colorHex = NUMBERBLOCK_SPECS[addId].primaryColor;
+      this.spawnDramaFlight({
+        id: addId,
+        kind: 'leap-in',
+        duration,
+        startOffset: new THREE.Vector3(sideSign * 4.6, 0.85, 4.4),
+        endOffset: new THREE.Vector3(0, 1.95, 0.05),
+        arcHeight: 4.8,
+        spinVel: new THREE.Vector3(1.2, sideSign * 8.0, -sideSign * 2.4),
+        colorHex,
+        sample,
+      });
+    }
+  }
+
+  private launchSplitFlights(
+    event: MathEventPayload,
+    remainingId: NumberblockId,
+    sideSign: 1 | -1,
+    duration: number,
+    sample: { right: THREE.Vector3; tangent: THREE.Vector3 }
+  ): void {
+    if (event.operator === '÷') {
+      // Division (A ÷ D = C): launch D - 1 equal 3D teams of size C flying gracefully off left & right!
+      const extraTeams = Math.min(4, Math.max(1, event.right - 1));
+      const colorHex = NUMBERBLOCK_SPECS[remainingId].primaryColor;
+      for (let i = 0; i < extraTeams; i++) {
+        const sign = i % 2 === 0 ? sideSign : -sideSign;
+        const lateral = 5.4 + Math.floor(i / 2) * 2.3;
+        const back = -1.6 - Math.floor(i / 2) * 1.4;
+        this.spawnDramaFlight({
+          id: remainingId,
+          kind: 'fly-off',
+          duration,
+          startOffset: new THREE.Vector3(sign * 0.45, 2.1, 0),
+          endOffset: new THREE.Vector3(sign * lateral, 0.5, back),
+          arcHeight: 4.7 + (i % 2) * 0.7,
+          spinVel: new THREE.Vector3(2.8, sign * 5.8, -sign * 4.2),
+          colorHex,
+          sample,
+        });
+      }
+    } else {
+      // Subtraction (A - B = C): launch the exact popped 3D Numberblock B off the top/side of the car!
+      const droppedId = clampNumberblockId(event.right);
+      const colorHex = NUMBERBLOCK_SPECS[droppedId].primaryColor;
+      this.spawnDramaFlight({
+        id: droppedId,
+        kind: 'fly-off',
+        duration,
+        startOffset: new THREE.Vector3(0, 2.25, 0.1),
+        endOffset: new THREE.Vector3(sideSign * 6.4, 0.45, -2.5),
+        arcHeight: 5.2,
+        spinVel: new THREE.Vector3(3.4, sideSign * 6.5, -sideSign * 5.0),
+        colorHex,
+        sample,
+      });
+    }
+  }
+
+  private spawnDramaFlight(params: {
+    id: NumberblockId;
+    kind: 'leap-in' | 'fly-off';
+    duration: number;
+    startOffset: THREE.Vector3;
+    endOffset: THREE.Vector3;
+    arcHeight: number;
+    spinVel: THREE.Vector3;
+    colorHex: string;
+    sample: { right: THREE.Vector3; tangent: THREE.Vector3 };
+  }): void {
+    const actorMode = params.kind === 'leap-in' ? 'leap' : 'pop';
+    const mesh = createPoppedNumberblockActor(params.id, actorMode);
+    const anchor = this.playerKart.group.position;
+    mesh.position
+      .copy(anchor)
+      .addScaledVector(params.sample.right, params.startOffset.x)
+      .addScaledVector(params.sample.tangent, params.startOffset.z);
+    mesh.position.y += params.startOffset.y;
+    this.sceneManager.scene.add(mesh);
+
+    this.dramaFlights.push({
+      mesh,
+      kind: params.kind,
+      elapsed: 0,
+      duration: Math.max(0.25, params.duration),
+      startOffset: params.startOffset,
+      endOffset: params.endOffset,
+      arcHeight: params.arcHeight,
+      spinVel: params.spinVel,
+      colorHex: params.colorHex,
+      trailAccum: 0,
+    });
+  }
+
+  private updateDramaFlights(
+    dt: number,
+    anchorPos: THREE.Vector3,
+    rightVec: THREE.Vector3,
+    fwdVec: THREE.Vector3
+  ): void {
+    for (let i = this.dramaFlights.length - 1; i >= 0; i--) {
+      const f = this.dramaFlights[i];
+      f.elapsed += dt;
+      const t = THREE.MathUtils.clamp(f.elapsed / f.duration, 0, 1);
+
+      // Ease-out for fly-off (bursts fast off car then hangs heroically in slow-mo),
+      // Ease-in-out for leap-in (lifts off gracefully then accelerates into landing impact!)
+      const eased =
+        f.kind === 'fly-off'
+          ? 1 - Math.pow(1 - t, 2.2)
+          : t < 0.5
+            ? 2 * t * t
+            : 1 - Math.pow(-2 * t + 2, 2) / 2;
+
+      const lx = THREE.MathUtils.lerp(f.startOffset.x, f.endOffset.x, eased);
+      const lz = THREE.MathUtils.lerp(f.startOffset.z, f.endOffset.z, eased);
+      // Parabolic jump arc + joyful little bounce at the tail of a fly-off landing
+      let ly =
+        THREE.MathUtils.lerp(f.startOffset.y, f.endOffset.y, eased) +
+        Math.sin(t * Math.PI) * f.arcHeight;
+      if (f.kind === 'fly-off' && t > 0.78) {
+        const bt = (t - 0.78) / 0.22;
+        ly += Math.sin(bt * Math.PI) * 1.15;
+      }
+
+      f.mesh.position
+        .copy(anchorPos)
+        .addScaledVector(rightVec, lx)
+        .addScaledVector(fwdVec, lz);
+      f.mesh.position.y += Math.max(0.15, ly);
+
+      f.mesh.rotation.x += f.spinVel.x * dt;
+      f.mesh.rotation.y += f.spinVel.y * dt;
+      f.mesh.rotation.z += f.spinVel.z * dt;
+
+      // Expressive scale pop on entry / smooth shrink on fusion or exit
+      if (f.kind === 'leap-in') {
+        const scale = t > 0.85 ? THREE.MathUtils.lerp(1.12, 0.4, (t - 0.85) / 0.15) : 1.0 + Math.sin(t * Math.PI) * 0.18;
+        f.mesh.scale.setScalar(scale);
+      } else {
+        const scale = t > 0.82 ? THREE.MathUtils.lerp(1.05, 0.12, (t - 0.82) / 0.18) : 1.0 + Math.sin(t * Math.PI) * 0.12;
+        f.mesh.scale.setScalar(scale);
+      }
+
+      // Luminous HDR stardust ribbon trail following the flying/leaping Numberblock
+      f.trailAccum += dt;
+      if (f.trailAccum >= 0.045) {
+        f.trailAccum = 0;
+        this.particles.emitFlightTrail(f.mesh.position, f.colorHex, 3);
+      }
+
+      if (t >= 1) {
+        this.sceneManager.scene.remove(f.mesh);
+        this.disposeObjectTree(f.mesh);
+        this.dramaFlights.splice(i, 1);
+      }
+    }
+  }
+
+  private clearDramaFlights(): void {
+    for (const f of this.dramaFlights) {
+      this.sceneManager.scene.remove(f.mesh);
+      this.disposeObjectTree(f.mesh);
+    }
+    this.dramaFlights = [];
   }
 
   private stepActiveDrama(dt: number): number {
@@ -2863,23 +3125,30 @@ export class GameSimulation {
     drama.elapsed += dt;
     const progress = THREE.MathUtils.clamp(drama.elapsed / drama.duration, 0, 1);
 
+    const sample = this.track.sampleAt(this.playerS);
     const worldPos = this.track.getWorldPosition(
       this.playerS,
       this.playerLane / this.track.roadHalfWidth,
       this.playerY + 0.9
     );
 
-    // Beat 1 (0.45s): Physical 3D transformation + emissive hover flash + popped blocks/wheels
-    if (!drama.transformed && drama.elapsed >= 0.45) {
+    // Beat 1: Physical 3D transformation right on touchdown (+/×) or knock-off launch (-/÷)!
+    if (!drama.transformed && drama.elapsed >= drama.transformAt) {
       drama.transformed = true;
       this.applyPlayerNumberChange(drama.targetId);
       this.playerKart.triggerTransformFlash(drama.event.color);
-      this.sceneManager.triggerCameraShake(0.28, 0.26);
+      this.sceneManager.triggerCameraShake(0.30, 0.28);
 
       if (drama.isSubtraction) {
         this.sound.playBumpSubtract();
+        this.launchSplitFlights(
+          drama.event,
+          drama.targetId,
+          drama.sideSign,
+          Math.max(1.45, drama.duration - drama.elapsed - 0.1),
+          sample
+        );
         if (drama.poppedCount > 0) {
-          this.spawnPoppedActor(clampNumberblockId(drama.poppedCount), worldPos);
           this.particles.emitPoppedBlocks(worldPos, Math.min(10, drama.poppedCount), drama.poppedColor);
         }
       } else {
@@ -2889,15 +3158,15 @@ export class GameSimulation {
       this.syncHudImmediate();
     }
 
-    // Beat 2 (1.10s): Triumphant reveal chord + confetti shower
-    if (!drama.revealed && drama.elapsed >= 1.10) {
+    // Beat 2 (1.15s): Triumphant reveal chord + confetti shower
+    if (!drama.revealed && drama.elapsed >= 1.15) {
       drama.revealed = true;
       this.sound.playDramaReveal();
       this.particles.emitConfetti(worldPos, 44);
       this.particles.emitMathMagic(worldPos, drama.event.color, 32);
     }
 
-    // Beat 3 (2.15s): Snap back into full speed with turbo boost!
+    // Beat 3 (2.20s): Snap back into full speed with turbo boost!
     if (drama.elapsed >= drama.duration) {
       const shouldBoost = drama.grantBoost;
       this.cancelDramaSequence();

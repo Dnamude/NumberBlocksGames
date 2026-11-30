@@ -93,6 +93,7 @@ export interface ParentSettings {
   carSpeed: CarSpeedSetting;
   raceLength: RaceLengthSetting;
   dramaticSlowMo: boolean;
+  numberMagnet: boolean;
 }
 
 export interface MathEventPayload {

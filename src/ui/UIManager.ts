@@ -469,6 +469,7 @@ export class UIManager {
   private toggleAutoSteer!: HTMLButtonElement;
   private togglePitStop!: HTMLButtonElement;
   private toggleDramaticSlowMo!: HTMLButtonElement;
+  private toggleNumberMagnet!: HTMLButtonElement;
   private segSpeedButtons = new Map<CarSpeedSetting, HTMLButtonElement>();
   private segLengthButtons = new Map<RaceLengthSetting, HTMLButtonElement>();
   private segCount5!: HTMLButtonElement;
@@ -1423,6 +1424,12 @@ export class UIManager {
       'Cinematic slow-motion + voiceover on math',
       () =>
         this.patchSetting({ dramaticSlowMo: !this.settings.dramaticSlowMo })
+    );
+    this.toggleNumberMagnet = this.addToggleRow(
+      drawer,
+      'Number Magnet',
+      'Pulls nearby numbers & blobs toward your car',
+      () => this.patchSetting({ numberMagnet: !this.settings.numberMagnet })
     );
 
     // Car Speed: Slow | Normal | Fast
@@ -2633,6 +2640,10 @@ export class UIManager {
     this.setToggleState(
       this.toggleDramaticSlowMo,
       Boolean(settings.dramaticSlowMo)
+    );
+    this.setToggleState(
+      this.toggleNumberMagnet,
+      Boolean(settings.numberMagnet)
     );
 
     for (const [speedVal, btn] of this.segSpeedButtons.entries()) {

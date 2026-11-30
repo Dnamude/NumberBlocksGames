@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-type ParticleKind = 'confetti' | 'magic' | 'dust' | 'mud' | 'block' | 'shockwave';
+type ParticleKind = 'confetti' | 'magic' | 'stardust' | 'dust' | 'mud' | 'block' | 'shockwave';
 
 interface ParticleSlot {
   kind: ParticleKind;
@@ -43,12 +43,21 @@ export class ParticleSystem {
 
     const confettiGeom = new THREE.PlaneGeometry(0.42, 0.26);
     const magicGeom = new THREE.OctahedronGeometry(0.24, 0);
+    const stardustGeom = new THREE.OctahedronGeometry(0.17, 0);
     const dustGeom = new THREE.SphereGeometry(0.28, 10, 8);
     const mudGeom = new THREE.SphereGeometry(0.18, 8, 6);
     const blockGeom = new THREE.BoxGeometry(0.68, 0.68, 0.68);
     const shockwaveGeom = new THREE.TorusGeometry(1.0, 0.085, 14, 48);
 
-    this.geometries.push(confettiGeom, magicGeom, dustGeom, mudGeom, blockGeom, shockwaveGeom);
+    this.geometries.push(
+      confettiGeom,
+      magicGeom,
+      stardustGeom,
+      dustGeom,
+      mudGeom,
+      blockGeom,
+      shockwaveGeom
+    );
 
     // Pre-allocate pools for zero-GC runtime performance
     this.allocatePool('confetti', 90, confettiGeom, () =>
@@ -64,11 +73,25 @@ export class ParticleSystem {
       new THREE.MeshStandardMaterial({
         color: '#FFD54F',
         emissive: '#FFC107',
-        emissiveIntensity: 0.95,
+        emissiveIntensity: 1.35,
         roughness: 0.2,
         metalness: 0.15,
         transparent: true,
         opacity: 1,
+      })
+    );
+
+    this.allocatePool('stardust', 80, stardustGeom, () =>
+      new THREE.MeshStandardMaterial({
+        color: '#FFFDE7',
+        emissive: '#FFD54F',
+        emissiveIntensity: 2.0,
+        roughness: 0.12,
+        metalness: 0.15,
+        transparent: true,
+        opacity: 1,
+        toneMapped: false,
+        depthWrite: false,
       })
     );
 
@@ -106,7 +129,7 @@ export class ParticleSystem {
       new THREE.MeshStandardMaterial({
         color: '#FFF8E1',
         emissive: '#FFD54F',
-        emissiveIntensity: 1.9,
+        emissiveIntensity: 2.2,
         roughness: 0.12,
         metalness: 0.2,
         transparent: true,
@@ -577,6 +600,62 @@ export class ParticleSystem {
     }
   }
 
+  public emitFlightTrail(origin: THREE.Vector3, colorHex: string, count = 4): void {
+    if (this.disposed) return;
+
+    for (let i = 0; i < count; i++) {
+      const slot = this.acquireSlot('stardust');
+      if (!slot) break;
+
+      const angle = Math.random() * Math.PI * 2;
+      const radialSpeed = 0.55 + Math.random() * 1.15;
+      const isGold = i % 2 === 0;
+      const isWhiteCore = i % 4 === 0;
+
+      slot.active = true;
+      slot.age = 0;
+      slot.maxAge = 0.42 + Math.random() * 0.22;
+      slot.mesh.position.set(
+        origin.x + (Math.random() - 0.5) * 0.34,
+        origin.y + (Math.random() - 0.5) * 0.34,
+        origin.z + (Math.random() - 0.5) * 0.34
+      );
+      slot.mesh.rotation.set(
+        Math.random() * Math.PI,
+        Math.random() * Math.PI,
+        Math.random() * Math.PI
+      );
+      slot.velocity.set(
+        Math.cos(angle) * radialSpeed,
+        0.5 + Math.random() * 1.0,
+        Math.sin(angle) * radialSpeed
+      );
+      slot.rotVel.set(
+        (Math.random() - 0.5) * 8,
+        6 + Math.random() * 6,
+        (Math.random() - 0.5) * 8
+      );
+      slot.gravity = -0.7;
+      slot.groundY = -999;
+      slot.bounceFactor = 0;
+      slot.startScale = isWhiteCore ? 1.1 : 0.78 + Math.random() * 0.38;
+      slot.endScale = 0.04;
+      slot.fadeOut = true;
+      slot.swirlPhase = angle;
+      slot.swirlSpeed = 6.5;
+
+      const col = isWhiteCore ? '#FFFDE7' : isGold ? '#FFD54F' : colorHex;
+      slot.material.color.set(col);
+      if (slot.material instanceof THREE.MeshStandardMaterial) {
+        slot.material.emissive.set(isWhiteCore ? '#FFE082' : isGold ? '#FFC107' : colorHex);
+        slot.material.emissiveIntensity = 2.0;
+      }
+      slot.material.opacity = 1;
+      slot.mesh.scale.setScalar(slot.startScale);
+      slot.mesh.visible = true;
+    }
+  }
+
   public emitDramaShockwave(pos: THREE.Vector3, colorHex: string): void {
     if (this.disposed) return;
 
@@ -602,7 +681,7 @@ export class ParticleSystem {
       ringSlot.material.color.set('#FFF9C4');
       if (ringSlot.material instanceof THREE.MeshStandardMaterial) {
         ringSlot.material.emissive.set(colorHex);
-        ringSlot.material.emissiveIntensity = 2.1;
+        ringSlot.material.emissiveIntensity = 2.2;
       }
       ringSlot.material.opacity = 1;
       ringSlot.mesh.scale.set(ringSlot.startScale, ringSlot.startScale, ringSlot.startScale * 1.4);
@@ -647,7 +726,7 @@ export class ParticleSystem {
       slot.material.color.set(isGold ? '#FFE57F' : colorHex);
       if (slot.material instanceof THREE.MeshStandardMaterial) {
         slot.material.emissive.set(isGold ? '#FFB300' : colorHex);
-        slot.material.emissiveIntensity = 1.35;
+        slot.material.emissiveIntensity = 1.65;
       }
       slot.material.opacity = 1;
       slot.mesh.scale.setScalar(slot.startScale);
@@ -679,7 +758,7 @@ export class ParticleSystem {
         slot.mesh.scale.set(radiusScale, radiusScale, thicknessScale);
         slot.material.opacity = Math.max(0, 1 - t * t);
         if (slot.material instanceof THREE.MeshStandardMaterial) {
-          slot.material.emissiveIntensity = 2.1 * (1 - t * 0.45);
+          slot.material.emissiveIntensity = 2.2 * (1 - t * 0.4);
         }
         continue;
       }
@@ -694,6 +773,10 @@ export class ParticleSystem {
         const swirl = slot.age * slot.swirlSpeed + slot.swirlPhase;
         slot.mesh.position.x += Math.cos(swirl) * 1.4 * step;
         slot.mesh.position.z += Math.sin(swirl) * 1.4 * step;
+      } else if (slot.kind === 'stardust') {
+        const swirl = slot.age * slot.swirlSpeed + slot.swirlPhase;
+        slot.mesh.position.x += Math.cos(swirl) * 0.45 * step;
+        slot.mesh.position.z += Math.sin(swirl) * 0.45 * step;
       }
 
       slot.mesh.position.addScaledVector(slot.velocity, step);

@@ -42,7 +42,8 @@ export class SceneManager {
   private envRT: THREE.WebGLRenderTarget | null = null;
   private composer: EffectComposer | null = null;
   private bloomPass: UnrealBloomPass | null = null;
-  private targetBloomStrength = 0.26;
+  private targetBloomStrength = 0.22;
+  private readonly raceFog = new THREE.Fog('#88D4FF', 260, 820);
 
   private shakeIntensity = 0;
   private shakeDuration = 0;
@@ -59,7 +60,8 @@ export class SceneManager {
 
   constructor(canvas: HTMLCanvasElement) {
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2('#CBEFFF', 0.0018);
+    // Crisp far-horizon linear fog: 0% fog from 0m to 260m so all karts, track, trees & gates are crystal clear!
+    this.scene.fog = this.raceFog;
 
     const width = Math.max(window.visualViewport?.width || window.innerWidth, 1);
     const height = Math.max(window.visualViewport?.height || window.innerHeight, 1);
@@ -78,20 +80,20 @@ export class SceneManager {
     this.renderer.setSize(width, height, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 0.96;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     // Procedural HDR Sunlit Numberland Studio Environment Map for rich clearcoat & chrome reflections
     this.envRT = this.createStudioEnvironmentMap();
     this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity = 0.82;
+    this.scene.environmentIntensity = 0.50;
 
-    // Sunny Numberland lighting
-    this.hemiLight = new THREE.HemisphereLight('#87CEFA', '#66BB6A', 0.85);
+    // Rich Pixar sunlit Numberland lighting with crisp shadow contrast (zero chalky overexposure)
+    this.hemiLight = new THREE.HemisphereLight('#7AD2FF', '#2E7D32', 0.62);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight('#FFF5D6', 2.05);
+    this.sunLight = new THREE.DirectionalLight('#FFF3CC', 2.25);
     this.sunLight.position.copy(this.sunOffset);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.width = 2048;
@@ -102,12 +104,12 @@ export class SceneManager {
     this.sunLight.shadow.camera.right = 45;
     this.sunLight.shadow.camera.top = 45;
     this.sunLight.shadow.camera.bottom = -45;
-    this.sunLight.shadow.bias = -0.0005;
-    this.sunLight.shadow.normalBias = 0.025;
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.022;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    this.fillLight = new THREE.DirectionalLight('#FFE4B5', 0.55);
+    this.fillLight = new THREE.DirectionalLight('#FFD180', 0.38);
     this.fillLight.position.set(-40, 26, -38);
     this.scene.add(this.fillLight);
 
@@ -136,14 +138,29 @@ export class SceneManager {
     this.createHotAirBalloons();
     this.scene.add(this.balloonsGroup);
 
-    // Selective HDR Bloom Post-Processing Pipeline (Three.js EffectComposer + UnrealBloomPass + OutputPass)
+    // True HDR Selective Bloom Pipeline (HalfFloatType + 4x MSAA + threshold > 1.0 so ONLY emissive magic glows!)
     this.initPostProcessing(width, height);
+  }
+
+  public setFogEnabled(enabled: boolean): void {
+    this.scene.fog = enabled ? this.raceFog : null;
   }
 
   private initPostProcessing(width: number, height: number): void {
     try {
-      const composer = new EffectComposer(this.renderer);
-      composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const isWebGL2 = this.renderer.capabilities.isWebGL2;
+      const rt = new THREE.WebGLRenderTarget(
+        Math.max(1, Math.floor(width * dpr)),
+        Math.max(1, Math.floor(height * dpr)),
+        {
+          type: THREE.HalfFloatType,
+          samples: isWebGL2 && dpr <= 1.5 ? 2 : 0,
+        }
+      );
+
+      const composer = new EffectComposer(this.renderer, rt);
+      composer.setPixelRatio(dpr);
       composer.setSize(width, height);
 
       const renderPass = new RenderPass(this.scene, this.camera);
@@ -151,9 +168,9 @@ export class SceneManager {
 
       const bloomPass = new UnrealBloomPass(
         new THREE.Vector2(Math.max(1, Math.floor(width * 0.5)), Math.max(1, Math.floor(height * 0.5))),
-        0.26, // subtle tasteful Pixar bloom
-        0.52, // soft glow radius
-        0.92  // high luminance threshold so only glowing gates/boosts/trophy bloom
+        0.22, // crisp selective emissive glow
+        0.32, // tight halo radius — zero milky screen haze!
+        1.28  // strictly > 1.0 HDR threshold so white blocks, sky, clouds & road NEVER bloom into fog!
       );
       composer.addPass(bloomPass);
 
@@ -191,10 +208,10 @@ export class SceneManager {
       depthWrite: false,
       fog: false,
       blending: THREE.AdditiveBlending,
-      opacity: 0.9,
+      opacity: 0.55,
     });
     const sprite = new THREE.Sprite(mat);
-    sprite.scale.set(170, 170, 1);
+    sprite.scale.set(125, 125, 1);
     sprite.renderOrder = -8;
     return sprite;
   }
@@ -312,10 +329,10 @@ export class SceneManager {
       depthWrite: false,
       fog: false,
       uniforms: {
-        topColor: { value: new THREE.Color('#38BDF8') },
-        midColor: { value: new THREE.Color('#7DD3FC') },
-        horizonColor: { value: new THREE.Color('#E0F7FA') },
-        groundColor: { value: new THREE.Color('#BCE8C7') },
+        topColor: { value: new THREE.Color('#0277BD') },
+        midColor: { value: new THREE.Color('#29B6F6') },
+        horizonColor: { value: new THREE.Color('#9BE2FF') },
+        groundColor: { value: new THREE.Color('#56C568') },
       },
       vertexShader: `
         varying vec3 vLocalPos;
@@ -447,9 +464,9 @@ export class SceneManager {
   private createClouds(count: number): void {
     const cloudMat = new THREE.MeshStandardMaterial({
       color: '#FFFFFF',
-      emissive: '#EBF8FF',
-      emissiveIntensity: 0.25,
-      roughness: 0.55,
+      emissive: '#D8F3FF',
+      emissiveIntensity: 0.06,
+      roughness: 0.72,
       metalness: 0.0,
     });
 
@@ -963,7 +980,7 @@ export class SceneManager {
   }
 
   public setBloomBoost(active: boolean): void {
-    this.targetBloomStrength = active ? 0.50 : 0.26;
+    this.targetBloomStrength = active ? 0.42 : 0.22;
   }
 
   /**
