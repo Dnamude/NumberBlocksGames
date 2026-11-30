@@ -2748,8 +2748,7 @@ body,
   }
 
   .nb-garage-wheel-pill {
-    padding: 1px 7px;
-    font-size: 0.68rem;
+    display: none;
   }
 
   .nb-garage-catchphrase {
