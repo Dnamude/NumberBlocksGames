@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 interface CloudEntry {
   group: THREE.Group;
@@ -28,6 +32,7 @@ export class SceneManager {
   private hemiLight: THREE.HemisphereLight;
   private fillLight: THREE.DirectionalLight;
   private skyDome: THREE.Mesh;
+  private sunFlareSprite: THREE.Sprite;
   private rainbowGroup: THREE.Group;
   private mountainsGroup: THREE.Group;
   private clouds: CloudEntry[] = [];
@@ -35,6 +40,9 @@ export class SceneManager {
   private balloons: BalloonEntry[] = [];
   private balloonsGroup: THREE.Group;
   private envRT: THREE.WebGLRenderTarget | null = null;
+  private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private targetBloomStrength = 0.26;
 
   private shakeIntensity = 0;
   private shakeDuration = 0;
@@ -103,9 +111,12 @@ export class SceneManager {
     this.fillLight.position.set(-40, 26, -38);
     this.scene.add(this.fillLight);
 
-    // Sky dome
+    // Sky dome + warm golden sun halo flare
     this.skyDome = this.createSkyDome();
     this.scene.add(this.skyDome);
+
+    this.sunFlareSprite = this.createSunFlareSprite();
+    this.scene.add(this.sunFlareSprite);
 
     // Rainbow arc across the Numberland horizon
     this.rainbowGroup = this.createRainbowArc();
@@ -124,6 +135,68 @@ export class SceneManager {
     this.balloonsGroup = new THREE.Group();
     this.createHotAirBalloons();
     this.scene.add(this.balloonsGroup);
+
+    // Selective HDR Bloom Post-Processing Pipeline (Three.js EffectComposer + UnrealBloomPass + OutputPass)
+    this.initPostProcessing(width, height);
+  }
+
+  private initPostProcessing(width: number, height: number): void {
+    try {
+      const composer = new EffectComposer(this.renderer);
+      composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      composer.setSize(width, height);
+
+      const renderPass = new RenderPass(this.scene, this.camera);
+      composer.addPass(renderPass);
+
+      const bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(Math.max(1, Math.floor(width * 0.5)), Math.max(1, Math.floor(height * 0.5))),
+        0.26, // subtle tasteful Pixar bloom
+        0.52, // soft glow radius
+        0.92  // high luminance threshold so only glowing gates/boosts/trophy bloom
+      );
+      composer.addPass(bloomPass);
+
+      const outputPass = new OutputPass();
+      composer.addPass(outputPass);
+
+      this.composer = composer;
+      this.bloomPass = bloomPass;
+    } catch {
+      this.composer = null;
+      this.bloomPass = null;
+    }
+  }
+
+  private createSunFlareSprite(): THREE.Sprite {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const grad = ctx.createRadialGradient(128, 128, 4, 128, 128, 126);
+      grad.addColorStop(0.0, 'rgba(255, 253, 232, 1.0)');
+      grad.addColorStop(0.18, 'rgba(255, 240, 175, 0.85)');
+      grad.addColorStop(0.42, 'rgba(255, 215, 110, 0.28)');
+      grad.addColorStop(0.75, 'rgba(255, 200, 90, 0.06)');
+      grad.addColorStop(1.0, 'rgba(255, 200, 90, 0.0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 256, 256);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      depthWrite: false,
+      fog: false,
+      blending: THREE.AdditiveBlending,
+      opacity: 0.9,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.scale.set(170, 170, 1);
+    sprite.renderOrder = -8;
+    return sprite;
   }
 
   private createStudioEnvironmentMap(): THREE.WebGLRenderTarget {
@@ -619,10 +692,24 @@ export class SceneManager {
   public updateEnvironment(dt: number, time: number, focusPos: THREE.Vector3): void {
     if (this.disposed) return;
 
-    // Keep sky dome and distant mountains centered around the camera/focus area
+    // Keep sky dome, golden sun halo, and distant mountains centered around the camera/focus area
     this.skyDome.position.copy(this.camera.position);
+    this.sunFlareSprite.position.set(
+      this.camera.position.x + 210,
+      this.camera.position.y + 245,
+      this.camera.position.z + 360
+    );
     this.mountainsGroup.position.set(focusPos.x * 0.35, -18, focusPos.z * 0.35);
     this.rainbowGroup.position.set(focusPos.x * 0.65 + 15, focusPos.y - 115, focusPos.z + 280);
+
+    if (this.bloomPass) {
+      const alpha = 1 - Math.exp(-Math.min(dt, 0.1) * 7.5);
+      this.bloomPass.strength = THREE.MathUtils.lerp(
+        this.bloomPass.strength,
+        this.targetBloomStrength,
+        alpha
+      );
+    }
 
     // Move sun shadow frustum smoothly around focusPos
     this.sunLight.position.set(
@@ -875,33 +962,135 @@ export class SceneManager {
     }
   }
 
+  public setBloomBoost(active: boolean): void {
+    this.targetBloomStrength = active ? 0.50 : 0.26;
+  }
+
+  /**
+   * Neon's Dramatic Bullet-Time Math Cutscene Camera Director.
+   * Swoops down to a heroic close-up orbiting arc during slow-motion
+   * combine/split/multiply/divide transformations, then smoothly hands back to chase camera.
+   */
+  public setCameraDramaFocus(
+    targetPos: THREE.Vector3,
+    targetForward: THREE.Vector3,
+    progress: number,
+    dt: number,
+    sideSign: 1 | -1 = 1
+  ): void {
+    if (this.disposed) return;
+
+    const p = THREE.MathUtils.clamp(progress, 0, 1);
+    const portraitFactor = this.getPortraitFactor();
+
+    const fwd = this.tempVecA.copy(targetForward);
+    if (fwd.lengthSq() < 0.0001) {
+      fwd.set(0, 0, 1);
+    } else {
+      fwd.normalize();
+    }
+    const right = this.tempVecB.set(-fwd.z, 0, fwd.x).normalize();
+
+    // Bell-shaped envelope: ramps swiftly in (0..0.18), holds hero drama (0.18..0.82), returns smoothly (0.82..1.0)
+    const enterT = THREE.MathUtils.smoothstep(p, 0, 0.20);
+    const exitT = 1 - THREE.MathUtils.smoothstep(p, 0.80, 1.0);
+    const dramaWeight = enterT * exitT;
+
+    // Sweeping low-angle hero arc around the kart (-0.65 rad to +0.55 rad relative to behind-right/left)
+    const sweepAngle = Math.PI + sideSign * THREE.MathUtils.lerp(-0.55, 0.62, p) * dramaWeight;
+    const chaseRadius = 9.2 + portraitFactor * 3.8;
+    const heroRadius = 6.2 + portraitFactor * 3.2;
+    const radius = THREE.MathUtils.lerp(chaseRadius, heroRadius, dramaWeight);
+
+    const chaseHeight = 4.5 + portraitFactor * 1.4;
+    const heroHeight = 2.45 + portraitFactor * 0.9;
+    const height = THREE.MathUtils.lerp(chaseHeight, heroHeight, dramaWeight);
+
+    const fwdComp = Math.cos(sweepAngle) * radius;
+    const sideComp = Math.sin(sweepAngle) * radius;
+
+    this.desiredCamPos
+      .copy(targetPos)
+      .addScaledVector(fwd, fwdComp)
+      .addScaledVector(right, sideComp);
+    this.desiredCamPos.y += height;
+
+    // Focus tightly on the transforming Numberblock & kart
+    const lookAhead = THREE.MathUtils.lerp(7.5 + portraitFactor * 1.5, 0.4, dramaWeight);
+    const lookY = THREE.MathUtils.lerp(1.35 + portraitFactor * 0.25, 1.55, dramaWeight);
+
+    this.desiredLookAt.copy(targetPos).addScaledVector(fwd, lookAhead);
+    this.desiredLookAt.y += lookY;
+
+    const safeDt = Math.min(Math.max(dt, 0.001), 0.1);
+    const posAlpha = 1 - Math.exp(-safeDt * 12);
+    const lookAlpha = 1 - Math.exp(-safeDt * 14);
+    this.camera.position.lerp(this.desiredCamPos, posAlpha);
+    this.currentLookAt.lerp(this.desiredLookAt, lookAlpha);
+    this.camera.lookAt(this.currentLookAt);
+
+    // Telephoto cinema FOV zoom-in during peak transformation
+    const baseFov = 58 + portraitFactor * 14;
+    const heroFov = 46 + portraitFactor * 10;
+    const targetFov = THREE.MathUtils.lerp(baseFov, heroFov, dramaWeight);
+    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, posAlpha);
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
   public render(): void {
     if (this.disposed) return;
-    this.renderer.render(this.scene, this.camera);
+    if (this.composer) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 
   public resize(): void {
     if (this.disposed) return;
     const width = Math.max(window.visualViewport?.width || window.innerWidth, 1);
     const height = Math.max(window.visualViewport?.height || window.innerHeight, 1);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.camera.aspect = width / height;
     const portraitFactor = this.getPortraitFactor();
     const baseFov = 58 + portraitFactor * 14;
     this.camera.fov = baseFov;
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(width, height, false);
+    if (this.composer) {
+      this.composer.setPixelRatio(dpr);
+      this.composer.setSize(width, height);
+    }
+    if (this.bloomPass) {
+      this.bloomPass.resolution.set(
+        Math.max(1, Math.floor(width * 0.5)),
+        Math.max(1, Math.floor(height * 0.5))
+      );
+    }
   }
 
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
 
+    if (this.composer) {
+      this.composer.dispose();
+      this.composer = null;
+      this.bloomPass = null;
+    }
+
     if (this.envRT) {
       this.scene.environment = null;
       this.envRT.dispose();
       this.envRT = null;
     }
+
+    const flareMat = this.sunFlareSprite.material;
+    flareMat.map?.dispose();
+    flareMat.dispose();
 
     this.scene.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {

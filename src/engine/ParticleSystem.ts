@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-type ParticleKind = 'confetti' | 'magic' | 'dust' | 'mud' | 'block';
+type ParticleKind = 'confetti' | 'magic' | 'dust' | 'mud' | 'block' | 'shockwave';
 
 interface ParticleSlot {
   kind: ParticleKind;
@@ -46,8 +46,9 @@ export class ParticleSystem {
     const dustGeom = new THREE.SphereGeometry(0.28, 10, 8);
     const mudGeom = new THREE.SphereGeometry(0.18, 8, 6);
     const blockGeom = new THREE.BoxGeometry(0.68, 0.68, 0.68);
+    const shockwaveGeom = new THREE.TorusGeometry(1.0, 0.085, 14, 48);
 
-    this.geometries.push(confettiGeom, magicGeom, dustGeom, mudGeom, blockGeom);
+    this.geometries.push(confettiGeom, magicGeom, dustGeom, mudGeom, blockGeom, shockwaveGeom);
 
     // Pre-allocate pools for zero-GC runtime performance
     this.allocatePool('confetti', 90, confettiGeom, () =>
@@ -59,11 +60,11 @@ export class ParticleSystem {
       })
     );
 
-    this.allocatePool('magic', 80, magicGeom, () =>
+    this.allocatePool('magic', 108, magicGeom, () =>
       new THREE.MeshStandardMaterial({
         color: '#FFD54F',
         emissive: '#FFC107',
-        emissiveIntensity: 0.75,
+        emissiveIntensity: 0.95,
         roughness: 0.2,
         metalness: 0.15,
         transparent: true,
@@ -98,6 +99,19 @@ export class ParticleSystem {
         metalness: 0.08,
         transparent: true,
         opacity: 1,
+      })
+    );
+
+    this.allocatePool('shockwave', 8, shockwaveGeom, () =>
+      new THREE.MeshStandardMaterial({
+        color: '#FFF8E1',
+        emissive: '#FFD54F',
+        emissiveIntensity: 1.9,
+        roughness: 0.12,
+        metalness: 0.2,
+        transparent: true,
+        opacity: 1,
+        depthWrite: false,
       })
     );
   }
@@ -563,6 +577,84 @@ export class ParticleSystem {
     }
   }
 
+  public emitDramaShockwave(pos: THREE.Vector3, colorHex: string): void {
+    if (this.disposed) return;
+
+    // 1. Expanding luminous 3D Shockwave Halo Torus Ring (catches UnrealBloomPass)
+    const ringSlot = this.acquireSlot('shockwave');
+    if (ringSlot) {
+      ringSlot.active = true;
+      ringSlot.age = 0;
+      ringSlot.maxAge = 0.85;
+      ringSlot.mesh.position.set(pos.x, pos.y + 0.55, pos.z);
+      ringSlot.mesh.rotation.set(Math.PI / 2, 0, 0);
+      ringSlot.velocity.set(0, 0.28, 0);
+      ringSlot.rotVel.set(0, 0, 2.2);
+      ringSlot.gravity = 0;
+      ringSlot.groundY = -999;
+      ringSlot.bounceFactor = 0;
+      ringSlot.startScale = 0.55;
+      ringSlot.endScale = 6.2;
+      ringSlot.fadeOut = true;
+      ringSlot.swirlPhase = 0;
+      ringSlot.swirlSpeed = 0;
+
+      ringSlot.material.color.set('#FFF9C4');
+      if (ringSlot.material instanceof THREE.MeshStandardMaterial) {
+        ringSlot.material.emissive.set(colorHex);
+        ringSlot.material.emissiveIntensity = 2.1;
+      }
+      ringSlot.material.opacity = 1;
+      ringSlot.mesh.scale.set(ringSlot.startScale, ringSlot.startScale, ringSlot.startScale * 1.4);
+      ringSlot.mesh.visible = true;
+    }
+
+    // 2. Radiant swirl of 28 golden/character-colored stars
+    const starCount = 28;
+    for (let i = 0; i < starCount; i++) {
+      const slot = this.acquireSlot('magic');
+      if (!slot) break;
+
+      const angle = (i / starCount) * Math.PI * 2;
+      const tier = i % 3;
+      const speed = 5.4 + tier * 2.1 + Math.random() * 1.8;
+      const isGold = i % 2 === 0;
+
+      slot.active = true;
+      slot.age = 0;
+      slot.maxAge = 0.85 + Math.random() * 0.2;
+      slot.mesh.position.set(
+        pos.x + Math.cos(angle) * 0.8,
+        pos.y + 0.6 + tier * 0.38,
+        pos.z + Math.sin(angle) * 0.8
+      );
+      slot.mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, 0);
+      slot.velocity.set(
+        Math.cos(angle) * speed,
+        2.8 + tier * 1.6 + Math.random() * 1.8,
+        Math.sin(angle) * speed
+      );
+      slot.rotVel.set(7, 9, 6);
+      slot.gravity = -3.8;
+      slot.groundY = -999;
+      slot.bounceFactor = 0;
+      slot.startScale = 1.1 + Math.random() * 0.45;
+      slot.endScale = 0.08;
+      slot.fadeOut = true;
+      slot.swirlPhase = angle;
+      slot.swirlSpeed = 10.5;
+
+      slot.material.color.set(isGold ? '#FFE57F' : colorHex);
+      if (slot.material instanceof THREE.MeshStandardMaterial) {
+        slot.material.emissive.set(isGold ? '#FFB300' : colorHex);
+        slot.material.emissiveIntensity = 1.35;
+      }
+      slot.material.opacity = 1;
+      slot.mesh.scale.setScalar(slot.startScale);
+      slot.mesh.visible = true;
+    }
+  }
+
   public update(dt: number): void {
     if (this.disposed) return;
     const step = Math.min(dt, 0.05);
@@ -575,6 +667,20 @@ export class ParticleSystem {
       if (t >= 1) {
         slot.active = false;
         slot.mesh.visible = false;
+        continue;
+      }
+
+      if (slot.kind === 'shockwave') {
+        slot.mesh.position.addScaledVector(slot.velocity, step);
+        slot.mesh.rotation.z += slot.rotVel.z * step;
+        const easeOut = 1 - Math.pow(1 - t, 3);
+        const radiusScale = THREE.MathUtils.lerp(slot.startScale, slot.endScale, easeOut);
+        const thicknessScale = THREE.MathUtils.lerp(1.4, 0.45, t);
+        slot.mesh.scale.set(radiusScale, radiusScale, thicknessScale);
+        slot.material.opacity = Math.max(0, 1 - t * t);
+        if (slot.material instanceof THREE.MeshStandardMaterial) {
+          slot.material.emissiveIntensity = 2.1 * (1 - t * 0.45);
+        }
         continue;
       }
 

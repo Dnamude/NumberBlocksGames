@@ -83,6 +83,22 @@ export const STICKER_CATALOG: StickerSpec[] = [
     color: '#EC407A',
     accentColor: '#880E4F',
   },
+  {
+    id: 'super-rectangle-twelve',
+    title: 'Super Rectangle!',
+    subtitle: 'Multiplied or shared with Twelve!',
+    badgeText: '12',
+    color: '#FB8C00',
+    accentColor: '#E53935',
+  },
+  {
+    id: 'twenty-champion',
+    title: 'Twenty Champion',
+    subtitle: 'Reached all the way to Twenty!',
+    badgeText: '20',
+    color: '#FFCC80',
+    accentColor: '#E65100',
+  },
 ];
 
 export const STICKER_MAP: Record<StickerId, StickerSpec> = STICKER_CATALOG.reduce(

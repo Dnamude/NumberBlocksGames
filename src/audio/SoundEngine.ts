@@ -5,7 +5,7 @@ import {
   VoiceSpeakerId,
   getEquationClipId,
 } from '../data/voiceManifest';
-import { NumberblockId, ParentSettings } from '../types/game';
+import { MathOperator, NumberblockId, ParentSettings } from '../types/game';
 import { FamilyVoiceStore } from './FamilyVoiceStore';
 
 export type MusicMode = 'menu' | 'race' | 'podium';
@@ -42,6 +42,16 @@ const C_MAJOR_SCALE_HZ: readonly number[] = [
   1046.5, // 8: C6
   1174.66, // 9: D6
   1318.51, // 10: E6
+  1396.91, // 11: F6
+  1567.98, // 12: G6
+  1760.0, // 13: A6
+  1975.53, // 14: B6
+  2093.0, // 15: C7
+  2349.32, // 16: D7
+  2637.02, // 17: E7
+  2793.83, // 18: F7
+  3135.96, // 19: G7
+  3520.0, // 20: A7
 ];
 
 // MIDI note helper for crisp pattern authoring
@@ -232,6 +242,7 @@ export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private musicBus: GainNode | null = null;
+  private musicFilter: BiquadFilterNode | null = null;
   private sfxBus: GainNode | null = null;
   private voiceBus: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
@@ -241,6 +252,7 @@ export class SoundEngine {
   private currentMusicMode: MusicMode = 'menu';
   private musicShouldPlay = false;
   private finalStretchActive = false;
+  private dramaSlowMoActive = false;
   private nextStepTime = 0;
   private currentStepIndex = 0;
   private musicSessionCounter = 0;
@@ -390,6 +402,27 @@ export class SoundEngine {
     }
   }
 
+  public setDramaSlowMo(active: boolean): void {
+    if (this.disposed) return;
+    this.dramaSlowMoActive = active;
+
+    const ctx = this.ctx;
+    if (!ctx || !this.musicBus || !this.musicFilter) return;
+
+    const now = ctx.currentTime;
+    const targetGain = active ? 0.42 * 0.22 : 0.42;
+    const targetFreq = active ? 420 : 18000;
+    const timeConst = active ? 0.08 : 0.14;
+
+    this.musicBus.gain.cancelScheduledValues(now);
+    this.musicBus.gain.setValueAtTime(this.musicBus.gain.value, now);
+    this.musicBus.gain.setTargetAtTime(targetGain, now, timeConst);
+
+    this.musicFilter.frequency.cancelScheduledValues(now);
+    this.musicFilter.frequency.setValueAtTime(this.musicFilter.frequency.value, now);
+    this.musicFilter.frequency.setTargetAtTime(targetFreq, now, timeConst);
+  }
+
   public updateKartMotion(
     speedRatio: number,
     isAirborne: boolean,
@@ -445,14 +478,138 @@ export class SoundEngine {
     const ctx = this.getReadyContext();
     if (!ctx || !this.sfxBus) return;
 
-    const clamped = Math.max(1, Math.min(10, Math.round(num)));
+    const clamped = Math.max(1, Math.min(20, Math.round(num)));
     const freq = C_MAJOR_SCALE_HZ[clamped - 1] ?? C_MAJOR_SCALE_HZ[0];
     const now = ctx.currentTime;
 
-    // Warm marimba body + magical celesta shimmer harmonics
+    // Warm marimba body + magical celesta shimmer harmonics across two joyful octaves
+    const highNoteScale = clamped > 12 ? 0.72 : 1.0;
     this.playMarimbaNote(ctx, this.sfxBus, freq, now, 0.42, 0.28);
-    this.playGlockenspielNote(ctx, this.sfxBus, freq * 2, now + 0.008, 0.38, 0.16);
-    this.playGlockenspielNote(ctx, this.sfxBus, freq * 1.5, now + 0.014, 0.28, 0.08);
+    this.playGlockenspielNote(
+      ctx,
+      this.sfxBus,
+      clamped > 14 ? freq : freq * 2,
+      now + 0.008,
+      0.38,
+      0.16 * highNoteScale
+    );
+    this.playGlockenspielNote(
+      ctx,
+      this.sfxBus,
+      freq * 1.5,
+      now + 0.014,
+      0.28,
+      0.08 * highNoteScale
+    );
+  }
+
+  public playDramaWhoosh(): void {
+    if (this.disposed || !this.settings.sfxEnabled) return;
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.sfxBus) return;
+
+    const now = ctx.currentTime;
+
+    // 1. Deep cinematic sub-bass bullet-time drop
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(145, now);
+    sub.frequency.exponentialRampToValueAtTime(38, now + 0.48);
+
+    subGain.gain.setValueAtTime(0.001, now);
+    subGain.gain.linearRampToValueAtTime(0.36, now + 0.03);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.56);
+
+    sub.connect(subGain);
+    subGain.connect(this.sfxBus);
+    sub.start(now);
+    sub.stop(now + 0.58);
+
+    // 2. Soft lowpass-swept air whoosh
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.getNoiseBuffer(ctx);
+    noise.loop = true;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.setValueAtTime(1.8, now);
+    filter.frequency.setValueAtTime(1800, now);
+    filter.frequency.exponentialRampToValueAtTime(260, now + 0.45);
+
+    const noiseGain = ctx.createGain();
+    noiseGain.gain.setValueAtTime(0.001, now);
+    noiseGain.gain.linearRampToValueAtTime(0.18, now + 0.06);
+    noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+
+    noise.connect(filter);
+    filter.connect(noiseGain);
+    noiseGain.connect(this.sfxBus);
+    noise.start(now);
+    noise.stop(now + 0.5);
+
+    // 3. Rising crystalline chime shimmer
+    const chimes = [1046.5, 1318.51, 1567.98, 1975.53, 2349.32];
+    chimes.forEach((hz, idx) => {
+      const t = now + 0.04 + idx * 0.055;
+      this.playGlockenspielNote(ctx, this.sfxBus!, hz, t, 0.46, 0.13);
+    });
+  }
+
+  public playDramaReveal(): void {
+    if (this.disposed || !this.settings.sfxEnabled) return;
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.sfxBus) return;
+
+    const now = ctx.currentTime;
+
+    // 1. Punchy triumphant bass anchor (C3)
+    const bass = ctx.createOscillator();
+    const bassGain = ctx.createGain();
+    bass.type = 'triangle';
+    bass.frequency.setValueAtTime(130.81, now);
+    bassGain.gain.setValueAtTime(0.001, now);
+    bassGain.gain.linearRampToValueAtTime(0.32, now + 0.015);
+    bassGain.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
+    bass.connect(bassGain);
+    bassGain.connect(this.sfxBus);
+    bass.start(now);
+    bass.stop(now + 0.68);
+
+    // 2. Radiant major-9th warm brass swell (C4, G4, E5, B5, D6)
+    const brassChord = [261.63, 392.0, 659.25, 987.77, 1174.66];
+    brassChord.forEach((hz, idx) => {
+      const osc = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(hz, now);
+
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(900, now);
+      filter.frequency.exponentialRampToValueAtTime(3400, now + 0.08);
+      filter.frequency.exponentialRampToValueAtTime(1600, now + 0.72);
+
+      const peakVol = idx < 2 ? 0.12 : 0.09;
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(peakVol, now + 0.025);
+      gain.gain.setValueAtTime(peakVol * 0.85, now + 0.28);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.76);
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.sfxBus!);
+      osc.start(now);
+      osc.stop(now + 0.78);
+    });
+
+    // 3. Sparkling major-9th harp cascade
+    const harp = [523.25, 659.25, 783.99, 987.77, 1174.66, 1567.98, 2093.0];
+    harp.forEach((hz, idx) => {
+      const t = now + idx * 0.038;
+      this.playGlockenspielNote(ctx, this.sfxBus!, hz, t, 0.56, 0.16);
+    });
   }
 
   public playJump(): void {
@@ -1031,7 +1188,7 @@ export class SoundEngine {
 
   public speakNumber(num: number, speaker?: VoiceSpeakerId): void {
     if (this.disposed) return;
-    const clamped = Math.max(1, Math.min(10, Math.round(num))) as NumberblockId;
+    const clamped = Math.max(1, Math.min(20, Math.round(num))) as NumberblockId;
     this.playCountNote(clamped);
     this.playClip(
       `num_${clamped}`,
@@ -1043,7 +1200,7 @@ export class SoundEngine {
 
   public speakEquation(
     left: number,
-    op: '+' | '-',
+    op: MathOperator,
     right: number,
     result: number
   ): void {
@@ -1061,7 +1218,14 @@ export class SoundEngine {
     }
 
     // 2. Check modular stitched clips (num_L + op + num_R + equals + num_Result)
-    const opClipId = op === '+' ? 'op_plus' : 'op_minus';
+    const opClipId =
+      op === '+'
+        ? 'op_plus'
+        : op === '-'
+          ? 'op_minus'
+          : op === '×'
+            ? 'op_times'
+            : 'op_divided_by';
     const modularIds = [
       `num_${Math.round(left)}`,
       opClipId,
@@ -1086,14 +1250,21 @@ export class SoundEngine {
       return;
     }
 
-    // 3. Cheerful announcer Web Speech fallback
+    // 3. Cheerful announcer Web Speech fallback with crisp slow-mo friendly spacing
     const leftWord = this.numberToWord(left);
     const rightWord = this.numberToWord(right);
     const resultWord = this.numberToWord(result);
-    const opWord = op === '+' ? 'plus' : 'minus';
+    const opWord =
+      op === '+'
+        ? 'plus'
+        : op === '-'
+          ? 'minus'
+          : op === '×'
+            ? 'times'
+            : 'divided by';
     this.speakWithCharacterProfile(
       'announcer',
-      `${leftWord} ${opWord} ${rightWord} equals ${resultWord}!`,
+      `${leftWord}... ${opWord} ${rightWord}... equals ${resultWord}!`,
       'high'
     );
   }
@@ -1125,6 +1296,7 @@ export class SoundEngine {
 
     this.masterGain = null;
     this.musicBus = null;
+    this.musicFilter = null;
     this.sfxBus = null;
     this.voiceBus = null;
     this.noiseBuffer = null;
@@ -1157,7 +1329,18 @@ export class SoundEngine {
       masterGain.gain.setValueAtTime(0.88, ctx.currentTime);
 
       const musicBus = ctx.createGain();
-      musicBus.gain.setValueAtTime(0.42, ctx.currentTime);
+      musicBus.gain.setValueAtTime(
+        this.dramaSlowMoActive ? 0.42 * 0.22 : 0.42,
+        ctx.currentTime
+      );
+
+      const musicFilter = ctx.createBiquadFilter();
+      musicFilter.type = 'lowpass';
+      musicFilter.frequency.setValueAtTime(
+        this.dramaSlowMoActive ? 420 : 18000,
+        ctx.currentTime
+      );
+      musicFilter.Q.setValueAtTime(0.85, ctx.currentTime);
 
       const sfxBus = ctx.createGain();
       sfxBus.gain.setValueAtTime(0.85, ctx.currentTime);
@@ -1165,7 +1348,8 @@ export class SoundEngine {
       const voiceBus = ctx.createGain();
       voiceBus.gain.setValueAtTime(1.0, ctx.currentTime);
 
-      musicBus.connect(masterGain);
+      musicBus.connect(musicFilter);
+      musicFilter.connect(masterGain);
       sfxBus.connect(masterGain);
       voiceBus.connect(masterGain);
       masterGain.connect(compressor);
@@ -1174,6 +1358,7 @@ export class SoundEngine {
       this.ctx = ctx;
       this.masterGain = masterGain;
       this.musicBus = musicBus;
+      this.musicFilter = musicFilter;
       this.sfxBus = sfxBus;
       this.voiceBus = voiceBus;
 
@@ -2018,7 +2203,7 @@ export class SoundEngine {
   private numberToWord(num: number): string {
     const rounded = Math.round(num);
     if (rounded === 0) return 'Zero';
-    if (rounded >= 1 && rounded <= 10) {
+    if (rounded >= 1 && rounded <= 20) {
       return NUMBER_WORDS[rounded as NumberblockId];
     }
     return String(rounded);

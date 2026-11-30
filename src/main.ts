@@ -29,8 +29,15 @@ function loadSavedSettings(): ParentSettings {
       ...DEFAULT_PARENT_SETTINGS,
       ...parsed,
     };
-    if (merged.maxCountTarget !== 5 && merged.maxCountTarget !== 10) {
+    if (
+      merged.maxCountTarget !== 5 &&
+      merged.maxCountTarget !== 10 &&
+      merged.maxCountTarget !== 20
+    ) {
       merged.maxCountTarget = DEFAULT_PARENT_SETTINGS.maxCountTarget;
+    }
+    if (typeof merged.dramaticSlowMo !== 'boolean') {
+      merged.dramaticSlowMo = DEFAULT_PARENT_SETTINGS.dramaticSlowMo;
     }
     if (merged.carSpeed !== 'slow' && merged.carSpeed !== 'normal' && merged.carSpeed !== 'fast') {
       merged.carSpeed = DEFAULT_PARENT_SETTINGS.carSpeed;

@@ -10,10 +10,13 @@ import {
 } from '../data/numberblocks';
 import { StickerStore } from '../data/stickers';
 import {
+  CountTargetSetting,
   GameMode,
   GameScreen,
   HudState,
   InputState,
+  MathEventPayload,
+  MathOperator,
   NumberblockId,
   ParentSettings,
   PitStopQuestion,
@@ -52,11 +55,26 @@ interface PoppedActor {
   groundY: number;
 }
 
+interface ActiveDramaSequence {
+  elapsed: number;
+  duration: number;
+  event: MathEventPayload;
+  targetId: NumberblockId;
+  transformed: boolean;
+  revealed: boolean;
+  sideSign: 1 | -1;
+  poppedCount: number;
+  poppedColor: string;
+  isSubtraction: boolean;
+  grantBoost: boolean;
+}
+
 const GARAGE_ORIGIN = new THREE.Vector3(0, 240, -180);
 const COUNTDOWN_STEP_SECONDS = 0.75;
+const CLASSIC_TEN_IDS: NumberblockId[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 function clampNumberblockId(val: number): NumberblockId {
-  return Math.max(1, Math.min(10, Math.round(val))) as NumberblockId;
+  return Math.max(1, Math.min(20, Math.round(val))) as NumberblockId;
 }
 
 export class GameSimulation {
@@ -121,6 +139,10 @@ export class GameSimulation {
   private dustEmitTimer = 0;
   private boostTrailTimer = 0;
 
+  // Neon's Choreographed Bullet-Time Math Drama Director
+  private activeDrama: ActiveDramaSequence | null = null;
+  private dramaSideSign: 1 | -1 = 1;
+
   private poppedActors: PoppedActor[] = [];
 
   // Race progression & stats
@@ -138,6 +160,8 @@ export class GameSimulation {
   private combinedFriendThisRace = false;
   private passedDoubleDipperThisRace = false;
   private reachedTenThisRace = false;
+  private reachedTwelveThisRace = false;
+  private reachedTwentyThisRace = false;
   private racedWithFourThisRace = false;
 
   // Scripted race moments & story beats
@@ -272,6 +296,7 @@ export class GameSimulation {
     this.raceSessionId++;
     this.cancelGarageTour();
     this.clearPitStopTimer();
+    this.cancelDramaSequence();
     this.paused = false;
 
     this.screen = 'garage';
@@ -538,6 +563,7 @@ export class GameSimulation {
     this.sound.playUiClick();
     this.particles.clear();
     this.clearPoppedActors();
+    this.cancelDramaSequence();
 
     // Rebuild fresh track for the selected mode, count goal & race length
     this.rebuildTrack(this.mode, this.settings.maxCountTarget);
@@ -572,12 +598,17 @@ export class GameSimulation {
     this.bonusStars = 0;
     this.commentaryIndex = 0;
     this.commentaryTimer = 0;
-    this.commentary = 'Welcome to the Numberblock Rally!';
+    this.commentary =
+      this.mode === 'times-share'
+        ? 'Times & Share Rally! Hit × and ÷ ray arches!'
+        : 'Welcome to the Numberblock Rally!';
 
     this.usedRampThisRace = false;
     this.combinedFriendThisRace = false;
     this.passedDoubleDipperThisRace = false;
-    this.reachedTenThisRace = this.selectedRacer === 10;
+    this.reachedTenThisRace = this.selectedRacer >= 10;
+    this.reachedTwelveThisRace = this.selectedRacer === 12;
+    this.reachedTwentyThisRace = this.selectedRacer === 20;
     this.racedWithFourThisRace = this.selectedRacer === 4;
 
     this.storyBeatIndex = 0;
@@ -774,6 +805,7 @@ export class GameSimulation {
     this.raceSessionId++;
     this.cancelGarageTour();
     this.clearPitStopTimer();
+    this.cancelDramaSequence();
     this.sound.updateKartMotion(0, false, false);
     this.sound.setFinalStretch(false);
 
@@ -822,6 +854,7 @@ export class GameSimulation {
 
     this.particles.clear();
     this.clearPoppedActors();
+    this.cancelDramaSequence();
     if (rebuildTrack) {
       this.rebuildTrack(this.mode, this.settings.maxCountTarget);
     }
@@ -833,7 +866,7 @@ export class GameSimulation {
     this.setupTitleLineup();
   }
 
-  private rebuildTrack(mode: GameMode, maxCountTarget: 5 | 10): void {
+  private rebuildTrack(mode: GameMode, maxCountTarget: CountTargetSetting): void {
     this.sceneManager.scene.remove(this.track.group);
     this.track.dispose();
     const trackLength = RACE_LENGTH_PRESETS[this.settings.raceLength].trackLength;
@@ -843,7 +876,7 @@ export class GameSimulation {
 
   private setupTitleLineup(): void {
     if (this.titleKarts.length === 0) {
-      for (const id of ALL_NUMBERBLOCK_IDS) {
+      for (const id of CLASSIC_TEN_IDS) {
         const kart = new RallyKartRig(id);
         this.sceneManager.scene.add(kart.group);
         this.titleKarts.push(kart);
@@ -912,9 +945,13 @@ export class GameSimulation {
       return;
     }
 
-    const otherIds = ALL_NUMBERBLOCK_IDS.filter((id) => id !== this.selectedRacer);
+    const roster: NumberblockId[] =
+      this.mode === 'times-share'
+        ? [2, 3, 4, 6, 8, 9, 10, 12, 16, 20]
+        : CLASSIC_TEN_IDS;
+    const otherIds = roster.filter((id) => id !== this.selectedRacer).slice(0, 9);
     // Keep 3 small friendly Numberblocks near the player's cruising band for frequent A + B addition!
-    const friendlyIds: NumberblockId[] = [1, 2, 3];
+    const friendlyIds: NumberblockId[] = [1, 2, 3, 4];
     let friendlyAssigned = 0;
 
     otherIds.forEach((id, idx) => {
@@ -1257,9 +1294,11 @@ export class GameSimulation {
       return;
     }
 
-    // Slow-Motion Maths Magic Moment (lets young kids watch blocks combine or wheels pop!)
+    // Neon's Choreographed Bullet-Time Math Drama Director (or fallback light slow-mo)
     let simDt = dt;
-    if (this.slowMoTimer > 0) {
+    if (this.activeDrama) {
+      simDt = this.stepActiveDrama(dt);
+    } else if (this.slowMoTimer > 0) {
       this.slowMoTimer = Math.max(0, this.slowMoTimer - dt);
       simDt = dt * 0.28;
     }
@@ -1430,22 +1469,26 @@ export class GameSimulation {
     const trackSpan = Math.max(1, this.track.length - 56);
     const trackProgress = THREE.MathUtils.clamp((this.playerS - 14) / trackSpan, 0, 1);
 
-    // Check pickups, gates, rocks, ramps, Double-Dipper, mud & episode story beats
-    this.evaluateTrackInteractions(trackProgress);
+    // Check pickups, gates, rocks, ramps, Double-Dipper, multiply/divide, mud & story beats
+    if (!this.activeDrama) {
+      this.evaluateTrackInteractions(trackProgress);
+    }
 
     // Update AI rivals & check racer-to-racer bump addition (A + B = C)
     this.updateAiRacers(simDt, baseCruise);
-    this.evaluateAiBumpAddition();
+    if (!this.activeDrama) {
+      this.evaluateAiBumpAddition();
+    }
 
     // Periodic ambient commentary refresh
     this.commentaryTimer += dt;
-    if (this.commentaryTimer > 11.5) {
+    if (this.commentaryTimer > 11.5 && !this.activeDrama) {
       this.commentaryTimer = 0;
       this.commentaryIndex = (this.commentaryIndex + 1) % EPISODE_COMMENTARY_LINES.length;
       this.setCommentary(EPISODE_COMMENTARY_LINES[this.commentaryIndex]);
     }
 
-    // Camera follow & live pedal-kart audio + final-stretch music
+    // Camera follow (or Neon's Bullet-Time Drama Camera Director!) & live pedal-kart audio
     const sample = this.track.sampleAt(this.playerS);
     const speedRatio = THREE.MathUtils.clamp(
       (this.playerSpeed - 10) / 24 + (this.boostTimer > 0 ? 0.28 : 0),
@@ -1453,23 +1496,38 @@ export class GameSimulation {
       1.25
     );
     this.sound.updateKartMotion(
-      speedRatio,
+      this.activeDrama ? speedRatio * 0.25 : speedRatio,
       this.playerY > 0.15,
       this.boostTimer > 0
     );
     this.sound.setFinalStretch(trackProgress > 0.78);
 
-    this.sceneManager.setCameraFollow(
-      this.playerKart.group.position,
-      sample.tangent,
-      dt,
-      speedRatio,
-      isAirborne
-    );
+    if (this.activeDrama) {
+      const dramaProgress = THREE.MathUtils.clamp(
+        this.activeDrama.elapsed / this.activeDrama.duration,
+        0,
+        1
+      );
+      this.sceneManager.setCameraDramaFocus(
+        this.playerKart.group.position,
+        sample.tangent,
+        dramaProgress,
+        dt,
+        this.activeDrama.sideSign
+      );
+    } else {
+      this.sceneManager.setCameraFollow(
+        this.playerKart.group.position,
+        sample.tangent,
+        dt,
+        speedRatio,
+        isAirborne
+      );
+    }
     this.sceneManager.updateEnvironment(dt, this.elapsedTime, this.playerKart.group.position);
 
     // Check normalized Pit-Stop midpoint quiz (and 2nd Pit-Stop on Long races!)
-    if (this.settings.pitStopQuizzes) {
+    if (this.settings.pitStopQuizzes && !this.activeDrama) {
       if (this.pitStopCountTriggered === 0 && trackProgress >= 0.44 && trackProgress < 0.56) {
         this.pitStopCountTriggered = 1;
         this.triggerPitStopChallenge();
@@ -1725,18 +1783,9 @@ export class GameSimulation {
                   const actualDrop = clampNumberblockId(prev - nextVal);
                   const oldColor = NUMBERBLOCK_SPECS[prev].primaryColor;
 
-                  this.currentNumber = nextVal;
-                  if (nextVal === 4) this.racedWithFourThisRace = true;
-                  this.playerKart.setDriver(nextVal);
                   this.bumpAnimTimer = 0.75;
-                  this.bumpSlowTimer = 0.55;
-                  this.slowMoTimer = 0.7;
+                  this.bumpSlowTimer = 0.45;
                   this.equationsSolved++;
-
-                  this.spawnPoppedActor(actualDrop, playerWorldPos);
-                  this.particles.emitPoppedBlocks(playerWorldPos, actualDrop, oldColor);
-                  this.sound.playBumpSubtract();
-                  this.sound.speakEquation(prev, '-', actualDrop, nextVal);
 
                   const wheelWord = actualDrop === 1 ? '1 wheel' : `${actualDrop} wheels`;
                   const subtitle =
@@ -1744,16 +1793,22 @@ export class GameSimulation {
                       ? `${prev} − ${actualDrop} = 4! Four-wheel drive!`
                       : `${prev} wheels − ${wheelWord} = ${nextVal} wheels left!`;
 
-                  this.ui.showMathBanner({
-                    left: prev,
-                    operator: '-',
-                    right: actualDrop,
-                    result: nextVal,
-                    title: 'Whoa! Wheels Popped Off!',
-                    subtitle,
-                    voiceLine: '',
-                    color: NUMBERBLOCK_SPECS[nextVal].primaryColor,
-                  });
+                  this.triggerMathDrama(
+                    {
+                      left: prev,
+                      operator: '-',
+                      right: actualDrop,
+                      result: nextVal,
+                      title: 'Whoa! Wheels Popped Off!',
+                      subtitle,
+                      voiceLine: '',
+                      color: NUMBERBLOCK_SPECS[nextVal].primaryColor,
+                      dramatic: true,
+                    },
+                    nextVal,
+                    playerWorldPos,
+                    { poppedCount: actualDrop, poppedColor: oldColor, isSubtraction: true, grantBoost: false }
+                  );
                   this.setCommentary(subtitle);
                 }
               }
@@ -1778,38 +1833,29 @@ export class GameSimulation {
               const actualDrop = clampNumberblockId(prev - nextVal);
               const oldColor = NUMBERBLOCK_SPECS[prev].primaryColor;
 
-              this.currentNumber = nextVal;
-              if (nextVal === 4) this.racedWithFourThisRace = true;
-              this.playerKart.setDriver(nextVal);
               this.bumpAnimTimer = 0.75;
-              this.slowMoTimer = 0.7;
               this.equationsSolved++;
-              this.sceneManager.triggerCameraShake(0.32, 0.30);
-
-              this.spawnPoppedActor(actualDrop, playerWorldPos);
-              this.particles.emitPoppedBlocks(playerWorldPos, actualDrop, oldColor);
-              this.sound.playBumpSubtract();
-              this.sound.speakEquation(prev, '-', actualDrop, nextVal);
-              this.sound.playClip(
-                'three_arguing',
-                'Do you mind? I am commentating here!',
-                3,
-                'normal'
-              );
               const subtitle =
                 nextVal === 4
                   ? `${prev} − ${actualDrop} = 4! Four-wheel drive!`
                   : `${prev} wheels − ${actualDrop} wheels = ${nextVal} wheels left!`;
-              this.ui.showMathBanner({
-                left: prev,
-                operator: '-',
-                right: actualDrop,
-                result: nextVal,
-                title: 'Double-Dipper Split!',
-                subtitle,
-                voiceLine: '',
-                color: '#FF7043',
-              });
+
+              this.triggerMathDrama(
+                {
+                  left: prev,
+                  operator: '-',
+                  right: actualDrop,
+                  result: nextVal,
+                  title: 'Double-Dipper Split!',
+                  subtitle,
+                  voiceLine: '',
+                  color: '#FF7043',
+                  dramatic: true,
+                },
+                nextVal,
+                playerWorldPos,
+                { poppedCount: actualDrop, poppedColor: oldColor, isSubtraction: true, grantBoost: false }
+              );
               this.setCommentary(subtitle);
             } else {
               this.setCommentary('Tiny One zoomed right through the Double-Dipper!');
@@ -1829,55 +1875,134 @@ export class GameSimulation {
               const nextVal = clampNumberblockId(prev + addAmt);
               const actualAdded = nextVal - prev;
 
-              this.currentNumber = nextVal;
-              this.highestCount = Math.max(this.highestCount, nextVal);
-              if (nextVal === 4) this.racedWithFourThisRace = true;
-              if (nextVal === 10) this.reachedTenThisRace = true;
-              this.playerKart.setDriver(nextVal);
-              this.boostTimer = Math.max(this.boostTimer, 2.2);
-              this.sceneManager.triggerCameraShake(0.16, 0.20);
-
-              this.sound.playCombineMagic();
-              this.particles.emitMathMagic(
-                playerWorldPos,
-                NUMBERBLOCK_SPECS[nextVal].primaryColor,
-                26
-              );
-              this.particles.emitConfetti(playerWorldPos, 18);
-
               if (actualAdded > 0) {
-                this.slowMoTimer = 0.65;
                 this.equationsSolved++;
-                this.sound.speakEquation(prev, '+', actualAdded, nextVal);
-                this.ui.showMathBanner({
-                  left: prev,
-                  operator: '+',
-                  right: actualAdded,
-                  result: nextVal,
-                  title: 'Maths Magic Boost!',
-                  subtitle: `${prev} wheels + ${actualAdded} wheels = ${nextVal} wheels!`,
-                  voiceLine: '',
-                  color: NUMBERBLOCK_SPECS[nextVal].primaryColor,
-                });
-                this.setCommentary(`${prev} wheels + ${actualAdded} = ${nextVal} wheels!`);
+                this.triggerMathDrama(
+                  {
+                    left: prev,
+                    operator: '+',
+                    right: actualAdded,
+                    result: nextVal,
+                    title: 'Maths Magic Combine!',
+                    subtitle: `${prev} + ${actualAdded} = ${nextVal}! Turbo Power!`,
+                    voiceLine: '',
+                    color: NUMBERBLOCK_SPECS[nextVal].primaryColor,
+                    dramatic: true,
+                  },
+                  nextVal,
+                  playerWorldPos,
+                  { poppedCount: 0, poppedColor: NUMBERBLOCK_SPECS[nextVal].primaryColor, isSubtraction: false, grantBoost: true }
+                );
+                this.setCommentary(`${prev} + ${actualAdded} = ${nextVal}!`);
               } else {
+                this.boostTimer = Math.max(this.boostTimer, 2.4);
+                this.sound.playCombineMagic();
+                this.particles.emitConfetti(playerWorldPos, 28);
                 this.sound.speakCharacter(
-                  10,
-                  'Ten out of ten! Super rocket boost!',
+                  20,
+                  'Twenty! Two tens, super turbo boost!',
                   undefined,
                   'high'
                 );
-                this.ui.showMathBanner({
-                  left: 10,
-                  operator: '+',
-                  right: 0,
-                  result: 10,
-                  title: 'Ten Out of Ten!',
-                  subtitle: 'Blast off to the finish line!',
-                  voiceLine: '',
-                  color: '#E53935',
-                });
-                this.setCommentary('Ten is in the lead! Ten out of ten!');
+                this.setCommentary('Twenty! Maximum super boost!');
+              }
+            }
+          }
+          break;
+        }
+
+        case 'multiply-gate': {
+          if (Math.abs(this.playerS - feature.z) < 2.8) {
+            const gateLane = feature.laneX * roadHalf;
+            const laneRadius = feature.laneX === 0 ? roadHalf + 1 : 4.2;
+            if (Math.abs(this.playerLane - gateLane) < laneRadius) {
+              feature.triggered = true;
+              this.combinedFriendThisRace = true;
+              const prev = this.currentNumber;
+              let mult = feature.value ?? 2;
+              if (prev * mult > 20) {
+                if (prev * 2 <= 20) {
+                  mult = 2;
+                } else {
+                  mult = 1;
+                }
+              }
+
+              if (mult >= 2 && prev * mult <= 20) {
+                const nextVal = clampNumberblockId(prev * mult);
+                this.equationsSolved++;
+                const subtitle = `${mult} equal groups of ${prev} = ${nextVal}!`;
+                this.triggerMathDrama(
+                  {
+                    left: prev,
+                    operator: '×',
+                    right: mult,
+                    result: nextVal,
+                    title: 'MULTIPLY MAGIC!',
+                    subtitle,
+                    voiceLine: '',
+                    color: NUMBERBLOCK_SPECS[nextVal].primaryColor,
+                    dramatic: true,
+                  },
+                  nextVal,
+                  playerWorldPos,
+                  { poppedCount: 0, poppedColor: NUMBERBLOCK_SPECS[nextVal].primaryColor, isSubtraction: false, grantBoost: true }
+                );
+                this.setCommentary(`${prev} × ${mult} = ${nextVal}!`);
+              } else {
+                // Already huge (e.g. >10): joyful turbo wave & hint to try a ÷ Share Gate!
+                this.boostTimer = Math.max(this.boostTimer, 2.2);
+                this.sound.playBoost();
+                this.particles.emitDramaShockwave(playerWorldPos, '#FFD54F');
+                this.setCommentary(`Giant ${NUMBER_WORDS[prev]}! Try a ÷ Share Gate next!`);
+              }
+            }
+          }
+          break;
+        }
+
+        case 'divide-gate': {
+          if (Math.abs(this.playerS - feature.z) < 2.8) {
+            const gateLane = feature.laneX * roadHalf;
+            const laneRadius = feature.laneX === 0 ? roadHalf + 1 : 4.2;
+            if (Math.abs(this.playerLane - gateLane) < laneRadius) {
+              feature.triggered = true;
+              const prev = this.currentNumber;
+              if (prev === 1) {
+                this.boostTimer = Math.max(this.boostTimer, 1.4);
+                this.sound.playJump();
+                this.setCommentary('One is ready to MULTIPLY! Look for a × gate!');
+              } else {
+                const desiredDiv = feature.value ?? 2;
+                let divisor = desiredDiv;
+                if (prev % divisor !== 0) {
+                  // Snap cleanly to an exact whole-number factor of prev!
+                  const candidates = [2, 3, 4, 5, 6, 7, 8, 9, 10].filter((d) => d < prev && prev % d === 0);
+                  divisor = candidates.length > 0 ? candidates[0] : prev;
+                }
+                const nextVal = clampNumberblockId(prev / divisor);
+                const poppedVisual = clampNumberblockId(Math.min(10, prev - nextVal));
+                const oldColor = NUMBERBLOCK_SPECS[prev].primaryColor;
+                this.equationsSolved++;
+                const subtitle = `${prev} shared into ${divisor} equal teams = ${nextVal}!`;
+
+                this.triggerMathDrama(
+                  {
+                    left: prev,
+                    operator: '÷',
+                    right: divisor,
+                    result: nextVal,
+                    title: 'EQUAL SHARE SPLIT!',
+                    subtitle,
+                    voiceLine: '',
+                    color: NUMBERBLOCK_SPECS[nextVal].primaryColor,
+                    dramatic: true,
+                  },
+                  nextVal,
+                  playerWorldPos,
+                  { poppedCount: poppedVisual, poppedColor: oldColor, isSubtraction: true, grantBoost: true }
+                );
+                this.setCommentary(`${prev} ÷ ${divisor} = ${nextVal}!`);
               }
             }
           }
@@ -1939,32 +2064,25 @@ export class GameSimulation {
       } else if (this.storyBeatIndex <= 3 && trackProgress >= 0.68) {
         this.storyBeatIndex = 4;
         if (this.currentNumber === 9) {
-          this.currentNumber = 8;
-          this.playerKart.setDriver(8);
           this.sneezeAnimTimer = 1.0;
-          this.slowMoTimer = 0.7;
           this.equationsSolved++;
-
           this.sound.playSneeze();
-          this.spawnPoppedActor(1, playerWorldPos);
-          this.particles.emitPoppedBlocks(playerWorldPos, 1, '#E53935');
-          this.sound.playClip('sneeze_nine', 'Ah-CHOO! Oh dear!', 9, 'high');
-          this.sound.playClip(
-            'eq_9_minus_1_8',
-            'Nine minus one equals eight! Octoblock, back in action!',
+          this.triggerMathDrama(
+            {
+              left: 9,
+              operator: '-',
+              right: 1,
+              result: 8,
+              title: 'Ah-CHOO! BLOCK SPLIT!',
+              subtitle: 'Octoblock, back in action!',
+              voiceLine: '',
+              color: NUMBERBLOCK_SPECS[8].primaryColor,
+              dramatic: true,
+            },
             8,
-            'normal'
+            playerWorldPos,
+            { poppedCount: 1, poppedColor: '#E53935', isSubtraction: true, grantBoost: true }
           );
-          this.ui.showMathBanner({
-            left: 9,
-            operator: '-',
-            right: 1,
-            result: 8,
-            title: 'Ah-CHOO!',
-            subtitle: 'Octoblock, back in action!',
-            voiceLine: '',
-            color: NUMBERBLOCK_SPECS[8].primaryColor,
-          });
           this.setCommentary('Ah-CHOO! Octoblock, back in action!');
         } else {
           this.sound.playSneeze();
@@ -1998,7 +2116,7 @@ export class GameSimulation {
   }
 
   private evaluateAiBumpAddition(): void {
-    if (this.playerY >= 1.5) return;
+    if (this.playerY >= 1.5 || this.activeDrama) return;
 
     const roadHalf = this.track.roadHalfWidth;
     const playerWorldPos = this.track.getWorldPosition(
@@ -2024,33 +2142,27 @@ export class GameSimulation {
 
         if (prev < this.settings.maxCountTarget) {
           const nextVal = clampNumberblockId(prev + 1);
-          this.currentNumber = nextVal;
           this.countProgress = Math.max(this.countProgress, nextVal);
-          this.highestCount = Math.max(this.highestCount, nextVal);
-          if (nextVal === 4) this.racedWithFourThisRace = true;
-          if (nextVal === 10) this.reachedTenThisRace = true;
           this.combinedFriendThisRace = true;
-          this.playerKart.setDriver(nextVal);
-          this.boostTimer = Math.max(this.boostTimer, 1.5);
-          this.slowMoTimer = 0.65;
           this.equationsSolved++;
-          this.sceneManager.triggerCameraShake(0.16, 0.20);
-
           const spec = NUMBERBLOCK_SPECS[nextVal];
-          this.sound.playCombineMagic();
-          this.sound.speakEquation(prev, '+', 1, nextVal);
-          this.particles.emitMathMagic(playerWorldPos, spec.primaryColor, 24);
-          this.particles.emitConfetti(playerWorldPos, 20);
-          this.ui.showMathBanner({
-            left: prev,
-            operator: '+',
-            right: 1,
-            result: nextVal,
-            title: 'Counting Friend!',
-            subtitle: `${prev} wheels + 1 wheel = ${nextVal} wheels!`,
-            voiceLine: '',
-            color: spec.primaryColor,
-          });
+
+          this.triggerMathDrama(
+            {
+              left: prev,
+              operator: '+',
+              right: 1,
+              result: nextVal,
+              title: 'COUNTING FRIEND!',
+              subtitle: `${prev} wheels + 1 wheel = ${nextVal} wheels!`,
+              voiceLine: '',
+              color: spec.primaryColor,
+              dramatic: true,
+            },
+            nextVal,
+            playerWorldPos,
+            { poppedCount: 0, poppedColor: spec.primaryColor, isSubtraction: false, grantBoost: true }
+          );
           this.setCommentary(`${NUMBER_WORDS[prev]} plus One equals ${NUMBER_WORDS[nextVal]}!`);
         } else {
           this.boostTimer = Math.max(this.boostTimer, 1.2);
@@ -2061,42 +2173,47 @@ export class GameSimulation {
         return;
       }
 
-      // Rally Math: Racer-to-Racer Bump Addition (A + B = C)
+      // Rally Math & Times & Share: Racer-to-Racer Bump Addition (A + B = C up to 20!)
       const A = prev;
       const B = ai.id;
+      const maxCap: NumberblockId = 20;
 
-      if (A + B <= 10) {
+      if (A + B <= maxCap) {
         const C = clampNumberblockId(A + B);
-        this.currentNumber = C;
-        this.highestCount = Math.max(this.highestCount, C);
-        if (C === 4) this.racedWithFourThisRace = true;
-        if (C === 10) this.reachedTenThisRace = true;
         this.combinedFriendThisRace = true;
-        this.playerKart.setDriver(C);
-        this.boostTimer = Math.max(this.boostTimer, 2.1);
-        this.slowMoTimer = 0.65;
         this.equationsSolved++;
-        this.sceneManager.triggerCameraShake(0.16, 0.20);
-
         const spec = NUMBERBLOCK_SPECS[C];
-        this.sound.playCombineMagic();
-        this.sound.speakEquation(A, '+', B, C);
-        this.particles.emitMathMagic(playerWorldPos, spec.primaryColor, 28);
-        this.particles.emitConfetti(playerWorldPos, 24);
-        this.ui.showMathBanner({
-          left: A,
-          operator: '+',
-          right: B,
-          result: C,
-          title: 'Friends Combined!',
-          subtitle: `${A} wheels + ${B} wheels = ${C} wheels!`,
-          voiceLine: '',
-          color: spec.primaryColor,
-        });
-        this.setCommentary(`${A} wheels + ${B} wheels = ${C} wheels!`);
+        const subtitle =
+          C === 20
+            ? 'TWENTY! Big Tum Power!'
+            : C === 12
+              ? 'SUPER RECTANGLE 3 × 4 = 12!'
+              : C === 16
+                ? 'BIG SQUARE 4 × 4 = 16!'
+                : C === 10
+                  ? 'Ten wheels! Blast off!'
+                  : `${A} wheels + ${B} wheels = ${C} wheels!`;
 
-        // Gently reposition the bumped AI racer ahead reborn as a helpful small Numberblock (1..4)
-        const nextSmallId = ((Math.floor(Math.random() * 4) + 1) as NumberblockId);
+        this.triggerMathDrama(
+          {
+            left: A,
+            operator: '+',
+            right: B,
+            result: C,
+            title: 'FRIENDS COMBINED!',
+            subtitle,
+            voiceLine: '',
+            color: spec.primaryColor,
+            dramatic: true,
+          },
+          C,
+          playerWorldPos,
+          { poppedCount: 0, poppedColor: spec.primaryColor, isSubtraction: false, grantBoost: true }
+        );
+        this.setCommentary(`${A} + ${B} = ${C}! ${subtitle}`);
+
+        // Gently reposition the bumped AI racer ahead reborn as a helpful small Numberblock (1..5)
+        const nextSmallId = ((Math.floor(Math.random() * 5) + 1) as NumberblockId);
         ai.id = nextSmallId;
         ai.kart.setDriver(nextSmallId);
         ai.bumpCooldown = 2.8;
@@ -2105,39 +2222,34 @@ export class GameSimulation {
         ai.laneX = THREE.MathUtils.clamp((Math.random() - 0.5) * roadHalf * 1.2, -roadHalf + 2.4, roadHalf - 2.4);
         ai.targetLaneX = ai.laneX;
         return;
-      } else if (A < 10) {
-        const added = clampNumberblockId(10 - A);
+      } else if (A < maxCap) {
+        const added = clampNumberblockId(maxCap - A);
         const rem = Math.max(1, B - added) as NumberblockId;
-        this.currentNumber = 10;
-        this.highestCount = 10;
-        this.reachedTenThisRace = true;
         this.combinedFriendThisRace = true;
-        this.playerKart.setDriver(10);
-        this.boostTimer = Math.max(this.boostTimer, 2.4);
-        this.slowMoTimer = 0.65;
         this.equationsSolved++;
-        this.sceneManager.triggerCameraShake(0.16, 0.20);
 
         ai.id = rem;
         ai.kart.setDriver(rem);
         ai.vy = 9.0;
         ai.bumpCooldown = 3.0;
 
-        this.sound.playCombineMagic();
-        this.sound.speakEquation(A, '+', added, 10);
-        this.particles.emitMathMagic(playerWorldPos, NUMBERBLOCK_SPECS[10].accentColor, 28);
-        this.particles.emitConfetti(playerWorldPos, 26);
-        this.ui.showMathBanner({
-          left: A,
-          operator: '+',
-          right: added,
-          result: 10,
-          title: 'Build to Ten!',
-          subtitle: 'Ten wheels! Blast off!',
-          voiceLine: '',
-          color: '#E53935',
-        });
-        this.setCommentary(`${A} + ${added} = 10! Ten wheels! Blast off!`);
+        this.triggerMathDrama(
+          {
+            left: A,
+            operator: '+',
+            right: added,
+            result: 20,
+            title: 'BUILD TO TWENTY!',
+            subtitle: 'Two Tens! Super Twenty Blast Off!',
+            voiceLine: '',
+            color: NUMBERBLOCK_SPECS[20].primaryColor,
+            dramatic: true,
+          },
+          20,
+          playerWorldPos,
+          { poppedCount: 0, poppedColor: NUMBERBLOCK_SPECS[20].primaryColor, isSubtraction: false, grantBoost: true }
+        );
+        this.setCommentary(`${A} + ${added} = 20! Two Tens! Blast off!`);
         return;
       } else {
         ai.bumpCooldown = 2.5;
@@ -2145,7 +2257,7 @@ export class GameSimulation {
         this.bumpAnimTimer = 0.45;
         this.sound.playUiClick();
         this.particles.emitMathMagic(playerWorldPos, '#FFD54F', 12);
-        this.setCommentary('Ten is full power! Watch out for rocks!');
+        this.setCommentary('Twenty is FULL POWER! Try a ÷ gate or rock to split!');
         return;
       }
     }
@@ -2337,6 +2449,7 @@ export class GameSimulation {
   // =========================================================================
 
   private triggerPitStopChallenge(): void {
+    this.cancelDramaSequence();
     this.pitStopSolved = false;
     this.screen = 'pitstop';
 
@@ -2390,9 +2503,43 @@ export class GameSimulation {
       };
     }
 
+    if (this.mode === 'times-share') {
+      const multDivTemplates: Array<{
+        left: number;
+        op: MathOperator;
+        right: number;
+        answer: number;
+        prompt: string;
+        voice: string;
+      }> = [
+        { left: 3, op: '×', right: 2, answer: 6, prompt: '2 groups of 3 blocks! What is 3 × 2?', voice: 'Two groups of three! What is three times two?' },
+        { left: 4, op: '×', right: 3, answer: 12, prompt: '3 groups of 4 blocks! What is 4 × 3?', voice: 'Three groups of four! What is four times three?' },
+        { left: 5, op: '×', right: 2, answer: 10, prompt: '2 groups of 5 blocks! What is 5 × 2?', voice: 'Two groups of five! What is five times two?' },
+        { left: 4, op: '×', right: 4, answer: 16, prompt: 'Big Square! What is 4 × 4?', voice: 'Big square! What is four times four?' },
+        { left: 10, op: '×', right: 2, answer: 20, prompt: 'Two Tens! What is 10 × 2?', voice: 'Two tens! What is ten times two?' },
+        { left: 12, op: '÷', right: 2, answer: 6, prompt: 'Share 12 into 2 equal teams! 12 ÷ 2 = ?', voice: 'Share twelve into two equal teams! What is twelve divided by two?' },
+        { left: 12, op: '÷', right: 3, answer: 4, prompt: 'Share 12 into 3 equal teams! 12 ÷ 3 = ?', voice: 'Share twelve into three equal teams! What is twelve divided by three?' },
+        { left: 18, op: '÷', right: 3, answer: 6, prompt: 'Share 18 into 3 equal teams! 18 ÷ 3 = ?', voice: 'Share eighteen into three equal teams! What is eighteen divided by three?' },
+        { left: 20, op: '÷', right: 2, answer: 10, prompt: 'Share 20 into 2 equal teams! 20 ÷ 2 = ?', voice: 'Share twenty into two equal teams! What is twenty divided by two?' },
+      ];
+      const picked = multDivTemplates[Math.floor(Math.random() * multDivTemplates.length)];
+      return {
+        prompt: picked.prompt,
+        voicePrompt: picked.voice,
+        visualType: 'equation',
+        visualCount: picked.answer,
+        leftNum: picked.left,
+        operator: picked.op,
+        rightNum: picked.right,
+        correctAnswer: picked.answer,
+        choices: this.buildChoices(picked.answer, 2, 20),
+        accentColor: NUMBERBLOCK_SPECS[clampNumberblockId(picked.answer)].primaryColor,
+      };
+    }
+
     // Rally Math: wheel-counting & live episode addition/subtraction matching player's car!
     const roll = Math.random();
-    if (roll < 0.36) {
+    if (roll < 0.34 && this.currentNumber <= 10) {
       const wheelCount = this.currentNumber;
       return {
         prompt: `Count the wheels on ${spec.name}'s car! How many?`,
@@ -2407,12 +2554,12 @@ export class GameSimulation {
 
     const cur = this.currentNumber;
     const templates: Array<{ left: number; op: '+' | '-'; right: number; answer: number }> = [
-      { left: cur, op: cur <= 7 ? '+' : '-', right: cur <= 7 ? 2 : 1, answer: cur <= 7 ? cur + 2 : cur - 1 },
+      { left: cur, op: cur <= 16 ? '+' : '-', right: cur <= 16 ? 2 : 2, answer: cur <= 16 ? cur + 2 : cur - 2 },
       { left: 4, op: '+', right: 3, answer: 7 },
       { left: 10, op: '-', right: 1, answer: 9 },
-      { left: 9, op: '-', right: 1, answer: 8 },
-      { left: 7, op: '-', right: 3, answer: 4 },
-      { left: 3, op: '+', right: 5, answer: 8 },
+      { left: 10, op: '+', right: 2, answer: 12 },
+      { left: 12, op: '-', right: 3, answer: 9 },
+      { left: 8, op: '+', right: 6, answer: 14 },
     ];
     const picked = templates[Math.floor(Math.random() * templates.length)];
     const opWord = picked.op === '+' ? 'plus' : 'minus';
@@ -2426,14 +2573,14 @@ export class GameSimulation {
       operator: picked.op,
       rightNum: picked.right,
       correctAnswer: picked.answer,
-      choices: this.buildChoices(picked.answer, 1, 10),
+      choices: this.buildChoices(picked.answer, 1, 20),
       accentColor: spec.primaryColor,
     };
   }
 
   private buildChoices(correct: number, min: number, max: number): number[] {
     const set = new Set<number>([correct]);
-    const offsets = [-2, -1, 1, 2, 3, -3];
+    const offsets = [-2, -1, 1, 2, 3, -3, 4, -4];
     for (const off of offsets) {
       if (set.size >= 3) break;
       const cand = correct + off;
@@ -2449,9 +2596,11 @@ export class GameSimulation {
   }
 
   private finishRace(): void {
+    this.cancelDramaSequence();
     this.screen = 'podium';
     this.paused = false;
     this.ui.hideCountdown();
+    this.ui.setSpeedLines(false);
 
     const place = this.mode === 'count-cruise' ? 1 : this.computeRacePosition();
     const isOneSurpriseWin = this.currentNumber === 1 && place === 1;
@@ -2480,8 +2629,14 @@ export class GameSimulation {
     if (this.blobsCollected >= 10) earnedStickers.push('blob-collector');
     if (this.passedDoubleDipperThisRace) earnedStickers.push('double-dipper-hero');
     if (this.currentNumber === 1) earnedStickers.push('one-lifts-trophy');
-    if (this.reachedTenThisRace || this.currentNumber === 10) {
+    if (this.reachedTenThisRace || this.currentNumber >= 10) {
       earnedStickers.push('ten-rocket-star');
+    }
+    if (this.reachedTwelveThisRace || this.currentNumber === 12) {
+      earnedStickers.push('super-rectangle-twelve');
+    }
+    if (this.reachedTwentyThisRace || this.currentNumber === 20 || this.highestCount >= 20) {
+      earnedStickers.push('twenty-champion');
     }
 
     const newlyUnlockedStickers = this.stickerStore.unlockMany(earnedStickers);
@@ -2618,8 +2773,155 @@ export class GameSimulation {
       boostCharge: this.boostCharge,
       starsEarned: this.bonusStars,
       commentary: this.commentary,
+      isBoosting: this.boostTimer > 0 && !this.activeDrama,
     };
     this.ui.updateHud(hud);
+  }
+
+  private applyPlayerNumberChange(nextVal: NumberblockId): void {
+    this.currentNumber = nextVal;
+    this.highestCount = Math.max(this.highestCount, nextVal);
+    if (nextVal === 4) this.racedWithFourThisRace = true;
+    if (nextVal >= 10) this.reachedTenThisRace = true;
+    if (nextVal === 12) this.reachedTwelveThisRace = true;
+    if (nextVal === 20) this.reachedTwentyThisRace = true;
+    this.playerKart.setDriver(nextVal);
+  }
+
+  /**
+   * Neon's Choreographed Bullet-Time Math Drama Director.
+   * Orchestrates 2.15s of slow-motion camera swoop, music ducking, shockwave FX,
+   * synchronized voiceover, kart morph flash, and reveal confetti!
+   */
+  private triggerMathDrama(
+    event: MathEventPayload,
+    targetId: NumberblockId,
+    worldPos: THREE.Vector3,
+    opts: {
+      poppedCount: number;
+      poppedColor: string;
+      isSubtraction: boolean;
+      grantBoost: boolean;
+    }
+  ): void {
+    // If parent disabled Dramatic Slow-Mo, execute instant snappy transformation
+    if (!this.settings.dramaticSlowMo) {
+      this.applyPlayerNumberChange(targetId);
+      this.playerKart.triggerTransformFlash(event.color);
+      this.slowMoTimer = 0.65;
+      if (opts.grantBoost) {
+        this.boostTimer = Math.max(this.boostTimer, 2.0);
+      }
+      if (opts.isSubtraction) {
+        if (opts.poppedCount > 0) {
+          this.spawnPoppedActor(clampNumberblockId(opts.poppedCount), worldPos);
+          this.particles.emitPoppedBlocks(worldPos, opts.poppedCount, opts.poppedColor);
+        }
+        this.sound.playBumpSubtract();
+      } else {
+        this.sound.playCombineMagic();
+        this.particles.emitMathMagic(worldPos, event.color, 26);
+        this.particles.emitConfetti(worldPos, 24);
+      }
+      this.sound.speakEquation(event.left, event.operator, event.right, event.result);
+      this.ui.showMathBanner(event);
+      return;
+    }
+
+    this.cancelDramaSequence();
+    this.dramaSideSign = this.dramaSideSign === 1 ? -1 : 1;
+
+    this.activeDrama = {
+      elapsed: 0,
+      duration: 2.15,
+      event,
+      targetId,
+      transformed: false,
+      revealed: false,
+      sideSign: this.dramaSideSign,
+      poppedCount: opts.poppedCount,
+      poppedColor: opts.poppedColor,
+      isSubtraction: opts.isSubtraction,
+      grantBoost: opts.grantBoost,
+    };
+
+    // Beat 0: Bullet-time entry — duck music, bass whoosh, shockwave ring, cinema overlay & voiceover
+    this.sound.setDramaSlowMo(true);
+    this.sound.playDramaWhoosh();
+    this.sound.speakEquation(event.left, event.operator, event.right, event.result);
+    this.sceneManager.setBloomBoost(true);
+    this.sceneManager.triggerCameraShake(0.24, 0.25);
+    this.particles.emitDramaShockwave(worldPos, event.color);
+    this.ui.showDramaCutscene(event);
+    this.ui.setSpeedLines(false);
+  }
+
+  private stepActiveDrama(dt: number): number {
+    const drama = this.activeDrama;
+    if (!drama) return dt;
+
+    drama.elapsed += dt;
+    const progress = THREE.MathUtils.clamp(drama.elapsed / drama.duration, 0, 1);
+
+    const worldPos = this.track.getWorldPosition(
+      this.playerS,
+      this.playerLane / this.track.roadHalfWidth,
+      this.playerY + 0.9
+    );
+
+    // Beat 1 (0.45s): Physical 3D transformation + emissive hover flash + popped blocks/wheels
+    if (!drama.transformed && drama.elapsed >= 0.45) {
+      drama.transformed = true;
+      this.applyPlayerNumberChange(drama.targetId);
+      this.playerKart.triggerTransformFlash(drama.event.color);
+      this.sceneManager.triggerCameraShake(0.28, 0.26);
+
+      if (drama.isSubtraction) {
+        this.sound.playBumpSubtract();
+        if (drama.poppedCount > 0) {
+          this.spawnPoppedActor(clampNumberblockId(drama.poppedCount), worldPos);
+          this.particles.emitPoppedBlocks(worldPos, Math.min(10, drama.poppedCount), drama.poppedColor);
+        }
+      } else {
+        this.sound.playCombineMagic();
+        this.particles.emitDramaShockwave(worldPos, drama.event.color);
+      }
+      this.syncHudImmediate();
+    }
+
+    // Beat 2 (1.10s): Triumphant reveal chord + confetti shower
+    if (!drama.revealed && drama.elapsed >= 1.10) {
+      drama.revealed = true;
+      this.sound.playDramaReveal();
+      this.particles.emitConfetti(worldPos, 44);
+      this.particles.emitMathMagic(worldPos, drama.event.color, 32);
+    }
+
+    // Beat 3 (2.15s): Snap back into full speed with turbo boost!
+    if (drama.elapsed >= drama.duration) {
+      const shouldBoost = drama.grantBoost;
+      this.cancelDramaSequence();
+      if (shouldBoost) {
+        this.boostTimer = Math.max(this.boostTimer, 2.3);
+        this.sound.playBoost();
+      }
+      return dt;
+    }
+
+    // Smooth bullet-time dilation: 0.12× through peak drama, ramping smoothly back to 1.0× at end
+    if (progress < 0.80) {
+      return dt * 0.12;
+    }
+    const ramp = (progress - 0.80) / 0.20;
+    return dt * THREE.MathUtils.lerp(0.12, 1.0, ramp * ramp);
+  }
+
+  private cancelDramaSequence(): void {
+    if (!this.activeDrama) return;
+    this.activeDrama = null;
+    this.sound.setDramaSlowMo(false);
+    this.sceneManager.setBloomBoost(false);
+    this.ui.hideDramaCutscene();
   }
 
   private setCommentary(line: string): void {

@@ -41,8 +41,28 @@ function getSmartDriverBlockSize(id: NumberblockId): number {
       return 0.33;
     case 10:
       return 0.31;
+    case 11:
+      return 0.29;
+    case 12:
+      return 0.34;
+    case 13:
+      return 0.28;
+    case 14:
+      return 0.28;
+    case 15:
+      return 0.3;
+    case 16:
+      return 0.35;
+    case 17:
+      return 0.28;
+    case 18:
+      return 0.29;
+    case 19:
+      return 0.28;
+    case 20:
+      return 0.32;
     default:
-      return 0.42;
+      return 0.3;
   }
 }
 
@@ -90,6 +110,7 @@ interface WheelConfig {
   isFront: boolean;
   centerMounted?: boolean;
   treadStuds?: boolean;
+  glowingRim?: boolean;
 }
 
 interface OctoLegEntry {
@@ -193,6 +214,13 @@ export class RallyKartRig {
     rimMat: THREE.MeshPhysicalMaterial;
     spokeMat: THREE.MeshPhysicalMaterial;
     tireMat: THREE.MeshPhysicalMaterial;
+    baseRimEmissive: number;
+    baseRimEmissiveIntensity: number;
+  }> = [];
+  private readonly flashChassisMaterials: Array<{
+    mat: THREE.MeshStandardMaterial;
+    baseEmissive: THREE.Color;
+    baseIntensity: number;
   }> = [];
   private readonly disposableTextures: THREE.Texture[] = [];
   private readonly contactShadowMesh: THREE.Mesh;
@@ -215,6 +243,9 @@ export class RallyKartRig {
   private pedalAngle = 0;
   private swapPopTimer = 0;
   private happyHopTimer = 0;
+  private transformFlashTimer = 0;
+  private readonly transformFlashColor = new THREE.Color('#FFD54F');
+  private readonly tempFlashColor = new THREE.Color();
   private highlightedWheelIndex: number | null = null;
   private smoothedSteer = 0;
   private smoothedAirborne = 0;
@@ -337,6 +368,7 @@ export class RallyKartRig {
     this.frontWheelSteerPivots.length = 0;
     this.wheelSpinEntries.length = 0;
     this.wheelHighlightMats.length = 0;
+    this.flashChassisMaterials.length = 0;
     this.highlightedWheelIndex = null;
     this.octoLegs = [];
     this.sneezePipes = [];
@@ -386,7 +418,68 @@ export class RallyKartRig {
       case 10:
         this.buildCarTen(mats);
         break;
+      case 11:
+        this.buildCarEleven(mats);
+        break;
+      case 12:
+        this.buildCarTwelve(mats);
+        break;
+      case 13:
+        this.buildCarThirteen(mats);
+        break;
+      case 14:
+        this.buildCarFourteen(mats);
+        break;
+      case 15:
+        this.buildCarFifteen(mats);
+        break;
+      case 16:
+        this.buildCarSixteen(mats);
+        break;
+      case 17:
+        this.buildCarSeventeen(mats);
+        break;
+      case 18:
+        this.buildCarEighteen(mats);
+        break;
+      case 19:
+        this.buildCarNineteen(mats);
+        break;
+      case 20:
+        this.buildCarTwenty(mats);
+        break;
     }
+
+    this.captureFlashMaterials();
+  }
+
+  private captureFlashMaterials(): void {
+    const seen = new Set<THREE.Material>();
+    this.chassisGroup.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        // Skip driver subtree so character colors stay crisp during chassis transform flash
+        let p: THREE.Object3D | null = obj;
+        while (p) {
+          if (p === this.driverMount) return;
+          p = p.parent;
+        }
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const mat of mats) {
+          if (
+            mat instanceof THREE.MeshStandardMaterial &&
+            !seen.has(mat) &&
+            mat.color.getHex() !== 0x21252d
+          ) {
+            seen.add(mat);
+            this.flashChassisMaterials.push({
+              mat,
+              baseEmissive: mat.emissive.clone(),
+              baseIntensity: mat.emissiveIntensity,
+            });
+          }
+        }
+      }
+    });
   }
 
   private addWheel(cfg: WheelConfig, mats: SharedCarMaterials): THREE.Group {
@@ -431,10 +524,12 @@ export class RallyKartRig {
 
     const rimMat = new THREE.MeshPhysicalMaterial({
       color: cfg.rimColor,
-      clearcoat: 0.75,
-      clearcoatRoughness: 0.16,
-      roughness: 0.2,
-      metalness: 0.08,
+      emissive: cfg.glowingRim ? cfg.rimColor : '#000000',
+      emissiveIntensity: cfg.glowingRim ? 0.55 : 0,
+      clearcoat: 0.78,
+      clearcoatRoughness: 0.14,
+      roughness: 0.18,
+      metalness: 0.1,
     });
 
     const rim = new THREE.Mesh(
@@ -443,6 +538,19 @@ export class RallyKartRig {
     );
     rim.rotation.z = Math.PI / 2;
     spinPivot.add(rim);
+
+    if (cfg.glowingRim) {
+      const glowSide = cfg.centerMounted || Math.abs(cfg.x) < 0.05 ? [-1, 1] : [Math.sign(cfg.x)];
+      for (const side of glowSide) {
+        const ring = new THREE.Mesh(
+          new THREE.TorusGeometry(cfg.radius * 0.58, cfg.radius * 0.055, 8, 22),
+          rimMat
+        );
+        ring.rotation.y = Math.PI / 2;
+        ring.position.x = side * (cfg.width * 0.5 + 0.014);
+        spinPivot.add(ring);
+      }
+    }
 
     // Visible spokes on both faces so wheel spinning is unmistakable
     const spokeMat = new THREE.MeshPhysicalMaterial({
@@ -508,7 +616,13 @@ export class RallyKartRig {
 
     this.chassisGroup.add(wheelPivot);
     this.wheels.push(wheelPivot);
-    this.wheelHighlightMats.push({ rimMat, spokeMat, tireMat: wheelTireMat });
+    this.wheelHighlightMats.push({
+      rimMat,
+      spokeMat,
+      tireMat: wheelTireMat,
+      baseRimEmissive: cfg.glowingRim ? new THREE.Color(cfg.rimColor).getHex() : 0x000000,
+      baseRimEmissiveIntensity: cfg.glowingRim ? 0.55 : 0,
+    });
     this.wheelSpinEntries.push({ pivot: spinPivot, radius: cfg.radius });
     if (cfg.isFront) {
       this.frontWheelSteerPivots.push(wheelPivot);
@@ -2124,14 +2238,860 @@ export class RallyKartRig {
     this.driverMount.position.set(0, 0.53, -0.18);
   }
 
+  // Helper for adding twin turbo exhaust flames on 11-20 high-tech rally cars
+  private addTurboExhausts(
+    zPos: number,
+    xSpread: number,
+    yPos: number,
+    housingMat: THREE.Material,
+    flameColor: string,
+    mats: SharedCarMaterials
+  ): void {
+    const outerMat = new THREE.MeshBasicMaterial({ color: flameColor });
+    const coreMat = new THREE.MeshBasicMaterial({ color: '#FFF59D' });
+    for (const side of [-1, 1]) {
+      const exhaust = new THREE.Group();
+      exhaust.position.set(side * xSpread, yPos, zPos);
+
+      const pipe = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.12, 0.14, 0.4, 14),
+        housingMat
+      );
+      pipe.rotation.x = Math.PI / 2;
+      pipe.castShadow = true;
+      exhaust.add(pipe);
+
+      const rim = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.14, 0.1, 0.12, 14),
+        mats.chrome
+      );
+      rim.rotation.x = Math.PI / 2;
+      rim.position.z = -0.22;
+      exhaust.add(rim);
+
+      const outerFlame = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.38, 12), outerMat);
+      outerFlame.rotation.x = -Math.PI / 2;
+      outerFlame.position.z = -0.44;
+      exhaust.add(outerFlame);
+      this.rocketFlames.push(outerFlame);
+
+      const coreFlame = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.28, 10), coreMat);
+      coreFlame.rotation.x = -Math.PI / 2;
+      coreFlame.position.z = -0.4;
+      exhaust.add(coreFlame);
+      this.rocketFlames.push(coreFlame);
+
+      this.chassisGroup.add(exhaust);
+    }
+  }
+
+  private addTurboWheels(
+    pairs: number[],
+    halfWidth: number,
+    radius: number,
+    rimColor: string,
+    hubColor: string,
+    mats: SharedCarMaterials,
+    treadStuds = false
+  ): void {
+    for (let i = 0; i < pairs.length; i++) {
+      for (const side of [-1, 1]) {
+        this.addWheel(
+          {
+            x: side * halfWidth,
+            y: radius,
+            z: pairs[i],
+            radius,
+            width: 0.25,
+            rimColor,
+            hubColor,
+            isFront: i === 0,
+            treadStuds,
+            glowingRim: true,
+          },
+          mats
+        );
+      }
+    }
+  }
+
+  // =========================================================================
+  // 11 (ELEVEN) — Red & White Soccer Turbo Car (6 glowing-rim wheels)
+  // =========================================================================
+  private buildCarEleven(mats: SharedCarMaterials): void {
+    const redMat = new THREE.MeshPhysicalMaterial({
+      color: '#E53935',
+      clearcoat: 0.82,
+      roughness: 0.18,
+    });
+    const whiteMat = new THREE.MeshPhysicalMaterial({
+      color: '#FFFFFF',
+      clearcoat: 0.82,
+      roughness: 0.16,
+    });
+    const darkTrim = new THREE.MeshPhysicalMaterial({
+      color: '#1E2430',
+      clearcoat: 0.5,
+      roughness: 0.3,
+    });
+
+    this.addTurboWheels([1.02, 0.0, -1.02], 0.92, 0.34, '#E53935', '#FFFFFF', mats, true);
+
+    const floor = new THREE.Mesh(new RoundedBoxGeometry(1.42, 0.2, 2.72, 4, 0.08), darkTrim);
+    floor.position.set(0, 0.34, 0);
+    floor.castShadow = true;
+    this.chassisGroup.add(floor);
+
+    const hood = new THREE.Mesh(new RoundedBoxGeometry(1.18, 0.36, 1.02, 4, 0.14), whiteMat);
+    hood.position.set(0, 0.54, 0.82);
+    hood.castShadow = true;
+    this.chassisGroup.add(hood);
+
+    // Checkered soccer goal-post rear wing + side pods
+    for (const side of [-1, 1]) {
+      const pod = new THREE.Mesh(new RoundedBoxGeometry(0.32, 0.34, 1.48, 4, 0.1), redMat);
+      pod.position.set(side * 0.66, 0.52, -0.04);
+      pod.castShadow = true;
+      this.chassisGroup.add(pod);
+
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.68, 12), whiteMat);
+      post.position.set(side * 0.58, 0.88, -1.16);
+      this.chassisGroup.add(post);
+    }
+
+    const crossbar = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.24, 12), whiteMat);
+    crossbar.rotation.z = Math.PI / 2;
+    crossbar.position.set(0, 1.2, -1.16);
+    crossbar.castShadow = true;
+    this.chassisGroup.add(crossbar);
+
+    const rearDeck = new THREE.Mesh(new RoundedBoxGeometry(1.22, 0.38, 0.68, 4, 0.12), redMat);
+    rearDeck.position.set(0, 0.58, -0.96);
+    rearDeck.castShadow = true;
+    this.chassisGroup.add(rearDeck);
+
+    // Mini soccer-ball hood crest
+    const hoodBall = new THREE.Mesh(new THREE.SphereGeometry(0.18, 16, 14), whiteMat);
+    hoodBall.position.set(0, 0.54, 1.34);
+    this.chassisGroup.add(hoodBall);
+
+    this.addHeadlights(
+      [new THREE.Vector3(-0.4, 0.54, 1.32), new THREE.Vector3(0.4, 0.54, 1.32)],
+      false,
+      mats,
+      redMat
+    );
+    this.addNumberMedallion(11, new THREE.Vector3(0, 0.74, 0.86), -Math.PI / 2 + 0.28, 0.29, mats);
+    this.addTurboExhausts(-1.34, 0.34, 0.54, redMat, '#FF6D00', mats);
+
+    const seat = new THREE.Mesh(new RoundedBoxGeometry(0.8, 0.14, 0.66, 3, 0.05), mats.cushion);
+    seat.position.set(0, 0.48, -0.18);
+    this.chassisGroup.add(seat);
+
+    this.addRoundSteeringWheel(new THREE.Vector3(0, 0.94, 0.24), 0.56, redMat, whiteMat, mats);
+    this.addPedalAssembly(new THREE.Vector3(0, 0.5, 0.46), 0.22, redMat, mats);
+    this.driverMount.position.set(0, 0.55, -0.18);
+  }
+
+  // =========================================================================
+  // 12 (TWELVE) — Glowing Golden Super-Rectangle Array Cruiser (8 wheels)
+  // =========================================================================
+  private buildCarTwelve(mats: SharedCarMaterials): void {
+    const goldMat = new THREE.MeshPhysicalMaterial({
+      color: '#FFD54F',
+      emissive: '#FFAB00',
+      emissiveIntensity: 0.48,
+      clearcoat: 0.85,
+      roughness: 0.15,
+      metalness: 0.32,
+    });
+    const orangeMat = new THREE.MeshPhysicalMaterial({
+      color: '#FB8C00',
+      clearcoat: 0.78,
+      roughness: 0.2,
+    });
+
+    this.addTurboWheels([1.05, 0.35, -0.35, -1.05], 0.94, 0.32, '#FFD54F', '#FB8C00', mats);
+
+    const floor = new THREE.Mesh(new RoundedBoxGeometry(1.5, 0.2, 2.86, 4, 0.08), orangeMat);
+    floor.position.set(0, 0.34, 0);
+    floor.castShadow = true;
+    this.chassisGroup.add(floor);
+
+    const aeroHood = new THREE.Mesh(new RoundedBoxGeometry(1.26, 0.34, 1.04, 4, 0.13), mats.body);
+    aeroHood.position.set(0, 0.52, 0.9);
+    aeroHood.castShadow = true;
+    this.chassisGroup.add(aeroHood);
+
+    // 3x4 golden array light bars along both side pods
+    for (const side of [-1, 1]) {
+      const sidePod = new THREE.Mesh(new RoundedBoxGeometry(0.34, 0.36, 1.82, 4, 0.1), orangeMat);
+      sidePod.position.set(side * 0.68, 0.52, -0.02);
+      sidePod.castShadow = true;
+      this.chassisGroup.add(sidePod);
+
+      for (let i = 0; i < 4; i++) {
+        const pip = new THREE.Mesh(new RoundedBoxGeometry(0.08, 0.16, 0.28, 2, 0.03), goldMat);
+        pip.position.set(side * 0.84, 0.56, 0.62 - i * 0.42);
+        this.chassisGroup.add(pip);
+      }
+    }
+
+    const rearWing = new THREE.Mesh(new RoundedBoxGeometry(1.58, 0.12, 0.36, 3, 0.04), goldMat);
+    rearWing.position.set(0, 1.12, -1.2);
+    rearWing.rotation.x = -0.14;
+    rearWing.castShadow = true;
+    this.chassisGroup.add(rearWing);
+
+    // Glowing Super-Rectangle star emblem on nose
+    const starGeo = new THREE.ExtrudeGeometry(createStarShape(0.26, 0.11, 5), {
+      depth: 0.05,
+      bevelEnabled: true,
+      bevelThickness: 0.012,
+      bevelSize: 0.012,
+      bevelSegments: 2,
+    });
+    starGeo.center();
+    const noseStar = new THREE.Mesh(starGeo, goldMat);
+    noseStar.position.set(0, 0.54, 1.43);
+    this.chassisGroup.add(noseStar);
+
+    this.addHeadlights(
+      [new THREE.Vector3(-0.44, 0.54, 1.42), new THREE.Vector3(0.44, 0.54, 1.42)],
+      true,
+      mats,
+      goldMat
+    );
+    this.addNumberMedallion(12, new THREE.Vector3(0, 0.72, 0.94), -Math.PI / 2 + 0.28, 0.3, mats);
+    this.addTurboExhausts(-1.42, 0.34, 0.52, orangeMat, '#FFEA00', mats);
+
+    const seat = new THREE.Mesh(new RoundedBoxGeometry(0.86, 0.14, 0.66, 3, 0.05), mats.cushion);
+    seat.position.set(0, 0.48, -0.18);
+    this.chassisGroup.add(seat);
+
+    this.addRoundSteeringWheel(new THREE.Vector3(0, 0.94, 0.24), 0.56, goldMat, orangeMat, mats);
+    this.addPedalAssembly(new THREE.Vector3(0, 0.5, 0.46), 0.22, goldMat, mats);
+    this.driverMount.position.set(0, 0.55, -0.18);
+  }
+
+  // =========================================================================
+  // 13 (THIRTEEN) — Unlucky-Turned-Hero Turbo Stunt Buggy (6 wheels)
+  // =========================================================================
+  private buildCarThirteen(mats: SharedCarMaterials): void {
+    const amberMat = new THREE.MeshPhysicalMaterial({
+      color: '#FFB300',
+      clearcoat: 0.8,
+      roughness: 0.2,
+    });
+    const redMat = new THREE.MeshPhysicalMaterial({
+      color: '#E53935',
+      clearcoat: 0.75,
+      roughness: 0.2,
+    });
+
+    this.addTurboWheels([1.0, 0.0, -1.0], 0.92, 0.35, '#FFB300', '#E53935', mats, true);
+
+    const hull = new THREE.Mesh(new RoundedBoxGeometry(1.4, 0.34, 2.66, 4, 0.12), mats.body);
+    hull.position.set(0, 0.46, 0);
+    hull.castShadow = true;
+    this.chassisGroup.add(hull);
+
+    // Playful zig-zag asymmetric twin spoilers!
+    for (const side of [-1, 1]) {
+      const fin = new THREE.Mesh(
+        new RoundedBoxGeometry(0.28, 0.44, 0.46, 3, 0.06),
+        side < 0 ? amberMat : redMat
+      );
+      fin.position.set(side * 0.56, 0.86, -1.08);
+      fin.rotation.z = side * (side < 0 ? 0.22 : -0.14);
+      fin.castShadow = true;
+      this.chassisGroup.add(fin);
+    }
+
+    const frontBumper = new THREE.Mesh(new RoundedBoxGeometry(1.36, 0.18, 0.22, 3, 0.05), amberMat);
+    frontBumper.position.set(0, 0.44, 1.38);
+    this.chassisGroup.add(frontBumper);
+
+    this.addHeadlights(
+      [new THREE.Vector3(-0.4, 0.54, 1.32), new THREE.Vector3(0.4, 0.54, 1.32)],
+      false,
+      mats,
+      amberMat
+    );
+    this.addNumberMedallion(13, new THREE.Vector3(0, 0.66, 0.86), -Math.PI / 2 + 0.24, 0.29, mats);
+    this.addTurboExhausts(-1.34, 0.32, 0.52, redMat, '#FFAB00', mats);
+
+    const seat = new THREE.Mesh(new RoundedBoxGeometry(0.8, 0.14, 0.64, 3, 0.05), mats.cushion);
+    seat.position.set(0, 0.64, -0.18);
+    this.chassisGroup.add(seat);
+
+    this.addRoundSteeringWheel(new THREE.Vector3(0, 1.0, 0.24), 0.54, amberMat, redMat, mats);
+    this.addPedalAssembly(new THREE.Vector3(0, 0.54, 0.46), 0.22, amberMat, mats);
+    this.driverMount.position.set(0, 0.71, -0.18);
+  }
+
+  // =========================================================================
+  // 14 (FOURTEEN) — Green-and-Rainbow Extreme Skateboard Racer (8 skate wheels)
+  // =========================================================================
+  private buildCarFourteen(mats: SharedCarMaterials): void {
+    const greenMat = new THREE.MeshPhysicalMaterial({
+      color: '#43A047',
+      clearcoat: 0.82,
+      roughness: 0.18,
+    });
+    const gripMat = new THREE.MeshPhysicalMaterial({
+      color: '#263238',
+      roughness: 0.78,
+      clearcoat: 0.15,
+    });
+
+    // 8 neon-green & rainbow-hub skate wheels!
+    this.addTurboWheels([1.08, 0.54, -0.54, -1.08], 0.9, 0.31, '#66BB6A', '#FDD835', mats);
+
+    // Wide extreme skateboard deck!
+    const deck = new THREE.Mesh(new RoundedBoxGeometry(1.46, 0.18, 2.74, 4, 0.08), greenMat);
+    deck.position.set(0, 0.44, 0);
+    deck.castShadow = true;
+    this.chassisGroup.add(deck);
+
+    const gripTop = new THREE.Mesh(new RoundedBoxGeometry(1.22, 0.04, 2.32, 3, 0.02), gripMat);
+    gripTop.position.set(0, 0.54, 0);
+    this.chassisGroup.add(gripTop);
+
+    // Upturned kick-nose & kick-tail
+    const kickNose = new THREE.Mesh(new RoundedBoxGeometry(1.36, 0.16, 0.56, 4, 0.07), greenMat);
+    kickNose.position.set(0, 0.56, 1.38);
+    kickNose.rotation.x = -0.34;
+    kickNose.castShadow = true;
+    this.chassisGroup.add(kickNose);
+
+    const kickTail = new THREE.Mesh(new RoundedBoxGeometry(1.36, 0.16, 0.56, 4, 0.07), greenMat);
+    kickTail.position.set(0, 0.62, -1.36);
+    kickTail.rotation.x = 0.4;
+    kickTail.castShadow = true;
+    this.chassisGroup.add(kickTail);
+
+    // Rainbow side rails + swept green wing fins!
+    for (const side of [-1, 1]) {
+      for (let i = 0; i < 7; i++) {
+        const stripeSeg = new THREE.Mesh(
+          new RoundedBoxGeometry(0.12, 0.12, 0.32, 2, 0.02),
+          new THREE.MeshPhysicalMaterial({ color: RAINBOW_COLORS[i], clearcoat: 0.7, roughness: 0.2 })
+        );
+        stripeSeg.position.set(side * 0.72, 0.45, 0.96 - i * 0.32);
+        this.chassisGroup.add(stripeSeg);
+      }
+
+      const wingFin = new THREE.Mesh(new RoundedBoxGeometry(0.1, 0.52, 0.72, 3, 0.04), greenMat);
+      wingFin.position.set(side * 0.74, 0.88, -1.04);
+      wingFin.rotation.x = -0.28;
+      wingFin.rotation.z = -side * 0.28;
+      wingFin.castShadow = true;
+      this.chassisGroup.add(wingFin);
+    }
+
+    this.addHeadlights(
+      [new THREE.Vector3(-0.42, 0.56, 1.5), new THREE.Vector3(0.42, 0.56, 1.5)],
+      false,
+      mats,
+      greenMat
+    );
+    this.addNumberMedallion(14, new THREE.Vector3(0, 0.68, 1.08), -Math.PI / 2 + 0.32, 0.29, mats);
+    this.addTurboExhausts(-1.44, 0.36, 0.52, greenMat, '#76FF03', mats);
+
+    const seat = new THREE.Mesh(new RoundedBoxGeometry(0.76, 0.12, 0.62, 3, 0.04), mats.cushion);
+    seat.position.set(0, 0.58, -0.18);
+    this.chassisGroup.add(seat);
+
+    this.addRoundSteeringWheel(new THREE.Vector3(0, 0.98, 0.26), 0.52, greenMat, mats.chrome, mats);
+    this.addPedalAssembly(new THREE.Vector3(0, 0.56, 0.5), 0.22, greenMat, mats);
+    this.driverMount.position.set(0, 0.64, -0.18);
+  }
+
+  // =========================================================================
+  // 15 (FIFTEEN) — Secret-Agent Step-Squad Jet Car (8 wheels)
+  // =========================================================================
+  private buildCarFifteen(mats: SharedCarMaterials): void {
+    const agentBlueMat = new THREE.MeshPhysicalMaterial({
+      color: '#1E88E5',
+      clearcoat: 0.82,
+      roughness: 0.16,
+    });
+    const goldMat = new THREE.MeshPhysicalMaterial({
+      color: '#FFD54F',
+      emissive: '#FF8F00',
+      emissiveIntensity: 0.35,
+      clearcoat: 0.8,
+      roughness: 0.18,
+    });
+
+    this.addTurboWheels([1.05, 0.35, -0.35, -1.05], 0.92, 0.33, '#29B6F6', '#FFD54F', mats);
+
+    // 5-stepped aerodynamic nose & tail deck!
+    const stepColors = ['#E53935', '#FB8C00', '#FDD835', '#43A047', '#29B6F6'];
+    for (let s = 0; s < 5; s++) {
+      const stepMat = new THREE.MeshPhysicalMaterial({
+        color: stepColors[s],
+        clearcoat: 0.75,
+        roughness: 0.2,
+      });
+      const stepBlock = new THREE.Mesh(
+        new RoundedBoxGeometry(1.18 - s * 0.08, 0.14 + s * 0.04, 0.32, 3, 0.04),
+        stepMat
+      );
+      stepBlock.position.set(0, 0.42 + s * 0.06, 1.24 - s * 0.22);
+      stepBlock.castShadow = true;
+      this.chassisGroup.add(stepBlock);
+    }
+
+    const hull = new THREE.Mesh(new RoundedBoxGeometry(1.44, 0.32, 2.36, 4, 0.1), agentBlueMat);
+    hull.position.set(0, 0.46, -0.22);
+    hull.castShadow = true;
+    this.chassisGroup.add(hull);
+
+    // Step-squad domino mask grille
+    const maskGeo = new THREE.ExtrudeGeometry(createDominoMaskShape(1.12, 0.34), {
+      depth: 0.06,
+      bevelEnabled: true,
+      bevelThickness: 0.015,
+      bevelSize: 0.015,
+      bevelSegments: 2,
+    });
+    maskGeo.center();
+    const maskGrille = new THREE.Mesh(maskGeo, agentBlueMat);
+    maskGrille.position.set(0, 0.48, 1.4);
+    this.chassisGroup.add(maskGrille);
+
+    const wing = new THREE.Mesh(new RoundedBoxGeometry(1.52, 0.1, 0.34, 3, 0.04), goldMat);
+    wing.position.set(0, 1.06, -1.16);
+    wing.rotation.x = -0.15;
+    wing.castShadow = true;
+    this.chassisGroup.add(wing);
+
+    this.addHeadlights(
+      [new THREE.Vector3(-0.36, 0.48, 1.44), new THREE.Vector3(0.36, 0.48, 1.44)],
+      false,
+      mats,
+      goldMat
+    );
+    this.addNumberMedallion(15, new THREE.Vector3(0, 0.72, 0.72), -Math.PI / 2 + 0.28, 0.29, mats);
+    this.addTurboExhausts(-1.4, 0.34, 0.52, agentBlueMat, '#40C4FF', mats);
+
+    const seat = new THREE.Mesh(new RoundedBoxGeometry(0.84, 0.14, 0.66, 3, 0.05), mats.cushion);
+    seat.position.set(0, 0.62, -0.22);
+    this.chassisGroup.add(seat);
+
+    this.addRoundSteeringWheel(new THREE.Vector3(0, 0.98, 0.22), 0.54, goldMat, agentBlueMat, mats);
+    this.addPedalAssembly(new THREE.Vector3(0, 0.54, 0.46), 0.22, goldMat, mats);
+    this.driverMount.position.set(0, 0.69, -0.22);
+  }
+
+  // =========================================================================
+  // 16 (SIXTEEN) — Wide 4x4 Square Monster Jeep (8 big off-road wheels)
+  // =========================================================================
+  private buildCarSixteen(mats: SharedCarMaterials): void {
+    const purpleMat = new THREE.MeshPhysicalMaterial({
+      color: '#7E57C2',
+      clearcoat: 0.75,
+      roughness: 0.2,
+    });
+    const goldMat = new THREE.MeshPhysicalMaterial({
+      color: '#FFD54F',
+      emissive: '#FFA000',
+      emissiveIntensity: 0.3,
+      clearcoat: 0.8,
+      roughness: 0.18,
+    });
+
+    this.addTurboWheels([1.06, 0.36, -0.36, -1.06], 1.06, 0.42, '#7E57C2', '#FFD54F', mats, true);
+
+    // Extra-wide 4x4 monster chassis!
+    const monsterPan = new THREE.Mesh(
+      new RoundedBoxGeometry(1.76, 0.28, 2.74, 3, 0.08),
+      purpleMat
+    );
+    monsterPan.position.set(0, 0.48, 0);
+    monsterPan.castShadow = true;
+    this.chassisGroup.add(monsterPan);
+
+    for (const side of [-1, 1]) {
+      const hoodPod = new THREE.Mesh(
+        new RoundedBoxGeometry(0.76, 0.36, 0.96, 3, 0.07),
+        mats.body
+      );
+      hoodPod.position.set(side * 0.42, 0.74, 0.78);
+      hoodPod.castShadow = true;
+      this.chassisGroup.add(hoodPod);
+
+      const fender = new THREE.Mesh(new RoundedBoxGeometry(0.32, 0.12, 2.38, 2, 0.03), goldMat);
+      fender.position.set(side * 0.94, 0.9, 0);
+      this.chassisGroup.add(fender);
+    }
+
+    const bullBar = new THREE.Mesh(new RoundedBoxGeometry(1.66, 0.22, 0.2, 2, 0.05), goldMat);
+    bullBar.position.set(0, 0.52, 1.44);
+    bullBar.castShadow = true;
+    this.chassisGroup.add(bullBar);
+
+    // Golden square rollbar behind driver
+    const rollTop = new THREE.Mesh(new RoundedBoxGeometry(1.56, 0.12, 0.14, 2, 0.03), goldMat);
+    rollTop.position.set(0, 1.62, -0.76);
+    this.chassisGroup.add(rollTop);
+    for (const side of [-1, 1]) {
+      const post = new THREE.Mesh(new RoundedBoxGeometry(0.12, 0.88, 0.14, 2, 0.03), goldMat);
+      post.position.set(side * 0.72, 1.2, -0.76);
+      this.chassisGroup.add(post);
+    }
+
+    this.addHeadlights(
+      [new THREE.Vector3(-0.52, 0.74, 1.28), new THREE.Vector3(0.52, 0.74, 1.28)],
+      true,
+      mats,
+      goldMat
+    );
+    this.addNumberMedallion(16, new THREE.Vector3(0, 0.94, 0.84), -Math.PI / 2 + 0.18, 0.31, mats);
+    this.addTurboExhausts(-1.38, 0.46, 0.62, goldMat, '#EA80FC', mats);
+
+    const seat = new THREE.Mesh(new RoundedBoxGeometry(1.24, 0.14, 0.68, 3, 0.05), mats.cushion);
+    seat.position.set(0, 0.62, -0.2);
+    this.chassisGroup.add(seat);
+
+    this.addRoundSteeringWheel(new THREE.Vector3(0, 1.04, 0.24), 0.54, goldMat, purpleMat, mats);
+    this.addPedalAssembly(new THREE.Vector3(0, 0.58, 0.48), 0.26, goldMat, mats);
+    this.driverMount.position.set(0, 0.69, -0.2);
+  }
+
+  // =========================================================================
+  // 17 (SEVENTEEN) — Colorful Painter Art-Turbo Roadster (6 wheels)
+  // =========================================================================
+  private buildCarSeventeen(mats: SharedCarMaterials): void {
+    const tealMat = new THREE.MeshPhysicalMaterial({
+      color: '#26A69A',
+      clearcoat: 0.78,
+      roughness: 0.18,
+    });
+    const pinkMat = new THREE.MeshPhysicalMaterial({
+      color: '#EC407A',
+      clearcoat: 0.78,
+      roughness: 0.18,
+    });
+
+    this.addTurboWheels([1.02, 0.0, -1.02], 0.92, 0.34, '#EC407A', '#FDD835', mats);
+
+    const hull = new THREE.Mesh(new RoundedBoxGeometry(1.42, 0.34, 2.68, 4, 0.12), tealMat);
+    hull.position.set(0, 0.46, 0);
+    hull.castShadow = true;
+    this.chassisGroup.add(hull);
+
+    // Colorful paint-palette side tanks + brush-tail spoiler!
+    const paintColors = ['#FDD835', '#29B6F6', '#EC407A', '#66BB6A', '#FF7043'];
+    for (const side of [-1, 1]) {
+      for (let i = 0; i < paintColors.length; i++) {
+        const dab = new THREE.Mesh(
+          new THREE.SphereGeometry(0.14, 12, 10),
+          new THREE.MeshPhysicalMaterial({
+            color: paintColors[i],
+            clearcoat: 0.75,
+            roughness: 0.18,
+          })
+        );
+        dab.scale.set(0.65, 1, 1);
+        dab.position.set(side * 0.74, 0.52, 0.8 - i * 0.4);
+        this.chassisGroup.add(dab);
+      }
+    }
+
+    const wing = new THREE.Mesh(new RoundedBoxGeometry(1.46, 0.12, 0.36, 3, 0.04), pinkMat);
+    wing.position.set(0, 1.04, -1.14);
+    wing.rotation.x = -0.14;
+    wing.castShadow = true;
+    this.chassisGroup.add(wing);
+
+    this.addHeadlights(
+      [new THREE.Vector3(-0.42, 0.5, 1.36), new THREE.Vector3(0.42, 0.5, 1.36)],
+      false,
+      mats,
+      pinkMat
+    );
+    this.addNumberMedallion(17, new THREE.Vector3(0, 0.66, 0.88), -Math.PI / 2 + 0.25, 0.29, mats);
+    this.addTurboExhausts(-1.36, 0.34, 0.5, pinkMat, '#00E5FF', mats);
+
+    const seat = new THREE.Mesh(new RoundedBoxGeometry(0.84, 0.14, 0.66, 3, 0.05), mats.cushion);
+    seat.position.set(0, 0.62, -0.18);
+    this.chassisGroup.add(seat);
+
+    this.addRoundSteeringWheel(new THREE.Vector3(0, 0.98, 0.24), 0.55, pinkMat, tealMat, mats);
+    this.addPedalAssembly(new THREE.Vector3(0, 0.54, 0.46), 0.22, pinkMat, mats);
+    this.driverMount.position.set(0, 0.69, -0.18);
+  }
+
+  // =========================================================================
+  // 18 (EIGHTEEN) — Lightning-Bolt Speedster (8 glowing turbo wheels)
+  // =========================================================================
+  private buildCarEighteen(mats: SharedCarMaterials): void {
+    const magentaMat = new THREE.MeshPhysicalMaterial({
+      color: '#D81B60',
+      clearcoat: 0.85,
+      roughness: 0.15,
+    });
+    const boltYellowMat = new THREE.MeshPhysicalMaterial({
+      color: '#FFEA00',
+      emissive: '#FFC400',
+      emissiveIntensity: 0.62,
+      clearcoat: 0.85,
+      roughness: 0.14,
+    });
+
+    this.addTurboWheels([1.08, 0.36, -0.36, -1.08], 0.94, 0.32, '#FFEA00', '#D81B60', mats);
+
+    const floor = new THREE.Mesh(new RoundedBoxGeometry(1.44, 0.2, 2.86, 4, 0.08), magentaMat);
+    floor.position.set(0, 0.34, 0);
+    floor.castShadow = true;
+    this.chassisGroup.add(floor);
+
+    const aeroNose = new THREE.Mesh(new RoundedBoxGeometry(1.12, 0.34, 1.16, 5, 0.15), mats.body);
+    aeroNose.position.set(0, 0.5, 0.88);
+    aeroNose.rotation.x = 0.08;
+    aeroNose.castShadow = true;
+    this.chassisGroup.add(aeroNose);
+
+    // Swept glowing lightning-bolt side wings!
+    const boltShape = new THREE.Shape();
+    boltShape.moveTo(0, 0);
+    boltShape.lineTo(0.45, 0.38);
+    boltShape.lineTo(0.2, 0.38);
+    boltShape.lineTo(0.62, 0.82);
+    boltShape.lineTo(0.14, 0.46);
+    boltShape.lineTo(0.32, 0.46);
+    boltShape.closePath();
+    const boltGeo = new THREE.ExtrudeGeometry(boltShape, {
+      depth: 0.08,
+      bevelEnabled: true,
+      bevelThickness: 0.015,
+      bevelSize: 0.015,
+      bevelSegments: 2,
+    });
+    boltGeo.center();
+
+    for (const side of [-1, 1]) {
+      const boltWing = new THREE.Mesh(boltGeo, boltYellowMat);
+      boltWing.position.set(side * 0.78, 0.78, -0.78);
+      boltWing.rotation.y = side * (Math.PI / 2);
+      boltWing.rotation.z = -0.25;
+      boltWing.castShadow = true;
+      this.chassisGroup.add(boltWing);
+    }
+
+    const wing = new THREE.Mesh(new RoundedBoxGeometry(1.56, 0.1, 0.34, 3, 0.04), boltYellowMat);
+    wing.position.set(0, 1.12, -1.2);
+    wing.rotation.x = -0.15;
+    this.chassisGroup.add(wing);
+
+    this.addHeadlights(
+      [new THREE.Vector3(-0.38, 0.5, 1.46), new THREE.Vector3(0.38, 0.5, 1.46)],
+      false,
+      mats,
+      boltYellowMat
+    );
+    this.addNumberMedallion(18, new THREE.Vector3(0, 0.72, 0.94), -Math.PI / 2 + 0.3, 0.3, mats);
+    this.addTurboExhausts(-1.44, 0.34, 0.52, magentaMat, '#FFEA00', mats);
+
+    const seat = new THREE.Mesh(new RoundedBoxGeometry(0.92, 0.14, 0.66, 3, 0.05), mats.cushion);
+    seat.position.set(0, 0.48, -0.18);
+    this.chassisGroup.add(seat);
+
+    this.addRoundSteeringWheel(new THREE.Vector3(0, 0.96, 0.24), 0.56, boltYellowMat, magentaMat, mats);
+    this.addPedalAssembly(new THREE.Vector3(0, 0.5, 0.46), 0.22, boltYellowMat, mats);
+    this.driverMount.position.set(0, 0.55, -0.18);
+  }
+
+  // =========================================================================
+  // 19 (NINETEEN) — Crazy-Shapes Geometric Rally Kart (8 wheels)
+  // =========================================================================
+  private buildCarNineteen(mats: SharedCarMaterials): void {
+    const pinkMat = new THREE.MeshPhysicalMaterial({
+      color: '#EC407A',
+      clearcoat: 0.78,
+      roughness: 0.18,
+    });
+    const cyanMat = new THREE.MeshPhysicalMaterial({
+      color: '#26C6DA',
+      clearcoat: 0.78,
+      roughness: 0.18,
+    });
+    const goldMat = new THREE.MeshPhysicalMaterial({
+      color: '#FFD54F',
+      emissive: '#FFAB00',
+      emissiveIntensity: 0.35,
+      clearcoat: 0.8,
+      roughness: 0.18,
+    });
+
+    this.addTurboWheels([1.04, 0.34, -0.34, -1.04], 0.94, 0.32, '#26C6DA', '#EC407A', mats);
+
+    const hull = new THREE.Mesh(new RoundedBoxGeometry(1.44, 0.34, 2.74, 4, 0.1), pinkMat);
+    hull.position.set(0, 0.46, 0);
+    hull.castShadow = true;
+    this.chassisGroup.add(hull);
+
+    // Playful geometric prisms along side pods!
+    for (const side of [-1, 1]) {
+      const hexPod = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 1.5, 6), cyanMat);
+      hexPod.rotation.x = Math.PI / 2;
+      hexPod.position.set(side * 0.72, 0.54, -0.04);
+      hexPod.castShadow = true;
+      this.chassisGroup.add(hexPod);
+
+      const coneFin = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.52, 5), goldMat);
+      coneFin.position.set(side * 0.62, 0.96, -1.12);
+      coneFin.rotation.x = -0.3;
+      this.chassisGroup.add(coneFin);
+    }
+
+    this.addHeadlights(
+      [new THREE.Vector3(-0.4, 0.5, 1.38), new THREE.Vector3(0.4, 0.5, 1.38)],
+      true,
+      mats,
+      cyanMat
+    );
+    this.addNumberMedallion(19, new THREE.Vector3(0, 0.66, 0.9), -Math.PI / 2 + 0.25, 0.3, mats);
+    this.addTurboExhausts(-1.38, 0.34, 0.5, cyanMat, '#FF80AB', mats);
+
+    const seat = new THREE.Mesh(new RoundedBoxGeometry(0.86, 0.14, 0.66, 3, 0.05), mats.cushion);
+    seat.position.set(0, 0.62, -0.18);
+    this.chassisGroup.add(seat);
+
+    this.addRoundSteeringWheel(new THREE.Vector3(0, 0.98, 0.24), 0.55, cyanMat, goldMat, mats);
+    this.addPedalAssembly(new THREE.Vector3(0, 0.54, 0.46), 0.22, goldMat, mats);
+    this.driverMount.position.set(0, 0.69, -0.18);
+  }
+
+  // =========================================================================
+  // 20 (TWENTY) — Twin-Ten Apricot & Gold Grand Champion Limousine (10 wheels!)
+  // =========================================================================
+  private buildCarTwenty(mats: SharedCarMaterials): void {
+    const apricotMat = new THREE.MeshPhysicalMaterial({
+      color: '#FFAB91',
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.12,
+      roughness: 0.16,
+    });
+    const goldMat = new THREE.MeshPhysicalMaterial({
+      color: '#FFD54F',
+      emissive: '#FFAB00',
+      emissiveIntensity: 0.52,
+      clearcoat: 0.88,
+      roughness: 0.14,
+      metalness: 0.36,
+    });
+    const orangeTrimMat = new THREE.MeshPhysicalMaterial({
+      color: '#FF7043',
+      clearcoat: 0.78,
+      roughness: 0.18,
+    });
+
+    // 5 pairs = 10 chunky glowing golden-rim wheels along the grand limousine chassis!
+    this.addTurboWheels([1.22, 0.61, 0.0, -0.61, -1.22], 1.02, 0.33, '#FFD54F', '#FF7043', mats);
+
+    const floor = new THREE.Mesh(
+      new RoundedBoxGeometry(1.66, 0.22, 3.16, 4, 0.08),
+      orangeTrimMat
+    );
+    floor.position.set(0, 0.35, 0);
+    floor.castShadow = true;
+    this.chassisGroup.add(floor);
+
+    const limoHood = new THREE.Mesh(
+      new RoundedBoxGeometry(1.42, 0.38, 1.18, 5, 0.14),
+      apricotMat
+    );
+    limoHood.position.set(0, 0.54, 0.98);
+    limoHood.castShadow = true;
+    this.chassisGroup.add(limoHood);
+
+    // Regal golden front radiator grille + orange racing stripe
+    const grille = new THREE.Mesh(new RoundedBoxGeometry(0.82, 0.28, 0.14, 3, 0.04), goldMat);
+    grille.position.set(0, 0.5, 1.56);
+    this.chassisGroup.add(grille);
+
+    const hoodStripe = new THREE.Mesh(
+      new RoundedBoxGeometry(0.32, 0.05, 1.08, 2, 0.02),
+      orangeTrimMat
+    );
+    hoodStripe.position.set(0, 0.74, 0.96);
+    this.chassisGroup.add(hoodStripe);
+
+    for (const side of [-1, 1]) {
+      const sideBody = new THREE.Mesh(
+        new RoundedBoxGeometry(0.36, 0.38, 2.02, 4, 0.11),
+        apricotMat
+      );
+      sideBody.position.set(side * 0.76, 0.54, -0.02);
+      sideBody.castShadow = true;
+      this.chassisGroup.add(sideBody);
+
+      const goldRail = new THREE.Mesh(
+        new RoundedBoxGeometry(0.38, 0.09, 1.92, 2, 0.03),
+        goldMat
+      );
+      goldRail.position.set(side * 0.76, 0.62, -0.02);
+      this.chassisGroup.add(goldRail);
+
+      // Swept gold champion tail fins
+      const fin = new THREE.Mesh(
+        new RoundedBoxGeometry(0.1, 0.5, 0.58, 3, 0.04),
+        goldMat
+      );
+      fin.position.set(side * 0.68, 0.96, -1.28);
+      fin.rotation.x = -0.26;
+      fin.rotation.z = -side * 0.14;
+      fin.castShadow = true;
+      this.chassisGroup.add(fin);
+    }
+
+    const rearDeck = new THREE.Mesh(
+      new RoundedBoxGeometry(1.42, 0.4, 0.76, 4, 0.12),
+      apricotMat
+    );
+    rearDeck.position.set(0, 0.58, -1.14);
+    rearDeck.castShadow = true;
+    this.chassisGroup.add(rearDeck);
+
+    // Grand Champion rear wing
+    const grandWing = new THREE.Mesh(new RoundedBoxGeometry(1.68, 0.12, 0.38, 3, 0.04), goldMat);
+    grandWing.position.set(0, 1.18, -1.32);
+    grandWing.rotation.x = -0.14;
+    grandWing.castShadow = true;
+    this.chassisGroup.add(grandWing);
+
+    this.addHeadlights(
+      [new THREE.Vector3(-0.52, 0.54, 1.56), new THREE.Vector3(0.52, 0.54, 1.56)],
+      false,
+      mats,
+      goldMat
+    );
+    this.addNumberMedallion(20, new THREE.Vector3(0, 0.78, 1.06), -Math.PI / 2 + 0.28, 0.32, mats);
+
+    // Twin golden exhausts with glowing boost flames!
+    this.addTurboExhausts(-1.54, 0.42, 0.58, goldMat, '#FFAB00', mats);
+
+    const seat = new THREE.Mesh(new RoundedBoxGeometry(1.18, 0.14, 0.7, 3, 0.05), mats.cushion);
+    seat.position.set(0, 0.5, -0.2);
+    this.chassisGroup.add(seat);
+
+    this.addRoundSteeringWheel(new THREE.Vector3(0, 0.98, 0.28), 0.55, goldMat, orangeTrimMat, mats);
+    this.addPedalAssembly(new THREE.Vector3(0, 0.52, 0.52), 0.24, goldMat, mats);
+    this.driverMount.position.set(0, 0.57, -0.2);
+  }
+
   public highlightWheel(index: number | null): void {
     // Reset previously highlighted wheel (or all wheels for safety)
     for (let i = 0; i < this.wheels.length; i++) {
       this.wheels[i].scale.setScalar(1.0);
       const matSet = this.wheelHighlightMats[i];
       if (matSet) {
-        matSet.rimMat.emissive.setHex(0x000000);
-        matSet.rimMat.emissiveIntensity = 0;
+        matSet.rimMat.emissive.setHex(matSet.baseRimEmissive);
+        matSet.rimMat.emissiveIntensity = matSet.baseRimEmissiveIntensity;
         matSet.spokeMat.emissive.setHex(0x000000);
         matSet.spokeMat.emissiveIntensity = 0;
         matSet.tireMat.emissive.setHex(0x000000);
@@ -2160,6 +3120,11 @@ export class RallyKartRig {
 
   public triggerHappyHop(): void {
     this.happyHopTimer = 0.55;
+  }
+
+  public triggerTransformFlash(colorHex: string): void {
+    this.transformFlashTimer = 0.85;
+    this.transformFlashColor.set(colorHex);
   }
 
   public update(
@@ -2237,13 +3202,40 @@ export class RallyKartRig {
       hopSquashY = 1 + Math.sin(p * Math.PI * 2) * 0.09 * (1 - p * 0.25);
     }
 
-    this.chassisGroup.position.y = roadBounce + hopY;
+    // Dramatic 0.85s glowing white-gold transformation pulse & hover lift
+    let flashHoverY = 0;
+    let flashSpinY = 0;
+    let flashPopScale = 1;
+    if (this.transformFlashTimer > 0) {
+      this.transformFlashTimer = Math.max(0, this.transformFlashTimer - clampedDt);
+      const p = 1 - this.transformFlashTimer / 0.85;
+      const pulse = Math.sin(p * Math.PI);
+      flashHoverY = pulse * 0.72;
+      flashSpinY = (1 - Math.pow(1 - p, 2)) * Math.PI * 2;
+      flashPopScale = 1 + pulse * 0.14;
+
+      this.tempFlashColor.set('#FFF8E1').lerp(this.transformFlashColor, 0.35);
+      for (const entry of this.flashChassisMaterials) {
+        entry.mat.emissive.copy(entry.baseEmissive).lerp(this.tempFlashColor, pulse * 0.92);
+        entry.mat.emissiveIntensity = entry.baseIntensity + pulse * 1.65;
+      }
+
+      if (this.transformFlashTimer === 0) {
+        for (const entry of this.flashChassisMaterials) {
+          entry.mat.emissive.copy(entry.baseEmissive);
+          entry.mat.emissiveIntensity = entry.baseIntensity;
+        }
+      }
+    }
+
+    this.chassisGroup.position.y = roadBounce + hopY + flashHoverY;
+    this.chassisGroup.rotation.y = flashSpinY;
     this.chassisGroup.rotation.z = leanRoll + hopWiggleZ;
     this.chassisGroup.rotation.x = pitchTilt + hopPitchX;
 
     // Grounded Contact Shadow stays pinned to road ground level underneath the kart
     const effectiveAlt = Math.max(0, altitude);
-    const shadowTotalAlt = effectiveAlt + hopY * 0.85;
+    const shadowTotalAlt = effectiveAlt + (hopY + flashHoverY) * 0.85;
     this.contactShadowMesh.position.y = 0.03 - effectiveAlt;
     const shadowScale = Math.max(0.55, 1 - shadowTotalAlt * 0.075);
     this.contactShadowMesh.scale.set(shadowScale, shadowScale, 1);
@@ -2291,13 +3283,17 @@ export class RallyKartRig {
       const overshoot = 1 + Math.sin(progress * Math.PI) * 0.24 * (1 - progress * 0.4);
       this.driverMount.scale.setScalar(overshoot);
       this.chassisGroup.scale.set(
-        (1 + (overshoot - 1) * 0.25) * hopSquashXZ,
-        overshoot * hopSquashY,
-        hopSquashXZ
+        (1 + (overshoot - 1) * 0.25) * hopSquashXZ * flashPopScale,
+        overshoot * hopSquashY * flashPopScale,
+        hopSquashXZ * flashPopScale
       );
     } else {
       this.driverMount.scale.setScalar(1);
-      this.chassisGroup.scale.set(hopSquashXZ, hopSquashY, hopSquashXZ);
+      this.chassisGroup.scale.set(
+        hopSquashXZ * flashPopScale,
+        hopSquashY * flashPopScale,
+        hopSquashXZ * flashPopScale
+      );
     }
 
     // Keep highlighted wheel popped cleanly

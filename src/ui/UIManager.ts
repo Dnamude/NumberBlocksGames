@@ -207,7 +207,85 @@ function formatOrdinal(n: number): string {
   }
 }
 
+const ALL_TWENTY_IDS: NumberblockId[] = [
+  1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+  11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+];
+
+const FALLBACK_NUMBER_WORDS: Record<number, string> = {
+  1: 'One',
+  2: 'Two',
+  3: 'Three',
+  4: 'Four',
+  5: 'Five',
+  6: 'Six',
+  7: 'Seven',
+  8: 'Eight',
+  9: 'Nine',
+  10: 'Ten',
+  11: 'Eleven',
+  12: 'Twelve',
+  13: 'Thirteen',
+  14: 'Fourteen',
+  15: 'Fifteen',
+  16: 'Sixteen',
+  17: 'Seventeen',
+  18: 'Eighteen',
+  19: 'Nineteen',
+  20: 'Twenty',
+};
+
+const FALLBACK_COLORS: Record<number, string> = {
+  11: '#FFFFFF',
+  12: '#ECEFF1',
+  13: '#FDD835',
+  14: '#66BB6A',
+  15: '#29B6F6',
+  16: '#7E57C2',
+  17: '#4FC3F7',
+  18: '#EC407A',
+  19: '#9E9E9E',
+  20: '#FFA726',
+};
+
+function clampNumberblockId(n: number): NumberblockId {
+  return Math.max(1, Math.min(20, Math.round(n))) as NumberblockId;
+}
+
+function getNumberWord(id: number): string {
+  const clamped = clampNumberblockId(id);
+  return NUMBER_WORDS[clamped] ?? FALLBACK_NUMBER_WORDS[clamped] ?? String(clamped);
+}
+
+function getNumberblockSpecSafe(id: number) {
+  const clamped = clampNumberblockId(id);
+  const direct = NUMBERBLOCK_SPECS[clamped];
+  if (direct) return direct;
+  const fallbackId = (((clamped - 1) % 10) + 1) as NumberblockId;
+  const base = NUMBERBLOCK_SPECS[fallbackId] ?? NUMBERBLOCK_SPECS[1];
+  const primaryColor = FALLBACK_COLORS[clamped] ?? base.primaryColor;
+  const name = getNumberWord(clamped);
+  return {
+    ...base,
+    id: clamped,
+    name,
+    primaryColor,
+    carStyleName: `${clamped}-Wheel Racer`,
+    catchphrase: `${name}! Ready to race!`,
+  };
+}
+
 function getReadableBadgeTextColor(hex: string): string {
+  const clean = hex.trim().replace('#', '');
+  if (clean.length === 6) {
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+      const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+      return luminance > 0.72 ? '#1b2a4a' : '#ffffff';
+    }
+  }
   const normalized = hex.toLowerCase();
   if (normalized === '#ffffff' || normalized === '#fdd835') {
     return '#1b2a4a';
@@ -215,10 +293,48 @@ function getReadableBadgeTextColor(hex: string): string {
   return '#ffffff';
 }
 
+function isRainbowSpec(id: number): boolean {
+  return id === 7 || id === 17;
+}
+
+function isWhiteRedBorderSpec(id: number, primaryColor: string): boolean {
+  return id === 10 || id === 11 || primaryColor.trim().toLowerCase() === '#ffffff';
+}
+
+function applyNumberblockBadgeStyle(elNode: HTMLElement, id: number): void {
+  const spec = getNumberblockSpecSafe(id);
+  if (id === 7) {
+    elNode.style.background =
+      'linear-gradient(135deg, #E53935, #FDD835, #29B6F6, #AB47BC)';
+    elNode.style.color = '#ffffff';
+    elNode.style.borderColor = '#ffffff';
+    elNode.style.textShadow = '0 2px 0 rgba(0, 0, 0, 0.28)';
+  } else if (id === 17) {
+    elNode.style.background =
+      'linear-gradient(135deg, #E53935 0%, #FB8C00 22%, #FDD835 45%, #43A047 68%, #29B6F6 100%)';
+    elNode.style.color = '#ffffff';
+    elNode.style.borderColor = '#ffffff';
+    elNode.style.textShadow = '0 2px 0 rgba(0, 0, 0, 0.3)';
+  } else if (isWhiteRedBorderSpec(id, spec.primaryColor)) {
+    elNode.style.background = 'linear-gradient(180deg, #ffffff 0%, #ffebee 100%)';
+    elNode.style.color = '#E53935';
+    elNode.style.borderColor = '#E53935';
+    elNode.style.textShadow = 'none';
+  } else {
+    elNode.style.background = spec.primaryColor;
+    const textColor = getReadableBadgeTextColor(spec.primaryColor);
+    elNode.style.color = textColor;
+    elNode.style.borderColor = '#ffffff';
+    elNode.style.textShadow =
+      textColor === '#1b2a4a' ? 'none' : '0 2px 0 rgba(0, 0, 0, 0.25)';
+  }
+}
+
 function renderMiniGrid(container: HTMLElement, id: NumberblockId): void {
-  const spec = NUMBERBLOCK_SPECS[id];
+  const spec = getNumberblockSpecSafe(id);
   container.replaceChildren();
-  container.style.gridTemplateColumns = `repeat(${spec.columns}, 10px)`;
+  const cubeSize = spec.rows > 6 || spec.columns > 3 ? 6 : spec.rows > 4 ? 8 : 10;
+  container.style.gridTemplateColumns = `repeat(${spec.columns}, ${cubeSize}px)`;
 
   // Render rows top-to-bottom so visual silhouette matches standing Numberblock
   const byRow = new Map<number, typeof spec.blocks>();
@@ -232,10 +348,12 @@ function renderMiniGrid(container: HTMLElement, id: NumberblockId): void {
     const rowBlocks = (byRow.get(r) ?? []).slice().sort((a, b) => a.x - b.x);
     for (const block of rowBlocks) {
       const cube = el('span', 'nb-mini-cube');
+      cube.style.width = `${cubeSize}px`;
+      cube.style.height = `${cubeSize}px`;
       cube.style.backgroundColor = block.color;
       if (block.borderColor) {
         cube.style.borderColor = block.borderColor;
-        cube.style.borderWidth = '2px';
+        cube.style.borderWidth = cubeSize < 8 ? '1px' : '2px';
       }
       container.appendChild(cube);
     }
@@ -256,6 +374,7 @@ export class UIManager {
   // Title elements
   private modeCruiseCard!: HTMLButtonElement;
   private modeMathCard!: HTMLButtonElement;
+  private modeTimesCard!: HTMLButtonElement;
   private titleRacerChipNum!: HTMLElement;
   private titleRacerChipLabel!: HTMLElement;
   private titleStickersCountEl!: HTMLElement;
@@ -268,6 +387,9 @@ export class UIManager {
   private garageCountPill!: HTMLElement;
   private garageCountStepEl!: HTMLElement;
   private garageCountOfEl!: HTMLElement;
+  private garageTabLowBtn!: HTMLButtonElement;
+  private garageTabHighBtn!: HTMLButtonElement;
+  private activeGarageTab: '1-10' | '11-20' = '1-10';
   private racerTiles = new Map<NumberblockId, HTMLButtonElement>();
 
   // HUD elements
@@ -280,6 +402,8 @@ export class UIManager {
   private hudCountPips!: HTMLElement;
   private hudCountSummary!: HTMLElement;
   private hudCountNodes: HTMLElement[] = [];
+  private hudCountWindowStart = 1;
+  private hudCountWindowTarget = 10;
   private hudRallyWrap!: HTMLElement;
   private hudPosPill!: HTMLElement;
   private hudTrackFill!: HTMLElement;
@@ -299,6 +423,16 @@ export class UIManager {
   private jumpTouchBtn!: HTMLButtonElement;
   private jumpBoostSub!: HTMLElement;
 
+  // Cinematic Drama Overlay & Turbo Speed Lines
+  private speedLinesLayer!: HTMLElement;
+  private dramaOverlay!: HTMLElement;
+  private dramaSpotlight!: HTMLElement;
+  private dramaCard!: HTMLElement;
+  private dramaRibbon!: HTMLElement;
+  private dramaEquation!: HTMLElement;
+  private dramaDiagram!: HTMLElement;
+  private dramaSubtitle!: HTMLElement;
+
   // Pit-Stop elements
   private pitStopCardEl!: HTMLElement;
   private pitStopPromptEl!: HTMLElement;
@@ -314,6 +448,11 @@ export class UIManager {
   private podiumTitleEl!: HTMLElement;
   private podiumNewStickersEl!: HTMLElement;
   private podiumStatsEl!: HTMLElement;
+  private podiumTapLabelEl!: HTMLElement;
+  private podiumTabLowBtn!: HTMLButtonElement;
+  private podiumTabHighBtn!: HTMLButtonElement;
+  private podiumNumberButtons = new Map<NumberblockId, HTMLButtonElement>();
+  private activePodiumTab: '1-10' | '11-20' = '1-10';
 
   // Sticker Book Modal elements
   private stickerBackdrop!: HTMLElement;
@@ -329,10 +468,12 @@ export class UIManager {
   private toggleFamilyVoice!: HTMLButtonElement;
   private toggleAutoSteer!: HTMLButtonElement;
   private togglePitStop!: HTMLButtonElement;
+  private toggleDramaticSlowMo!: HTMLButtonElement;
   private segSpeedButtons = new Map<CarSpeedSetting, HTMLButtonElement>();
   private segLengthButtons = new Map<RaceLengthSetting, HTMLButtonElement>();
   private segCount5!: HTMLButtonElement;
   private segCount10!: HTMLButtonElement;
+  private segCount20!: HTMLButtonElement;
 
   // Family Voice Studio state & elements
   private readonly voiceStore = new FamilyVoiceStore();
@@ -386,6 +527,8 @@ export class UIManager {
     const hudScreen = this.buildHudScreen();
     const pitStopScreen = this.buildPitStopScreen();
     const podiumScreen = this.buildPodiumScreen();
+    const speedLinesLayer = this.buildSpeedLinesLayer();
+    const dramaOverlay = this.buildDramaOverlay();
     const settingsBackdrop = this.buildSettingsDrawer();
     const stickerBackdrop = this.buildStickerModal();
 
@@ -400,9 +543,11 @@ export class UIManager {
     };
 
     this.root.append(
+      speedLinesLayer,
       titleScreen,
       garageScreen,
       hudScreen,
+      dramaOverlay,
       pitStopScreen,
       podiumScreen,
       stickerBackdrop,
@@ -506,7 +651,16 @@ export class UIManager {
       'nb-mode-icon--math',
       'nb-mode-card--math'
     );
-    modeGrid.append(this.modeCruiseCard, this.modeMathCard);
+    this.modeTimesCard = this.createModeCard(
+      'times-share',
+      'Times & Share',
+      'Ages 5–8',
+      'Multiply & divide up to 20!',
+      '× / ÷',
+      'nb-mode-icon--times',
+      'nb-mode-card--times'
+    );
+    modeGrid.append(this.modeCruiseCard, this.modeMathCard, this.modeTimesCard);
 
     const actions = el('div', 'nb-title-actions');
 
@@ -546,6 +700,7 @@ export class UIManager {
   ): HTMLButtonElement {
     const card = el('button', `nb-mode-card ${cardModifier}`) as HTMLButtonElement;
     card.type = 'button';
+    card.dataset.mode = mode;
 
     const icon = el('div', `nb-mode-icon ${iconClass}`, iconText);
     const textWrap = el('div', 'nb-mode-text');
@@ -638,31 +793,44 @@ export class UIManager {
     this.garageCountOfEl = el('span', 'nb-garage-count-of', 'of 4');
     this.garageCountPill.append(this.garageCountStepEl, this.garageCountOfEl);
 
-    // Bottom 1..10 tile selector + giant RACE! button
+    // Bottom 1..10 / 11..20 tabbed tile selector + giant RACE! button
     const bottom = el('div', 'nb-garage-bottom');
+    const tray = el('div', 'nb-garage-tray');
+
+    const tabs = el('div', 'nb-garage-tabs');
+    tabs.setAttribute('role', 'tablist');
+    tabs.setAttribute('aria-label', 'Numberblock Ranges');
+
+    this.garageTabLowBtn = el(
+      'button',
+      'nb-garage-tab is-active',
+      '1 – 10'
+    ) as HTMLButtonElement;
+    this.garageTabLowBtn.type = 'button';
+    this.garageTabLowBtn.setAttribute('role', 'tab');
+    this.garageTabLowBtn.setAttribute('aria-selected', 'true');
+    this.listen(this.garageTabLowBtn, 'click', () => this.setGarageTab('1-10'));
+
+    this.garageTabHighBtn = el(
+      'button',
+      'nb-garage-tab',
+      '11 – 20'
+    ) as HTMLButtonElement;
+    this.garageTabHighBtn.type = 'button';
+    this.garageTabHighBtn.setAttribute('role', 'tab');
+    this.garageTabHighBtn.setAttribute('aria-selected', 'false');
+    this.listen(this.garageTabHighBtn, 'click', () => this.setGarageTab('11-20'));
+
+    tabs.append(this.garageTabLowBtn, this.garageTabHighBtn);
+
     const strip = el('div', 'nb-card nb-racer-strip');
 
-    for (const id of ALL_NUMBERBLOCK_IDS) {
-      const spec = NUMBERBLOCK_SPECS[id];
+    for (const id of ALL_TWENTY_IDS) {
+      const spec = getNumberblockSpecSafe(id);
       const tile = el('button', 'nb-racer-tile') as HTMLButtonElement;
       tile.type = 'button';
       tile.setAttribute('aria-label', `Numberblock ${id} ${spec.name}`);
-
-      if (id === 7) {
-        tile.style.background =
-          'linear-gradient(180deg, #E53935 0%, #FDD835 45%, #29B6F6 75%, #AB47BC 100%)';
-      } else if (id === 10) {
-        tile.style.background = 'linear-gradient(180deg, #ffffff 0%, #ffebee 100%)';
-        tile.style.borderColor = '#E53935';
-        tile.style.color = '#E53935';
-        tile.style.textShadow = 'none';
-      } else {
-        tile.style.background = spec.primaryColor;
-        tile.style.color = getReadableBadgeTextColor(spec.primaryColor);
-        if (id === 3) {
-          tile.style.textShadow = 'none';
-        }
-      }
+      applyNumberblockBadgeStyle(tile, id);
 
       const numSpan = el('span', 'nb-racer-tile-num', String(id));
       const nameSpan = el('span', 'nb-racer-tile-name', spec.name);
@@ -677,6 +845,8 @@ export class UIManager {
       strip.appendChild(tile);
     }
 
+    tray.append(tabs, strip);
+
     const raceBtn = el(
       'button',
       'nb-btn nb-btn--green nb-garage-race-btn',
@@ -685,10 +855,25 @@ export class UIManager {
     raceBtn.type = 'button';
     this.listen(raceBtn, 'click', () => this.handlers.onStartRace());
 
-    bottom.append(strip, raceBtn);
+    bottom.append(tray, raceBtn);
     screen.append(top, this.garageCountPill, bottom);
+    this.setGarageTab('1-10');
 
     return screen;
+  }
+
+  private setGarageTab(tab: '1-10' | '11-20'): void {
+    this.activeGarageTab = tab;
+    this.garageTabLowBtn.classList.toggle('is-active', tab === '1-10');
+    this.garageTabLowBtn.setAttribute('aria-selected', String(tab === '1-10'));
+    this.garageTabHighBtn.classList.toggle('is-active', tab === '11-20');
+    this.garageTabHighBtn.setAttribute('aria-selected', String(tab === '11-20'));
+
+    for (const [tileId, tile] of this.racerTiles.entries()) {
+      const visible = tab === '1-10' ? tileId <= 10 : tileId > 10;
+      tile.classList.toggle('is-hidden', !visible);
+      tile.hidden = !visible;
+    }
   }
 
   private buildHudScreen(): HTMLElement {
@@ -847,14 +1032,58 @@ export class UIManager {
     return screen;
   }
 
-  private rebuildCountTrack(target: number): void {
+  private buildSpeedLinesLayer(): HTMLElement {
+    this.speedLinesLayer = el('div', 'nb-speed-lines');
+    this.speedLinesLayer.setAttribute('aria-hidden', 'true');
+    return this.speedLinesLayer;
+  }
+
+  private buildDramaOverlay(): HTMLElement {
+    this.dramaOverlay = el('div', 'nb-drama-overlay');
+    this.dramaOverlay.setAttribute('aria-hidden', 'true');
+
+    this.dramaSpotlight = el('div', 'nb-drama-spotlight');
+    const barTop = el('div', 'nb-drama-bar nb-drama-bar--top');
+    const barBottom = el('div', 'nb-drama-bar nb-drama-bar--bottom');
+
+    const stage = el('div', 'nb-drama-stage');
+    this.dramaCard = el('div', 'nb-drama-card');
+    this.dramaRibbon = el('div', 'nb-drama-ribbon', 'MATHS MAGIC!');
+    this.dramaEquation = el('div', 'nb-drama-equation');
+    this.dramaDiagram = el('div', 'nb-drama-diagram');
+    this.dramaSubtitle = el('div', 'nb-drama-subtitle');
+
+    this.dramaCard.append(
+      this.dramaRibbon,
+      this.dramaEquation,
+      this.dramaDiagram,
+      this.dramaSubtitle
+    );
+    stage.appendChild(this.dramaCard);
+
+    this.dramaOverlay.append(
+      this.dramaSpotlight,
+      barTop,
+      barBottom,
+      stage
+    );
+    return this.dramaOverlay;
+  }
+
+  private rebuildCountTrack(target: number, windowStart = 1): void {
     this.hudCountPips.replaceChildren();
     this.hudCountNodes = [];
-    for (let n = 1; n <= target; n += 1) {
+    this.hudCountWindowStart = windowStart;
+    this.hudCountWindowTarget = target;
+
+    const visibleCount = target > 10 ? 10 : target;
+    const endNum = Math.min(target, windowStart + visibleCount - 1);
+    for (let n = windowStart; n <= endNum; n += 1) {
       const node = el('span', 'nb-count-node', String(n));
       this.hudCountNodes.push(node);
       this.hudCountPips.appendChild(node);
     }
+    this.hudCountTrack.classList.toggle('has-summary', target > 10);
     this.hudCountSummary.textContent = `0 / ${target}`;
   }
 
@@ -937,36 +1166,46 @@ export class UIManager {
     this.podiumStatsEl = el('div', 'nb-podium-stats');
 
     const tapSection = el('div', 'nb-podium-tap-section');
-    const tapLabel = el(
+    const tapHeader = el('div', 'nb-podium-tap-head');
+    this.podiumTapLabelEl = el(
       'div',
       'nb-podium-tap-label',
       'Tap to Count 1–10!'
     );
+
+    const podiumTabs = el('div', 'nb-garage-tabs nb-podium-tabs');
+    this.podiumTabLowBtn = el(
+      'button',
+      'nb-garage-tab is-active',
+      '1–10'
+    ) as HTMLButtonElement;
+    this.podiumTabLowBtn.type = 'button';
+    this.listen(this.podiumTabLowBtn, 'click', () => this.setPodiumTab('1-10'));
+
+    this.podiumTabHighBtn = el(
+      'button',
+      'nb-garage-tab',
+      '11–20'
+    ) as HTMLButtonElement;
+    this.podiumTabHighBtn.type = 'button';
+    this.listen(this.podiumTabHighBtn, 'click', () => this.setPodiumTab('11-20'));
+
+    podiumTabs.append(this.podiumTabLowBtn, this.podiumTabHighBtn);
+    tapHeader.append(this.podiumTapLabelEl, podiumTabs);
+
     const numbersRow = el('div', 'nb-podium-numbers-row');
-    for (const id of ALL_NUMBERBLOCK_IDS) {
-      const spec = NUMBERBLOCK_SPECS[id];
+    for (const id of ALL_TWENTY_IDS) {
+      const spec = getNumberblockSpecSafe(id);
       const btn = el('button', 'nb-podium-num-btn', String(id)) as HTMLButtonElement;
       btn.type = 'button';
       btn.setAttribute('aria-label', `Count ${id} ${spec.name}`);
-      if (id === 7) {
-        btn.style.background =
-          'linear-gradient(135deg, #E53935, #FDD835, #29B6F6, #AB47BC)';
-      } else if (id === 10) {
-        btn.style.background = '#ffffff';
-        btn.style.color = '#E53935';
-        btn.style.borderColor = '#E53935';
-        btn.style.textShadow = 'none';
-      } else {
-        btn.style.background = spec.primaryColor;
-        btn.style.color = getReadableBadgeTextColor(spec.primaryColor);
-        if (id === 3) {
-          btn.style.textShadow = 'none';
-        }
-      }
+      applyNumberblockBadgeStyle(btn, id);
       this.listen(btn, 'click', () => this.handlers.onPodiumTapNumber(id));
+      this.podiumNumberButtons.set(id, btn);
       numbersRow.appendChild(btn);
     }
-    tapSection.append(tapLabel, numbersRow);
+    tapSection.append(tapHeader, numbersRow);
+    this.setPodiumTab('1-10');
 
     const actions = el('div', 'nb-podium-actions');
     const playAgainBtn = el(
@@ -1178,6 +1417,13 @@ export class UIManager {
       'Fun counting stops mid-race',
       () => this.patchSetting({ pitStopQuizzes: !this.settings.pitStopQuizzes })
     );
+    this.toggleDramaticSlowMo = this.addToggleRow(
+      drawer,
+      'Dramatic Math Slow-Mo',
+      'Cinematic slow-motion + voiceover on math',
+      () =>
+        this.patchSetting({ dramaticSlowMo: !this.settings.dramaticSlowMo })
+    );
 
     // Car Speed: Slow | Normal | Fast
     const speedRow = el('div', 'nb-setting-row');
@@ -1229,14 +1475,14 @@ export class UIManager {
     lengthRow.append(lengthLabels, lengthSegGroup);
     drawer.appendChild(lengthRow);
 
-    // Count Goal 1-5 vs 1-10
+    // Count Goal 1-5 vs 1-10 vs 1-20
     const goalRow = el('div', 'nb-setting-row');
     const goalLabels = el('div', 'nb-setting-label-wrap');
     goalLabels.append(
       el('span', 'nb-setting-label', 'Count Goal'),
       el('span', 'nb-setting-hint', 'For Count & Cruise mode')
     );
-    const segGroup = el('div', 'nb-segment-group');
+    const segGroup = el('div', 'nb-segment-group nb-segment-group--3');
     this.segCount5 = el('button', 'nb-segment-btn', '1–5') as HTMLButtonElement;
     this.segCount5.type = 'button';
     this.segCount10 = el(
@@ -1245,13 +1491,22 @@ export class UIManager {
       '1–10'
     ) as HTMLButtonElement;
     this.segCount10.type = 'button';
+    this.segCount20 = el(
+      'button',
+      'nb-segment-btn',
+      '1–20'
+    ) as HTMLButtonElement;
+    this.segCount20.type = 'button';
     this.listen(this.segCount5, 'click', () =>
       this.patchSetting({ maxCountTarget: 5 })
     );
     this.listen(this.segCount10, 'click', () =>
       this.patchSetting({ maxCountTarget: 10 })
     );
-    segGroup.append(this.segCount5, this.segCount10);
+    this.listen(this.segCount20, 'click', () =>
+      this.patchSetting({ maxCountTarget: 20 })
+    );
+    segGroup.append(this.segCount5, this.segCount10, this.segCount20);
     goalRow.append(goalLabels, segGroup);
     drawer.appendChild(goalRow);
 
@@ -1623,15 +1878,19 @@ export class UIManager {
       node.setAttribute('aria-hidden', String(!isCurrent));
     }
 
+    if (screen !== 'playing') {
+      this.setSpeedLines(false);
+    }
     if (screen !== 'playing' && screen !== 'countdown') {
       this.clearHeldTouchInputs();
       this.clearCommentaryToast();
       this.hideTouchHint();
+      this.hideDramaCutscene();
     } else if (screen === 'playing' && prevScreen !== 'playing') {
       this.showTouchHintBriefly();
     }
     if (screen !== 'garage') {
-      this.updateGarageCountHighlight(null, NUMBERBLOCK_SPECS[this.selectedRacer].id);
+      this.updateGarageCountHighlight(null, getNumberblockSpecSafe(this.selectedRacer).id);
     }
   }
 
@@ -1639,36 +1898,31 @@ export class UIManager {
     this.selectedMode = mode;
     this.modeCruiseCard.classList.toggle('is-selected', mode === 'count-cruise');
     this.modeMathCard.classList.toggle('is-selected', mode === 'rally-math');
+    this.modeTimesCard.classList.toggle('is-selected', mode === 'times-share');
   }
 
   public setSelectedRacer(id: NumberblockId): void {
     this.selectedRacer = id;
-    const spec = NUMBERBLOCK_SPECS[id];
+    const spec = getNumberblockSpecSafe(id);
 
     // Title screen chip
     this.titleRacerChipNum.textContent = String(id);
-    this.titleRacerChipNum.style.background =
-      id === 7
-        ? 'linear-gradient(135deg, #E53935, #FDD835, #29B6F6)'
-        : spec.primaryColor;
-    this.titleRacerChipNum.style.color =
-      id === 10 ? '#E53935' : getReadableBadgeTextColor(spec.primaryColor);
-    this.titleRacerChipNum.style.borderColor = id === 10 ? '#E53935' : '#ffffff';
+    applyNumberblockBadgeStyle(this.titleRacerChipNum, id);
     this.titleRacerChipLabel.textContent = `Racer: ${spec.name}`;
 
     // Garage top banner
     this.garageNumBadge.textContent = String(id);
-    this.garageNumBadge.style.background =
-      id === 7
-        ? 'linear-gradient(135deg, #E53935, #FDD835, #29B6F6, #AB47BC)'
-        : spec.primaryColor;
-    this.garageNumBadge.style.color =
-      id === 10 ? '#E53935' : getReadableBadgeTextColor(spec.primaryColor);
-    this.garageNumBadge.style.borderColor = id === 10 ? '#E53935' : '#ffffff';
+    applyNumberblockBadgeStyle(this.garageNumBadge, id);
 
     this.garageNameEl.textContent = spec.name;
     this.garageWheelPill.textContent = spec.carStyleName;
     this.garageCatchphraseEl.textContent = spec.catchphrase;
+
+    // Auto-switch garage tab so the selected racer is always visible
+    const targetTab = id > 10 ? '11-20' : '1-10';
+    if (this.activeGarageTab !== targetTab) {
+      this.setGarageTab(targetTab);
+    }
 
     for (const [tileId, tile] of this.racerTiles.entries()) {
       tile.classList.toggle('is-selected', tileId === id);
@@ -1701,7 +1955,7 @@ export class UIManager {
   }
 
   public updateHud(hud: HudState): void {
-    const spec = NUMBERBLOCK_SPECS[hud.currentNumber];
+    const spec = getNumberblockSpecSafe(hud.currentNumber);
     renderMiniGrid(this.hudMiniGrid, hud.currentNumber);
     this.hudRacerNum.textContent = String(hud.currentNumber);
     this.hudRacerName.textContent = spec.name;
@@ -1714,13 +1968,17 @@ export class UIManager {
 
     if (isCruise) {
       const target = Math.max(1, hud.countTarget);
-      if (this.hudCountNodes.length !== target) {
-        this.rebuildCountTrack(target);
+      const windowStart = target > 10 && hud.countProgress >= 10 ? 11 : 1;
+      if (
+        this.hudCountWindowTarget !== target ||
+        this.hudCountWindowStart !== windowStart
+      ) {
+        this.rebuildCountTrack(target, windowStart);
       }
       const clampedDone = Math.max(0, Math.min(target, hud.countProgress));
       this.hudCountSummary.textContent = `${clampedDone} / ${target}`;
       for (let i = 0; i < this.hudCountNodes.length; i += 1) {
-        const num = (i + 1) as NumberblockId;
+        const num = (this.hudCountWindowStart + i) as NumberblockId;
         const node = this.hudCountNodes[i];
         const done = num <= hud.countProgress;
         const next = num === hud.countProgress + 1;
@@ -1728,20 +1986,12 @@ export class UIManager {
         node.classList.toggle('is-next', next);
 
         if (done) {
-          const nodeSpec = NUMBERBLOCK_SPECS[num] ?? spec;
-          node.style.background =
-            num === 7
-              ? 'linear-gradient(135deg, #E53935, #FDD835, #29B6F6, #AB47BC)'
-              : nodeSpec.primaryColor;
-          node.style.color =
-            num === 10
-              ? '#E53935'
-              : getReadableBadgeTextColor(nodeSpec.primaryColor);
-          node.style.borderColor = num === 10 ? '#E53935' : '#ffffff';
+          applyNumberblockBadgeStyle(node, num);
         } else {
           node.style.background = '';
           node.style.color = '';
           node.style.borderColor = '';
+          node.style.textShadow = '';
         }
       }
     } else {
@@ -1750,8 +2000,12 @@ export class UIManager {
       this.hudPosPill.textContent = `${formatOrdinal(hud.racePosition)} / ${hud.totalRacers}`;
       this.hudTrackFill.style.width = pct;
       this.hudTrackKartDot.style.left = pct;
-      this.hudTrackKartDot.style.background =
-        spec.id === 10 ? '#E53935' : spec.primaryColor;
+      this.hudTrackKartDot.style.background = isWhiteRedBorderSpec(
+        spec.id,
+        spec.primaryColor
+      )
+        ? '#E53935'
+        : spec.primaryColor;
     }
 
     const nextCommentary = hud.commentary.trim();
@@ -1764,6 +2018,140 @@ export class UIManager {
     const boostReady = hud.boostCharge >= 0.85;
     this.jumpTouchBtn.classList.toggle('is-boost-ready', boostReady);
     this.jumpBoostSub.textContent = boostReady ? 'BOOST!' : 'HOP';
+
+    this.setSpeedLines(this.currentScreen === 'playing' && Boolean(hud.isBoosting));
+  }
+
+  public showDramaCutscene(event: MathEventPayload): void {
+    this.dramaRibbon.textContent = event.title;
+    this.dramaSubtitle.textContent = event.subtitle;
+
+    const accent =
+      event.color.trim().toLowerCase() === '#ffffff' ? '#FFB300' : event.color;
+    this.dramaCard.style.borderColor = accent;
+
+    const opText = event.operator === '-' ? '−' : event.operator;
+
+    this.dramaEquation.replaceChildren();
+    const leftChip = this.createDramaChip(event.left, 'nb-drama-step-1');
+    const opNode = el('span', 'nb-drama-op nb-drama-step-2', opText);
+    const rightChip = this.createDramaChip(event.right, 'nb-drama-step-3');
+    const eqNode = el('span', 'nb-drama-op nb-drama-step-eq', '=');
+    const resultWrap = el('div', 'nb-drama-result-wrap nb-drama-step-result');
+    const resultChip = this.createDramaChip(
+      event.result,
+      'nb-drama-chip--result'
+    );
+    const burst = el('span', 'nb-drama-result-burst', '★');
+    resultWrap.append(burst, resultChip);
+
+    this.dramaEquation.append(leftChip, opNode, rightChip, eqNode, resultWrap);
+
+    this.renderDramaDiagram(event);
+
+    this.dramaOverlay.classList.remove('is-active');
+    void this.dramaOverlay.offsetWidth;
+    this.dramaOverlay.classList.add('is-active');
+    this.dramaOverlay.setAttribute('aria-hidden', 'false');
+  }
+
+  public hideDramaCutscene(): void {
+    if (!this.dramaOverlay) return;
+    this.dramaOverlay.classList.remove('is-active');
+    this.dramaOverlay.setAttribute('aria-hidden', 'true');
+  }
+
+  public setSpeedLines(active: boolean): void {
+    if (!this.speedLinesLayer) return;
+    this.speedLinesLayer.classList.toggle('is-active', active);
+  }
+
+  private createDramaChip(value: number, extraClass?: string): HTMLElement {
+    const chip = el(
+      'span',
+      extraClass ? `nb-drama-chip ${extraClass}` : 'nb-drama-chip',
+      String(value)
+    );
+    applyNumberblockBadgeStyle(chip, clampNumberblockId(value));
+    return chip;
+  }
+
+  private createDramaMiniBlock(colorSourceId: number, ghost = false): HTMLElement {
+    const block = el(
+      'span',
+      ghost ? 'nb-drama-mini-block is-ghost' : 'nb-drama-mini-block'
+    );
+    const spec = getNumberblockSpecSafe(colorSourceId);
+    const color =
+      spec.primaryColor.toLowerCase() === '#ffffff'
+        ? '#E53935'
+        : spec.primaryColor;
+    if (!ghost) {
+      if (isRainbowSpec(spec.id)) {
+        block.style.background =
+          'linear-gradient(135deg, #E53935, #FDD835, #29B6F6, #AB47BC)';
+      } else {
+        block.style.backgroundColor = color;
+      }
+      if (isWhiteRedBorderSpec(spec.id, spec.primaryColor)) {
+        block.style.backgroundColor = '#ffffff';
+        block.style.borderColor = '#E53935';
+      }
+    } else {
+      block.style.borderColor = color;
+    }
+    return block;
+  }
+
+  private renderDramaDiagram(event: MathEventPayload): void {
+    this.dramaDiagram.replaceChildren();
+    const leftVal = Math.max(1, Math.min(20, Math.round(event.left)));
+    const rightVal = Math.max(1, Math.min(20, Math.round(event.right)));
+    const resultVal = Math.max(1, Math.min(20, Math.round(event.result)));
+
+    if (event.operator === '×') {
+      const groupCount = Math.min(10, rightVal);
+      const perGroup = Math.min(10, leftVal);
+      for (let g = 0; g < groupCount; g += 1) {
+        const box = el('div', 'nb-math-group-box');
+        box.style.animationDelay = `${280 + g * 55}ms`;
+        for (let b = 0; b < perGroup; b += 1) {
+          box.appendChild(this.createDramaMiniBlock(leftVal));
+        }
+        this.dramaDiagram.appendChild(box);
+      }
+    } else if (event.operator === '÷') {
+      const teamCount = Math.min(10, rightVal);
+      const perTeam = Math.min(10, resultVal);
+      for (let t = 0; t < teamCount; t += 1) {
+        const box = el('div', 'nb-math-group-box is-share');
+        box.style.animationDelay = `${280 + t * 55}ms`;
+        for (let b = 0; b < perTeam; b += 1) {
+          box.appendChild(this.createDramaMiniBlock(resultVal));
+        }
+        this.dramaDiagram.appendChild(box);
+      }
+    } else if (event.operator === '-') {
+      const box = el('div', 'nb-math-group-box is-inline');
+      for (let i = 0; i < resultVal; i += 1) {
+        box.appendChild(this.createDramaMiniBlock(leftVal));
+      }
+      for (let i = 0; i < rightVal; i += 1) {
+        box.appendChild(this.createDramaMiniBlock(rightVal, true));
+      }
+      this.dramaDiagram.appendChild(box);
+    } else {
+      const leftBox = el('div', 'nb-math-group-box is-inline');
+      for (let i = 0; i < leftVal; i += 1) {
+        leftBox.appendChild(this.createDramaMiniBlock(leftVal));
+      }
+      const plus = el('span', 'nb-drama-diagram-op', '+');
+      const rightBox = el('div', 'nb-math-group-box is-inline');
+      for (let i = 0; i < rightVal; i += 1) {
+        rightBox.appendChild(this.createDramaMiniBlock(rightVal));
+      }
+      this.dramaDiagram.append(leftBox, plus, rightBox);
+    }
   }
 
   public showMathBanner(event: MathEventPayload): void {
@@ -1775,10 +2163,12 @@ export class UIManager {
     this.hudMathTitle.textContent = event.title;
     this.hudMathSubtitle.textContent = event.subtitle;
 
+    const opSymbol = event.operator === '-' ? '−' : event.operator;
+
     this.hudMathEquation.replaceChildren();
     this.hudMathEquation.append(
       this.createMathTermWithPips(event.left),
-      el('span', 'nb-math-op', event.operator === '-' ? '−' : '+'),
+      el('span', 'nb-math-op', opSymbol),
       this.createMathTermWithPips(event.right),
       el('span', 'nb-math-op', '='),
       this.createMathTermWithPips(event.result)
@@ -1800,14 +2190,20 @@ export class UIManager {
     const chip = this.createMathChip(value);
     const pips = el('div', 'nb-math-pips');
 
-    const clamped = Math.max(1, Math.min(10, Math.round(value))) as NumberblockId;
-    const spec = NUMBERBLOCK_SPECS[clamped];
+    const clamped = clampNumberblockId(value);
+    if (clamped > 10) {
+      pips.classList.add('is-wide');
+    }
+    const spec = getNumberblockSpecSafe(clamped);
     for (let i = 0; i < clamped; i += 1) {
       const pip = el('span', 'nb-math-pip');
       const block = spec.blocks[i];
       const color = block ? block.color : spec.primaryColor;
       pip.style.backgroundColor = color;
-      if (clamped === 10 || color.toLowerCase() === '#ffffff') {
+      if (
+        isWhiteRedBorderSpec(clamped, color) ||
+        color.toLowerCase() === '#ffffff'
+      ) {
         pip.style.borderColor = '#E53935';
       }
       pips.appendChild(pip);
@@ -1819,23 +2215,7 @@ export class UIManager {
 
   private createMathChip(value: number): HTMLElement {
     const chip = el('span', 'nb-math-chip', String(value));
-    const clamped = Math.max(1, Math.min(10, Math.round(value))) as NumberblockId;
-    const spec = NUMBERBLOCK_SPECS[clamped];
-    if (clamped === 7) {
-      chip.style.background =
-        'linear-gradient(135deg, #E53935, #FDD835, #29B6F6, #AB47BC)';
-    } else if (clamped === 10) {
-      chip.style.background = '#ffffff';
-      chip.style.color = '#E53935';
-      chip.style.borderColor = '#E53935';
-      chip.style.textShadow = 'none';
-    } else {
-      chip.style.background = spec.primaryColor;
-      chip.style.color = getReadableBadgeTextColor(spec.primaryColor);
-      if (clamped === 3) {
-        chip.style.textShadow = 'none';
-      }
-    }
+    applyNumberblockBadgeStyle(chip, clampNumberblockId(value));
     return chip;
   }
 
@@ -1845,7 +2225,7 @@ export class UIManager {
       this.countPopupTimer = null;
     }
 
-    const clamped = Math.max(1, Math.min(10, Math.round(num))) as NumberblockId;
+    const clamped = clampNumberblockId(num);
     const displayColor =
       color.toLowerCase() === '#ffffff' ? '#E53935' : color;
 
@@ -1860,12 +2240,15 @@ export class UIManager {
     const cols = Math.min(5, clamped);
     this.hudCountPopupDots.style.gridTemplateColumns = `repeat(${cols}, auto)`;
 
-    const spec = NUMBERBLOCK_SPECS[clamped];
+    const spec = getNumberblockSpecSafe(clamped);
     for (let i = 0; i < clamped; i += 1) {
-      const block = el('span', 'nb-count-popup-block');
+      const block = el(
+        'span',
+        clamped > 10 ? 'nb-count-popup-block is-compact' : 'nb-count-popup-block'
+      );
       const blockSpec = spec?.blocks[i];
       const chipColor =
-        clamped === 7 && blockSpec ? blockSpec.color : color;
+        isRainbowSpec(clamped) && blockSpec ? blockSpec.color : color;
       if (chipColor.toLowerCase() === '#ffffff') {
         block.style.backgroundColor = '#ffffff';
         block.style.borderColor = '#E53935';
@@ -1873,7 +2256,7 @@ export class UIManager {
         block.style.backgroundColor = chipColor;
         block.style.borderColor = '#ffffff';
       }
-      block.style.animationDelay = `${i * 45}ms`;
+      block.style.animationDelay = `${i * 35}ms`;
       this.hudCountPopupDots.appendChild(block);
     }
 
@@ -1895,7 +2278,7 @@ export class UIManager {
     this.pitStopFeedbackEl.textContent = '';
 
     const isTapCount = question.visualType === 'tap-count';
-    const total = Math.max(1, Math.min(10, Math.round(question.visualCount)));
+    const total = Math.max(1, Math.min(20, Math.round(question.visualCount)));
     let countedSoFar = 0;
     let tapCompleted = false;
 
@@ -2028,10 +2411,11 @@ export class UIManager {
       question.leftNum !== undefined &&
       question.rightNum !== undefined
     ) {
+      const eqOp = question.operator === '-' ? '−' : question.operator ?? '+';
       const eq = el('div', 'nb-pitstop-eq-group');
       eq.append(
         this.createMathChip(question.leftNum),
-        el('span', undefined, question.operator === '-' ? '−' : '+'),
+        el('span', undefined, eqOp),
         this.createMathChip(question.rightNum),
         el('span', undefined, '='),
         el('span', undefined, '?')
@@ -2040,16 +2424,10 @@ export class UIManager {
 
       // Tactile counting aid row beneath the equation
       const aidsRow = el('div', 'nb-pitstop-eq-aids');
-      const leftId = Math.max(
-        1,
-        Math.min(10, Math.round(question.leftNum))
-      ) as NumberblockId;
-      const rightId = Math.max(
-        1,
-        Math.min(10, Math.round(question.rightNum))
-      ) as NumberblockId;
-      const leftColor = NUMBERBLOCK_SPECS[leftId].primaryColor;
-      const rightColor = NUMBERBLOCK_SPECS[rightId].primaryColor;
+      const leftId = clampNumberblockId(question.leftNum);
+      const rightId = clampNumberblockId(question.rightNum);
+      const leftColor = getNumberblockSpecSafe(leftId).primaryColor;
+      const rightColor = getNumberblockSpecSafe(rightId).primaryColor;
 
       if (question.operator === '-') {
         for (let i = 0; i < total; i += 1) {
@@ -2060,6 +2438,30 @@ export class UIManager {
         for (let i = 0; i < question.rightNum; i += 1) {
           const ghost = el('span', 'nb-pitstop-aid-ghost', '−');
           aidsRow.appendChild(ghost);
+        }
+      } else if (question.operator === '×') {
+        const groups = Math.min(10, Math.max(1, Math.round(question.rightNum)));
+        const perGroup = Math.min(10, Math.max(1, Math.round(question.leftNum)));
+        for (let g = 0; g < groups; g += 1) {
+          const groupBox = el('div', 'nb-math-group-box is-pitstop');
+          for (let b = 0; b < perGroup; b += 1) {
+            groupBox.appendChild(
+              makeTapBlock(leftColor, 'is-aid-sm', `Group ${g + 1} block ${b + 1}`)
+            );
+          }
+          aidsRow.appendChild(groupBox);
+        }
+      } else if (question.operator === '÷') {
+        const groups = Math.min(10, Math.max(1, Math.round(question.rightNum)));
+        const perGroup = Math.max(1, Math.round(question.correctAnswer));
+        for (let g = 0; g < groups; g += 1) {
+          const groupBox = el('div', 'nb-math-group-box is-share is-pitstop');
+          for (let b = 0; b < perGroup; b += 1) {
+            groupBox.appendChild(
+              makeTapBlock(leftColor, 'is-aid-sm', `Team ${g + 1} block ${b + 1}`)
+            );
+          }
+          aidsRow.appendChild(groupBox);
         }
       } else {
         for (let i = 0; i < question.leftNum; i += 1) {
@@ -2082,10 +2484,10 @@ export class UIManager {
         );
       }
     } else {
-      const spec = NUMBERBLOCK_SPECS[total as NumberblockId];
+      const spec = getNumberblockSpecSafe(total);
       for (let i = 0; i < total; i += 1) {
         const blockColor =
-          total === 7 && spec?.blocks[i]
+          isRainbowSpec(total) && spec?.blocks[i]
             ? spec.blocks[i].color
             : question.accentColor || '#29B6F6';
         this.pitStopVisualsEl.appendChild(
@@ -2144,7 +2546,7 @@ export class UIManager {
       result.isOneSurpriseWin || result.finisherNumber === 1;
     this.podiumOneBadge.classList.toggle('is-visible', showOneSurprise);
 
-    const finisherName = NUMBER_WORDS[result.finisherNumber];
+    const finisherName = getNumberWord(result.finisherNumber);
     if (showOneSurprise) {
       this.podiumTitleEl.textContent = `${finisherName} wins the Golden Trophy!`;
     } else if (result.mode === 'count-cruise') {
@@ -2154,6 +2556,10 @@ export class UIManager {
         result.place
       )}!`;
     }
+
+    this.setPodiumTab(
+      result.finisherNumber > 10 || result.highestCount > 10 ? '11-20' : '1-10'
+    );
 
     this.podiumNewStickersEl.replaceChildren();
     const newlyUnlocked = result.newlyUnlockedStickers ?? [];
@@ -2203,6 +2609,19 @@ export class UIManager {
     );
   }
 
+  private setPodiumTab(tab: '1-10' | '11-20'): void {
+    this.activePodiumTab = tab;
+    this.podiumTabLowBtn.classList.toggle('is-active', tab === '1-10');
+    this.podiumTabHighBtn.classList.toggle('is-active', tab === '11-20');
+    this.podiumTapLabelEl.textContent =
+      tab === '11-20' ? 'Tap to Count 11–20!' : 'Tap to Count 1–10!';
+    for (const [id, btn] of this.podiumNumberButtons.entries()) {
+      const visible = tab === '1-10' ? id <= 10 : id > 10;
+      btn.classList.toggle('is-hidden', !visible);
+      btn.hidden = !visible;
+    }
+  }
+
   public updateSettings(settings: ParentSettings): void {
     this.settings = { ...settings };
     this.setToggleState(this.toggleMusic, settings.musicEnabled);
@@ -2211,6 +2630,10 @@ export class UIManager {
     this.setToggleState(this.toggleFamilyVoice, settings.useFamilyVoice);
     this.setToggleState(this.toggleAutoSteer, settings.autoSteerAssist);
     this.setToggleState(this.togglePitStop, settings.pitStopQuizzes);
+    this.setToggleState(
+      this.toggleDramaticSlowMo,
+      Boolean(settings.dramaticSlowMo)
+    );
 
     for (const [speedVal, btn] of this.segSpeedButtons.entries()) {
       btn.classList.toggle('is-active', settings.carSpeed === speedVal);
@@ -2223,6 +2646,10 @@ export class UIManager {
     this.segCount10.classList.toggle(
       'is-active',
       settings.maxCountTarget === 10
+    );
+    this.segCount20.classList.toggle(
+      'is-active',
+      settings.maxCountTarget === 20
     );
   }
 
@@ -2241,6 +2668,8 @@ export class UIManager {
     }
     this.hideTouchHint();
     this.clearCommentaryToast();
+    this.hideDramaCutscene();
+    this.setSpeedLines(false);
     this.clearPitStopListeners();
     this.clearHeldTouchInputs();
     for (const off of this.cleanups) {
@@ -2248,6 +2677,7 @@ export class UIManager {
     }
     this.cleanups.length = 0;
     this.racerTiles.clear();
+    this.podiumNumberButtons.clear();
     this.voiceSlotControls.clear();
     this.recordedBlobs.clear();
     this.root.replaceChildren();

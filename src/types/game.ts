@@ -1,4 +1,4 @@
-export type GameMode = 'count-cruise' | 'rally-math';
+export type GameMode = 'count-cruise' | 'rally-math' | 'times-share';
 
 export type GameScreen =
   | 'title'
@@ -8,7 +8,29 @@ export type GameScreen =
   | 'pitstop'
   | 'podium';
 
-export type NumberblockId = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
+export type NumberblockId =
+  | 1
+  | 2
+  | 3
+  | 4
+  | 5
+  | 6
+  | 7
+  | 8
+  | 9
+  | 10
+  | 11
+  | 12
+  | 13
+  | 14
+  | 15
+  | 16
+  | 17
+  | 18
+  | 19
+  | 20;
+
+export type MathOperator = '+' | '-' | '×' | '÷';
 
 export interface BlockOffset {
   x: number;
@@ -21,6 +43,7 @@ export interface BlockOffset {
 
 export type CarSpeedSetting = 'slow' | 'normal' | 'fast';
 export type RaceLengthSetting = 'short' | 'medium' | 'long';
+export type CountTargetSetting = 5 | 10 | 20;
 
 export interface NumberblockSpec {
   id: NumberblockId;
@@ -44,7 +67,16 @@ export interface NumberblockSpec {
     | 'rainbow'
     | 'octo-mask'
     | 'grey-square'
-    | 'rocket-stars';
+    | 'rocket-stars'
+    | 'soccer-fan'
+    | 'super-rectangle'
+    | 'skater-helmet'
+    | 'step-mask'
+    | 'big-square'
+    | 'painter-beret'
+    | 'speed-bolts'
+    | 'crazy-shapes'
+    | 'top-hat';
   wheelCountLabel: string;
   carStyleName: string;
   baseSpeed: number;
@@ -56,21 +88,23 @@ export interface ParentSettings {
   voiceEnabled: boolean;
   useFamilyVoice: boolean;
   autoSteerAssist: boolean;
-  maxCountTarget: 5 | 10;
+  maxCountTarget: CountTargetSetting;
   pitStopQuizzes: boolean;
   carSpeed: CarSpeedSetting;
   raceLength: RaceLengthSetting;
+  dramaticSlowMo: boolean;
 }
 
 export interface MathEventPayload {
   left: number;
-  operator: '+' | '-';
+  operator: MathOperator;
   right: number;
   result: number;
   title: string;
   subtitle: string;
   voiceLine: string;
   color: string;
+  dramatic?: boolean;
 }
 
 export type StickerId =
@@ -83,7 +117,9 @@ export type StickerId =
   | 'blob-collector'
   | 'double-dipper-hero'
   | 'one-lifts-trophy'
-  | 'ten-rocket-star';
+  | 'ten-rocket-star'
+  | 'super-rectangle-twelve'
+  | 'twenty-champion';
 
 export interface StickerSpec {
   id: StickerId;
@@ -101,7 +137,7 @@ export interface PitStopQuestion {
   tapItemKind?: 'blocks' | 'wheels';
   visualCount: number;
   leftNum?: number;
-  operator?: '+' | '-';
+  operator?: MathOperator;
   rightNum?: number;
   correctAnswer: number;
   choices: number[];
@@ -121,6 +157,7 @@ export interface HudState {
   boostCharge: number; // 0 to 1
   starsEarned: number;
   commentary: string;
+  isBoosting?: boolean;
 }
 
 export interface PodiumResult {
@@ -151,6 +188,8 @@ export type TrackFeatureType =
   | 'rock'
   | 'double-dipper'
   | 'merge-gate'
+  | 'multiply-gate'
+  | 'divide-gate'
   | 'ramp'
   | 'mud-puddle'
   | 'blob-cluster'
@@ -161,7 +200,7 @@ export interface TrackFeature {
   type: TrackFeatureType;
   z: number; // progress distance along track (0 to trackLength)
   laneX: number; // lateral position (-1 to 1 normalized)
-  value?: number; // number for gate, subtract amount for rock/dip, add amount for merge
+  value?: number; // number for gate, subtract/add/multiply/divide operand
   label?: string;
   triggered: boolean;
 }

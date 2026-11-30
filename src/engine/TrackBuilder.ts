@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { NUMBERBLOCK_SPECS } from '../data/numberblocks';
-import { GameMode, NumberblockId, TrackFeature } from '../types/game';
+import {
+  CountTargetSetting,
+  GameMode,
+  NumberblockId,
+  TrackFeature,
+} from '../types/game';
 import {
   createAsphaltBumpTexture,
   createCheckerTexture,
@@ -109,7 +114,7 @@ export class RallyTrack {
   } | null = null;
   private disposed = false;
 
-  constructor(mode: GameMode, maxCountTarget: 5 | 10, trackLength = 1950) {
+  constructor(mode: GameMode, maxCountTarget: CountTargetSetting, trackLength = 1950) {
     this.length = trackLength;
     this.group = new THREE.Group();
     this.finishTrophy = new THREE.Group();
@@ -121,6 +126,8 @@ export class RallyTrack {
 
     if (mode === 'count-cruise') {
       this.buildCountCruiseFeatures(maxCountTarget);
+    } else if (mode === 'times-share') {
+      this.buildTimesShareFeatures();
     } else {
       this.buildRallyMathFeatures();
     }
@@ -751,19 +758,42 @@ export class RallyTrack {
     goldRing.position.y = 1.85;
     podiumBase.add(goldRing);
 
+    const trophyGoldMat = new THREE.MeshStandardMaterial({
+      color: '#FFE082',
+      emissive: '#FFC107',
+      emissiveIntensity: 0.9,
+      roughness: 0.16,
+      metalness: 0.72,
+    });
+    const trophyCrownMat = new THREE.MeshStandardMaterial({
+      color: '#FFF8E1',
+      emissive: '#FFD54F',
+      emissiveIntensity: 1.1,
+      roughness: 0.12,
+      metalness: 0.5,
+    });
+
+    const podiumGlowRing = new THREE.Mesh(
+      new THREE.TorusGeometry(2.76, 0.11, 10, 32),
+      trophyGoldMat
+    );
+    podiumGlowRing.rotation.x = Math.PI / 2;
+    podiumGlowRing.position.y = 1.98;
+    podiumBase.add(podiumGlowRing);
+
     // Build spinning Golden Trophy
-    const cupStem = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.75, 1.5, 16), goldMat);
+    const cupStem = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.75, 1.5, 16), trophyGoldMat);
     cupStem.position.y = 0.75;
     const cupBowl = new THREE.Mesh(
       new THREE.CylinderGeometry(1.45, 0.65, 1.9, 20),
-      goldMat
+      trophyGoldMat
     );
     cupBowl.position.y = 2.15;
-    const handleL = new THREE.Mesh(new THREE.TorusGeometry(0.65, 0.16, 10, 18), goldMat);
+    const handleL = new THREE.Mesh(new THREE.TorusGeometry(0.65, 0.16, 10, 18), trophyGoldMat);
     handleL.position.set(-1.35, 2.25, 0);
-    const handleR = new THREE.Mesh(new THREE.TorusGeometry(0.65, 0.16, 10, 18), goldMat);
+    const handleR = new THREE.Mesh(new THREE.TorusGeometry(0.65, 0.16, 10, 18), trophyGoldMat);
     handleR.position.set(1.35, 2.25, 0);
-    const crownStar = new THREE.Mesh(new THREE.OctahedronGeometry(0.68, 0), goldMat);
+    const crownStar = new THREE.Mesh(new THREE.OctahedronGeometry(0.68, 0), trophyCrownMat);
     crownStar.position.y = 3.55;
 
     this.finishTrophy.add(cupStem, cupBowl, handleL, handleR, crownStar);
@@ -1644,15 +1674,24 @@ export class RallyTrack {
     return g;
   }
 
-  private buildCountCruiseFeatures(maxCountTarget: 5 | 10): void {
-    const startS = 110;
-    const endS = this.length - 120;
+  private buildCountCruiseFeatures(maxCountTarget: CountTargetSetting): void {
+    let startS = 90;
+    let endS = Math.max(startS + 100, this.length - 100);
+    const intervals = Math.max(1, maxCountTarget - 1);
+    const minSpacing = maxCountTarget >= 20 ? 48 : 60;
+
+    // Enforce comfortable minimum spacing seamlessly across track length
+    if ((endS - startS) / intervals < minSpacing) {
+      startS = Math.max(48, startS - 35);
+      endS = Math.min(this.length - 62, Math.max(startS + minSpacing * intervals, this.length - 68));
+    }
+
     const gatePositions: number[] = [];
 
     // 1. Counting Gates 1..maxCountTarget evenly spaced along the track
     for (let i = 0; i < maxCountTarget; i++) {
       const num = (i + 1) as NumberblockId;
-      const t = i / (maxCountTarget - 1);
+      const t = i / intervals;
       const s = THREE.MathUtils.lerp(startS, endS, t);
       gatePositions.push(s);
       const id = `count-gate-${num}`;
@@ -1711,21 +1750,40 @@ export class RallyTrack {
 
     // 3. Cheerful bouncing Numberblobs in curved steering ribbons scaled to track length
     const blobCount = this.length >= 2400 ? 64 : this.length >= 1500 ? 46 : 28;
-    this.spawnBlobLine(blobCount, 60, this.length - 75, 0.55, 0.4);
+    this.spawnBlobLine(blobCount, 55, this.length - 70, 0.55, 0.4);
   }
 
   private createCountingGateMesh(num: NumberblockId): THREE.Group {
-    const spec = NUMBERBLOCK_SPECS[num];
+    const fallbackColors = [
+      '#E53935', '#FB8C00', '#FDD835', '#43A047', '#29B6F6',
+      '#7E57C2', '#AB47BC', '#EC407A', '#9E9E9E', '#E53935',
+      '#FF7043', '#FFA726', '#26A69A', '#5C6BC0', '#66BB6A',
+      '#8D6E63', '#42A5F5', '#EC407A', '#78909C', '#FFD54F',
+    ];
+    const spec = NUMBERBLOCK_SPECS[num as NumberblockId];
+    const primaryColor =
+      spec?.primaryColor ?? fallbackColors[(num - 1) % fallbackColors.length];
     const g = new THREE.Group();
     const span = this.roadHalfWidth - 0.6;
 
     const pillarMat = new THREE.MeshStandardMaterial({
-      color: spec.primaryColor,
-      emissive: spec.primaryColor,
-      emissiveIntensity: 0.16,
+      color: primaryColor,
+      emissive: primaryColor,
+      emissiveIntensity: 0.22,
       roughness: 0.25,
     });
     const whiteMat = new THREE.MeshStandardMaterial({ color: '#FFFFFF', roughness: 0.25 });
+
+    // High-luminance HDR glow accent for UnrealBloomPass
+    const glowBase = primaryColor.toUpperCase() === '#FFFFFF' ? '#FF5252' : primaryColor;
+    const bloomColor = new THREE.Color(glowBase).lerp(new THREE.Color('#FFFFFF'), 0.52);
+    const haloMat = new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      emissive: bloomColor,
+      emissiveIntensity: 0.94,
+      roughness: 0.16,
+      metalness: 0.1,
+    });
 
     for (const side of [-1, 1]) {
       const pillar = new THREE.Mesh(
@@ -1742,9 +1800,17 @@ export class RallyTrack {
       );
       baseRing.position.set(side * span, 0.25, 0);
       g.add(baseRing);
+
+      const topCollar = new THREE.Mesh(
+        new THREE.TorusGeometry(0.68, 0.11, 8, 20),
+        haloMat
+      );
+      topCollar.rotation.x = Math.PI / 2;
+      topCollar.position.set(side * span, 7.65, 0);
+      g.add(topCollar);
     }
 
-    // Overhead luminous arch beam
+    // Overhead luminous arch beam + neon bloom trim
     const arch = new THREE.Mesh(
       new THREE.TorusGeometry(span, 0.48, 12, 32, Math.PI),
       pillarMat
@@ -1753,8 +1819,16 @@ export class RallyTrack {
     arch.scale.y = 0.42;
     g.add(arch);
 
+    const archNeonHalo = new THREE.Mesh(
+      new THREE.TorusGeometry(span - 0.42, 0.14, 10, 32, Math.PI),
+      haloMat
+    );
+    archNeonHalo.position.y = 7.52;
+    archNeonHalo.scale.y = 0.42;
+    g.add(archNeonHalo);
+
     // Giant spinning Number Badge in center (two back-to-back discs so numerals are never mirrored)
-    const badgeTex = createNumberBadgeTexture(num, spec.primaryColor);
+    const badgeTex = createNumberBadgeTexture(num, primaryColor);
     const badgeMat = new THREE.MeshBasicMaterial({
       map: badgeTex,
       transparent: true,
@@ -1776,7 +1850,7 @@ export class RallyTrack {
     // Glow halo ring around badge
     const halo = new THREE.Mesh(
       new THREE.TorusGeometry(2.48, 0.18, 10, 32),
-      whiteMat
+      haloMat
     );
     badgeGroup.add(halo);
     g.add(badgeGroup);
@@ -1797,6 +1871,555 @@ export class RallyTrack {
       depthWrite: false,
     });
     const decal = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 7.2), decalMat);
+    decal.rotation.set(-Math.PI / 2, 0, Math.PI);
+    decal.position.set(0, 0.05, 0);
+    decal.receiveShadow = true;
+    g.add(decal);
+
+    return g;
+  }
+
+  private buildTimesShareFeatures(): void {
+    const isLong = this.length >= 2400;
+    const isMedium = !isLong && this.length >= 1500;
+
+    // 1. Cheerful Zone Banner Arches guiding players through Rectangle Racers & Divide and Drive
+    const zoneArches: Array<{ s: number; title: string; accent: string }> = [
+      { s: this.length * 0.075, title: 'TIMES TURBO!', accent: '#7C4DFF' },
+      { s: this.length * 0.44, title: 'SHARE LANES!', accent: '#00ACC1' },
+      { s: this.length * 0.77, title: 'SUPER RECTANGLE RUN!', accent: '#FF8F00' },
+    ];
+    for (const za of zoneArches) {
+      const arch = this.createZoneBannerArch(za.title, za.accent);
+      const sample = this.sampleAt(za.s);
+      this.orientToTrack(arch, sample);
+      this.group.add(arch);
+    }
+
+    // 2. Multiply Ray Gates (×2, ×3, ×4, ×5) & Divide Share Gates (÷2, ÷3, ÷4, ÷5)
+    // Placed in alternating left/right choice lanes plus centered hero ray arches
+    interface GateStation {
+      frac: number;
+      gates: Array<{
+        type: 'multiply-gate' | 'divide-gate';
+        laneX: number;
+        value: number;
+        wide?: boolean;
+      }>;
+    }
+
+    const stations: GateStation[] = isLong
+      ? [
+          {
+            frac: 0.11,
+            gates: [
+              { type: 'multiply-gate', laneX: -0.46, value: 2 },
+              { type: 'divide-gate', laneX: 0.46, value: 2 },
+            ],
+          },
+          {
+            frac: 0.20,
+            gates: [
+              { type: 'divide-gate', laneX: -0.46, value: 3 },
+              { type: 'multiply-gate', laneX: 0.46, value: 3 },
+            ],
+          },
+          {
+            frac: 0.29,
+            gates: [{ type: 'multiply-gate', laneX: 0, value: 2, wide: true }],
+          },
+          {
+            frac: 0.38,
+            gates: [
+              { type: 'multiply-gate', laneX: -0.46, value: 4 },
+              { type: 'divide-gate', laneX: 0.46, value: 2 },
+            ],
+          },
+          {
+            frac: 0.49,
+            gates: [
+              { type: 'divide-gate', laneX: -0.46, value: 4 },
+              { type: 'multiply-gate', laneX: 0.46, value: 3 },
+            ],
+          },
+          {
+            frac: 0.59,
+            gates: [
+              { type: 'multiply-gate', laneX: -0.46, value: 5 },
+              { type: 'divide-gate', laneX: 0.46, value: 3 },
+            ],
+          },
+          {
+            frac: 0.69,
+            gates: [{ type: 'multiply-gate', laneX: 0, value: 3, wide: true }],
+          },
+          {
+            frac: 0.79,
+            gates: [
+              { type: 'divide-gate', laneX: -0.46, value: 5 },
+              { type: 'multiply-gate', laneX: 0.46, value: 4 },
+            ],
+          },
+          {
+            frac: 0.87,
+            gates: [
+              { type: 'multiply-gate', laneX: -0.46, value: 3 },
+              { type: 'divide-gate', laneX: 0.46, value: 4 },
+            ],
+          },
+          {
+            frac: 0.94,
+            gates: [
+              { type: 'divide-gate', laneX: -0.46, value: 2 },
+              { type: 'multiply-gate', laneX: 0.46, value: 5 },
+            ],
+          },
+        ]
+      : isMedium
+        ? [
+            {
+              frac: 0.13,
+              gates: [
+                { type: 'multiply-gate', laneX: -0.46, value: 2 },
+                { type: 'divide-gate', laneX: 0.46, value: 2 },
+              ],
+            },
+            {
+              frac: 0.25,
+              gates: [
+                { type: 'divide-gate', laneX: -0.46, value: 3 },
+                { type: 'multiply-gate', laneX: 0.46, value: 3 },
+              ],
+            },
+            {
+              frac: 0.37,
+              gates: [{ type: 'multiply-gate', laneX: 0, value: 2, wide: true }],
+            },
+            {
+              frac: 0.50,
+              gates: [
+                { type: 'multiply-gate', laneX: -0.46, value: 4 },
+                { type: 'divide-gate', laneX: 0.46, value: 2 },
+              ],
+            },
+            {
+              frac: 0.64,
+              gates: [
+                { type: 'divide-gate', laneX: -0.46, value: 4 },
+                { type: 'multiply-gate', laneX: 0.46, value: 3 },
+              ],
+            },
+            {
+              frac: 0.78,
+              gates: [
+                { type: 'multiply-gate', laneX: -0.46, value: 5 },
+                { type: 'divide-gate', laneX: 0.46, value: 5 },
+              ],
+            },
+            {
+              frac: 0.90,
+              gates: [
+                { type: 'divide-gate', laneX: -0.46, value: 3 },
+                { type: 'multiply-gate', laneX: 0.46, value: 4 },
+              ],
+            },
+          ]
+        : [
+            {
+              frac: 0.15,
+              gates: [
+                { type: 'multiply-gate', laneX: -0.46, value: 2 },
+                { type: 'divide-gate', laneX: 0.46, value: 2 },
+              ],
+            },
+            {
+              frac: 0.31,
+              gates: [
+                { type: 'divide-gate', laneX: -0.46, value: 3 },
+                { type: 'multiply-gate', laneX: 0.46, value: 3 },
+              ],
+            },
+            {
+              frac: 0.48,
+              gates: [{ type: 'multiply-gate', laneX: 0, value: 2, wide: true }],
+            },
+            {
+              frac: 0.67,
+              gates: [
+                { type: 'multiply-gate', laneX: -0.46, value: 4 },
+                { type: 'divide-gate', laneX: 0.46, value: 4 },
+              ],
+            },
+            {
+              frac: 0.85,
+              gates: [
+                { type: 'divide-gate', laneX: -0.46, value: 5 },
+                { type: 'multiply-gate', laneX: 0.46, value: 5 },
+              ],
+            },
+          ];
+
+    let multCount = 0;
+    let divCount = 0;
+    for (const station of stations) {
+      const s = this.length * station.frac;
+      const sample = this.sampleAt(s);
+      for (const gSpec of station.gates) {
+        const isMult = gSpec.type === 'multiply-gate';
+        const idx = isMult ? ++multCount : ++divCount;
+        const id = `${gSpec.type}-${idx}`;
+        const opSymbol = isMult ? '×' : '÷';
+
+        this.features.push({
+          id,
+          type: gSpec.type,
+          z: s,
+          laneX: gSpec.laneX,
+          value: gSpec.value,
+          label: `${opSymbol}${gSpec.value}`,
+          triggered: false,
+        });
+
+        const gateMesh = this.createMultiplyDivideGateMesh(
+          isMult,
+          gSpec.value,
+          gSpec.wide ? 3.5 : 2.8
+        );
+        this.orientToTrack(gateMesh, sample);
+        gateMesh.position.addScaledVector(sample.right, gSpec.laneX * this.roadHalfWidth);
+        this.group.add(gateMesh);
+        this.featureMeshes.set(id, gateMesh);
+      }
+    }
+
+    // 3. Playful wooden Jump Ramps between gate stations
+    const rampCount = isLong ? 7 : isMedium ? 5 : 3;
+    const rampLanes = [-0.32, 0.32, 0.0];
+    for (let i = 0; i < rampCount; i++) {
+      const a = stations[Math.min(stations.length - 2, Math.floor((i * (stations.length - 1)) / rampCount))];
+      const b = stations[Math.min(stations.length - 1, Math.floor((i * (stations.length - 1)) / rampCount) + 1)];
+      const rampS = this.length * ((a.frac + b.frac) * 0.5);
+      const laneX = rampLanes[i % rampLanes.length];
+      const id = `times-ramp-${i + 1}`;
+
+      this.features.push({
+        id,
+        type: 'ramp',
+        z: rampS,
+        laneX,
+        value: 1,
+        label: 'BOOST!',
+        triggered: false,
+      });
+
+      const rampMesh = this.createJumpRampMesh();
+      const sample = this.sampleAt(rampS);
+      this.orientToTrack(rampMesh, sample);
+      rampMesh.position.addScaledVector(sample.right, laneX * this.roadHalfWidth);
+      this.group.add(rampMesh);
+      this.featureMeshes.set(id, rampMesh);
+    }
+
+    // 4. Plenty of collectible Numberblobs weaving through the choice lanes
+    const blobCount = isLong ? 68 : isMedium ? 48 : 30;
+    this.spawnBlobLine(blobCount, 55, this.length - 70, 0.62, 0.55);
+  }
+
+  private createOpBadgeTexture(
+    op: '×' | '÷',
+    value: number,
+    isMultiply: boolean
+  ): THREE.CanvasTexture {
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    const cx = size * 0.5;
+    const cy = size * 0.5;
+
+    if (ctx) {
+      ctx.clearRect(0, 0, size, size);
+
+      // Outer luminous ring
+      ctx.fillStyle = isMultiply ? '#FFD54F' : '#84FFFF';
+      ctx.beginPath();
+      ctx.arc(cx, cy, size * 0.47, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.28)';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+
+      // Rich radial medallion fill
+      const fillGrad = ctx.createRadialGradient(cx, cy - 18, 12, cx, cy, size * 0.4);
+      if (isMultiply) {
+        fillGrad.addColorStop(0, '#9C4DFF');
+        fillGrad.addColorStop(0.7, '#651FFF');
+        fillGrad.addColorStop(1, '#4A148C');
+      } else {
+        fillGrad.addColorStop(0, '#26C6DA');
+        fillGrad.addColorStop(0.7, '#0097A7');
+        fillGrad.addColorStop(1, '#006064');
+      }
+      ctx.fillStyle = fillGrad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, size * 0.39, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Glossy top plastic highlight
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, size * 0.38, 0, Math.PI * 2);
+      ctx.clip();
+      const shine = ctx.createLinearGradient(0, size * 0.1, 0, size * 0.46);
+      shine.addColorStop(0, 'rgba(255, 255, 255, 0.42)');
+      shine.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.fillStyle = shine;
+      ctx.beginPath();
+      ctx.ellipse(cx, size * 0.26, size * 0.32, size * 0.15, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      const label = `${op}${value}`;
+      ctx.font = '900 124px "Fredoka", "Nunito", "Arial Rounded MT Bold", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+
+      ctx.save();
+      ctx.shadowColor = 'rgba(10, 14, 30, 0.55)';
+      ctx.shadowBlur = 10;
+      ctx.shadowOffsetY = 5;
+      ctx.strokeStyle = '#1E1B4B';
+      ctx.lineWidth = 14;
+      ctx.strokeText(label, cx, cy + 6);
+      ctx.restore();
+
+      ctx.fillStyle = isMultiply ? '#FFF59D' : '#FFFFFF';
+      ctx.fillText(label, cx, cy + 6);
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  private createOpRoadDecalTexture(
+    op: '×' | '÷',
+    value: number,
+    isMultiply: boolean
+  ): THREE.CanvasTexture {
+    const size = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    const cx = size * 0.5;
+    const cy = size * 0.5;
+
+    if (ctx) {
+      ctx.clearRect(0, 0, size, size);
+
+      ctx.fillStyle = isMultiply
+        ? 'rgba(124, 77, 255, 0.24)'
+        : 'rgba(0, 229, 255, 0.22)';
+      ctx.beginPath();
+      ctx.arc(cx, cy, size * 0.44, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = isMultiply
+        ? 'rgba(255, 213, 79, 0.92)'
+        : 'rgba(132, 255, 255, 0.92)';
+      ctx.lineWidth = 18;
+      ctx.setLineDash([34, 18]);
+      ctx.beginPath();
+      ctx.arc(cx, cy, size * 0.41, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const label = `${op}${value}`;
+      ctx.font = '900 230px "Fredoka", "Nunito", "Arial Rounded MT Bold", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.35)';
+      ctx.fillText(label, cx + 6, cy + 16);
+
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 30;
+      ctx.strokeText(label, cx, cy + 6);
+
+      ctx.fillStyle = isMultiply ? '#FFB300' : '#00ACC1';
+      ctx.fillText(label, cx, cy + 6);
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  private createMultiplyDivideGateMesh(
+    isMultiply: boolean,
+    operand: number,
+    halfW = 2.8
+  ): THREE.Group {
+    const g = new THREE.Group();
+    const opSymbol: '×' | '÷' = isMultiply ? '×' : '÷';
+
+    const pillarMat = new THREE.MeshStandardMaterial({
+      color: isMultiply ? '#651FFF' : '#00838F',
+      emissive: isMultiply ? '#7C4DFF' : '#00BCD4',
+      emissiveIntensity: 0.28,
+      roughness: 0.22,
+      metalness: 0.15,
+    });
+    const baseCapMat = new THREE.MeshStandardMaterial({
+      color: isMultiply ? '#FFD54F' : '#80DEEA',
+      roughness: 0.24,
+      metalness: 0.35,
+    });
+
+    // High-luminance HDR neon rings for UnrealBloomPass (emissiveIntensity 0.75-1.15)
+    const primaryNeonMat = new THREE.MeshStandardMaterial({
+      color: isMultiply ? '#FFE082' : '#B2FEFA',
+      emissive: isMultiply ? '#FFC107' : '#00E5FF',
+      emissiveIntensity: isMultiply ? 0.98 : 0.95,
+      roughness: 0.15,
+      metalness: 0.1,
+    });
+    const secondaryNeonMat = new THREE.MeshStandardMaterial({
+      color: isMultiply ? '#E0B0FF' : '#A7FFEB',
+      emissive: isMultiply ? '#D500F9' : '#1DE9B6',
+      emissiveIntensity: isMultiply ? 0.88 : 0.86,
+      roughness: 0.18,
+      metalness: 0.1,
+    });
+    const haloMat = new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      emissive: isMultiply ? '#FFD54F' : '#84FFFF',
+      emissiveIntensity: isMultiply ? 1.05 : 1.02,
+      roughness: 0.14,
+      metalness: 0.1,
+    });
+
+    for (const side of [-1, 1]) {
+      const post = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.32, 0.42, 4.7, 14),
+        pillarMat
+      );
+      post.position.set(side * halfW, 2.35, 0);
+      post.castShadow = true;
+      g.add(post);
+
+      const collar = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.56, 0.64, 0.42, 14),
+        baseCapMat
+      );
+      collar.position.set(side * halfW, 0.21, 0);
+      g.add(collar);
+
+      // Emitter pod at top of pillar
+      const pod = new THREE.Mesh(
+        new THREE.SphereGeometry(0.46, 12, 10),
+        primaryNeonMat
+      );
+      pod.position.set(side * halfW, 4.72, 0);
+      g.add(pod);
+
+      // Accent neon ring halfway up pillar
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(0.42, 0.08, 8, 20),
+        secondaryNeonMat
+      );
+      ring.rotation.x = Math.PI / 2;
+      ring.position.set(side * halfW, 2.75, 0);
+      g.add(ring);
+    }
+
+    // Main Glowing Ray Arch Neon Rings spanning over the lane
+    const outerNeonArch = new THREE.Mesh(
+      new THREE.TorusGeometry(halfW, 0.26, 12, 32, Math.PI),
+      primaryNeonMat
+    );
+    outerNeonArch.position.y = 4.65;
+    outerNeonArch.scale.y = 0.72;
+    g.add(outerNeonArch);
+
+    const innerNeonArch = new THREE.Mesh(
+      new THREE.TorusGeometry(halfW - 0.34, 0.13, 10, 28, Math.PI),
+      secondaryNeonMat
+    );
+    innerNeonArch.position.y = 4.6;
+    innerNeonArch.scale.y = 0.7;
+    g.add(innerNeonArch);
+
+    // Subtle translucent ray curtain inside the arch
+    const rayCurtainMat = new THREE.MeshBasicMaterial({
+      color: isMultiply ? '#FFCA28' : '#18FFFF',
+      transparent: true,
+      opacity: 0.11,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const rayCurtain = new THREE.Mesh(
+      new THREE.CircleGeometry(halfW - 0.35, 24, 0, Math.PI),
+      rayCurtainMat
+    );
+    rayCurtain.position.y = 4.58;
+    rayCurtain.scale.y = 0.68;
+    g.add(rayCurtain);
+
+    // Bold un-mirrored ×N / ÷N Medallion on front & back with glowing halo ring
+    const badgeTex = this.createOpBadgeTexture(opSymbol, operand, isMultiply);
+    const badgeMat = new THREE.MeshBasicMaterial({
+      map: badgeTex,
+      transparent: true,
+      side: THREE.FrontSide,
+    });
+    const badgeY = 4.65 + halfW * 0.72;
+    const badgeGroup = new THREE.Group();
+    badgeGroup.position.set(0, badgeY, 0);
+
+    const badgeGeom = new THREE.CircleGeometry(1.32, 28);
+    const frontBadge = new THREE.Mesh(badgeGeom, badgeMat);
+    frontBadge.rotation.y = Math.PI; // Faces approaching player (-tangent)
+    frontBadge.position.z = -0.04;
+    badgeGroup.add(frontBadge);
+
+    const backBadge = new THREE.Mesh(badgeGeom, badgeMat);
+    backBadge.position.z = 0.04;
+    badgeGroup.add(backBadge);
+
+    const badgeHalo = new THREE.Mesh(
+      new THREE.TorusGeometry(1.38, 0.12, 10, 28),
+      haloMat
+    );
+    badgeGroup.add(badgeHalo);
+    g.add(badgeGroup);
+
+    this.animatedBadges.push({
+      mesh: badgeGroup,
+      baseY: badgeY,
+      phase: operand * 0.9 + (isMultiply ? 0.3 : 1.7),
+      spin: true,
+    });
+
+    // Painted road decal under arch (upright & un-mirrored toward approaching player)
+    const decalTex = this.createOpRoadDecalTexture(opSymbol, operand, isMultiply);
+    const decalMat = new THREE.MeshStandardMaterial({
+      map: decalTex,
+      transparent: true,
+      roughness: 0.65,
+      depthWrite: false,
+    });
+    const decal = new THREE.Mesh(new THREE.PlaneGeometry(5.0, 5.0), decalMat);
     decal.rotation.set(-Math.PI / 2, 0, Math.PI);
     decal.position.set(0, 0.05, 0);
     decal.receiveShadow = true;
@@ -2183,9 +2806,16 @@ export class RallyTrack {
     const goldMat = new THREE.MeshStandardMaterial({
       color: '#FFD54F',
       emissive: '#FFA000',
-      emissiveIntensity: 0.25,
+      emissiveIntensity: 0.35,
       roughness: 0.2,
       metalness: 0.4,
+    });
+    const combineRingNeonMat = new THREE.MeshStandardMaterial({
+      color: '#FFF59D',
+      emissive: '#FFD600',
+      emissiveIntensity: 0.94,
+      roughness: 0.15,
+      metalness: 0.2,
     });
 
     const halfW = 3.2;
@@ -2198,9 +2828,17 @@ export class RallyTrack {
       post.castShadow = true;
       g.add(post);
 
-      const orb = new THREE.Mesh(new THREE.SphereGeometry(0.52, 12, 10), goldMat);
+      const orb = new THREE.Mesh(new THREE.SphereGeometry(0.52, 12, 10), combineRingNeonMat);
       orb.position.set(side * halfW, 5.35, 0);
       g.add(orb);
+
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(0.42, 0.08, 8, 20),
+        combineRingNeonMat
+      );
+      ring.rotation.x = Math.PI / 2;
+      ring.position.set(side * halfW, 3.0, 0);
+      g.add(ring);
     }
 
     const topBar = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2 + 0.6, 0.5, 0.5), goldMat);
@@ -2245,6 +2883,12 @@ export class RallyTrack {
     const backBadge = new THREE.Mesh(badgeGeom, badgeMat);
     backBadge.position.z = 0.03;
     badgeGroup.add(backBadge);
+
+    const badgeHalo = new THREE.Mesh(
+      new THREE.TorusGeometry(1.42, 0.12, 10, 28),
+      combineRingNeonMat
+    );
+    badgeGroup.add(badgeHalo);
 
     g.add(badgeGroup);
 
