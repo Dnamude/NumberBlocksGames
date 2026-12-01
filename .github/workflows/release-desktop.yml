@@ -37,7 +37,8 @@ jobs:
         run: npm run build:desktop
 
       - name: Stage dist-desktop into electron/
-        run: node -e "const fs = require('node:fs'); fs.rmSync('electron/dist-desktop', { recursive: true, force: true }); fs.cpSync('dist-desktop', 'electron/dist-desktop', { recursive: true });"
+        run: |
+          node -e "const fs = require('node:fs'); fs.rmSync('electron/dist-desktop', { recursive: true, force: true }); fs.cpSync('dist-desktop', 'electron/dist-desktop', { recursive: true });"
 
       - name: Install Electron dependencies
         working-directory: electron
