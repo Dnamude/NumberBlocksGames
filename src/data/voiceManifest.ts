@@ -333,6 +333,9 @@ export const STUDIO_VOICE_CLIPS: VoiceClipDefinition[] = [
   { id: 'one_wins_trophy', speaker: 1, text: 'Only ONE can lift the trophy! Hooray!', geminiText: '<laugh> Only ONE can lift the trophy! Hooray!' },
   { id: 'finish_celebrate', speaker: 'announcer', text: 'What a fantastic Numberblock Rally! You did it!' },
   { id: 'pitstop_try_again', speaker: 'announcer', text: 'Good try! Let us count them together!' },
+  { id: 'rebuild_arch_prompt', speaker: 'announcer', text: 'Rebuild arch! How many more blocks do you need to get back?' },
+  { id: 'rebuild_perfect_dodge', speaker: 'announcer', text: 'Perfect dodge! All your blocks are still there! Super boost!' },
+  { id: 'rebuild_restored', speaker: 'announcer', text: 'You rebuilt your Numberblock! Back to full power!' },
 ];
 
 export interface GeneratedVoiceManifest {

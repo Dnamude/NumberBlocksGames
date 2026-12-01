@@ -99,6 +99,22 @@ export const STICKER_CATALOG: StickerSpec[] = [
     color: '#FFCC80',
     accentColor: '#E65100',
   },
+  {
+    id: 'rebuild-hero',
+    title: 'Rebuild Hero',
+    subtitle: 'Rebuilt your Numberblock at a Repair Arch!',
+    badgeText: '+?',
+    color: '#FF9800',
+    accentColor: '#E65100',
+  },
+  {
+    id: 'perfect-dodger',
+    title: 'Perfect Dodger',
+    subtitle: 'Cleared a Rebuild Arch with all blocks intact!',
+    badgeText: '★!',
+    color: '#26A69A',
+    accentColor: '#00695C',
+  },
 ];
 
 export const STICKER_MAP: Record<StickerId, StickerSpec> = STICKER_CATALOG.reduce(

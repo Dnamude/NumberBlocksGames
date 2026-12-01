@@ -18,7 +18,7 @@ export interface MinimapPoint {
 export interface MinimapMarker {
   x: number;
   z: number;
-  kind: 'fork' | 'pitstop' | 'finish';
+  kind: 'fork' | 'pitstop' | 'rebuild' | 'finish';
 }
 
 export interface MinimapRacerDot {
@@ -520,7 +520,7 @@ export class DesktopHud {
 
   public setTrackOutline(
     points: Array<{ x: number; z: number }>,
-    markers?: Array<{ x: number; z: number; kind: 'fork' | 'pitstop' | 'finish' }>
+    markers?: Array<{ x: number; z: number; kind: 'fork' | 'pitstop' | 'rebuild' | 'finish' }>
   ): void {
     if (!this.mounted || this.disposed) return;
     this.trackPoints = points.map((p) => ({ x: p.x, z: p.z }));
@@ -817,6 +817,12 @@ export class DesktopHud {
         ctx.arc(0, 0, 3.8, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
+      } else if (marker.kind === 'rebuild') {
+        ctx.fillStyle = '#FFB300';
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 1.6;
+        ctx.fillRect(-4, -4, 8, 8);
+        ctx.strokeRect(-4, -4, 8, 8);
       } else {
         ctx.fillStyle = '#29B6F6';
         ctx.strokeStyle = '#FFFFFF';

@@ -122,13 +122,93 @@ export const CHARACTER_VOICE_PROFILES = {
       'Energetic, bright, courageous British female animation voice actor performing an adventurous rocket-captain hero, triumphant and inspiring.',
     actingStyle: 'energetic, heroic, bright rocket captain',
   },
+  11: {
+    speaker: 11,
+    label: 'Eleven',
+    geminiPrebuiltVoice: 'Puck',
+    geminiDesignPrompt:
+      'Sporty, enthusiastic, upbeat British female animation voice actor performing a spirited football fan cheering from the pitch, lively and cheerful.',
+    actingStyle: 'sporty, bubbly, match-day British football fan',
+  },
+  12: {
+    speaker: 12,
+    label: 'Twelve',
+    geminiPrebuiltVoice: 'Aoede',
+    geminiDesignPrompt:
+      'Poised, zen-cool, radiant British female animation voice actor performing a calm martial-arts super-rectangle master with bright joyful clarity.',
+    actingStyle: 'serene, confident, radiant British super-rectangle',
+  },
+  13: {
+    speaker: 13,
+    label: 'Thirteen',
+    geminiPrebuiltVoice: 'Zephyr',
+    geminiDesignPrompt:
+      'Zany, goofy, theatrical British male animation voice actor performing a slapstick circus juggler bursting with surprised giggles and upbeat charm.',
+    actingStyle: 'zany, playful, comical British circus juggler',
+  },
+  14: {
+    speaker: 14,
+    label: 'Fourteen',
+    geminiPrebuiltVoice: 'Achird',
+    geminiDesignPrompt:
+      'Cool, laid-back, radical British male animation voice actor performing an extreme skateboarder hero full of friendly thrills and smooth confidence.',
+    actingStyle: 'cool, adventurous, upbeat British extreme skater',
+  },
+  15: {
+    speaker: 15,
+    label: 'Fifteen',
+    geminiPrebuiltVoice: 'Kore',
+    geminiDesignPrompt:
+      'Clever, crisp, mysterious-yet-warm British female animation voice actor performing a secret-agent squad leader with sparkling teamwork energy.',
+    actingStyle: 'sharp, encouraging, secret-agent British squad leader',
+  },
+  16: {
+    speaker: 16,
+    label: 'Sixteen',
+    geminiPrebuiltVoice: 'Leda',
+    geminiDesignPrompt:
+      'Bubbly, disco-loving, big-hearted British female animation voice actor performing a bouncy square-party champion full of rhythm and sparkle.',
+    actingStyle: 'bubbly, rhythmic, party-loving British square star',
+  },
+  17: {
+    speaker: 17,
+    label: 'Seventeen',
+    geminiPrebuiltVoice: 'Vindemiatrix',
+    geminiDesignPrompt:
+      'Artistic, dreamy, enthusiastic British male animation voice actor performing an expressive rainbow painter delighted by every colour and brushstroke.',
+    actingStyle: 'artistic, whimsical, warm British painter',
+  },
+  18: {
+    speaker: 18,
+    label: 'Eighteen',
+    geminiPrebuiltVoice: 'Fenrir',
+    geminiDesignPrompt:
+      'Turbo-charged, electric, heroic British male animation voice actor performing a supersonic racer zooming with high-octane joy and friendly hype.',
+    actingStyle: 'fast, electric, superhero British speedster',
+  },
+  19: {
+    speaker: 19,
+    label: 'Nineteen',
+    geminiPrebuiltVoice: 'Charon',
+    geminiDesignPrompt:
+      'Quirky, creative, mischievous British female animation voice actor performing a shape-shifting trickster giggling with clever invention.',
+    actingStyle: 'quirky, inventive, playful British shape-shifter',
+  },
+  20: {
+    speaker: 20,
+    label: 'Twenty',
+    geminiPrebuiltVoice: 'Callirrhoe',
+    geminiDesignPrompt:
+      'Dashing, theatrical, show-stopping British male animation voice actor performing a dapper top-hatted swing-dance showman bursting with celebratory charm.',
+    actingStyle: 'dapper, theatrical, triumphant British dance showman',
+  },
 };
 
 /**
  * Studio Voice Clips — synced cleanly with `src/data/voiceManifest.ts`.
  */
 export const STUDIO_VOICE_CLIPS = [
-  // Counting 1-10 (spoken cheerfully by each matching Numberblock!)
+  // Counting 1-20 (spoken cheerfully by each matching Numberblock!)
   { id: 'num_1', speaker: 1, text: 'One!', geminiText: 'One!' },
   { id: 'num_2', speaker: 2, text: 'Two!', geminiText: 'Two!' },
   { id: 'num_3', speaker: 3, text: 'Three!', geminiText: 'Three!' },
@@ -139,10 +219,22 @@ export const STUDIO_VOICE_CLIPS = [
   { id: 'num_8', speaker: 8, text: 'Eight!', geminiText: 'Eight!' },
   { id: 'num_9', speaker: 9, text: 'Nine!', geminiText: 'Nine!' },
   { id: 'num_10', speaker: 10, text: 'Ten!', geminiText: 'Ten!' },
+  { id: 'num_11', speaker: 11, text: 'Eleven!', geminiText: 'Eleven!' },
+  { id: 'num_12', speaker: 12, text: 'Twelve!', geminiText: 'Twelve!' },
+  { id: 'num_13', speaker: 13, text: 'Thirteen!', geminiText: 'Thirteen!' },
+  { id: 'num_14', speaker: 14, text: 'Fourteen!', geminiText: 'Fourteen!' },
+  { id: 'num_15', speaker: 15, text: 'Fifteen!', geminiText: 'Fifteen!' },
+  { id: 'num_16', speaker: 16, text: 'Sixteen!', geminiText: 'Sixteen!' },
+  { id: 'num_17', speaker: 17, text: 'Seventeen!', geminiText: 'Seventeen!' },
+  { id: 'num_18', speaker: 18, text: 'Eighteen!', geminiText: 'Eighteen!' },
+  { id: 'num_19', speaker: 19, text: 'Nineteen!', geminiText: 'Nineteen!' },
+  { id: 'num_20', speaker: 20, text: 'Twenty!', geminiText: 'Twenty!' },
 
   // Modular equation words for dynamic stitching
   { id: 'op_plus', speaker: 'announcer', text: 'plus' },
   { id: 'op_minus', speaker: 'announcer', text: 'minus' },
+  { id: 'op_times', speaker: 'announcer', text: 'times' },
+  { id: 'op_divided_by', speaker: 'announcer', text: 'divided by' },
   { id: 'op_equals', speaker: 'announcer', text: 'equals' },
 
   // Character catchphrases (Garage & selection)
@@ -156,6 +248,16 @@ export const STUDIO_VOICE_CLIPS = [
   { id: 'char_8_catchphrase', speaker: 8, text: 'Eight! Octoblock, race!' },
   { id: 'char_9_catchphrase', speaker: 9, text: 'Nine! Nice day for it! Ah-choo!', geminiText: 'Nine! Nice day for it! <short pause> Ah-choo!' },
   { id: 'char_10_catchphrase', speaker: 10, text: 'Ten! Blast off to the finish line!' },
+  { id: 'char_11_catchphrase', speaker: 11, text: 'Eleven! Football fan, goal!' },
+  { id: 'char_12_catchphrase', speaker: 12, text: 'Twelve! Super rectangle, three by four!' },
+  { id: 'char_13_catchphrase', speaker: 13, text: 'Thirteen! Ten and three, woo-hoo!' },
+  { id: 'char_14_catchphrase', speaker: 14, text: 'Fourteen! Extreme double seven!' },
+  { id: 'char_15_catchphrase', speaker: 15, text: 'Fifteen! Super secret Step Squad!' },
+  { id: 'char_16_catchphrase', speaker: 16, text: 'Sixteen! Four by four big square!' },
+  { id: 'char_17_catchphrase', speaker: 17, text: 'Seventeen! Ten and seven, let us paint!' },
+  { id: 'char_18_catchphrase', speaker: 18, text: 'Eighteen! Super speedy rectangle!' },
+  { id: 'char_19_catchphrase', speaker: 19, text: 'Nineteen! Crazy shapes coming through!' },
+  { id: 'char_20_catchphrase', speaker: 20, text: 'Twenty! Two tens, let us dance!' },
 
   // Iconic Episode Hero Equations (S3E12 Numberblock Rally)
   { id: 'eq_10_minus_1_9', speaker: 'announcer', text: 'Ten minus one equals nine!', style: 'excited and clear educational sports announcer' },
@@ -178,6 +280,9 @@ export const STUDIO_VOICE_CLIPS = [
   { id: 'one_wins_trophy', speaker: 1, text: 'Only ONE can lift the trophy! Hooray!', geminiText: '<laugh> Only ONE can lift the trophy! Hooray!' },
   { id: 'finish_celebrate', speaker: 'announcer', text: 'What a fantastic Numberblock Rally! You did it!' },
   { id: 'pitstop_try_again', speaker: 'announcer', text: 'Good try! Let us count them together!' },
+  { id: 'rebuild_arch_prompt', speaker: 'announcer', text: 'Rebuild arch! How many more blocks do you need to get back?' },
+  { id: 'rebuild_perfect_dodge', speaker: 'announcer', text: 'Perfect dodge! All your blocks are still there! Super boost!' },
+  { id: 'rebuild_restored', speaker: 'announcer', text: 'You rebuilt your Numberblock! Back to full power!' },
 ];
 
 function printUsage() {

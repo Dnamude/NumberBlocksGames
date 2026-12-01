@@ -1,11 +1,20 @@
 import * as THREE from 'three';
 import { NUMBERBLOCK_SPECS } from '../data/numberblocks';
 import {
+  CountArchBehavior,
   CountTargetSetting,
   GameMode,
   NumberblockId,
+  RaceMathOpsSetting,
   TrackFeature,
+  TrackFeatureType,
 } from '../types/game';
+
+export interface TrackBuildOptions {
+  countArchBehavior?: CountArchBehavior;
+  raceMathOps?: RaceMathOpsSetting;
+  splitObstacles?: boolean;
+}
 import {
   createAsphaltBumpTexture,
   createCheckerTexture,
@@ -124,11 +133,38 @@ export class RallyTrack {
     sailGeom: THREE.BoxGeometry;
   } | null = null;
   private disposed = false;
+  private options: TrackBuildOptions;
 
-  constructor(mode: GameMode, maxCountTarget: CountTargetSetting, trackLength = 1950) {
+  private centerMinS = -40;
+  private centerMaxS = 0;
+  private centerXTable: Float32Array;
+  private centerYTable: Float32Array;
+  private readonly clearanceResult = { edgeClearance: 0, centerDist: 0, roadY: 0 };
+
+  constructor(
+    mode: GameMode,
+    maxCountTarget: CountTargetSetting,
+    trackLength = 1950,
+    options: TrackBuildOptions = {}
+  ) {
     this.length = trackLength;
+    this.options = options;
     this.group = new THREE.Group();
     this.finishTrophy = new THREE.Group();
+
+    // Precompute dense 1m-step centerline lookup tables BEFORE building terrain/props
+    this.centerMinS = -40;
+    this.centerMaxS = Math.ceil(this.length + 60);
+    const tableLen = this.centerMaxS - this.centerMinS + 1;
+    this.centerXTable = new Float32Array(tableLen);
+    this.centerYTable = new Float32Array(tableLen);
+    const tmpCenter = new THREE.Vector3();
+    for (let i = 0; i < tableLen; i++) {
+      const s = this.centerMinS + i;
+      this.computeTrackPoint(s, tmpCenter);
+      this.centerXTable[i] = tmpCenter.x;
+      this.centerYTable[i] = tmpCenter.y;
+    }
 
     this.buildTerrainAndRoad();
     this.buildStartGantry(12);
@@ -136,15 +172,54 @@ export class RallyTrack {
     this.buildScenicProps();
 
     if (mode === 'count-cruise') {
-      this.buildCountCruiseFeatures(maxCountTarget);
+      this.buildCountCruiseFeatures(maxCountTarget, options.countArchBehavior ?? 'keep');
     } else if (mode === 'times-share') {
       this.buildTimesShareFeatures();
+    } else if (mode === 'rebuild-rally') {
+      this.buildRebuildRallyFeatures();
     } else {
-      this.buildRallyMathFeatures();
+      this.buildRallyMathFeatures(options);
     }
 
     // Build single-draw-call InstancedMesh contact shadows for all ground props & gates
     this.buildContactShadowBatch();
+  }
+
+  public getRoadClearanceXZ(
+    wx: number,
+    wz: number
+  ): { edgeClearance: number; centerDist: number; roadY: number } {
+    const approxS = Math.round(wz);
+    const startS = Math.max(this.centerMinS, approxS - 45);
+    const endS = Math.min(this.centerMaxS, approxS + 45);
+    let minDistSq = Infinity;
+    let bestY = 0;
+
+    if (startS <= endS) {
+      for (let s = startS; s <= endS; s++) {
+        const idx = s - this.centerMinS;
+        const dx = wx - this.centerXTable[idx];
+        const dz = wz - s;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minDistSq) {
+          minDistSq = dSq;
+          bestY = this.centerYTable[idx];
+        }
+      }
+    } else {
+      const clampedS = THREE.MathUtils.clamp(approxS, this.centerMinS, this.centerMaxS);
+      const idx = clampedS - this.centerMinS;
+      const dx = wx - this.centerXTable[idx];
+      const dz = wz - clampedS;
+      minDistSq = dx * dx + dz * dz;
+      bestY = this.centerYTable[idx];
+    }
+
+    const centerDist = Math.sqrt(minDistSq);
+    this.clearanceResult.centerDist = centerDist;
+    this.clearanceResult.edgeClearance = centerDist - this.roadHalfWidth;
+    this.clearanceResult.roadY = bestY;
+    return this.clearanceResult;
   }
 
   private addContactShadow(sample: TrackSample, lateralMeters: number, radius: number, yOffset = 0): void {
@@ -525,14 +600,27 @@ export class RallyTrack {
     const mistEmerald = new THREE.Color('#5AA682');
     const tempCol = new THREE.Color();
     const p = new THREE.Vector3();
+    const sideRight = new THREE.Vector3();
+    const worldOut = new THREE.Vector3();
+    const extrudeDir = new THREE.Vector3();
 
     for (let r = 0; r < rows; r++) {
       const smp = samples[r];
       const sVal = r * step;
+      // Verify sign of smp.right.x (tangent (+Z) x WORLD_UP (+Y) = -X) so worldOut matches sideSign
+      const rightSignX = smp.right.x < 0 ? -1 : 1;
+      worldOut.set(rightSignX * sideSign, 0, 0);
+      sideRight.copy(smp.right).multiplyScalar(sideSign);
 
       for (let c = 0; c < cols; c++) {
-        const lat = latOffsets[c] * sideSign;
-        p.copy(smp.position).addScaledVector(smp.right, lat);
+        const absLat = latOffsets[c];
+        if (c >= 2) {
+          const horizBlend = THREE.MathUtils.clamp((c - 1) / 3, 0, 1);
+          extrudeDir.copy(sideRight).lerp(worldOut, horizBlend).normalize();
+        } else {
+          extrudeDir.copy(sideRight);
+        }
+        p.copy(smp.position).addScaledVector(extrudeDir, absLat);
 
         let hillY = -0.08;
         if (c === 1) {
@@ -548,7 +636,17 @@ export class RallyTrack {
         } else if (c === 6) {
           hillY = 18.5 + Math.sin(sVal * 0.011 + sideSign * 2.6) * 7.2;
         }
-        p.y += hillY;
+
+        if (c >= 1) {
+          const clr = this.getRoadClearanceXZ(p.x, p.z);
+          const hillFade = THREE.MathUtils.smoothstep(clr.edgeClearance, 2.5, 12.0);
+          p.y += hillY * hillFade;
+          if (clr.edgeClearance < 2.2) {
+            p.y = Math.min(p.y, clr.roadY - 0.85);
+          }
+        } else {
+          p.y += hillY;
+        }
 
         const vIdx = r * cols + c;
         positions[vIdx * 3] = p.x;
@@ -1235,7 +1333,15 @@ export class RallyTrack {
     for (const wp of windmillPlacements) {
       const s = this.length * wp.frac;
       const sample = this.sampleAt(s);
-      const pos = sample.position.clone().addScaledVector(sample.right, wp.side * 28);
+      let lat = 28;
+      const pos = sample.position.clone().addScaledVector(sample.right, wp.side * lat);
+      let clr = this.getRoadClearanceXZ(pos.x, pos.z);
+      for (let stepIdx = 0; stepIdx < 3 && clr.edgeClearance < 9.0; stepIdx++) {
+        lat += 6;
+        pos.copy(sample.position).addScaledVector(sample.right, wp.side * lat);
+        clr = this.getRoadClearanceXZ(pos.x, pos.z);
+      }
+      if (clr.edgeClearance < 9.0) continue;
       pos.y += 1.25;
       const mill = this.createWindmill(wp.towerColor, wp.accentColor);
       mill.position.copy(pos);
@@ -1290,14 +1396,24 @@ export class RallyTrack {
             ];
     for (const mb of midBleacherSpecs) {
       const sample = this.sampleAt(this.length * mb.f);
+      let lat = this.roadHalfWidth + 6.5;
+      const worldPos = sample.position.clone().addScaledVector(sample.right, mb.side * lat);
+      let clr = this.getRoadClearanceXZ(worldPos.x, worldPos.z);
+      for (let stepIdx = 0; stepIdx < 3 && clr.edgeClearance < 5.5; stepIdx++) {
+        lat += 4.5;
+        worldPos.copy(sample.position).addScaledVector(sample.right, mb.side * lat);
+        clr = this.getRoadClearanceXZ(worldPos.x, worldPos.z);
+      }
+      if (clr.edgeClearance < 5.5) continue;
+
       const container = new THREE.Group();
       this.orientToTrack(container, sample);
       const bleacher = this.createBleacherGroup(6);
-      bleacher.position.set(mb.side * (this.roadHalfWidth + 6.5), 0.15, 0);
+      bleacher.position.set(mb.side * lat, 0.15, 0);
       bleacher.rotation.y = mb.side === 1 ? -Math.PI * 0.45 : Math.PI * 0.45;
       container.add(bleacher);
       this.group.add(container);
-      this.addContactShadow(sample, mb.side * (this.roadHalfWidth + 6.5), 5.2, 0.15);
+      this.addContactShadow(sample, mb.side * lat, 5.2, 0.15);
     }
   }
 
@@ -1352,6 +1468,7 @@ export class RallyTrack {
         const sample = this.sampleAt(s);
         const dist = this.roadHalfWidth + 6.5 + ((Math.round(s) * 7 + (side > 0 ? 13 : 3)) % 14);
         const pos = sample.position.clone().addScaledVector(sample.right, side * dist);
+        if (this.getRoadClearanceXZ(pos.x, pos.z).edgeClearance < 5.5) continue;
         pos.y += (dist - this.roadHalfWidth) * 0.08;
 
         const isLollipop = (i + (side > 0 ? 1 : 0)) % 2 === 0;
@@ -1477,6 +1594,7 @@ export class RallyTrack {
         const pos = localSample.position
           .clone()
           .addScaledVector(localSample.right, side * lat);
+        if (this.getRoadClearanceXZ(pos.x, pos.z).edgeClearance < 2.2) continue;
         pos.y -= 0.05;
 
         const scale = 0.85 + ((i + c) % 3) * 0.14;
@@ -1608,6 +1726,7 @@ export class RallyTrack {
       for (let s = sec.startS; s <= sec.endS; s += postStep) {
         const smp = this.sampleAt(s);
         const pos = smp.position.clone().addScaledVector(smp.right, sec.side * latDist);
+        if (this.getRoadClearanceXZ(pos.x, pos.z).edgeClearance < 2.6) continue;
         pos.y += 0.02;
         pts.push(pos);
 
@@ -1649,9 +1768,11 @@ export class RallyTrack {
         const dy = b.y - a.y;
         const dz = b.z - a.z;
         const segLen = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (segLen > postStep * 1.9) continue;
         const midX = (a.x + b.x) * 0.5;
         const midY = (a.y + b.y) * 0.5;
         const midZ = (a.z + b.z) * 0.5;
+        if (this.getRoadClearanceXZ(midX, midZ).edgeClearance < 2.6) continue;
         const yaw = Math.atan2(dx, dz);
         const pitch = -Math.atan2(dy, Math.sqrt(dx * dx + dz * dz));
 
@@ -2364,7 +2485,10 @@ export class RallyTrack {
     return g;
   }
 
-  private buildCountCruiseFeatures(maxCountTarget: CountTargetSetting): void {
+  private buildCountCruiseFeatures(
+    maxCountTarget: CountTargetSetting,
+    archBehavior: CountArchBehavior = 'keep'
+  ): void {
     let startS = 90;
     let endS = Math.max(startS + 100, this.length - 100);
     const intervals = Math.max(1, maxCountTarget - 1);
@@ -2376,39 +2500,41 @@ export class RallyTrack {
       endS = Math.min(this.length - 62, Math.max(startS + minSpacing * intervals, this.length - 68));
     }
 
-    const gatePositions: number[] = [];
+    const stationPositions: number[] = [];
 
-    // 1. Counting Gates 1..maxCountTarget evenly spaced along the track
+    // 1. Counting station positions 1..maxCountTarget evenly spaced along the track
     for (let i = 0; i < maxCountTarget; i++) {
       const num = (i + 1) as NumberblockId;
       const t = i / intervals;
       const s = THREE.MathUtils.lerp(startS, endS, t);
-      gatePositions.push(s);
-      const id = `count-gate-${num}`;
+      stationPositions.push(s);
 
-      const feature: TrackFeature = {
-        id,
-        type: 'count-gate',
-        z: s,
-        laneX: 0,
-        value: num,
-        label: `${num}`,
-        triggered: false,
-      };
-      this.features.push(feature);
+      if (archBehavior !== 'off') {
+        const id = `count-gate-${num}`;
+        const feature: TrackFeature = {
+          id,
+          type: 'count-gate',
+          z: s,
+          laneX: 0,
+          value: num,
+          label: `${num}`,
+          triggered: false,
+        };
+        this.features.push(feature);
 
-      const gateMesh = this.createCountingGateMesh(num);
-      const sample = this.sampleAt(s);
-      this.orientToTrack(gateMesh, sample);
-      this.group.add(gateMesh);
-      this.featureMeshes.set(id, gateMesh);
-      this.addContactShadow(sample, -(this.roadHalfWidth - 0.6), 1.3);
-      this.addContactShadow(sample, this.roadHalfWidth - 0.6, 1.3);
+        const gateMesh = this.createCountingGateMesh(num);
+        const sample = this.sampleAt(s);
+        this.orientToTrack(gateMesh, sample);
+        this.group.add(gateMesh);
+        this.featureMeshes.set(id, gateMesh);
+        this.addContactShadow(sample, -(this.roadHalfWidth - 0.6), 1.3);
+        this.addContactShadow(sample, this.roadHalfWidth - 0.6, 1.3);
+      }
     }
 
-    // 2. Playful Jump Ramps nestled cleanly between Counting Gates
+    // 2. Playful Jump Ramps nestled cleanly between Counting Stations
     const desiredRamps = this.length >= 2400 ? 7 : this.length >= 1500 ? 5 : 3;
-    const intervalCount = Math.max(1, gatePositions.length - 1);
+    const intervalCount = Math.max(1, stationPositions.length - 1);
     const rampCount = Math.min(desiredRamps, intervalCount);
     const laneSequence = [-0.35, 0.0, 0.35];
 
@@ -2417,7 +2543,7 @@ export class RallyTrack {
         intervalCount - 1,
         Math.floor(((i + 0.5) * intervalCount) / rampCount)
       );
-      const rampS = (gatePositions[gapIdx] + gatePositions[gapIdx + 1]) * 0.5;
+      const rampS = (stationPositions[gapIdx] + stationPositions[gapIdx + 1]) * 0.5;
       const laneX = laneSequence[i % laneSequence.length];
       const id = `cruise-ramp-${i + 1}`;
 
@@ -2468,7 +2594,7 @@ export class RallyTrack {
     });
 
     // 3. Cheerful bouncing Numberblobs in Rhythm-Count Clusters (3–5 blobs spaced 5.5m apart)
-    this.spawnRhythmCountClusters(gatePositions);
+    this.spawnRhythmCountClusters(stationPositions);
   }
 
   private createCountingGateMesh(num: NumberblockId): THREE.Group {
@@ -3210,7 +3336,7 @@ export class RallyTrack {
     return g;
   }
 
-  private buildRallyMathFeatures(): void {
+  private buildRallyMathFeatures(options: TrackBuildOptions = this.options): void {
     const dipStart = this.length * 0.5;
     const dipEnd = this.length * 0.64;
     const dipSpan = Math.max(120, dipEnd - dipStart);
@@ -3233,59 +3359,63 @@ export class RallyTrack {
 
     const isLong = this.length >= 2400;
     const isMedium = !isLong && this.length >= 1500;
+    const spawnRocks = options.splitObstacles !== false;
+    const allOps = options.raceMathOps === 'all-ops';
 
-    // Rocks (-1, -2, -3) scaled by race length
-    const rocks: Array<{ s: number; laneX: number; value: number }> = isLong
-      ? [
-          { s: this.length * 0.095, laneX: -0.45, value: 1 },
-          { s: this.length * 0.155, laneX: 0.46, value: 2 },
-          { s: this.length * 0.225, laneX: -0.38, value: 1 },
-          { s: this.length * 0.295, laneX: 0.44, value: 3 },
-          { s: this.length * 0.37, laneX: -0.32, value: 2 },
-          { s: this.length * 0.445, laneX: 0.4, value: 2 },
-          { s: this.length * 0.665, laneX: -0.48, value: 3 },
-          { s: this.length * 0.725, laneX: 0.42, value: 2 },
-          { s: this.length * 0.79, laneX: -0.36, value: 1 },
-          { s: this.length * 0.895, laneX: 0.44, value: 2 },
-          { s: this.length * 0.945, laneX: -0.38, value: 3 },
-        ]
-      : isMedium
+    // Rocks (-1, -2, -3) scaled by race length (gated by splitObstacles toggle)
+    if (spawnRocks) {
+      const rocks: Array<{ s: number; laneX: number; value: number }> = isLong
         ? [
-            { s: this.length * 0.1, laneX: -0.45, value: 1 },
-            { s: this.length * 0.19, laneX: 0.48, value: 2 },
-            { s: this.length * 0.31, laneX: -0.35, value: 1 },
-            { s: this.length * 0.42, laneX: 0.42, value: 2 },
-            { s: this.length * 0.68, laneX: -0.46, value: 3 },
-            { s: this.length * 0.78, laneX: 0.38, value: 2 },
-            { s: this.length * 0.91, laneX: -0.32, value: 1 },
+            { s: this.length * 0.095, laneX: -0.45, value: 1 },
+            { s: this.length * 0.155, laneX: 0.46, value: 2 },
+            { s: this.length * 0.225, laneX: -0.38, value: 1 },
+            { s: this.length * 0.295, laneX: 0.44, value: 3 },
+            { s: this.length * 0.37, laneX: -0.32, value: 2 },
+            { s: this.length * 0.445, laneX: 0.4, value: 2 },
+            { s: this.length * 0.665, laneX: -0.48, value: 3 },
+            { s: this.length * 0.725, laneX: 0.42, value: 2 },
+            { s: this.length * 0.79, laneX: -0.36, value: 1 },
+            { s: this.length * 0.895, laneX: 0.44, value: 2 },
+            { s: this.length * 0.945, laneX: -0.38, value: 3 },
           ]
-        : [
-            { s: this.length * 0.11, laneX: -0.45, value: 1 },
-            { s: this.length * 0.23, laneX: 0.45, value: 2 },
-            { s: this.length * 0.4, laneX: -0.35, value: 2 },
-            { s: this.length * 0.72, laneX: 0.4, value: 3 },
-          ];
+        : isMedium
+          ? [
+              { s: this.length * 0.1, laneX: -0.45, value: 1 },
+              { s: this.length * 0.19, laneX: 0.48, value: 2 },
+              { s: this.length * 0.31, laneX: -0.35, value: 1 },
+              { s: this.length * 0.42, laneX: 0.42, value: 2 },
+              { s: this.length * 0.68, laneX: -0.46, value: 3 },
+              { s: this.length * 0.78, laneX: 0.38, value: 2 },
+              { s: this.length * 0.91, laneX: -0.32, value: 1 },
+            ]
+          : [
+              { s: this.length * 0.11, laneX: -0.45, value: 1 },
+              { s: this.length * 0.23, laneX: 0.45, value: 2 },
+              { s: this.length * 0.4, laneX: -0.35, value: 2 },
+              { s: this.length * 0.72, laneX: 0.4, value: 3 },
+            ];
 
-    rocks.forEach((rk, idx) => {
-      const id = `rock-${idx + 1}`;
-      this.features.push({
-        id,
-        type: 'rock',
-        z: rk.s,
-        laneX: rk.laneX,
-        value: rk.value,
-        label: `-${rk.value}`,
-        triggered: false,
+      rocks.forEach((rk, idx) => {
+        const id = `rock-${idx + 1}`;
+        this.features.push({
+          id,
+          type: 'rock',
+          z: rk.s,
+          laneX: rk.laneX,
+          value: rk.value,
+          label: `-${rk.value}`,
+          triggered: false,
+        });
+
+        const rockMesh = this.createRockHazardMesh(rk.value);
+        const sample = this.sampleAt(rk.s);
+        this.orientToTrack(rockMesh, sample);
+        rockMesh.position.addScaledVector(sample.right, rk.laneX * this.roadHalfWidth);
+        this.group.add(rockMesh);
+        this.featureMeshes.set(id, rockMesh);
+        this.addContactShadow(sample, rk.laneX * this.roadHalfWidth, 2.2);
       });
-
-      const rockMesh = this.createRockHazardMesh(rk.value);
-      const sample = this.sampleAt(rk.s);
-      this.orientToTrack(rockMesh, sample);
-      rockMesh.position.addScaledVector(sample.right, rk.laneX * this.roadHalfWidth);
-      this.group.add(rockMesh);
-      this.featureMeshes.set(id, rockMesh);
-      this.addContactShadow(sample, rk.laneX * this.roadHalfWidth, 2.2);
-    });
+    }
 
     // Wooden Jump Ramps (including Double-Dipper bypass ramps)
     const ramps: Array<{ s: number; laneX: number }> = isLong
@@ -3387,11 +3517,22 @@ export class RallyTrack {
       this.addContactShadow(sample, mg.laneX * this.roadHalfWidth + 3.2, 1.0);
     });
 
-    // Wave B: Number Bond Fork Choice Gates (around 30%, 62%, 84% — avoiding double-dipper center)
-    const bondForks: Array<{ frac: number; leftVal: number; rightVal: number }> = [
-      { frac: 0.30, leftVal: 4, rightVal: 2 },
-      { frac: 0.66, leftVal: 3, rightVal: 5 },
-      { frac: 0.81, leftVal: 1, rightVal: 4 },
+    // Wave B: Number Bond Fork Choice Gates (with one factor fork when raceMathOps === 'all-ops')
+    const bondForks: Array<{
+      frac: number;
+      kind: 'bond' | 'factor';
+      prompt: string;
+      target: number;
+      leftVal: number;
+      rightVal: number;
+      leftOp: '+' | '×';
+      rightOp: '+' | '×';
+    }> = [
+      { frac: 0.30, kind: 'bond', prompt: 'MAKE 10!', target: 10, leftVal: 4, rightVal: 2, leftOp: '+', rightOp: '+' },
+      allOps
+        ? { frac: 0.66, kind: 'factor', prompt: 'SUPER 12!', target: 12, leftVal: 2, rightVal: 3, leftOp: '×', rightOp: '×' }
+        : { frac: 0.66, kind: 'bond', prompt: 'MAKE 10!', target: 10, leftVal: 3, rightVal: 5, leftOp: '+', rightOp: '+' },
+      { frac: 0.81, kind: 'bond', prompt: 'MAKE 10!', target: 10, leftVal: 1, rightVal: 4, leftOp: '+', rightOp: '+' },
     ];
     bondForks.forEach((bf, idx) => {
       const feature: TrackFeature = {
@@ -3399,20 +3540,91 @@ export class RallyTrack {
         type: 'fork-choice',
         z: this.length * bf.frac,
         laneX: 0,
-        value: 10,
-        label: 'MAKE 10!',
+        value: bf.target,
+        label: bf.prompt,
         triggered: false,
-        forkKind: 'bond',
-        forkPrompt: 'MAKE 10!',
-        forkTarget: 10,
+        forkKind: bf.kind,
+        forkPrompt: bf.prompt,
+        forkTarget: bf.target,
         forkLeftValue: bf.leftVal,
         forkRightValue: bf.rightVal,
-        forkLeftOp: '+',
-        forkRightOp: '+',
+        forkLeftOp: bf.leftOp,
+        forkRightOp: bf.rightOp,
       };
       this.features.push(feature);
       this.buildForkChoiceGate(feature);
     });
+
+    // When raceMathOps === 'all-ops', interleave side-lane multiply/divide portals & array morph floor pads
+    if (allOps) {
+      const opPortals: Array<{
+        frac: number;
+        type: 'multiply-gate' | 'divide-gate';
+        laneX: number;
+        value: number;
+      }> = isLong || isMedium
+        ? [
+            { frac: 0.16, type: 'multiply-gate', laneX: -0.46, value: 2 },
+            { frac: 0.34, type: 'divide-gate', laneX: 0.46, value: 2 },
+            { frac: 0.56, type: 'multiply-gate', laneX: -0.46, value: 3 },
+            { frac: 0.74, type: 'divide-gate', laneX: 0.46, value: 3 },
+            { frac: 0.87, type: 'multiply-gate', laneX: -0.46, value: 2 },
+          ]
+        : [
+            { frac: 0.16, type: 'multiply-gate', laneX: -0.46, value: 2 },
+            { frac: 0.34, type: 'divide-gate', laneX: 0.46, value: 2 },
+            { frac: 0.74, type: 'multiply-gate', laneX: -0.46, value: 3 },
+          ];
+
+      let multIdx = 0;
+      let divIdx = 0;
+      for (const op of opPortals) {
+        const isMult = op.type === 'multiply-gate';
+        const idx = isMult ? ++multIdx : ++divIdx;
+        const id = `rally-${op.type}-${idx}`;
+        const opSymbol = isMult ? '×' : '÷';
+        const s = this.length * op.frac;
+
+        this.features.push({
+          id,
+          type: op.type,
+          z: s,
+          laneX: op.laneX,
+          value: op.value,
+          label: `${opSymbol}${op.value}`,
+          triggered: false,
+        });
+
+        const gateMesh = this.createMultiplyDivideGateMesh(isMult, op.value, 2.8);
+        const sample = this.sampleAt(s);
+        this.orientToTrack(gateMesh, sample);
+        gateMesh.position.addScaledVector(sample.right, op.laneX * this.roadHalfWidth);
+        this.group.add(gateMesh);
+        this.featureMeshes.set(id, gateMesh);
+        this.addContactShadow(sample, op.laneX * this.roadHalfWidth - 2.8, 1.0);
+        this.addContactShadow(sample, op.laneX * this.roadHalfWidth + 2.8, 1.0);
+      }
+
+      const rallyArrayPads: Array<{ frac: number; laneX: number; cols: number; rows: number }> = [
+        { frac: 0.24, laneX: 0.35, cols: 2, rows: 6 },
+        { frac: 0.69, laneX: -0.35, cols: 3, rows: 4 },
+      ];
+      rallyArrayPads.forEach((ap, idx) => {
+        const feature: TrackFeature = {
+          id: `rally-array-morph-${idx + 1}`,
+          type: 'array-morph',
+          z: this.length * ap.frac,
+          laneX: ap.laneX,
+          value: ap.cols * ap.rows,
+          label: `${ap.cols} × ${ap.rows}`,
+          triggered: false,
+          arrayCols: ap.cols,
+          arrayRows: ap.rows,
+        };
+        this.features.push(feature);
+        this.buildArrayMorphPad(feature);
+      });
+    }
 
     // Iconic Double-Dipper Twin Dip Gates (-3)
     const dippers = [dip1S, dip2S];
@@ -3457,6 +3669,333 @@ export class RallyTrack {
     // Collectible Numberblobs in racing lines scaled by race length
     const blobCount = isLong ? 64 : isMedium ? 46 : 28;
     this.spawnBlobLine(blobCount, 60, this.length - 75, 0.68, 0.9);
+  }
+
+  private buildRebuildRallyFeatures(): void {
+    const isLong = this.length >= 2400;
+    const isMedium = !isLong && this.length >= 1500;
+
+    // Zone banner introducing Rebuild Rally
+    const introArch = this.createZoneBannerArch('DODGE & REBUILD!', '#F59E0B');
+    this.orientToTrack(introArch, this.sampleAt(this.length * 0.065));
+    this.group.add(introArch);
+
+    // 1. Golden-Amber & Emerald Rebuild Arches spanning the full road
+    const archFracs = isLong
+      ? [0.20, 0.40, 0.60, 0.80, 0.93]
+      : isMedium
+        ? [0.25, 0.50, 0.75, 0.92]
+        : [0.33, 0.66, 0.90];
+    const archPositions = archFracs.map((f) => this.length * f);
+
+    archPositions.forEach((archS, idx) => {
+      const id = `rebuild-gate-${idx + 1}`;
+      this.features.push({
+        id,
+        type: 'rebuild-gate',
+        z: archS,
+        laneX: 0,
+        value: 1,
+        label: 'REBUILD!',
+        triggered: false,
+      });
+
+      const gateMesh = this.createRebuildGateMesh(idx + 1);
+      const sample = this.sampleAt(archS);
+      this.orientToTrack(gateMesh, sample);
+      this.group.add(gateMesh);
+      this.featureMeshes.set(id, gateMesh);
+      this.addContactShadow(sample, -(this.roadHalfWidth - 0.6), 1.4);
+      this.addContactShadow(sample, this.roadHalfWidth - 0.6, 1.4);
+    });
+
+    // 2. Fair, joyful slalom of jumpable -1, -2, -3 Split-Bumpers (>= 22m clear of any Rebuild Arch)
+    const rockCount = isLong ? 28 : isMedium ? 18 : 10;
+    const slalomLanes = [-0.52, 0.0, 0.52, -0.35, 0.35];
+    const dropValues = [1, 2, 1, 3, 2];
+    const minS = 72;
+    const maxS = this.length - 85;
+    const rockPositions: number[] = [];
+
+    let placedRocks = 0;
+    for (let i = 0; i < rockCount * 2 && placedRocks < rockCount; i++) {
+      const candidateS = THREE.MathUtils.lerp(minS, maxS, (i + 0.4) / (rockCount + 1));
+      const tooCloseToArch = archPositions.some((as) => Math.abs(candidateS - as) < 22);
+      const tooCloseToPrev = rockPositions.some((rs) => Math.abs(candidateS - rs) < 18);
+      if (tooCloseToArch || tooCloseToPrev) continue;
+
+      const laneX = slalomLanes[placedRocks % slalomLanes.length];
+      const dropVal = dropValues[placedRocks % dropValues.length];
+      const id = `rebuild-rock-${placedRocks + 1}`;
+
+      this.features.push({
+        id,
+        type: 'rock',
+        z: candidateS,
+        laneX,
+        value: dropVal,
+        label: `-${dropVal}`,
+        triggered: false,
+      });
+
+      const rockMesh = this.createRockHazardMesh(dropVal);
+      const sample = this.sampleAt(candidateS);
+      this.orientToTrack(rockMesh, sample);
+      rockMesh.position.addScaledVector(sample.right, laneX * this.roadHalfWidth);
+      this.group.add(rockMesh);
+      this.featureMeshes.set(id, rockMesh);
+      this.addContactShadow(sample, laneX * this.roadHalfWidth, 2.2);
+
+      rockPositions.push(candidateS);
+      placedRocks++;
+    }
+
+    // 3. Wooden Jump Ramps (4–8) placed cleanly away from Rebuild Arches & Split-Bumpers
+    const desiredRamps = isLong ? 8 : isMedium ? 6 : 4;
+    const rampLanes = [-0.4, 0.4, 0.0];
+    let placedRamps = 0;
+    for (let i = 0; i < desiredRamps * 3 && placedRamps < desiredRamps; i++) {
+      const candidateS = THREE.MathUtils.lerp(82, this.length - 95, (i + 0.5) / (desiredRamps * 2));
+      const nearArch = archPositions.some((as) => Math.abs(candidateS - as) < 20);
+      const nearRock = rockPositions.some((rs) => Math.abs(candidateS - rs) < 14);
+      if (nearArch || nearRock) continue;
+
+      const laneX = rampLanes[placedRamps % rampLanes.length];
+      const id = `rebuild-ramp-${placedRamps + 1}`;
+      this.features.push({
+        id,
+        type: 'ramp',
+        z: candidateS,
+        laneX,
+        value: 1,
+        label: 'JUMP!',
+        triggered: false,
+      });
+
+      const rampMesh = this.createJumpRampMesh();
+      const sample = this.sampleAt(candidateS);
+      this.orientToTrack(rampMesh, sample);
+      rampMesh.position.addScaledVector(sample.right, laneX * this.roadHalfWidth);
+      this.group.add(rampMesh);
+      this.featureMeshes.set(id, rampMesh);
+      this.addContactShadow(sample, laneX * this.roadHalfWidth, 3.1);
+      placedRamps++;
+    }
+
+    // 4. Cheerful collectible Numberblobs weaving through the course
+    const blobCount = isLong ? 66 : isMedium ? 48 : 30;
+    this.spawnBlobLine(blobCount, 55, this.length - 70, 0.65, 0.7);
+  }
+
+  private createRebuildGateMesh(gateIndex = 1): THREE.Group {
+    const g = new THREE.Group();
+    const span = this.roadHalfWidth - 0.6;
+
+    const emeraldMat = new THREE.MeshStandardMaterial({
+      color: '#10B981',
+      emissive: '#059669',
+      emissiveIntensity: 0.35,
+      roughness: 0.24,
+      metalness: 0.12,
+    });
+    const amberMat = new THREE.MeshStandardMaterial({
+      color: '#F59E0B',
+      emissive: '#D97706',
+      emissiveIntensity: 0.3,
+      roughness: 0.24,
+      metalness: 0.25,
+    });
+    const goldHdrMat = new THREE.MeshStandardMaterial({
+      color: '#FFF8E1',
+      emissive: '#FFB300',
+      emissiveIntensity: 1.95,
+      roughness: 0.14,
+      metalness: 0.25,
+    });
+    const emeraldHdrMat = new THREE.MeshStandardMaterial({
+      color: '#D1FAE5',
+      emissive: '#10B981',
+      emissiveIntensity: 1.85,
+      roughness: 0.16,
+      metalness: 0.15,
+    });
+
+    // Golden/emerald double-pillar repair arch spanning the full road
+    for (const side of [-1, 1]) {
+      const outerPillar = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.46, 0.62, 8.2, 16),
+        emeraldMat
+      );
+      outerPillar.position.set(side * span, 4.1, 0);
+      outerPillar.castShadow = true;
+      g.add(outerPillar);
+
+      const innerPillar = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.24, 0.32, 7.6, 12),
+        amberMat
+      );
+      innerPillar.position.set(side * (span - 0.95), 3.8, 0);
+      innerPillar.castShadow = true;
+      g.add(innerPillar);
+
+      const plinth = new THREE.Mesh(
+        new THREE.BoxGeometry(1.9, 0.55, 1.35),
+        amberMat
+      );
+      plinth.position.set(side * (span - 0.45), 0.275, 0);
+      g.add(plinth);
+
+      const beaconOrb = new THREE.Mesh(new THREE.SphereGeometry(0.62, 12, 10), goldHdrMat);
+      beaconOrb.position.set(side * span, 8.35, 0);
+      g.add(beaconOrb);
+
+      const collarRing = new THREE.Mesh(
+        new THREE.TorusGeometry(0.56, 0.1, 8, 20),
+        emeraldHdrMat
+      );
+      collarRing.rotation.x = Math.PI / 2;
+      collarRing.position.set(side * span, 5.2, 0);
+      g.add(collarRing);
+    }
+
+    // Dual golden-amber & emerald arch span
+    const outerArch = new THREE.Mesh(
+      new THREE.TorusGeometry(span, 0.42, 12, 32, Math.PI),
+      amberMat
+    );
+    outerArch.position.y = 7.7;
+    outerArch.scale.y = 0.42;
+    g.add(outerArch);
+
+    const innerNeonArch = new THREE.Mesh(
+      new THREE.TorusGeometry(span - 0.72, 0.16, 10, 32, Math.PI),
+      goldHdrMat
+    );
+    innerNeonArch.position.y = 7.62;
+    innerNeonArch.scale.y = 0.42;
+    g.add(innerNeonArch);
+
+    // Overhead REBUILD ARCH banner header
+    const bannerCanvas = document.createElement('canvas');
+    bannerCanvas.width = 512;
+    bannerCanvas.height = 128;
+    const bCtx = bannerCanvas.getContext('2d');
+    if (bCtx) {
+      bCtx.fillStyle = '#065F46';
+      bCtx.fillRect(0, 0, 512, 128);
+      bCtx.strokeStyle = '#FBBF24';
+      bCtx.lineWidth = 12;
+      bCtx.strokeRect(8, 8, 496, 112);
+      bCtx.fillStyle = '#FEF08A';
+      bCtx.font = '900 46px "Fredoka", "Nunito", sans-serif';
+      bCtx.textAlign = 'center';
+      bCtx.textBaseline = 'middle';
+      bCtx.fillText('REBUILD ARCH', 256, 66);
+    }
+    const bannerTex = new THREE.CanvasTexture(bannerCanvas);
+    bannerTex.colorSpace = THREE.SRGBColorSpace;
+    const bannerMat = new THREE.MeshBasicMaterial({ map: bannerTex, side: THREE.FrontSide });
+    const bannerGeom = new THREE.PlaneGeometry(9.4, 2.25);
+
+    const frontBanner = new THREE.Mesh(bannerGeom, bannerMat);
+    frontBanner.rotation.y = Math.PI;
+    frontBanner.position.set(0, 10.75, -0.05);
+    g.add(frontBanner);
+
+    const backBanner = new THREE.Mesh(bannerGeom, bannerMat);
+    backBanner.position.set(0, 10.75, 0.05);
+    g.add(backBanner);
+
+    // Glowing "+ ?" rotating golden cube emblem suspended in center
+    const cubeCanvas = document.createElement('canvas');
+    cubeCanvas.width = 256;
+    cubeCanvas.height = 256;
+    const cCtx = cubeCanvas.getContext('2d');
+    if (cCtx) {
+      const grad = cCtx.createLinearGradient(0, 0, 256, 256);
+      grad.addColorStop(0, '#FDE047');
+      grad.addColorStop(0.55, '#F59E0B');
+      grad.addColorStop(1, '#10B981');
+      cCtx.fillStyle = grad;
+      cCtx.fillRect(0, 0, 256, 256);
+      cCtx.strokeStyle = '#FFFFFF';
+      cCtx.lineWidth = 18;
+      cCtx.strokeRect(12, 12, 232, 232);
+      cCtx.fillStyle = '#FFFFFF';
+      cCtx.font = '900 108px "Fredoka", "Nunito", sans-serif';
+      cCtx.textAlign = 'center';
+      cCtx.textBaseline = 'middle';
+      cCtx.strokeStyle = '#78350F';
+      cCtx.lineWidth = 14;
+      cCtx.strokeText('+ ?', 128, 134);
+      cCtx.fillText('+ ?', 128, 134);
+    }
+    const cubeTex = new THREE.CanvasTexture(cubeCanvas);
+    cubeTex.colorSpace = THREE.SRGBColorSpace;
+    const cubeMat = new THREE.MeshStandardMaterial({
+      map: cubeTex,
+      emissive: '#F59E0B',
+      emissiveMap: cubeTex,
+      emissiveIntensity: 1.55,
+      roughness: 0.18,
+      metalness: 0.2,
+    });
+
+    const emblemGroup = new THREE.Group();
+    emblemGroup.position.set(0, 7.25, 0);
+    const cubeEmblem = new THREE.Mesh(new THREE.BoxGeometry(2.35, 2.35, 2.35), cubeMat);
+    cubeEmblem.rotation.set(0.25, Math.PI / 4, 0.18);
+    emblemGroup.add(cubeEmblem);
+
+    const emblemHalo = new THREE.Mesh(
+      new THREE.TorusGeometry(2.35, 0.14, 10, 32),
+      emeraldHdrMat
+    );
+    emblemGroup.add(emblemHalo);
+    g.add(emblemGroup);
+
+    this.animatedBadges.push({
+      mesh: emblemGroup,
+      baseY: 7.25,
+      phase: gateIndex * 0.85,
+      spin: true,
+    });
+
+    // Glowing emerald & gold road restore strip underneath arch
+    const stripCanvas = document.createElement('canvas');
+    stripCanvas.width = 512;
+    stripCanvas.height = 192;
+    const sCtx = stripCanvas.getContext('2d');
+    if (sCtx) {
+      sCtx.fillStyle = 'rgba(16, 185, 129, 0.34)';
+      sCtx.fillRect(0, 0, 512, 192);
+      sCtx.strokeStyle = '#FBBF24';
+      sCtx.lineWidth = 14;
+      sCtx.strokeRect(8, 8, 496, 176);
+      sCtx.fillStyle = '#FEF08A';
+      sCtx.font = '900 72px "Fredoka", "Nunito", sans-serif';
+      sCtx.textAlign = 'center';
+      sCtx.textBaseline = 'middle';
+      sCtx.fillText('REBUILD + ?', 256, 98);
+    }
+    const stripTex = new THREE.CanvasTexture(stripCanvas);
+    stripTex.colorSpace = THREE.SRGBColorSpace;
+    const stripMat = new THREE.MeshStandardMaterial({
+      map: stripTex,
+      emissive: '#10B981',
+      emissiveMap: stripTex,
+      emissiveIntensity: 1.65,
+      transparent: true,
+      roughness: 0.35,
+      depthWrite: false,
+    });
+    const roadStrip = new THREE.Mesh(new THREE.PlaneGeometry(span * 1.75, 4.6), stripMat);
+    roadStrip.rotation.set(-Math.PI / 2, 0, Math.PI);
+    roadStrip.position.set(0, 0.05, 0);
+    roadStrip.userData.skipAO = true;
+    g.add(roadStrip);
+
+    return g;
   }
 
   public buildForkChoiceGate(feature: TrackFeature): void {
@@ -3833,6 +4372,44 @@ export class RallyTrack {
 
   private createRockHazardMesh(subtractVal: number): THREE.Group {
     const g = new THREE.Group();
+
+    // 1. High-contrast yellow/black diagonal hazard chevron road pad underneath (y = 0.035, skipAO)
+    const padCanvas = document.createElement('canvas');
+    padCanvas.width = 256;
+    padCanvas.height = 256;
+    const pCtx = padCanvas.getContext('2d');
+    if (pCtx) {
+      pCtx.fillStyle = '#FACC15';
+      pCtx.fillRect(0, 0, 256, 256);
+      pCtx.fillStyle = '#111827';
+      for (let offset = -256; offset < 512; offset += 48) {
+        pCtx.beginPath();
+        pCtx.moveTo(offset, 0);
+        pCtx.lineTo(offset + 24, 0);
+        pCtx.lineTo(offset - 232, 256);
+        pCtx.lineTo(offset - 256, 256);
+        pCtx.closePath();
+        pCtx.fill();
+      }
+      pCtx.strokeStyle = '#EF4444';
+      pCtx.lineWidth = 14;
+      pCtx.strokeRect(7, 7, 242, 242);
+    }
+    const padTex = new THREE.CanvasTexture(padCanvas);
+    padTex.colorSpace = THREE.SRGBColorSpace;
+    const padMat = new THREE.MeshStandardMaterial({
+      map: padTex,
+      roughness: 0.45,
+      metalness: 0.05,
+    });
+    const hazardPad = new THREE.Mesh(new THREE.PlaneGeometry(4.6, 4.6), padMat);
+    hazardPad.rotation.x = -Math.PI / 2;
+    hazardPad.position.y = 0.035;
+    hazardPad.receiveShadow = true;
+    hazardPad.userData.skipAO = true;
+    g.add(hazardPad);
+
+    // 2. Chunky boulders + glowing coral-red HDR bumper torus
     const rockMat = new THREE.MeshStandardMaterial({
       color: '#78909C',
       roughness: 0.78,
@@ -3842,6 +4419,13 @@ export class RallyTrack {
       color: '#546E7A',
       roughness: 0.85,
       flatShading: true,
+    });
+    const bumperNeonMat = new THREE.MeshStandardMaterial({
+      color: '#FF8A80',
+      emissive: '#FF5252',
+      emissiveIntensity: 1.55,
+      roughness: 0.18,
+      metalness: 0.12,
     });
 
     const mainBoulder = new THREE.Mesh(new THREE.DodecahedronGeometry(1.75, 1), rockMat);
@@ -3856,23 +4440,41 @@ export class RallyTrack {
     sideStone.castShadow = true;
     g.add(sideStone);
 
-    // Floating "-N" warning badge above rock
+    const bumperTorus = new THREE.Mesh(
+      new THREE.TorusGeometry(2.15, 0.18, 10, 28),
+      bumperNeonMat
+    );
+    bumperTorus.rotation.x = Math.PI / 2;
+    bumperTorus.position.y = 0.48;
+    bumperTorus.userData.skipAO = true;
+    g.add(bumperTorus);
+
+    // 3. Bold floating "-1 / -2 / -3" shield badge above rock
     const signCanvas = document.createElement('canvas');
     signCanvas.width = 256;
     signCanvas.height = 256;
     const ctx = signCanvas.getContext('2d');
     if (ctx) {
+      ctx.fillStyle = '#FACC15';
+      ctx.beginPath();
+      ctx.arc(128, 128, 120, 0, Math.PI * 2);
+      ctx.fill();
+
       ctx.fillStyle = '#E53935';
       ctx.beginPath();
-      ctx.arc(128, 128, 114, 0, Math.PI * 2);
+      ctx.arc(128, 128, 102, 0, Math.PI * 2);
       ctx.fill();
-      ctx.lineWidth = 14;
+      ctx.lineWidth = 10;
       ctx.strokeStyle = '#FFFFFF';
       ctx.stroke();
+
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = '900 112px sans-serif';
+      ctx.font = '900 116px "Fredoka", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
+      ctx.strokeStyle = '#7F1D1D';
+      ctx.lineWidth = 14;
+      ctx.strokeText(`-${subtractVal}`, 128, 134);
       ctx.fillText(`-${subtractVal}`, 128, 134);
     }
     const signTex = new THREE.CanvasTexture(signCanvas);
@@ -3884,9 +4486,9 @@ export class RallyTrack {
       side: THREE.FrontSide,
     });
     const signGroup = new THREE.Group();
-    signGroup.position.set(0, 3.65, 0);
+    signGroup.position.set(0, 3.85, 0);
 
-    const signGeom = new THREE.CircleGeometry(1.05, 24);
+    const signGeom = new THREE.CircleGeometry(1.18, 24);
     const frontSign = new THREE.Mesh(signGeom, signMat);
     frontSign.rotation.y = Math.PI; // Faces approaching player (-tangent)
     frontSign.position.z = -0.02;
@@ -3900,7 +4502,7 @@ export class RallyTrack {
 
     this.animatedBadges.push({
       mesh: signGroup,
-      baseY: 3.65,
+      baseY: 3.85,
       phase: subtractVal * 1.2,
       spin: false,
     });
@@ -4136,6 +4738,17 @@ export class RallyTrack {
     const obj = this.featureMeshes.get(featureId);
     if (obj) {
       obj.visible = false;
+    }
+  }
+
+  public setFeatureTypeVisible(type: TrackFeatureType, visible: boolean): void {
+    for (const f of this.features) {
+      if (f.type === type) {
+        const obj = this.featureMeshes.get(f.id);
+        if (obj) {
+          obj.visible = visible && !f.triggered;
+        }
+      }
     }
   }
 

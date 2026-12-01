@@ -86,6 +86,7 @@ export class UltraWorldEnhancer {
   // 3. 10,000 Instanced 3D Swaying Grass Blades
   private grassMesh: THREE.InstancedMesh | null = null;
   private readonly maxGrassCount = 10000;
+  private placedGrassCount = 10000;
   private readonly grassWindUniform = { value: 0 };
 
   // 4. 2 Striped Numberland Zeppelins / Airships
@@ -625,8 +626,10 @@ export class UltraWorldEnhancer {
     const pos = new THREE.Vector3();
 
     // Generate scattered order across the whole track so lowering count for High/Balanced
-    // reduces density uniformly everywhere!
-    for (let i = 0; i < this.maxGrassCount; i++) {
+    // reduces density uniformly everywhere, while strictly enforcing road clearance!
+    let placed = 0;
+    const maxAttempts = this.maxGrassCount * 4;
+    for (let attempt = 0; attempt < maxAttempts && placed < this.maxGrassCount; attempt++) {
       const slice = sliceSamples[Math.floor(rand() * sliceSamples.length)];
       const s = slice.s + (rand() - 0.5) * 2.0;
       const sample = slice.sample;
@@ -634,6 +637,9 @@ export class UltraWorldEnhancer {
       const absLat = 12.6 + Math.pow(rand(), 1.15) * (30.0 - 12.6);
 
       pos.copy(sample.position).addScaledVector(sample.right, side * absLat);
+      if (this.track.getRoadClearanceXZ(pos.x, pos.z).edgeClearance < 1.8) {
+        continue;
+      }
       pos.y += this.computeHillYAt(s, absLat, side) - 0.04;
 
       this.dummy.position.copy(pos);
@@ -646,14 +652,17 @@ export class UltraWorldEnhancer {
       const hScale = 0.65 + rand() * 0.85;
       this.dummy.scale.set(wScale, hScale, wScale);
       this.dummy.updateMatrix();
-      inst.setMatrixAt(i, this.dummy.matrix);
+      inst.setMatrixAt(placed, this.dummy.matrix);
 
       col.copy(palette[Math.floor(rand() * palette.length)]);
       const tintJitter = (rand() - 0.5) * 0.08;
       col.offsetHSL(tintJitter * 0.3, 0, tintJitter);
-      inst.setColorAt(i, col);
+      inst.setColorAt(placed, col);
+      placed++;
     }
 
+    this.placedGrassCount = placed;
+    inst.count = placed;
     inst.instanceMatrix.needsUpdate = true;
     if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
 
@@ -719,6 +728,7 @@ export class UltraWorldEnhancer {
   private buildZeppelins(): void {
     const midSample = this.track.sampleAt(this.track.length * 0.45);
     const startSample = this.track.sampleAt(this.track.length * 0.18);
+    const minZeppelinY = Math.max(startSample.position.y, midSample.position.y) + 65;
 
     const specs = [
       {
@@ -730,7 +740,7 @@ export class UltraWorldEnhancer {
         center: startSample.position.clone().add(new THREE.Vector3(-40, 86, 120)),
         radiusX: 145,
         radiusZ: 210,
-        baseY: startSample.position.y + 84,
+        baseY: Math.max(minZeppelinY, startSample.position.y + 84),
         speed: 0.085,
         phase: 0.3,
         scale: 2.25,
@@ -744,7 +754,7 @@ export class UltraWorldEnhancer {
         center: midSample.position.clone().add(new THREE.Vector3(50, 96, 140)),
         radiusX: 165,
         radiusZ: 240,
-        baseY: midSample.position.y + 92,
+        baseY: Math.max(minZeppelinY, midSample.position.y + 92),
         speed: -0.072,
         phase: 2.4,
         scale: 2.5,
@@ -1337,8 +1347,9 @@ export class UltraWorldEnhancer {
     this.qualityTier = tier;
 
     if (this.grassMesh) {
-      this.grassMesh.count =
+      const targetGrass =
         tier === 'ultra' ? this.maxGrassCount : tier === 'high' ? 5500 : 1800;
+      this.grassMesh.count = Math.min(this.placedGrassCount, targetGrass);
     }
 
     const ambientCount = tier === 'ultra' ? 180 : tier === 'high' ? 120 : 65;

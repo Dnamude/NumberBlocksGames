@@ -26,6 +26,7 @@ import {
   PitStopQuestion,
   PodiumResult,
   RaceLengthSetting,
+  RaceMathOpsSetting,
   StickerId,
 } from '../types/game';
 
@@ -429,6 +430,49 @@ function createStarlightIcon(className?: string): SVGSVGElement {
   return svg;
 }
 
+function createRebuildWrenchIcon(className?: string): SVGSVGElement {
+  const svg = createSvgIcon('0 0 24 24', [
+    {
+      tag: 'rect',
+      attrs: {
+        x: '2.5',
+        y: '12.5',
+        width: '8.5',
+        height: '8.5',
+        rx: '2.2',
+        fill: 'rgba(255,255,255,0.28)',
+        stroke: 'currentColor',
+        'stroke-width': '2',
+      },
+    },
+    {
+      tag: 'rect',
+      attrs: {
+        x: '13',
+        y: '3',
+        width: '8.5',
+        height: '8.5',
+        rx: '2.2',
+        fill: 'rgba(255,255,255,0.22)',
+        stroke: 'currentColor',
+        'stroke-width': '2',
+        'stroke-dasharray': '2.4 1.8',
+      },
+    },
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M14.2 14.2 19.5 19.5M17.2 14v5.5M14.4 16.8h5.6',
+        stroke: 'currentColor',
+        'stroke-width': '2.2',
+        'stroke-linecap': 'round',
+      },
+    },
+  ]);
+  if (className) svg.setAttribute('class', className);
+  return svg;
+}
+
 function formatOrdinal(n: number): string {
   const mod100 = n % 100;
   if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
@@ -612,6 +656,10 @@ export class UIManager {
   private modeCruiseCard!: HTMLButtonElement;
   private modeMathCard!: HTMLButtonElement;
   private modeTimesCard!: HTMLButtonElement;
+  private modeRebuildCard!: HTMLButtonElement;
+  private modeMathDescEl!: HTMLElement;
+  private titleRaceOpsWrap!: HTMLElement;
+  private titleRaceOpsButtons = new Map<RaceMathOpsSetting, HTMLButtonElement>();
   private titleRacerChipNum!: HTMLElement;
   private titleRacerChipLabel!: HTMLElement;
   private titleStickersCountEl!: HTMLElement;
@@ -621,6 +669,7 @@ export class UIManager {
   private garageNameEl!: HTMLElement;
   private garageWheelPill!: HTMLElement;
   private garageCatchphraseEl!: HTMLElement;
+  private garageRebuildNoteEl!: HTMLElement;
   private garageCountPill!: HTMLElement;
   private garageCountStepEl!: HTMLElement;
   private garageCountOfEl!: HTMLElement;
@@ -635,6 +684,9 @@ export class UIManager {
   private hudRacerName!: HTMLElement;
   private hudRacerWheels!: HTMLElement;
   private hudRacerWheelsText!: HTMLElement;
+  private hudRebuildGoalWrap!: HTMLElement;
+  private hudRebuildGoalPill!: HTMLElement;
+  private hudRebuildStatusPill!: HTMLElement;
   private hudBlobsValue!: HTMLElement;
   private hudCountTrack!: HTMLElement;
   private hudCountPips!: HTMLElement;
@@ -710,11 +762,16 @@ export class UIManager {
   private toggleAutoSteer!: HTMLButtonElement;
   private togglePitStop!: HTMLButtonElement;
   private toggleDramaticSlowMo!: HTMLButtonElement;
-  private toggleNumberMagnet!: HTMLButtonElement;
+  private toggleSplitObstacles!: HTMLButtonElement;
+  private magnetSlider!: HTMLInputElement;
+  private magnetBadgeEl!: HTMLElement;
+  private roamingOnesSlider!: HTMLInputElement;
+  private roamingOnesBadgeEl!: HTMLElement;
   private toggleDesktopTouchControls: HTMLButtonElement | null = null;
   private segSpeedButtons = new Map<CarSpeedSetting, HTMLButtonElement>();
   private segLengthButtons = new Map<RaceLengthSetting, HTMLButtonElement>();
   private segArchButtons = new Map<CountArchBehavior, HTMLButtonElement>();
+  private segRaceOpsButtons = new Map<RaceMathOpsSetting, HTMLButtonElement>();
   private segAtmosphereButtons = new Map<AtmosphereTheme, HTMLButtonElement>();
   private titleThemeButtons = new Map<AtmosphereTheme, HTMLButtonElement>();
   private segQualityButtons = new Map<DesktopQualityTier, HTMLButtonElement>();
@@ -915,6 +972,7 @@ export class UIManager {
       'nb-mode-icon--math',
       'nb-mode-card--math'
     );
+    this.modeMathDescEl = this.modeMathCard.querySelector('.nb-mode-desc') as HTMLElement;
     this.modeTimesCard = this.createModeCard(
       'times-share',
       'Times & Share',
@@ -924,7 +982,41 @@ export class UIManager {
       'nb-mode-icon--times',
       'nb-mode-card--times'
     );
-    modeGrid.append(this.modeCruiseCard, this.modeMathCard, this.modeTimesCard);
+    this.modeRebuildCard = this.createModeCard(
+      'rebuild-rally',
+      'Rebuild Rally',
+      'Ages 4–7',
+      'Dodge split-bumpers & rebuild your number!',
+      createRebuildWrenchIcon('nb-mode-icon-svg'),
+      'nb-mode-icon--rebuild',
+      'nb-mode-card--rebuild'
+    );
+    modeGrid.append(
+      this.modeCruiseCard,
+      this.modeMathCard,
+      this.modeTimesCard,
+      this.modeRebuildCard
+    );
+
+    // Contextual Race Ops quick pill (visible only when Rally Math is selected)
+    const raceOpsWrap = el('div', 'nb-title-race-ops');
+    raceOpsWrap.setAttribute('role', 'group');
+    raceOpsWrap.setAttribute('aria-label', 'Rally Math Operations');
+    const raceOpsLabel = el('span', 'nb-title-race-ops-label', 'Race Math:');
+    const raceOpsGroup = el('div', 'nb-title-race-ops-group');
+    const raceOpsOptions: Array<{ value: RaceMathOpsSetting; label: string }> = [
+      { value: 'add-sub', label: '+ & − Only' },
+      { value: 'all-ops', label: '+ − × ÷ Mixed' },
+    ];
+    for (const opt of raceOpsOptions) {
+      const btn = el('button', 'nb-title-race-ops-btn', opt.label) as HTMLButtonElement;
+      btn.type = 'button';
+      this.listen(btn, 'click', () => this.patchSetting({ raceMathOps: opt.value }));
+      this.titleRaceOpsButtons.set(opt.value, btn);
+      raceOpsGroup.appendChild(btn);
+    }
+    raceOpsWrap.append(raceOpsLabel, raceOpsGroup);
+    this.titleRaceOpsWrap = raceOpsWrap;
 
     const actions = el('div', 'nb-title-actions');
 
@@ -973,9 +1065,9 @@ export class UIManager {
         themeBar.appendChild(btn);
       }
 
-      bottom.append(modeGrid, themeBar, actions);
+      bottom.append(modeGrid, themeBar, raceOpsWrap, actions);
     } else {
-      bottom.append(modeGrid, actions);
+      bottom.append(modeGrid, raceOpsWrap, actions);
     }
     screen.append(top, bottom);
 
@@ -987,7 +1079,7 @@ export class UIManager {
     title: string,
     ageLabel: string,
     description: string,
-    iconText: string,
+    iconContent: string | SVGSVGElement,
     iconClass: string,
     cardModifier: string
   ): HTMLButtonElement {
@@ -995,7 +1087,12 @@ export class UIManager {
     card.type = 'button';
     card.dataset.mode = mode;
 
-    const icon = el('div', `nb-mode-icon ${iconClass}`, iconText);
+    const icon = el('div', `nb-mode-icon ${iconClass}`);
+    if (typeof iconContent === 'string') {
+      icon.textContent = iconContent;
+    } else {
+      icon.appendChild(iconContent);
+    }
     const textWrap = el('div', 'nb-mode-text');
     const head = el('div', 'nb-mode-head');
     const titleEl = el('span', 'nb-mode-title', title);
@@ -1114,8 +1211,16 @@ export class UIManager {
     this.garageTabHighBtn.setAttribute('role', 'tab');
     this.garageTabHighBtn.setAttribute('aria-selected', 'false');
     this.listen(this.garageTabHighBtn, 'click', () => this.setGarageTab('11-20'));
-
     tabs.append(this.garageTabLowBtn, this.garageTabHighBtn);
+
+    const tabsRow = el('div', 'nb-garage-tabs-row');
+    tabsRow.append(tabs);
+    this.garageRebuildNoteEl = el(
+      'span',
+      'nb-garage-rebuild-note',
+      'Pick 2–20 to split & rebuild!'
+    );
+    tabsRow.appendChild(this.garageRebuildNoteEl);
 
     const strip = el('div', 'nb-card nb-racer-strip');
 
@@ -1131,6 +1236,9 @@ export class UIManager {
       tile.append(numSpan, nameSpan);
 
       this.listen(tile, 'click', () => {
+        if (id === 1 && this.selectedMode === 'rebuild-rally') {
+          return;
+        }
         this.setSelectedRacer(id);
         this.handlers.onSelectRacer(id);
       });
@@ -1139,7 +1247,7 @@ export class UIManager {
       strip.appendChild(tile);
     }
 
-    tray.append(tabs, strip);
+    tray.append(tabsRow, strip);
 
     const raceBtn = el(
       'button',
@@ -1197,7 +1305,13 @@ export class UIManager {
     const blobDot = el('span', 'nb-blob-dot');
     this.hudBlobsValue = el('span', 'nb-blobs-value', '0');
     blobsPill.append(blobDot, this.hudBlobsValue);
-    left.append(racerBadge, blobsPill);
+
+    this.hudRebuildGoalWrap = el('div', 'nb-card nb-rebuild-goal-card');
+    this.hudRebuildGoalPill = el('span', 'nb-rebuild-goal-pill', 'GOAL: 10');
+    this.hudRebuildStatusPill = el('span', 'nb-rebuild-status-pill is-ready', 'Full Power! ★');
+    this.hudRebuildGoalWrap.append(this.hudRebuildGoalPill, this.hudRebuildStatusPill);
+
+    left.append(racerBadge, this.hudRebuildGoalWrap, blobsPill);
 
     // Top-Center: Count Track / Rally Progress + Commentary Pill
     const center = el('div', 'nb-hud-center');
@@ -1735,13 +1849,39 @@ export class UIManager {
       () =>
         this.patchSetting({ dramaticSlowMo: !this.settings.dramaticSlowMo })
     );
-    this.toggleNumberMagnet = this.addToggleRow(
-      drawer,
-      'Number Magnet',
-      'Pulls nearby numbers & blobs toward your car',
-      () => this.patchSetting({ numberMagnet: !this.settings.numberMagnet }),
-      createMagnetSvg('nb-setting-inline-svg')
+    // Number Magnetism Slider (0–100%, step 5)
+    const magnetRow = el('div', 'nb-setting-row nb-setting-row--stacked');
+    const magnetHead = el('div', 'nb-setting-slider-head');
+    const magnetLabels = el('div', 'nb-setting-label-wrap');
+    const magnetLabel = el('span', 'nb-setting-label nb-setting-label--icon');
+    magnetLabel.append(
+      createMagnetSvg('nb-setting-inline-svg'),
+      el('span', undefined, 'Number Magnetism')
     );
+    magnetLabels.append(
+      magnetLabel,
+      el(
+        'span',
+        'nb-setting-hint',
+        '0% = no magnetic pull (drive right to numbers); 100% = strong pull'
+      )
+    );
+    this.magnetBadgeEl = el('span', 'nb-setting-value-pill', 'Medium (70%)');
+    magnetHead.append(magnetLabels, this.magnetBadgeEl);
+
+    this.magnetSlider = document.createElement('input');
+    this.magnetSlider.type = 'range';
+    this.magnetSlider.min = '0';
+    this.magnetSlider.max = '100';
+    this.magnetSlider.step = '5';
+    this.magnetSlider.className = 'nb-setting-slider';
+    this.magnetSlider.setAttribute('aria-label', 'Number Magnetism Strength');
+    this.listen(this.magnetSlider, 'input', () => {
+      const val = Math.max(0, Math.min(100, Math.round(Number(this.magnetSlider.value))));
+      this.patchSetting({ numberMagnetStrength: val });
+    });
+    magnetRow.append(magnetHead, this.magnetSlider);
+    drawer.appendChild(magnetRow);
 
     // Car Speed: Slow | Normal | Fast
     const speedRow = el('div', 'nb-setting-row');
@@ -1828,15 +1968,16 @@ export class UIManager {
     goalRow.append(goalLabels, segGroup);
     drawer.appendChild(goalRow);
 
-    // Counting Arches: Keep Car | Grow Only | All Change
+    // Counting Arches: Off | Keep Car | Grow Only | All Change
     const archRow = el('div', 'nb-setting-row nb-setting-row--stacked');
     const archLabels = el('div', 'nb-setting-label-wrap');
     archLabels.append(
       el('span', 'nb-setting-label', 'Counting Arches'),
-      el('span', 'nb-setting-hint', 'Choose if numbered arches change your car')
+      el('span', 'nb-setting-hint', 'Choose if numbered arches appear or change your car')
     );
-    const archSegGroup = el('div', 'nb-segment-group nb-segment-group--3');
+    const archSegGroup = el('div', 'nb-segment-group nb-segment-group--4');
     const archOptions: Array<{ value: CountArchBehavior; label: string }> = [
+      { value: 'off', label: 'Off' },
       { value: 'keep', label: 'Keep Car' },
       { value: 'step-up', label: 'Grow Only' },
       { value: 'transform', label: 'All Change' },
@@ -1852,6 +1993,67 @@ export class UIManager {
     }
     archRow.append(archLabels, archSegGroup);
     drawer.appendChild(archRow);
+
+    // Race Mode Math Ops: + & − Only | + − × ÷ Mixed
+    const raceOpsRow = el('div', 'nb-setting-row nb-setting-row--stacked');
+    const raceOpsLabels = el('div', 'nb-setting-label-wrap');
+    raceOpsLabels.append(
+      el('span', 'nb-setting-label', 'Race Mode Math Ops'),
+      el('span', 'nb-setting-hint', 'Choose operations used on Rally Math gates')
+    );
+    const raceOpsSegGroup = el('div', 'nb-segment-group nb-segment-group--2');
+    const raceOpsSettingOptions: Array<{ value: RaceMathOpsSetting; label: string }> = [
+      { value: 'add-sub', label: '+ & − Only' },
+      { value: 'all-ops', label: '+ − × ÷ Mixed' },
+    ];
+    for (const opt of raceOpsSettingOptions) {
+      const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
+      btn.type = 'button';
+      this.listen(btn, 'click', () =>
+        this.patchSetting({ raceMathOps: opt.value })
+      );
+      this.segRaceOpsButtons.set(opt.value, btn);
+      raceOpsSegGroup.appendChild(btn);
+    }
+    raceOpsRow.append(raceOpsLabels, raceOpsSegGroup);
+    drawer.appendChild(raceOpsRow);
+
+    // Splitting Obstacles toggle
+    this.toggleSplitObstacles = this.addToggleRow(
+      drawer,
+      'Splitting Obstacles',
+      'Hazard boulders that break blocks off (always on in Rebuild Rally)',
+      () => this.patchSetting({ splitObstacles: !this.settings.splitObstacles })
+    );
+
+    // Roaming 1s on Road Slider (0–8, step 1)
+    const roamingRow = el('div', 'nb-setting-row nb-setting-row--stacked');
+    const roamingHead = el('div', 'nb-setting-slider-head');
+    const roamingLabels = el('div', 'nb-setting-label-wrap');
+    roamingLabels.append(
+      el('span', 'nb-setting-label', 'Roaming 1s on Road'),
+      el(
+        'span',
+        'nb-setting-hint',
+        'How many friendly roaming Numberblock 1s drive on the road'
+      )
+    );
+    this.roamingOnesBadgeEl = el('span', 'nb-setting-value-pill', '3');
+    roamingHead.append(roamingLabels, this.roamingOnesBadgeEl);
+
+    this.roamingOnesSlider = document.createElement('input');
+    this.roamingOnesSlider.type = 'range';
+    this.roamingOnesSlider.min = '0';
+    this.roamingOnesSlider.max = '8';
+    this.roamingOnesSlider.step = '1';
+    this.roamingOnesSlider.className = 'nb-setting-slider';
+    this.roamingOnesSlider.setAttribute('aria-label', 'Roaming Numberblock 1s Count');
+    this.listen(this.roamingOnesSlider, 'input', () => {
+      const val = Math.max(0, Math.min(8, Math.round(Number(this.roamingOnesSlider.value))));
+      this.patchSetting({ roamingOnesCount: val });
+    });
+    roamingRow.append(roamingHead, this.roamingOnesSlider);
+    drawer.appendChild(roamingRow);
 
     // Atmosphere Theme: Morning | Sunset | Starlight (available on both Web & Desktop!)
     const atmosphereRow = el('div', 'nb-setting-row nb-setting-row--stacked');
@@ -2342,6 +2544,29 @@ export class UIManager {
     this.modeCruiseCard.classList.toggle('is-selected', mode === 'count-cruise');
     this.modeMathCard.classList.toggle('is-selected', mode === 'rally-math');
     this.modeTimesCard.classList.toggle('is-selected', mode === 'times-share');
+    this.modeRebuildCard.classList.toggle('is-selected', mode === 'rebuild-rally');
+
+    const isRallyMath = mode === 'rally-math';
+    this.titleRaceOpsWrap.classList.toggle('is-visible', isRallyMath);
+
+    const isRebuild = mode === 'rebuild-rally';
+    this.garageRebuildNoteEl.classList.toggle('is-visible', isRebuild);
+
+    const oneTile = this.racerTiles.get(1);
+    if (oneTile) {
+      oneTile.classList.toggle('is-disabled-rebuild', isRebuild);
+      if (isRebuild) {
+        oneTile.setAttribute('aria-disabled', 'true');
+      } else {
+        oneTile.removeAttribute('aria-disabled');
+      }
+    }
+
+    // Update Title Racer label so Target vs Racer is crystal clear
+    const spec = getNumberblockSpecSafe(this.selectedRacer);
+    this.titleRacerChipLabel.textContent = isRebuild
+      ? `Target: ${spec.name}`
+      : `Racer: ${spec.name}`;
   }
 
   public setSelectedRacer(id: NumberblockId): void {
@@ -2351,7 +2576,10 @@ export class UIManager {
     // Title screen chip
     this.titleRacerChipNum.textContent = String(id);
     applyNumberblockBadgeStyle(this.titleRacerChipNum, id);
-    this.titleRacerChipLabel.textContent = `Racer: ${spec.name}`;
+    this.titleRacerChipLabel.textContent =
+      this.selectedMode === 'rebuild-rally'
+        ? `Target: ${spec.name}`
+        : `Racer: ${spec.name}`;
 
     // Garage top banner
     this.garageNumBadge.textContent = String(id);
@@ -2405,11 +2633,29 @@ export class UIManager {
     this.hudRacerWheelsText.textContent = String(hud.currentNumber);
     this.hudBlobsValue.textContent = String(hud.blobsCollected);
 
-    const isCruise = hud.mode === 'count-cruise';
-    this.hudCountTrack.style.display = isCruise ? 'flex' : 'none';
-    this.hudRallyWrap.style.display = isCruise ? 'none' : 'flex';
+    const isCruiseWithArches =
+      hud.mode === 'count-cruise' && this.settings.countArchBehavior !== 'off';
+    const isRebuild = hud.mode === 'rebuild-rally';
+    const hasRebuildGoal = Boolean(isRebuild && hud.targetNumber);
 
-    if (isCruise) {
+    this.hudRebuildGoalWrap.classList.toggle('is-visible', hasRebuildGoal);
+    if (hasRebuildGoal && hud.targetNumber) {
+      const targetNum = hud.targetNumber;
+      this.hudRebuildGoalPill.textContent = `GOAL: ${targetNum}`;
+      if (hud.currentNumber >= targetNum) {
+        this.hudRebuildStatusPill.textContent = 'Full Power! ★';
+        this.hudRebuildStatusPill.className = 'nb-rebuild-status-pill is-ready';
+      } else {
+        const missing = targetNum - hud.currentNumber;
+        this.hudRebuildStatusPill.textContent = `Need +${missing}`;
+        this.hudRebuildStatusPill.className = 'nb-rebuild-status-pill is-missing';
+      }
+    }
+
+    this.hudCountTrack.style.display = isCruiseWithArches ? 'flex' : 'none';
+    this.hudRallyWrap.style.display = isCruiseWithArches ? 'none' : 'flex';
+
+    if (isCruiseWithArches) {
       const target = Math.max(1, hud.countTarget);
       const windowStart = target > 10 && hud.countProgress >= 10 ? 11 : 1;
       if (
@@ -2440,7 +2686,12 @@ export class UIManager {
     } else {
       const clampedProgress = Math.max(0, Math.min(1, hud.trackProgress));
       const pct = `${(clampedProgress * 100).toFixed(1)}%`;
-      this.hudPosPill.textContent = `${formatOrdinal(hud.racePosition)} / ${hud.totalRacers}`;
+      const showPosPill =
+        !isRebuild && !(hud.mode === 'count-cruise' && this.settings.countArchBehavior === 'off');
+      this.hudPosPill.style.display = showPosPill ? '' : 'none';
+      if (showPosPill) {
+        this.hudPosPill.textContent = `${formatOrdinal(hud.racePosition)} / ${hud.totalRacers}`;
+      }
       this.hudTrackFill.style.width = pct;
       this.hudTrackKartDot.style.left = pct;
       this.hudTrackKartDot.style.background = isWhiteRedBorderSpec(
@@ -2796,11 +3047,13 @@ export class UIManager {
 
     const isTapCount = question.visualType === 'tap-count';
     const isTenFrame = question.visualType === 'ten-frame';
+    const isRebuildBond = question.visualType === 'rebuild-bond';
     const total = Math.max(1, Math.min(20, Math.round(question.visualCount)));
     let countedSoFar = 0;
     let tapCompleted = false;
 
     this.pitStopCardEl.classList.toggle('is-tap-count', isTapCount);
+    this.pitStopCardEl.classList.toggle('is-rebuild-bond', isRebuildBond);
     this.pitStopChoicesEl.style.display = isTapCount ? 'none' : '';
 
     if (isTenFrame) {
@@ -2816,6 +3069,19 @@ export class UIManager {
       this.pitStopProgressPillEl.className =
         'nb-pitstop-progress-pill is-visible';
       this.pitStopProgressPillEl.textContent = `Added: 0 / ${remainingSlots}`;
+    } else if (isRebuildBond) {
+      const targetTotal = Math.max(
+        2,
+        Math.min(20, Math.round(question.targetTotal ?? 10))
+      );
+      const filledCount = Math.max(
+        1,
+        Math.min(targetTotal - 1, Math.round(question.filledCount ?? 1))
+      );
+      const missingSlots = Math.max(1, targetTotal - filledCount);
+      this.pitStopProgressPillEl.className =
+        'nb-pitstop-progress-pill is-visible is-rebuild';
+      this.pitStopProgressPillEl.textContent = `Tap missing slots: 0 / ${missingSlots}`;
     } else {
       this.pitStopProgressPillEl.className = isTapCount
         ? 'nb-pitstop-progress-pill is-visible'
@@ -2921,7 +3187,9 @@ export class UIManager {
       ? 'nb-pitstop-visuals is-tap-count'
       : isTenFrame
         ? 'nb-pitstop-visuals is-ten-frame'
-        : 'nb-pitstop-visuals';
+        : isRebuildBond
+          ? 'nb-pitstop-visuals is-rebuild-bond'
+          : 'nb-pitstop-visuals';
 
     if (isTapCount) {
       const itemKind = question.tapItemKind ?? 'blocks';
@@ -3054,6 +3322,109 @@ export class UIManager {
       }
 
       this.pitStopVisualsEl.appendChild(pair);
+    } else if (isRebuildBond) {
+      const targetTotal = Math.max(
+        2,
+        Math.min(20, Math.round(question.targetTotal ?? 10))
+      );
+      const filledCount = Math.max(
+        1,
+        Math.min(targetTotal - 1, Math.round(question.filledCount ?? 1))
+      );
+      const missingCount = Math.max(1, targetTotal - filledCount);
+      const filledSpec = getNumberblockSpecSafe(filledCount);
+      const addSpec = getNumberblockSpecSafe(missingCount);
+
+      const solidColor =
+        question.accentColor || filledSpec.primaryColor || '#29B6F6';
+      const addedColor =
+        addSpec.primaryColor.toLowerCase() === '#ffffff'
+          ? '#E53935'
+          : addSpec.primaryColor;
+
+      // Mini summary equation header: filled + ? = target
+      const bondHead = el('div', 'nb-rebuild-bond-head');
+      bondHead.append(
+        this.createMathChip(filledCount),
+        el('span', 'nb-rebuild-bond-op', '+'),
+        el('span', 'nb-rebuild-bond-qmark', '?'),
+        el('span', 'nb-rebuild-bond-op', '='),
+        this.createMathChip(targetTotal)
+      );
+
+      // Rebuild Block Frame (rows of 5, up to 4x5 for 20)
+      const frame = el(
+        'div',
+        targetTotal > 10 ? 'nb-rebuild-frame is-compact' : 'nb-rebuild-frame'
+      );
+      let tappedMissing = 0;
+      let rebuildSolved = false;
+
+      for (let i = 0; i < targetTotal; i += 1) {
+        if (i < filledCount) {
+          const solidCell = el('div', 'nb-rebuild-slot is-solid');
+          if (isRainbowSpec(filledCount) && filledSpec.blocks[i]) {
+            solidCell.style.backgroundColor = filledSpec.blocks[i].color;
+            solidCell.style.borderColor = '#ffffff';
+          } else if (
+            isWhiteRedBorderSpec(filledCount, solidColor) ||
+            solidColor.toLowerCase() === '#ffffff'
+          ) {
+            solidCell.style.backgroundColor = '#ffffff';
+            solidCell.style.borderColor = '#E53935';
+          } else {
+            solidCell.style.backgroundColor = solidColor;
+            solidCell.style.borderColor = '#ffffff';
+          }
+          frame.appendChild(solidCell);
+        } else {
+          const slotBtn = el(
+            'button',
+            'nb-rebuild-slot is-missing-slot'
+          ) as HTMLButtonElement;
+          slotBtn.type = 'button';
+          slotBtn.setAttribute(
+            'aria-label',
+            `Count missing block ${i - filledCount + 1}`
+          );
+          const hintSpan = el('span', 'nb-rebuild-slot-hint', '+?');
+          const stampSpan = el('span', 'nb-rebuild-slot-stamp');
+          slotBtn.append(hintSpan, stampSpan);
+
+          const onSlotTap = (): void => {
+            if (rebuildSolved || slotBtn.dataset.filled === 'true') return;
+            slotBtn.dataset.filled = 'true';
+            tappedMissing += 1;
+            slotBtn.classList.remove('is-missing-slot');
+            slotBtn.classList.add('is-rebuilt-lit');
+            slotBtn.style.backgroundColor = addedColor;
+            slotBtn.style.color = getReadableBadgeTextColor(addedColor);
+            stampSpan.textContent = String(tappedMissing);
+
+            this.pitStopProgressPillEl.textContent = `Tap missing slots: ${tappedMissing} / ${missingCount}`;
+            if (tappedMissing >= missingCount) {
+              this.pitStopProgressPillEl.textContent = `+${tappedMissing}! Rebuilt to ${targetTotal}!`;
+              this.pitStopProgressPillEl.classList.add('is-complete');
+            }
+
+            this.handlers.onTapCountStep?.(tappedMissing, missingCount);
+
+            if (tappedMissing === missingCount) {
+              rebuildSolved = true;
+              this.handlers.onTapCountComplete?.(missingCount);
+              this.handlers.onPitStopAnswer(question.correctAnswer);
+            }
+          };
+
+          slotBtn.addEventListener('click', onSlotTap);
+          this.pitStopCleanups.push(() =>
+            slotBtn.removeEventListener('click', onSlotTap)
+          );
+          frame.appendChild(slotBtn);
+        }
+      }
+
+      this.pitStopVisualsEl.append(bondHead, frame);
     } else if (
       question.visualType === 'equation' &&
       question.leftNum !== undefined &&
@@ -3149,10 +3520,35 @@ export class UIManager {
       for (const choice of question.choices) {
         const btn = el(
           'button',
-          'nb-btn nb-btn--sun nb-pitstop-choice-btn',
-          String(choice)
+          isRebuildBond
+            ? 'nb-btn nb-btn--sun nb-pitstop-choice-btn is-rebuild-choice'
+            : 'nb-btn nb-btn--sun nb-pitstop-choice-btn'
         ) as HTMLButtonElement;
         btn.type = 'button';
+        if (isRebuildBond) {
+          const numEl = el('span', 'nb-rebuild-choice-num', String(choice));
+          const stackEl = el('span', 'nb-rebuild-choice-stack');
+          const choiceId = clampNumberblockId(choice);
+          const choiceSpec = getNumberblockSpecSafe(choiceId);
+          const stackColor =
+            choiceSpec.primaryColor.toLowerCase() === '#ffffff'
+              ? '#E53935'
+              : choiceSpec.primaryColor;
+          const previewCount = Math.min(10, Math.max(1, Math.round(choice)));
+          const cols = previewCount > 5 ? 5 : previewCount;
+          stackEl.style.gridTemplateColumns = `repeat(${cols}, 8px)`;
+          for (let i = 0; i < previewCount; i += 1) {
+            const mini = el('span', 'nb-rebuild-choice-cube');
+            mini.style.backgroundColor =
+              isRainbowSpec(choiceId) && choiceSpec.blocks[i]
+                ? choiceSpec.blocks[i].color
+                : stackColor;
+            stackEl.appendChild(mini);
+          }
+          btn.append(numEl, stackEl);
+        } else {
+          btn.textContent = String(choice);
+        }
         const onPick = (): void => this.handlers.onPitStopAnswer(choice);
         btn.addEventListener('click', onPick);
         this.pitStopCleanups.push(() => btn.removeEventListener('click', onPick));
@@ -3249,12 +3645,20 @@ export class UIManager {
     }
 
     this.podiumStatsEl.replaceChildren();
-    this.podiumStatsEl.append(
-      el('span', 'nb-stat-pill', `Blobs: ${result.blobsCollected}`),
-      result.mode === 'count-cruise'
-        ? el('span', 'nb-stat-pill', `Counted: 1–${result.highestCount}`)
-        : el('span', 'nb-stat-pill', `Math Magic: ${result.equationsSolved}`)
-    );
+    if (result.mode === 'rebuild-rally') {
+      this.podiumStatsEl.append(
+        el('span', 'nb-stat-pill', `Rebuilt: ${result.rebuiltCount ?? 0}`),
+        el('span', 'nb-stat-pill', `Perfect Dodges: ${result.perfectArches ?? 0}`),
+        el('span', 'nb-stat-pill', `Blobs: ${result.blobsCollected}`)
+      );
+    } else {
+      this.podiumStatsEl.append(
+        el('span', 'nb-stat-pill', `Blobs: ${result.blobsCollected}`),
+        result.mode === 'count-cruise'
+          ? el('span', 'nb-stat-pill', `Counted: 1–${result.highestCount}`)
+          : el('span', 'nb-stat-pill', `Math Magic: ${result.equationsSolved}`)
+      );
+    }
   }
 
   private setPodiumTab(tab: '1-10' | '11-20'): void {
@@ -3283,9 +3687,47 @@ export class UIManager {
       Boolean(settings.dramaticSlowMo)
     );
     this.setToggleState(
-      this.toggleNumberMagnet,
-      Boolean(settings.numberMagnet)
+      this.toggleSplitObstacles,
+      settings.splitObstacles !== false
     );
+
+    const magnetStrength = Math.max(
+      0,
+      Math.min(100, Math.round(settings.numberMagnetStrength ?? 70))
+    );
+    this.magnetSlider.value = String(magnetStrength);
+    let magnetTierLabel = `Off (0%)`;
+    let magnetTierClass = 'is-off';
+    if (magnetStrength > 75) {
+      magnetTierLabel = `Strong (${magnetStrength}%)`;
+      magnetTierClass = 'is-strong';
+    } else if (magnetStrength > 35) {
+      magnetTierLabel = `Medium (${magnetStrength}%)`;
+      magnetTierClass = 'is-medium';
+    } else if (magnetStrength >= 1) {
+      magnetTierLabel = `Gentle (${magnetStrength}%)`;
+      magnetTierClass = 'is-gentle';
+    }
+    this.magnetBadgeEl.textContent = magnetTierLabel;
+    this.magnetBadgeEl.className = `nb-setting-value-pill ${magnetTierClass}`;
+
+    const roamingOnes = Math.max(
+      0,
+      Math.min(8, Math.round(settings.roamingOnesCount ?? 3))
+    );
+    this.roamingOnesSlider.value = String(roamingOnes);
+    this.roamingOnesBadgeEl.textContent =
+      roamingOnes === 0
+        ? '0 (None)'
+        : roamingOnes === 8
+          ? '8 (Party!)'
+          : String(roamingOnes);
+    this.roamingOnesBadgeEl.className =
+      roamingOnes === 0
+        ? 'nb-setting-value-pill is-off'
+        : roamingOnes === 8
+          ? 'nb-setting-value-pill is-strong'
+          : 'nb-setting-value-pill is-medium';
 
     for (const [speedVal, btn] of this.segSpeedButtons.entries()) {
       btn.classList.toggle('is-active', settings.carSpeed === speedVal);
@@ -3296,6 +3738,22 @@ export class UIManager {
     const archBehavior: CountArchBehavior = settings.countArchBehavior ?? 'keep';
     for (const [archVal, btn] of this.segArchButtons.entries()) {
       btn.classList.toggle('is-active', archBehavior === archVal);
+    }
+
+    const raceOps: RaceMathOpsSetting = settings.raceMathOps ?? 'add-sub';
+    for (const [opVal, btn] of this.segRaceOpsButtons.entries()) {
+      btn.classList.toggle('is-active', raceOps === opVal);
+    }
+    for (const [opVal, btn] of this.titleRaceOpsButtons.entries()) {
+      const isAct = raceOps === opVal;
+      btn.classList.toggle('is-active', isAct);
+      btn.setAttribute('aria-pressed', String(isAct));
+    }
+    if (this.modeMathDescEl) {
+      this.modeMathDescEl.textContent =
+        raceOps === 'all-ops'
+          ? 'Race all 10 cars with + − × ÷ magic!'
+          : 'Race all 10 cars with fun + and − magic!';
     }
 
     this.segCount5.classList.toggle('is-active', settings.maxCountTarget === 5);
@@ -3448,6 +3906,8 @@ export class UIManager {
     this.segSpeedButtons.clear();
     this.segLengthButtons.clear();
     this.segArchButtons.clear();
+    this.segRaceOpsButtons.clear();
+    this.titleRaceOpsButtons.clear();
     this.segAtmosphereButtons.clear();
     this.titleThemeButtons.clear();
     this.segQualityButtons.clear();

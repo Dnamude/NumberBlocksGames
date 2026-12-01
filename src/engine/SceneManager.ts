@@ -746,9 +746,9 @@ export class SceneManager {
   private createMountains(): THREE.Group {
     const group = new THREE.Group();
 
-    // Inner verdant sculpted foothill range overlapping seamlessly with our ±240m valley skirt
+    // Inner verdant sculpted foothill range centered symmetrically around (0, 0, 0)
     const innerRing = this.buildMountainRidgeRing(
-      345,
+      440,
       -42,
       58,
       138,
@@ -758,12 +758,11 @@ export class SceneManager {
       '#58A89A',
       '#F4FAFF'
     );
-    innerRing.position.z = 220;
     group.add(innerRing);
 
-    // Outer majestic snow-capped Alpine Numberland horizon range with subtle aerial-perspective blue
+    // Outer majestic snow-capped Alpine Numberland horizon range centered symmetrically
     const outerRing = this.buildMountainRidgeRing(
-      510,
+      600,
       -52,
       108,
       225,
@@ -773,7 +772,6 @@ export class SceneManager {
       '#7AB8D4',
       '#FFFFFF'
     );
-    outerRing.position.z = 250;
     group.add(outerRing);
 
     return group;
@@ -1038,7 +1036,7 @@ export class SceneManager {
       this.camera.position.y + this.sunOffset.y * 4.2,
       this.camera.position.z + this.sunOffset.z * 5.2
     );
-    this.mountainsGroup.position.set(focusPos.x * 0.35, -18, focusPos.z * 0.35);
+    this.mountainsGroup.position.set(focusPos.x * 0.25, focusPos.y - 24, focusPos.z);
     this.rainbowGroup.position.set(focusPos.x * 0.65 + 15, focusPos.y - 115, focusPos.z + 280);
 
     const bloomAlpha = 1 - Math.exp(-Math.min(dt, 0.1) * 7.5);
@@ -1096,22 +1094,24 @@ export class SceneManager {
     this.sunLight.target.position.set(targetX, targetY, targetZ);
     this.sunLight.target.updateMatrixWorld();
 
-    // Gently drift clouds around the active area
+    // Gently drift clouds strictly high above and clear of the road
     for (const c of this.clouds) {
       c.angle += c.speed * dt;
-      const cx = focusPos.x * 0.45 + Math.cos(c.angle) * c.radius;
-      const cz = focusPos.z * 0.55 + Math.sin(c.angle) * c.radius;
-      const cy = c.baseY + Math.sin(time * 0.45 + c.phase) * 1.8;
+      const cloudRadius = Math.max(150, c.radius);
+      const cx = focusPos.x + Math.cos(c.angle) * cloudRadius;
+      const cz = focusPos.z + Math.sin(c.angle) * cloudRadius;
+      const cy = focusPos.y + 58 + ((c.phase * 9) % 45) + Math.sin(time * 0.45 + c.phase) * 1.8;
       c.group.position.set(cx, cy, cz);
       c.group.lookAt(focusPos.x, cy, focusPos.z);
     }
 
-    // Lazily bob & drift colorful hot-air balloons across the distant Numberland sky
+    // Lazily bob & drift colorful hot-air balloons strictly above and clear of the road
     for (const b of this.balloons) {
       b.angle += b.speed * dt;
-      const bx = focusPos.x * 0.4 + Math.cos(b.angle) * b.radius;
-      const bz = focusPos.z * 0.6 + Math.sin(b.angle) * b.radius + 70;
-      const by = b.baseY + Math.sin(time * 0.65 + b.phase) * 3.4;
+      const balloonRadius = Math.max(140, b.radius);
+      const bx = focusPos.x + Math.cos(b.angle) * balloonRadius;
+      const bz = focusPos.z + Math.sin(b.angle) * balloonRadius;
+      const by = focusPos.y + 38 + ((b.phase * 7) % 28) + Math.sin(time * 0.65 + b.phase) * 3.4;
       b.group.position.set(bx, by, bz);
       b.group.rotation.y += b.spinSpeed * dt;
       b.group.rotation.z = Math.sin(time * 0.9 + b.phase) * 0.04;

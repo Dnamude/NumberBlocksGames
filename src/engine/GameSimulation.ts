@@ -53,6 +53,7 @@ interface AiRacer {
   boostTimer: number;
   bumpCooldown: number;
   isFriendlyHelper: boolean;
+  countsInStandings: boolean;
 }
 
 interface PoppedActor {
@@ -75,6 +76,7 @@ interface ActiveDramaSequence {
   poppedColor: string;
   isSubtraction: boolean;
   grantBoost: boolean;
+  boostDuration: number;
   transformAt: number;
 }
 
@@ -195,7 +197,7 @@ export class GameSimulation {
   private commentaryIndex = 0;
   private commentaryTimer = 0;
 
-  // Per-race StickerBook milestone flags
+  // Per-race StickerBook milestone flags & Rebuild Rally counters
   private usedRampThisRace = false;
   private combinedFriendThisRace = false;
   private passedDoubleDipperThisRace = false;
@@ -203,6 +205,9 @@ export class GameSimulation {
   private reachedTwelveThisRace = false;
   private reachedTwentyThisRace = false;
   private racedWithFourThisRace = false;
+  private rebuiltArchesCount = 0;
+  private perfectRebuildArches = 0;
+  private pendingRebuildTarget: NumberblockId | null = null;
 
   // Scripted race moments & story beats
   private storyBeatIndex = 0;
@@ -268,7 +273,11 @@ export class GameSimulation {
     this.sceneManager.scene.add(this.tireTrails.group);
 
     const initialLength = RACE_LENGTH_PRESETS[this.settings.raceLength].trackLength;
-    this.track = new RallyTrack(this.mode, this.settings.maxCountTarget, initialLength);
+    this.track = new RallyTrack(this.mode, this.settings.maxCountTarget, initialLength, {
+      countArchBehavior: this.settings.countArchBehavior,
+      raceMathOps: this.settings.raceMathOps,
+      splitObstacles: this.settings.splitObstacles,
+    });
     this.sceneManager.scene.add(this.track.group);
 
     if (IS_DESKTOP_EDITION) {
@@ -364,6 +373,11 @@ export class GameSimulation {
     this.ui.setSelectedMode(mode);
     this.sound.playUiClick();
 
+    if (mode === 'rebuild-rally' && this.selectedRacer === 1) {
+      this.selectedRacer = 8;
+      this.ui.setSelectedRacer(8);
+    }
+
     if (this.screen === 'title') {
       this.rebuildTrack(this.mode, this.settings.maxCountTarget);
       this.positionTitleKartsOnTrack();
@@ -377,7 +391,12 @@ export class GameSimulation {
     this.clearPitStopTimer();
     this.cancelDramaSequence();
     this.exitPhotoModeIfActive();
+    this.pendingRebuildTarget = null;
     this.paused = false;
+
+    if (this.mode === 'rebuild-rally' && this.selectedRacer === 1) {
+      this.selectedRacer = 8;
+    }
 
     this.screen = 'garage';
     this.ui.setScreen('garage');
@@ -419,6 +438,21 @@ export class GameSimulation {
 
   public selectRacer(id: NumberblockId): void {
     if (this.disposed) return;
+    if (this.mode === 'rebuild-rally' && id === 1) {
+      if (this.selectedRacer === 1) {
+        this.selectedRacer = 8;
+        this.ui.setSelectedRacer(8);
+      }
+      this.sound.playUiClick();
+      this.sound.speakCharacter(
+        'announcer',
+        'Pick two to twenty for Rebuild Rally!',
+        undefined,
+        'high'
+      );
+      return;
+    }
+
     this.cancelGarageTour();
     this.selectedRacer = id;
     this.ui.setSelectedRacer(id);
@@ -452,9 +486,11 @@ export class GameSimulation {
 
     const session = ++this.garageTourSession;
     const spec = NUMBERBLOCK_SPECS[id];
-    const stepDelay = 550;
+    let cumulativeDelay = 0;
 
     for (let i = 0; i < id; i++) {
+      const delay = cumulativeDelay;
+      cumulativeDelay += i + 1 <= 10 ? 550 : 820;
       const timerId = window.setTimeout(() => {
         if (this.disposed || this.screen !== 'garage' || session !== this.garageTourSession) {
           return;
@@ -470,7 +506,7 @@ export class GameSimulation {
           this.tempPos.copy(GARAGE_ORIGIN).add(new THREE.Vector3(0, 1.5, 0));
         }
         this.particles.emitMathMagic(this.tempPos, spec.primaryColor, 14);
-      }, i * stepDelay);
+      }, delay);
 
       this.garageTourTimers.push(timerId);
     }
@@ -485,7 +521,7 @@ export class GameSimulation {
       this.sound.speakCharacter(id, `${NUMBER_WORDS[id]}! ${id} blocks!`, undefined, 'high');
       this.tempPos.copy(GARAGE_ORIGIN).add(new THREE.Vector3(0, 2.0, 0));
       this.particles.emitConfetti(this.tempPos, 28);
-    }, id * stepDelay + 680);
+    }, cumulativeDelay + 420);
 
     this.garageTourTimers.push(endTimer);
   }
@@ -502,9 +538,11 @@ export class GameSimulation {
 
     const session = ++this.garageTourSession;
     const wheelCount = Math.max(1, this.garageKart.wheels.length);
-    const stepDelay = 520;
+    let cumulativeDelay = 0;
 
     for (let i = 0; i < wheelCount; i++) {
+      const delay = cumulativeDelay;
+      cumulativeDelay += i + 1 <= 10 ? 550 : 820;
       const timerId = window.setTimeout(() => {
         if (this.disposed || this.screen !== 'garage' || session !== this.garageTourSession) {
           return;
@@ -520,7 +558,7 @@ export class GameSimulation {
           this.tempPos.copy(GARAGE_ORIGIN).add(new THREE.Vector3(0, 0.7, 0));
         }
         this.particles.emitMathMagic(this.tempPos, '#FFD54F', 14);
-      }, i * stepDelay);
+      }, delay);
 
       this.garageTourTimers.push(timerId);
     }
@@ -536,7 +574,7 @@ export class GameSimulation {
       this.sound.speakCharacter(id, `${NUMBER_WORDS[id]}! ${wheelWord}!`, undefined, 'high');
       this.tempPos.copy(GARAGE_ORIGIN).add(new THREE.Vector3(0, 1.8, 0));
       this.particles.emitConfetti(this.tempPos, 28);
-    }, wheelCount * stepDelay + 620);
+    }, cumulativeDelay + 420);
 
     this.garageTourTimers.push(endTimer);
   }
@@ -668,6 +706,10 @@ export class GameSimulation {
     this.sceneManager.setFogEnabled(true);
 
     // Rebuild fresh track for the selected mode, count goal & race length
+    if (this.mode === 'rebuild-rally' && this.selectedRacer === 1) {
+      this.selectedRacer = 8;
+      this.ui.setSelectedRacer(8);
+    }
     this.rebuildTrack(this.mode, this.settings.maxCountTarget);
     this.track.setStartLightStage('off');
     this.track.group.visible = true;
@@ -705,7 +747,9 @@ export class GameSimulation {
     this.commentary =
       this.mode === 'times-share'
         ? 'Times & Share Rally! Hit × and ÷ ray arches!'
-        : 'Welcome to the Numberblock Rally!';
+        : this.mode === 'rebuild-rally'
+          ? `Rebuild Rally! Dodge rocks & stay at ${this.startingNumber}!`
+          : 'Welcome to the Numberblock Rally!';
 
     this.usedRampThisRace = false;
     this.combinedFriendThisRace = false;
@@ -714,6 +758,9 @@ export class GameSimulation {
     this.reachedTwelveThisRace = this.selectedRacer === 12;
     this.reachedTwentyThisRace = this.selectedRacer === 20;
     this.racedWithFourThisRace = this.selectedRacer === 4;
+    this.rebuiltArchesCount = 0;
+    this.perfectRebuildArches = 0;
+    this.pendingRebuildTarget = null;
 
     this.storyBeatIndex = 0;
     this.pitStopCountTriggered = 0;
@@ -870,15 +917,24 @@ export class GameSimulation {
       const sample = this.track.sampleAt(s);
       pts.push({ x: sample.position.x, z: sample.position.z });
     }
-    const markers: Array<{ x: number; z: number; kind: 'fork' | 'pitstop' | 'finish' }> = [];
+    const markers: Array<{
+      x: number;
+      z: number;
+      kind: 'fork' | 'pitstop' | 'rebuild' | 'finish';
+    }> = [];
     for (const f of this.track.features) {
       if (f.type === 'fork-choice') {
         const s = this.track.sampleAt(f.z);
         markers.push({ x: s.position.x, z: s.position.z, kind: 'fork' });
+      } else if (f.type === 'rebuild-gate') {
+        const s = this.track.sampleAt(f.z);
+        markers.push({ x: s.position.x, z: s.position.z, kind: 'rebuild' });
       }
     }
-    const pitS = this.track.sampleAt(14 + (this.track.length - 56) * 0.46);
-    markers.push({ x: pitS.position.x, z: pitS.position.z, kind: 'pitstop' });
+    if (this.mode !== 'rebuild-rally') {
+      const pitS = this.track.sampleAt(14 + (this.track.length - 56) * 0.46);
+      markers.push({ x: pitS.position.x, z: pitS.position.z, kind: 'pitstop' });
+    }
     const finS = this.track.sampleAt(this.track.length - 44);
     markers.push({ x: finS.position.x, z: finS.position.z, kind: 'finish' });
     this.desktopHud.setTrackOutline(pts, markers);
@@ -890,6 +946,10 @@ export class GameSimulation {
     const prevLength = this.settings.raceLength;
     const prevTheme = this.settings.atmosphereTheme;
     const prevQuality = this.settings.desktopQuality;
+    const prevArch = this.settings.countArchBehavior;
+    const prevOps = this.settings.raceMathOps;
+    const prevSplitObstacles = this.settings.splitObstacles;
+
     this.settings = { ...settings };
     this.sound.updateSettings(this.settings);
     this.ui.updateSettings(this.settings);
@@ -908,10 +968,34 @@ export class GameSimulation {
     if (
       this.screen === 'title' &&
       (prevLength !== settings.raceLength ||
-        (prevTarget !== settings.maxCountTarget && this.mode === 'count-cruise'))
+        prevTarget !== settings.maxCountTarget ||
+        prevArch !== settings.countArchBehavior ||
+        prevOps !== settings.raceMathOps ||
+        prevSplitObstacles !== settings.splitObstacles)
     ) {
       this.rebuildTrack(this.mode, this.settings.maxCountTarget);
       this.positionTitleKartsOnTrack();
+    } else if (this.screen === 'playing' || this.screen === 'countdown') {
+      if (prevArch !== settings.countArchBehavior) {
+        if (settings.countArchBehavior === 'off') {
+          this.track.setFeatureTypeVisible('count-gate', false);
+          for (const f of this.track.features) {
+            if (f.type === 'count-gate' && !f.triggered) {
+              f.triggered = true;
+            }
+          }
+        } else if (prevArch === 'off') {
+          this.track.setFeatureTypeVisible('count-gate', true);
+          for (const f of this.track.features) {
+            if (f.type === 'count-gate' && f.z > this.playerS) {
+              f.triggered = false;
+            }
+          }
+        }
+      }
+      if (this.mode === 'rally-math' && prevSplitObstacles !== settings.splitObstacles) {
+        this.track.setFeatureTypeVisible('rock', settings.splitObstacles);
+      }
     }
   }
 
@@ -930,14 +1014,23 @@ export class GameSimulation {
     if (choice === this.currentPitStop.correctAnswer) {
       this.pitStopSolved = true;
       this.equationsSolved++;
-      this.bonusStars = Math.min(2, this.bonusStars + 1);
+      const isRebuild = this.pendingRebuildTarget !== null;
+      if (isRebuild) {
+        this.rebuiltArchesCount++;
+      }
+      this.bonusStars = Math.min(3, this.bonusStars + 1);
 
       const word =
-        choice >= 1 && choice <= 10
+        choice >= 1 && choice <= 20
           ? NUMBER_WORDS[choice as NumberblockId]
           : String(choice);
 
-      this.ui.showPitStopFeedback(true, `Yay! ${choice} is right! Super Boost!`);
+      this.ui.showPitStopFeedback(
+        true,
+        isRebuild
+          ? `Rebuilt! +${choice} gets back to ${this.pendingRebuildTarget}! Super Boost!`
+          : `Yay! ${choice} is right! Super Boost!`
+      );
       this.sound.playCombineMagic();
       this.sound.playCrowdCheer();
       this.sound.playClip(
@@ -961,14 +1054,8 @@ export class GameSimulation {
         if (this.disposed || this.screen !== 'pitstop' || session !== this.raceSessionId) {
           return;
         }
-        this.screen = 'playing';
-        this.ui.setScreen('playing');
-        this.desktopHud?.setVisible(true);
-        this.boostTimer = Math.max(this.boostTimer, 2.5);
-        this.boostCharge = 0;
-        this.sound.playBoost();
-        this.setCommentary('Pit-Stop Boost! Zoom zoom!');
-      }, 1100);
+        this.resumeFromPitStop();
+      }, 1050);
     } else {
       this.ui.showPitStopFeedback(false, "Let's count them together! Try again!");
       this.sound.playUiClick();
@@ -992,12 +1079,21 @@ export class GameSimulation {
 
     this.pitStopSolved = true;
     this.equationsSolved++;
-    this.bonusStars = Math.min(2, this.bonusStars + 1);
+    const isRebuild = this.pendingRebuildTarget !== null;
+    if (isRebuild) {
+      this.rebuiltArchesCount++;
+    }
+    this.bonusStars = Math.min(3, this.bonusStars + 1);
 
-    const clampedTotal = Math.max(1, Math.min(10, Math.round(total))) as NumberblockId;
+    const clampedTotal = Math.max(1, Math.min(20, Math.round(total))) as NumberblockId;
     const word = NUMBER_WORDS[clampedTotal];
 
-    this.ui.showPitStopFeedback(true, `Yay! You counted ${total}! Super Boost!`);
+    this.ui.showPitStopFeedback(
+      true,
+      isRebuild
+        ? `Rebuilt! +${total} gets back to ${this.pendingRebuildTarget}! Super Boost!`
+        : `Yay! You counted ${total}! Super Boost!`
+    );
     this.sound.playCombineMagic();
     this.sound.playCrowdCheer();
     this.sound.playClip(
@@ -1021,14 +1117,62 @@ export class GameSimulation {
       if (this.disposed || this.screen !== 'pitstop' || session !== this.raceSessionId) {
         return;
       }
-      this.screen = 'playing';
-      this.ui.setScreen('playing');
-      this.desktopHud?.setVisible(true);
-      this.boostTimer = Math.max(this.boostTimer, 2.5);
+      this.resumeFromPitStop();
+    }, 1100);
+  }
+
+  private resumeFromPitStop(): void {
+    this.screen = 'playing';
+    this.ui.setScreen('playing');
+    this.desktopHud?.setVisible(true);
+
+    const rebuildTarget = this.pendingRebuildTarget;
+    if (rebuildTarget !== null) {
+      this.pendingRebuildTarget = null;
+      const prev = this.currentNumber;
+      const missing = clampNumberblockId(Math.max(1, rebuildTarget - prev));
+      const spec = NUMBERBLOCK_SPECS[rebuildTarget];
+      const worldPos = this.track.getWorldPosition(
+        this.playerS,
+        this.playerLane / this.track.roadHalfWidth,
+        this.playerY + 0.9
+      );
+
+      this.combinedFriendThisRace = true;
+      this.triggerMathDrama(
+        {
+          left: prev,
+          operator: '+',
+          right: missing,
+          result: rebuildTarget,
+          title: 'NUMBERBLOCK REBUILT!',
+          subtitle: `${prev} + ${missing} = ${rebuildTarget}! Back to Full Power!`,
+          voiceLine: '',
+          color: spec.primaryColor,
+          dramatic: true,
+        },
+        rebuildTarget,
+        worldPos,
+        {
+          poppedCount: 0,
+          poppedColor: spec.primaryColor,
+          isSubtraction: false,
+          grantBoost: true,
+          boostDuration: 2.8,
+        }
+      );
+      this.boostTimer = Math.max(this.boostTimer, 2.8);
       this.boostCharge = 0;
       this.sound.playBoost();
-      this.setCommentary('Pit-Stop Boost! Zoom zoom!');
-    }, 1150);
+      this.setCommentary(`${prev} + ${missing} = ${rebuildTarget}! Super Rebuild Boost!`);
+      this.syncHudImmediate();
+      return;
+    }
+
+    this.boostTimer = Math.max(this.boostTimer, 2.5);
+    this.boostCharge = 0;
+    this.sound.playBoost();
+    this.setCommentary('Pit-Stop Boost! Zoom zoom!');
   }
 
   public celebratePodiumNumber(id: NumberblockId): void {
@@ -1103,6 +1247,7 @@ export class GameSimulation {
     this.cancelGarageTour();
     this.clearPitStopTimer();
     this.exitPhotoModeIfActive();
+    this.pendingRebuildTarget = null;
     this.paused = false;
 
     this.screen = 'title';
@@ -1144,7 +1289,11 @@ export class GameSimulation {
     this.sceneManager.scene.remove(this.track.group);
     this.track.dispose();
     const trackLength = RACE_LENGTH_PRESETS[this.settings.raceLength].trackLength;
-    this.track = new RallyTrack(mode, maxCountTarget, trackLength);
+    this.track = new RallyTrack(mode, maxCountTarget, trackLength, {
+      countArchBehavior: this.settings.countArchBehavior,
+      raceMathOps: this.settings.raceMathOps,
+      splitObstacles: this.settings.splitObstacles,
+    });
     this.sceneManager.scene.add(this.track.group);
 
     if (IS_DESKTOP_EDITION) {
@@ -1197,15 +1346,28 @@ export class GameSimulation {
   private spawnAiRacers(): void {
     this.disposeAiRacers();
     const maxLane = this.track.roadHalfWidth - 2.1;
+    const roamingCount = Math.max(
+      0,
+      Math.min(8, Math.round(this.settings.roamingOnesCount))
+    );
+
+    if (this.mode === 'rebuild-rally') {
+      // Pure single-player obstacle & rebuild challenge
+      return;
+    }
 
     if (this.mode === 'count-cruise') {
-      // Spawn 4 friendly roving Numberblock 1 buddies well ahead & flanking so no instant start bump occurs
-      const lanePattern = [-4.6, 4.6, -3.4, 3.6];
-      for (let i = 0; i < 4; i++) {
+      // Spawn exact roaming Numberblock 1 buddies spaced cleanly down the track
+      const lanePattern = [-4.6, 4.6, -3.4, 3.6, -5.4, 5.4, -2.8, 2.8];
+      for (let i = 0; i < roamingCount; i++) {
         const kart = new RallyKartRig(1);
         this.sceneManager.scene.add(kart.group);
-        const startS = 48 + i * 34;
-        const laneX = THREE.MathUtils.clamp(lanePattern[i % lanePattern.length], -maxLane, maxLane);
+        const startS = Math.min(this.track.length - 58, 52 + i * 32);
+        const laneX = THREE.MathUtils.clamp(
+          lanePattern[i % lanePattern.length],
+          -maxLane,
+          maxLane
+        );
         const racer: AiRacer = {
           id: 1,
           kart,
@@ -1221,22 +1383,31 @@ export class GameSimulation {
           boostTimer: 0,
           bumpCooldown: 1.4,
           isFriendlyHelper: true,
+          countsInStandings: false,
         };
         this.placeKartOnTrack(kart, racer.s, racer.laneX, 0, 0);
         this.aiRacers.push(racer);
       }
+      this.applyNightLightsToAllKarts();
       return;
     }
 
-    const roster: NumberblockId[] =
+    const baseRoster: NumberblockId[] =
       this.mode === 'times-share'
         ? [2, 3, 4, 6, 8, 9, 10, 12, 16, 20]
         : CLASSIC_TEN_IDS;
-    const otherIds = roster.filter((id) => id !== this.selectedRacer).slice(0, 9);
-    // Keep 3 small friendly Numberblocks ahead on the track, while 6 main-pack cars flank cleanly outside |laneX| < 4.2!
-    const friendlyIds: NumberblockId[] = [1, 2, 3, 4];
-    let friendlyAssigned = 0;
-    let packIndex = 0;
+    const filteredRoster = baseRoster.filter(
+      (id) => id !== this.selectedRacer && !(roamingCount > 0 && id === 1)
+    );
+    // Keep 9 competitive pack rivals cleanly when 1 is excluded by roamingOnesCount
+    const backupPool: NumberblockId[] = [12, 11, 14, 15, 16, 18, 20];
+    for (const extra of backupPool) {
+      if (filteredRoster.length >= 9) break;
+      if (extra !== this.selectedRacer && !filteredRoster.includes(extra)) {
+        filteredRoster.push(extra);
+      }
+    }
+    const packIds = filteredRoster.slice(0, 9);
 
     // Explicit flanking Mario Kart grid slots: center corridor (|laneX| < 4.0) stays 100% clear from s = 10..46!
     const packGridSlots: Array<{ s: number; laneX: number }> = [
@@ -1248,25 +1419,13 @@ export class GameSimulation {
       { s: 21.2, laneX: 5.2 },
     ];
 
-    otherIds.forEach((id, idx) => {
+    packIds.forEach((id, idx) => {
       const kart = new RallyKartRig(id);
       this.sceneManager.scene.add(kart.group);
 
-      const isSmallBuddy = friendlyIds.includes(id) && friendlyAssigned < 3;
-      let startS: number;
-      let laneX: number;
-
-      if (isSmallBuddy) {
-        friendlyAssigned++;
-        startS = 48 + (friendlyAssigned - 1) * 20;
-        const side = friendlyAssigned % 2 === 0 ? 1 : -1;
-        laneX = THREE.MathUtils.clamp(side * 4.8, -maxLane, maxLane);
-      } else {
-        const slot = packGridSlots[packIndex % packGridSlots.length];
-        packIndex++;
-        startS = slot.s + Math.floor((packIndex - 1) / packGridSlots.length) * 6;
-        laneX = THREE.MathUtils.clamp(slot.laneX, -maxLane, maxLane);
-      }
+      const slot = packGridSlots[idx % packGridSlots.length];
+      const startS = slot.s + Math.floor(idx / packGridSlots.length) * 6;
+      const laneX = THREE.MathUtils.clamp(slot.laneX, -maxLane, maxLane);
 
       const racer: AiRacer = {
         id,
@@ -1276,18 +1435,52 @@ export class GameSimulation {
         targetLaneX: laneX,
         yOffset: 0,
         vy: 0,
-        speedFactor: isSmallBuddy ? 0.90 + (idx % 2) * 0.04 : 0.96 + (idx % 4) * 0.03,
+        speedFactor: 0.96 + (idx % 4) * 0.03,
         currentSpeed: 0,
         phase: idx * 1.17,
         laneTimer: 2.2 + (idx % 3) * 0.7,
         boostTimer: 0,
-        bumpCooldown: isSmallBuddy ? 1.2 : 2.4, // Clean 2.4s race launch grace off the starting grid!
-        isFriendlyHelper: isSmallBuddy,
+        bumpCooldown: 2.4, // Clean 2.4s race launch grace off the starting grid!
+        isFriendlyHelper: false,
+        countsInStandings: true,
       };
 
       this.placeKartOnTrack(kart, racer.s, racer.laneX, 0, 0);
       this.aiRacers.push(racer);
     });
+
+    // Spawn extra friendly roaming Numberblock 1 karts (excluded from 1st/10 standings!)
+    const roamingLanes = [-4.8, 4.8, -3.2, 3.2, -6.0, 6.0, -4.0, 4.0];
+    for (let i = 0; i < roamingCount; i++) {
+      const kart = new RallyKartRig(1);
+      this.sceneManager.scene.add(kart.group);
+      const startS = Math.min(this.track.length - 62, 55 + i * 48);
+      const laneX = THREE.MathUtils.clamp(
+        roamingLanes[i % roamingLanes.length],
+        -maxLane,
+        maxLane
+      );
+      const racer: AiRacer = {
+        id: 1,
+        kart,
+        s: startS,
+        laneX,
+        targetLaneX: laneX,
+        yOffset: 0,
+        vy: 0,
+        speedFactor: 0.84 + (i % 3) * 0.04,
+        currentSpeed: 0,
+        phase: i * 1.53,
+        laneTimer: 1.8 + (i % 3) * 0.5,
+        boostTimer: 0,
+        bumpCooldown: 1.2,
+        isFriendlyHelper: true,
+        countsInStandings: false,
+      };
+      this.placeKartOnTrack(kart, racer.s, racer.laneX, 0, 0);
+      this.aiRacers.push(racer);
+    }
+
     this.applyNightLightsToAllKarts();
   }
 
@@ -1598,6 +1791,8 @@ export class GameSimulation {
           }
           if (this.mode === 'count-cruise' && this.settings.countArchBehavior === 'keep') {
             this.setCommentary('Count through the arches — bump +1 friends to grow!');
+          } else if (this.mode === 'rebuild-rally') {
+            this.setCommentary('Dodge rocks! Rebuild lost blocks at the arches!');
           } else {
             this.setCommentary('Look at them zoom down Mount Numberland!');
           }
@@ -1967,7 +2162,8 @@ export class GameSimulation {
     this.sceneManager.setCinemaParams(this.boostVisualFactor, focusDist, this.bokehVisualFactor);
 
     // Check normalized Pit-Stop midpoint quiz (and 2nd Pit-Stop on Long races!)
-    if (this.settings.pitStopQuizzes && !this.activeDrama) {
+    // Skip random midpoint Pit-Stop quiz in Rebuild Rally (Rebuild Arches are the checkpoints!)
+    if (this.settings.pitStopQuizzes && this.mode !== 'rebuild-rally' && !this.activeDrama) {
       if (this.pitStopCountTriggered === 0 && trackProgress >= 0.44 && trackProgress < 0.56) {
         this.pitStopCountTriggered = 1;
         this.triggerPitStopChallenge();
@@ -2065,19 +2261,28 @@ export class GameSimulation {
 
   private computeAssistTargetLane(): number {
     const roadHalf = this.track.roadHalfWidth;
-    const magnetOn = this.settings.numberMagnet;
+    const magnetFactor = THREE.MathUtils.clamp(
+      this.settings.numberMagnetStrength / 100,
+      0,
+      1
+    );
+    const safeCurbLane = THREE.MathUtils.clamp(
+      this.playerLane,
+      -(roadHalf - 2.6),
+      roadHalf - 2.6
+    );
 
     // 0. Yield cleanly inside Split-Fork Choice Gate zones so the child steers their own choice!
     for (const f of this.track.features) {
       if (f.triggered || f.type !== 'fork-choice') continue;
       const ds = f.z - this.playerS;
       if (ds > -2 && ds < 46) {
-        return this.playerLane;
+        return safeCurbLane;
       }
     }
 
-    // 1. In Rally Math, dodge rocks directly ahead
-    if (this.mode === 'rally-math') {
+    // 1. In Rally Math (and NEVER in Rebuild Rally!), dodge rocks directly ahead
+    if (this.mode === 'rally-math' && this.settings.splitObstacles) {
       for (const f of this.track.features) {
         if (f.triggered || f.type !== 'rock') continue;
         const ds = f.z - this.playerS;
@@ -2088,39 +2293,55 @@ export class GameSimulation {
           }
         }
       }
+    }
 
-      // Only pull toward upcoming merge gates or ramps when Number Magnet is enabled
-      if (magnetOn) {
-        for (const f of this.track.features) {
-          if (f.triggered) continue;
-          if (f.type !== 'merge-gate' && f.type !== 'ramp') continue;
-          const ds = f.z - this.playerS;
-          if (ds > 2 && ds < 34) {
-            return f.laneX * roadHalf;
-          }
+    // True-Zero Magnetism: never pull toward blobs, gates, or ramps, and never snap to center 0!
+    if (magnetFactor === 0) {
+      return safeCurbLane;
+    }
+
+    // 2. Pull toward upcoming merge gates or ramps scaled smoothly with magnetFactor
+    if (this.mode === 'rally-math') {
+      const gateLookahead = THREE.MathUtils.lerp(8, 34, magnetFactor);
+      const gateLaneRange = THREE.MathUtils.lerp(2.0, roadHalf * 1.6, magnetFactor);
+      for (const f of this.track.features) {
+        if (f.triggered) continue;
+        if (f.type !== 'merge-gate' && f.type !== 'ramp') continue;
+        const ds = f.z - this.playerS;
+        const gateLane = f.laneX * roadHalf;
+        if (
+          ds > 2 &&
+          ds < gateLookahead &&
+          Math.abs(this.playerLane - gateLane) < gateLaneRange
+        ) {
+          return THREE.MathUtils.lerp(safeCurbLane, gateLane, magnetFactor);
         }
       }
     }
 
-    // 2. Steer gently toward nearest uncollected Numberblob ahead ONLY when Number Magnet is ON
-    if (magnetOn) {
-      let bestBlobDist = 28;
-      let bestBlobLane: number | null = null;
-      for (const blob of this.track.blobPickups) {
-        if (blob.collected) continue;
-        const ds = blob.s - this.playerS;
-        if (ds > 1 && ds < bestBlobDist) {
-          bestBlobDist = ds;
-          bestBlobLane = blob.laneX * roadHalf;
-        }
-      }
-      if (bestBlobLane !== null) {
-        return bestBlobLane;
+    // 3. Steer gently toward nearest uncollected Numberblob ahead within scaled range
+    let bestBlobDist = THREE.MathUtils.lerp(8, 28, magnetFactor);
+    const maxBlobLaneRange = THREE.MathUtils.lerp(2.2, roadHalf * 1.6, magnetFactor);
+    let bestBlobLane: number | null = null;
+    for (const blob of this.track.blobPickups) {
+      if (blob.collected) continue;
+      const ds = blob.s - this.playerS;
+      const blobLane = blob.laneX * roadHalf;
+      if (
+        ds > 1 &&
+        ds < bestBlobDist &&
+        Math.abs(this.playerLane - blobLane) < maxBlobLaneRange
+      ) {
+        bestBlobDist = ds;
+        bestBlobLane = blobLane;
       }
     }
+    if (bestBlobLane !== null) {
+      return THREE.MathUtils.lerp(safeCurbLane, bestBlobLane, magnetFactor);
+    }
 
-    // 3. Keep gently centered on the road
-    return 0;
+    // 4. Gently center only proportionally to magnetFactor
+    return THREE.MathUtils.lerp(safeCurbLane, 0, magnetFactor);
   }
 
   private handleBlobCollected(blob: {
@@ -2159,41 +2380,55 @@ export class GameSimulation {
 
   private evaluateTrackInteractions(trackProgress: number, dt: number): void {
     const roadHalf = this.track.roadHalfWidth;
-    const magnetOn = this.settings.numberMagnet;
+    const magnetFactor = THREE.MathUtils.clamp(
+      this.settings.numberMagnetStrength / 100,
+      0,
+      1
+    );
     const playerWorldPos = this.track.getWorldPosition(
       this.playerS,
       this.playerLane / roadHalf,
       this.playerY + 0.6
     );
 
-    // 1. Numberblobs — magnetically zip toward player when Number Magnet is ON, or stay strictly in lane when OFF
+    // 1. Numberblobs — zero pull at magnetFactor === 0, smooth scaled magnetism when > 0
+    const pullDs = THREE.MathUtils.lerp(4.0, 18.0, magnetFactor);
+    const pullLane = THREE.MathUtils.lerp(2.2, 8.2, magnetFactor);
+    const pullRate = THREE.MathUtils.lerp(2.8, 13.5, magnetFactor);
+    const pickupDs = magnetFactor === 0 ? 1.55 : THREE.MathUtils.lerp(1.55, 2.95, magnetFactor);
+    const pickupLane = magnetFactor === 0 ? 1.45 : THREE.MathUtils.lerp(1.45, 3.35, magnetFactor);
+    const pickupMaxY = magnetFactor === 0 ? 2.1 : 3.4;
+
     for (const blob of this.track.blobPickups) {
       if (blob.collected) continue;
       const signedDs = blob.s - this.playerS;
       const absDs = Math.abs(signedDs);
 
-      if (magnetOn && signedDs > -1.5 && signedDs < 14.5) {
+      if (magnetFactor > 0 && signedDs > -1.5 && signedDs < pullDs) {
         const blobLane = blob.laneX * roadHalf;
         const laneGap = Math.abs(this.playerLane - blobLane);
-        if (laneGap < 6.5) {
-          const pullAlpha = 1 - Math.exp(-Math.min(dt, 0.08) * 9.5);
+        if (laneGap < pullLane) {
+          const pullAlpha = 1 - Math.exp(-Math.min(dt, 0.08) * pullRate);
           blob.mesh.position.lerp(playerWorldPos, pullAlpha);
-          if (blob.mesh.position.distanceTo(playerWorldPos) < 2.65) {
+          const captureDist = THREE.MathUtils.lerp(1.6, 2.75, magnetFactor);
+          if (blob.mesh.position.distanceTo(playerWorldPos) < captureDist) {
             this.handleBlobCollected(blob);
             continue;
           }
         }
       }
 
-      const pickupDs = magnetOn ? 2.8 : 2.15;
-      const pickupLane = magnetOn ? 3.1 : 2.0;
       if (absDs > pickupDs) continue;
 
       const blobLane = blob.laneX * roadHalf;
-      if (Math.abs(this.playerLane - blobLane) < pickupLane && this.playerY < 3.4) {
+      if (Math.abs(this.playerLane - blobLane) < pickupLane && this.playerY < pickupMaxY) {
         this.handleBlobCollected(blob);
       }
     }
+
+    const rampHalfWidth = THREE.MathUtils.lerp(2.35, 3.1, magnetFactor);
+    const mergeGateHalfWidth = THREE.MathUtils.lerp(2.65, 4.1, magnetFactor);
+    const opGateHalfWidth = THREE.MathUtils.lerp(2.45, 3.6, magnetFactor);
 
     // 2. Track Features
     for (const feature of this.track.features) {
@@ -2203,7 +2438,7 @@ export class GameSimulation {
         case 'ramp': {
           if (Math.abs(this.playerS - feature.z) < 2.8) {
             const rampLane = feature.laneX * roadHalf;
-            if (Math.abs(this.playerLane - rampLane) < 2.95 && this.playerY < 1.9) {
+            if (Math.abs(this.playerLane - rampLane) < rampHalfWidth && this.playerY < 1.9) {
               feature.triggered = true;
               this.usedRampThisRace = true;
               this.launchedFromRamp = true;
@@ -2225,6 +2460,10 @@ export class GameSimulation {
         }
 
         case 'count-gate': {
+          if (this.settings.countArchBehavior === 'off') {
+            feature.triggered = true;
+            break;
+          }
           if (this.playerS >= feature.z) {
             feature.triggered = true;
             const prev = this.currentNumber;
@@ -2260,7 +2499,44 @@ export class GameSimulation {
           break;
         }
 
+        case 'rebuild-gate': {
+          if (this.playerS >= feature.z) {
+            feature.triggered = true;
+            if (this.currentNumber < this.startingNumber) {
+              this.triggerRebuildArchChallenge(this.currentNumber, this.startingNumber);
+              return;
+            } else {
+              this.perfectRebuildArches++;
+              this.bonusStars = Math.min(3, this.bonusStars + 1);
+              this.boostTimer = Math.max(this.boostTimer, 2.4);
+              this.sound.playBoost();
+              this.sound.playCombineMagic();
+              this.particles.emitConfetti(playerWorldPos, 36);
+              this.particles.emitDramaShockwave(
+                playerWorldPos,
+                NUMBERBLOCK_SPECS[this.currentNumber].primaryColor
+              );
+              this.sound.playClip(
+                'rebuild_perfect_dodge',
+                'Perfect dodge! All your blocks are still there! Super boost!',
+                'announcer',
+                'high'
+              );
+              this.ui.showCountPopup(
+                this.currentNumber,
+                'PERFECT DODGE! +1 STAR!',
+                '#26A69A'
+              );
+              this.setCommentary('PERFECT DODGE! +1 STAR!');
+            }
+          }
+          break;
+        }
+
         case 'rock': {
+          if (this.mode !== 'rebuild-rally' && !this.settings.splitObstacles) {
+            break;
+          }
           if (Math.abs(this.playerS - feature.z) < 2.3) {
             const rockLane = feature.laneX * roadHalf;
             if (Math.abs(this.playerLane - rockLane) < 2.5) {
@@ -2277,12 +2553,16 @@ export class GameSimulation {
                   'normal'
                 );
               } else {
+                // Immediately shatter rock away so player doesn't drive through a ghost rock!
+                this.track.hideFeature(feature.id);
+
                 const drop = feature.value ?? 1;
                 const prev = this.currentNumber;
                 this.sceneManager.triggerCameraShake(0.32, 0.30);
                 if (prev === 1) {
                   this.bumpAnimTimer = 0.65;
                   this.bumpSlowTimer = 0.45;
+                  this.particles.emitPoppedBlocks(playerWorldPos, 2, '#90A4AE');
                   this.sound.playBumpSubtract();
                   this.setCommentary('Keep pedalling, One!');
                   this.sound.speakCharacter(1, 'Keep pedalling, One!', undefined, 'high');
@@ -2294,6 +2574,11 @@ export class GameSimulation {
                   this.bumpAnimTimer = 0.75;
                   this.bumpSlowTimer = 0.45;
                   this.equationsSolved++;
+                  this.particles.emitPoppedBlocks(
+                    playerWorldPos,
+                    Math.min(10, actualDrop),
+                    oldColor
+                  );
 
                   const wheelWord = actualDrop === 1 ? '1 wheel' : `${actualDrop} wheels`;
                   const subtitle =
@@ -2301,23 +2586,45 @@ export class GameSimulation {
                       ? `${prev} − ${actualDrop} = 4! Four-wheel drive!`
                       : `${prev} wheels − ${wheelWord} = ${nextVal} wheels left!`;
 
-                  this.triggerMathDrama(
-                    {
-                      left: prev,
-                      operator: '-',
-                      right: actualDrop,
-                      result: nextVal,
-                      title: 'Whoa! Wheels Popped Off!',
-                      subtitle,
-                      voiceLine: '',
-                      color: NUMBERBLOCK_SPECS[nextVal].primaryColor,
-                      dramatic: true,
-                    },
-                    nextVal,
-                    playerWorldPos,
-                    { poppedCount: actualDrop, poppedColor: oldColor, isSubtraction: true, grantBoost: false }
-                  );
-                  this.setCommentary(subtitle);
+                  const splitEvent: MathEventPayload = {
+                    left: prev,
+                    operator: '-',
+                    right: actualDrop,
+                    result: nextVal,
+                    title: 'Whoa! Wheels Popped Off!',
+                    subtitle,
+                    voiceLine: '',
+                    color: NUMBERBLOCK_SPECS[nextVal].primaryColor,
+                    dramatic: this.mode !== 'rebuild-rally',
+                  };
+
+                  if (this.mode === 'rebuild-rally') {
+                    // Snappy Arcade Split: keep obstacle slalom flowing without halting for 2.2s drama
+                    const sample = this.track.sampleAt(this.playerS);
+                    const side = this.dramaSideSign === 1 ? -1 : 1;
+                    this.dramaSideSign = side;
+                    this.applyPlayerNumberChange(nextVal);
+                    this.playerKart.triggerTransformFlash(NUMBERBLOCK_SPECS[nextVal].primaryColor);
+                    this.launchSplitFlights(splitEvent, nextVal, side, 0.95, sample);
+                    this.sound.playBumpSubtract();
+                    this.ui.showMathBanner(splitEvent);
+                    this.sound.speak(`Minus ${actualDrop}!`, 'high');
+                    this.setCommentary(`${prev} − ${actualDrop} = ${nextVal}! Rebuild at the arch!`);
+                    this.syncHudImmediate();
+                  } else {
+                    this.triggerMathDrama(
+                      splitEvent,
+                      nextVal,
+                      playerWorldPos,
+                      {
+                        poppedCount: actualDrop,
+                        poppedColor: oldColor,
+                        isSubtraction: true,
+                        grantBoost: false,
+                      }
+                    );
+                    this.setCommentary(subtitle);
+                  }
                 }
               }
             }
@@ -2375,7 +2682,7 @@ export class GameSimulation {
         case 'merge-gate': {
           if (Math.abs(this.playerS - feature.z) < 2.6) {
             const gateLane = feature.laneX * roadHalf;
-            if (Math.abs(this.playerLane - gateLane) < 3.6) {
+            if (Math.abs(this.playerLane - gateLane) < mergeGateHalfWidth) {
               feature.triggered = true;
               this.combinedFriendThisRace = true;
               const addAmt = feature.value ?? 1;
@@ -2422,7 +2729,7 @@ export class GameSimulation {
         case 'multiply-gate': {
           if (Math.abs(this.playerS - feature.z) < 2.8) {
             const gateLane = feature.laneX * roadHalf;
-            const laneRadius = feature.laneX === 0 ? roadHalf + 1 : 4.2;
+            const laneRadius = feature.laneX === 0 ? roadHalf + 1 : opGateHalfWidth;
             if (Math.abs(this.playerLane - gateLane) < laneRadius) {
               feature.triggered = true;
               this.combinedFriendThisRace = true;
@@ -2472,7 +2779,7 @@ export class GameSimulation {
         case 'divide-gate': {
           if (Math.abs(this.playerS - feature.z) < 2.8) {
             const gateLane = feature.laneX * roadHalf;
-            const laneRadius = feature.laneX === 0 ? roadHalf + 1 : 4.2;
+            const laneRadius = feature.laneX === 0 ? roadHalf + 1 : opGateHalfWidth;
             if (Math.abs(this.playerLane - gateLane) < laneRadius) {
               feature.triggered = true;
               const prev = this.currentNumber;
@@ -2806,12 +3113,9 @@ export class GameSimulation {
             3,
             'normal'
           );
-          // Send a friendly Numberblock 1 zooming right onto the road ahead to bump & add!
-          const helperOne =
-            this.aiRacers.find((r) => r.id === 1) ?? this.aiRacers[0];
+          // Send a friendly Numberblock 1 zooming right onto the road ahead to bump & add if present!
+          const helperOne = this.aiRacers.find((r) => r.id === 1);
           if (helperOne) {
-            helperOne.id = 1;
-            helperOne.kart.setDriver(1);
             helperOne.s = Math.min(this.track.length - 60, this.playerS + 22);
             helperOne.laneX = THREE.MathUtils.clamp(this.playerLane * 0.6, -4.5, 4.5);
             helperOne.targetLaneX = helperOne.laneX;
@@ -2832,6 +3136,14 @@ export class GameSimulation {
     if (this.playerY >= 1.5 || this.activeDrama) return;
 
     const roadHalf = this.track.roadHalfWidth;
+    const magnetFactor = THREE.MathUtils.clamp(
+      this.settings.numberMagnetStrength / 100,
+      0,
+      1
+    );
+    const bumpDs = THREE.MathUtils.lerp(2.45, 3.55, magnetFactor);
+    const bumpLane = THREE.MathUtils.lerp(1.75, 2.75, magnetFactor);
+
     const playerWorldPos = this.track.getWorldPosition(
       this.playerS,
       this.playerLane / roadHalf,
@@ -2840,7 +3152,10 @@ export class GameSimulation {
 
     for (const ai of this.aiRacers) {
       if (ai.bumpCooldown > 0) continue;
-      if (Math.abs(ai.s - this.playerS) >= 3.4 || Math.abs(ai.laneX - this.playerLane) >= 2.4) {
+      if (
+        Math.abs(ai.s - this.playerS) >= bumpDs ||
+        Math.abs(ai.laneX - this.playerLane) >= bumpLane
+      ) {
         continue;
       }
 
@@ -2925,15 +3240,24 @@ export class GameSimulation {
         );
         this.setCommentary(`${A} + ${B} = ${C}! ${subtitle}`);
 
-        // Gently reposition the bumped AI racer ahead reborn as a helpful small Numberblock (1..5)
-        const nextSmallId = ((Math.floor(Math.random() * 5) + 1) as NumberblockId);
-        ai.id = nextSmallId;
-        ai.kart.setDriver(nextSmallId);
-        ai.bumpCooldown = 2.8;
-        ai.isFriendlyHelper = true;
-        ai.s = Math.min(this.track.length - 55, this.playerS + 85 + Math.random() * 45);
-        ai.laneX = THREE.MathUtils.clamp((Math.random() - 0.5) * roadHalf * 1.2, -roadHalf + 2.4, roadHalf - 2.4);
-        ai.targetLaneX = ai.laneX;
+        if (!ai.countsInStandings) {
+          // Roaming Numberblock 1 stays 1 and recycles cleanly ahead
+          ai.id = 1;
+          ai.bumpCooldown = 2.8;
+          ai.isFriendlyHelper = true;
+          ai.s = Math.min(this.track.length - 55, this.playerS + 85 + Math.random() * 45);
+          ai.laneX = THREE.MathUtils.clamp((Math.random() - 0.5) * roadHalf * 1.2, -roadHalf + 2.4, roadHalf - 2.4);
+          ai.targetLaneX = ai.laneX;
+        } else {
+          // Gently reposition the bumped competitive AI racer ahead reborn as a helpful small Numberblock (2..5)
+          const nextSmallId = ((Math.floor(Math.random() * 4) + 2) as NumberblockId);
+          ai.id = nextSmallId;
+          ai.kart.setDriver(nextSmallId);
+          ai.bumpCooldown = 2.8;
+          ai.s = Math.min(this.track.length - 55, this.playerS + 85 + Math.random() * 45);
+          ai.laneX = THREE.MathUtils.clamp((Math.random() - 0.5) * roadHalf * 1.2, -roadHalf + 2.4, roadHalf - 2.4);
+          ai.targetLaneX = ai.laneX;
+        }
         return;
       } else if (A < maxCap) {
         const added = clampNumberblockId(maxCap - A);
@@ -3045,21 +3369,39 @@ export class GameSimulation {
   private updateAiRacers(dt: number, playerBaseCruise: number): void {
     const roadHalf = this.track.roadHalfWidth;
     const maxLane = roadHalf - 2.1;
+    const magnetFactor = THREE.MathUtils.clamp(
+      this.settings.numberMagnetStrength / 100,
+      0,
+      1
+    );
 
     for (const ai of this.aiRacers) {
       if (ai.bumpCooldown > 0) ai.bumpCooldown = Math.max(0, ai.bumpCooldown - dt);
       if (ai.boostTimer > 0) ai.boostTimer = Math.max(0, ai.boostTimer - dt);
 
-      // Gentle rubber-banding + smart AI pacing so small friendly blocks stay reachable!
-      const deltaS = ai.s - this.playerS;
+      // Gentle rubber-banding + smart AI pacing (disabled for roaming 1s when magnetFactor === 0)
+      let deltaS = ai.s - this.playerS;
       let rubber = 0;
-      if (this.mode === 'count-cruise') {
-        if (deltaS > 65) rubber = -playerBaseCruise * 0.35;
-        else if (deltaS < -12) rubber = playerBaseCruise * 0.45;
-      } else if (ai.isFriendlyHelper) {
-        // Keep friendly 1..4 buddies cruising within [-10, +55] ahead of player
-        if (deltaS > 55) rubber = -playerBaseCruise * 0.34;
-        else if (deltaS < -10) rubber = playerBaseCruise * 0.44;
+
+      if (this.mode === 'count-cruise' || ai.isFriendlyHelper) {
+        if (magnetFactor === 0) {
+          // Natural cruising speed; only recycle far ahead if fallen far behind
+          if (deltaS < -35 && this.playerS < this.track.length - 85) {
+            ai.s = Math.min(this.track.length - 30, this.playerS + 110 + Math.random() * 40);
+            ai.laneX = THREE.MathUtils.clamp(
+              (Math.random() * 2 - 1) * maxLane * 0.85,
+              -maxLane,
+              maxLane
+            );
+            ai.targetLaneX = ai.laneX;
+            deltaS = ai.s - this.playerS;
+          }
+        } else {
+          const maxAhead = this.mode === 'count-cruise' ? 65 : 55;
+          const minBehind = this.mode === 'count-cruise' ? -12 : -10;
+          if (deltaS > maxAhead) rubber = -playerBaseCruise * 0.34 * magnetFactor;
+          else if (deltaS < minBehind) rubber = playerBaseCruise * 0.44 * magnetFactor;
+        }
       } else {
         if (deltaS > 36) rubber = -playerBaseCruise * 0.18;
         else if (deltaS < -24) rubber = playerBaseCruise * 0.24;
@@ -3077,20 +3419,24 @@ export class GameSimulation {
       );
       ai.s = Math.min(this.track.length - 12, ai.s + ai.currentSpeed * dt);
 
-      // Periodic smooth lane weaving + optional Number Magnet attraction for friendly helpers
+      // Periodic smooth lane weaving + optional scaled Number Magnet attraction for friendly helpers
       ai.laneTimer -= dt;
       if (ai.laneTimer <= 0) {
         ai.laneTimer = 1.6 + ((ai.id * 0.37) % 1.4);
         ai.targetLaneX = Math.sin(this.elapsedTime * 0.7 + ai.phase) * (maxLane * 0.72);
       }
       if (
-        this.settings.numberMagnet &&
+        magnetFactor > 0 &&
         ai.isFriendlyHelper &&
         ai.bumpCooldown <= 0 &&
         deltaS > 3 &&
-        deltaS < 26
+        deltaS < THREE.MathUtils.lerp(10, 28, magnetFactor)
       ) {
-        ai.targetLaneX = THREE.MathUtils.clamp(this.playerLane, -maxLane, maxLane);
+        ai.targetLaneX = THREE.MathUtils.lerp(
+          ai.targetLaneX,
+          THREE.MathUtils.clamp(this.playerLane, -maxLane, maxLane),
+          magnetFactor
+        );
       }
 
       for (const f of this.track.features) {
@@ -3182,6 +3528,92 @@ export class GameSimulation {
     this.sound.speakCharacter('announcer', question.voicePrompt, undefined, 'high');
   }
 
+  private triggerRebuildArchChallenge(current: NumberblockId, target: NumberblockId): void {
+    this.cancelDramaSequence();
+    this.exitPhotoModeIfActive();
+    this.desktopHud?.setVisible(false);
+    this.sceneManager.setCinemaParams(0, 12, 0);
+    this.ui.hideForkBanner();
+    this.pitStopSolved = false;
+    this.pendingRebuildTarget = target;
+    this.screen = 'pitstop';
+
+    this.keyboardInput = {
+      left: false,
+      right: false,
+      jump: false,
+      boost: false,
+      drift: false,
+      steerAnalog: 0,
+    };
+    this.touchInput = {
+      left: false,
+      right: false,
+      jump: false,
+      boost: false,
+      drift: false,
+      steerAnalog: 0,
+      dragSteerX: null,
+    };
+
+    const missing = clampNumberblockId(Math.max(1, target - current));
+    const question: PitStopQuestion = {
+      prompt: `You have ${current}! How many more to get back to ${target}? (${current} + ? = ${target})`,
+      voicePrompt: `Rebuild arch! You have ${NUMBER_WORDS[current]}. How many more do you need to make ${NUMBER_WORDS[target]}?`,
+      visualType: 'rebuild-bond',
+      filledCount: current,
+      targetTotal: target,
+      visualCount: missing,
+      correctAnswer: missing,
+      leftNum: current,
+      operator: '+',
+      rightNum: missing,
+      choices: this.buildChoices(missing, 1, Math.max(missing + 3, target)),
+      accentColor: NUMBERBLOCK_SPECS[target].primaryColor,
+    };
+
+    this.currentPitStop = question;
+    this.ui.showPitStopQuiz(question);
+    this.ui.setScreen('pitstop');
+    this.sound.updateKartMotion(0, false, false);
+    this.sound.playUiClick();
+    this.sound.speakCharacter('announcer', question.voicePrompt, undefined, 'high');
+  }
+
+  private buildMultDivPitStopQuestion(): PitStopQuestion {
+    const multDivTemplates: Array<{
+      left: number;
+      op: MathOperator;
+      right: number;
+      answer: number;
+      prompt: string;
+      voice: string;
+    }> = [
+      { left: 3, op: '×', right: 2, answer: 6, prompt: '2 groups of 3 blocks! What is 3 × 2?', voice: 'Two groups of three! What is three times two?' },
+      { left: 4, op: '×', right: 3, answer: 12, prompt: '3 groups of 4 blocks! What is 4 × 3?', voice: 'Three groups of four! What is four times three?' },
+      { left: 5, op: '×', right: 2, answer: 10, prompt: '2 groups of 5 blocks! What is 5 × 2?', voice: 'Two groups of five! What is five times two?' },
+      { left: 4, op: '×', right: 4, answer: 16, prompt: 'Big Square! What is 4 × 4?', voice: 'Big square! What is four times four?' },
+      { left: 10, op: '×', right: 2, answer: 20, prompt: 'Two Tens! What is 10 × 2?', voice: 'Two tens! What is ten times two?' },
+      { left: 12, op: '÷', right: 2, answer: 6, prompt: 'Share 12 into 2 equal teams! 12 ÷ 2 = ?', voice: 'Share twelve into two equal teams! What is twelve divided by two?' },
+      { left: 12, op: '÷', right: 3, answer: 4, prompt: 'Share 12 into 3 equal teams! 12 ÷ 3 = ?', voice: 'Share twelve into three equal teams! What is twelve divided by three?' },
+      { left: 18, op: '÷', right: 3, answer: 6, prompt: 'Share 18 into 3 equal teams! 18 ÷ 3 = ?', voice: 'Share eighteen into three equal teams! What is eighteen divided by three?' },
+      { left: 20, op: '÷', right: 2, answer: 10, prompt: 'Share 20 into 2 equal teams! 20 ÷ 2 = ?', voice: 'Share twenty into two equal teams! What is twenty divided by two?' },
+    ];
+    const picked = multDivTemplates[Math.floor(Math.random() * multDivTemplates.length)];
+    return {
+      prompt: picked.prompt,
+      voicePrompt: picked.voice,
+      visualType: 'equation',
+      visualCount: picked.answer,
+      leftNum: picked.left,
+      operator: picked.op,
+      rightNum: picked.right,
+      correctAnswer: picked.answer,
+      choices: this.buildChoices(picked.answer, 2, 20),
+      accentColor: NUMBERBLOCK_SPECS[clampNumberblockId(picked.answer)].primaryColor,
+    };
+  }
+
   private buildPitStopQuestion(): PitStopQuestion {
     const spec = NUMBERBLOCK_SPECS[this.currentNumber];
 
@@ -3230,37 +3662,12 @@ export class GameSimulation {
     }
 
     if (this.mode === 'times-share') {
-      const multDivTemplates: Array<{
-        left: number;
-        op: MathOperator;
-        right: number;
-        answer: number;
-        prompt: string;
-        voice: string;
-      }> = [
-        { left: 3, op: '×', right: 2, answer: 6, prompt: '2 groups of 3 blocks! What is 3 × 2?', voice: 'Two groups of three! What is three times two?' },
-        { left: 4, op: '×', right: 3, answer: 12, prompt: '3 groups of 4 blocks! What is 4 × 3?', voice: 'Three groups of four! What is four times three?' },
-        { left: 5, op: '×', right: 2, answer: 10, prompt: '2 groups of 5 blocks! What is 5 × 2?', voice: 'Two groups of five! What is five times two?' },
-        { left: 4, op: '×', right: 4, answer: 16, prompt: 'Big Square! What is 4 × 4?', voice: 'Big square! What is four times four?' },
-        { left: 10, op: '×', right: 2, answer: 20, prompt: 'Two Tens! What is 10 × 2?', voice: 'Two tens! What is ten times two?' },
-        { left: 12, op: '÷', right: 2, answer: 6, prompt: 'Share 12 into 2 equal teams! 12 ÷ 2 = ?', voice: 'Share twelve into two equal teams! What is twelve divided by two?' },
-        { left: 12, op: '÷', right: 3, answer: 4, prompt: 'Share 12 into 3 equal teams! 12 ÷ 3 = ?', voice: 'Share twelve into three equal teams! What is twelve divided by three?' },
-        { left: 18, op: '÷', right: 3, answer: 6, prompt: 'Share 18 into 3 equal teams! 18 ÷ 3 = ?', voice: 'Share eighteen into three equal teams! What is eighteen divided by three?' },
-        { left: 20, op: '÷', right: 2, answer: 10, prompt: 'Share 20 into 2 equal teams! 20 ÷ 2 = ?', voice: 'Share twenty into two equal teams! What is twenty divided by two?' },
-      ];
-      const picked = multDivTemplates[Math.floor(Math.random() * multDivTemplates.length)];
-      return {
-        prompt: picked.prompt,
-        voicePrompt: picked.voice,
-        visualType: 'equation',
-        visualCount: picked.answer,
-        leftNum: picked.left,
-        operator: picked.op,
-        rightNum: picked.right,
-        correctAnswer: picked.answer,
-        choices: this.buildChoices(picked.answer, 2, 20),
-        accentColor: NUMBERBLOCK_SPECS[clampNumberblockId(picked.answer)].primaryColor,
-      };
+      return this.buildMultDivPitStopQuestion();
+    }
+
+    // Rally Math: optionally surface × / ÷ questions when raceMathOps === 'all-ops'
+    if (this.settings.raceMathOps === 'all-ops' && Math.random() < 0.42) {
+      return this.buildMultDivPitStopQuestion();
     }
 
     // Rally Math: Interactive 10-Frame Builder, wheel-counting, & live episode equations!
@@ -3348,12 +3755,22 @@ export class GameSimulation {
     this.ui.hideCountdown();
     this.ui.setSpeedLines(false);
 
-    const place = this.mode === 'count-cruise' ? 1 : this.computeRacePosition();
+    const place =
+      this.mode === 'count-cruise' || this.mode === 'rebuild-rally'
+        ? 1
+        : this.computeRacePosition();
     const isOneSurpriseWin = this.currentNumber === 1 && place === 1;
 
     let starsEarned: number;
     if (this.mode === 'count-cruise') {
       starsEarned = this.blobsCollected >= 8 || this.bonusStars > 0 ? 3 : 2;
+    } else if (this.mode === 'rebuild-rally') {
+      starsEarned =
+        this.perfectRebuildArches > 0 ||
+        this.rebuiltArchesCount >= 2 ||
+        this.bonusStars >= 2
+          ? 3
+          : 2;
     } else {
       const baseStars = place <= 3 ? 3 : place <= 7 ? 2 : 1;
       starsEarned = Math.min(3, baseStars + (this.blobsCollected >= 10 || this.bonusStars > 0 ? 1 : 0));
@@ -3384,6 +3801,12 @@ export class GameSimulation {
     if (this.reachedTwentyThisRace || this.currentNumber === 20 || this.highestCount >= 20) {
       earnedStickers.push('twenty-champion');
     }
+    if (this.rebuiltArchesCount > 0) {
+      earnedStickers.push('rebuild-hero');
+    }
+    if (this.perfectRebuildArches > 0) {
+      earnedStickers.push('perfect-dodger');
+    }
 
     const newlyUnlockedStickers = this.stickerStore.unlockMany(earnedStickers);
     this.ui.updateStickerBook(this.stickerStore.getUnlocked());
@@ -3398,6 +3821,8 @@ export class GameSimulation {
       equationsSolved: this.equationsSolved,
       highestCount: this.highestCount,
       isOneSurpriseWin,
+      rebuiltCount: this.rebuiltArchesCount,
+      perfectArches: this.perfectRebuildArches,
       newlyUnlockedStickers,
     };
 
@@ -3499,16 +3924,18 @@ export class GameSimulation {
   private computeRacePosition(): number {
     let ahead = 0;
     for (const ai of this.aiRacers) {
-      if (ai.s > this.playerS) ahead++;
+      if (ai.countsInStandings && ai.s > this.playerS) ahead++;
     }
     return ahead + 1;
   }
 
   private syncHudImmediate(): void {
-    const totalRacers = this.aiRacers.length + 1;
+    const totalRacers =
+      this.aiRacers.filter((ai) => ai.countsInStandings).length + 1;
     const hud: HudState = {
       mode: this.mode,
       currentNumber: this.currentNumber,
+      targetNumber: this.mode === 'rebuild-rally' ? this.startingNumber : undefined,
       countProgress: this.countProgress,
       countTarget: this.settings.maxCountTarget,
       blobsCollected: this.blobsCollected,
@@ -3580,11 +4007,13 @@ export class GameSimulation {
       poppedColor: string;
       isSubtraction: boolean;
       grantBoost: boolean;
+      boostDuration?: number;
     }
   ): void {
     const sample = this.track.sampleAt(this.playerS);
     const side = this.dramaSideSign === 1 ? -1 : 1;
     this.dramaSideSign = side;
+    const boostDur = opts.boostDuration ?? 2.3;
 
     // If parent disabled Dramatic Slow-Mo, still show snappy physical jump-on / fly-off 3D animation!
     if (!this.settings.dramaticSlowMo) {
@@ -3592,7 +4021,7 @@ export class GameSimulation {
       this.playerKart.triggerTransformFlash(event.color);
       this.slowMoTimer = 0.65;
       if (opts.grantBoost) {
-        this.boostTimer = Math.max(this.boostTimer, 2.0);
+        this.boostTimer = Math.max(this.boostTimer, boostDur);
       }
       if (opts.isSubtraction) {
         this.launchSplitFlights(event, targetId, side, 1.05, sample);
@@ -3627,6 +4056,7 @@ export class GameSimulation {
       poppedColor: opts.poppedColor,
       isSubtraction: opts.isSubtraction,
       grantBoost: opts.grantBoost,
+      boostDuration: boostDur,
       transformAt,
     };
 
@@ -3895,9 +4325,10 @@ export class GameSimulation {
     // Beat 3 (2.20s): Snap back into full speed with turbo boost!
     if (drama.elapsed >= drama.duration) {
       const shouldBoost = drama.grantBoost;
+      const boostDur = drama.boostDuration;
       this.cancelDramaSequence();
       if (shouldBoost) {
-        this.boostTimer = Math.max(this.boostTimer, 2.3);
+        this.boostTimer = Math.max(this.boostTimer, boostDur);
         this.sound.playBoost();
       }
       return dt;

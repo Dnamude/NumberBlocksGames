@@ -22,22 +22,42 @@ function loadSavedSettings(): ParentSettings {
   try {
     const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_PARENT_SETTINGS };
-    const parsed = JSON.parse(raw) as Partial<ParentSettings> | null;
-    if (!parsed || typeof parsed !== 'object') {
+    const rawParsed = JSON.parse(raw) as (Partial<ParentSettings> & { numberMagnet?: boolean }) | null;
+    if (!rawParsed || typeof rawParsed !== 'object') {
       return { ...DEFAULT_PARENT_SETTINGS };
     }
+
+    let magnetStrength = DEFAULT_PARENT_SETTINGS.numberMagnetStrength;
+    if (typeof rawParsed.numberMagnetStrength === 'number' && Number.isFinite(rawParsed.numberMagnetStrength)) {
+      magnetStrength = Math.max(0, Math.min(100, Math.round(rawParsed.numberMagnetStrength)));
+    } else if (typeof rawParsed.numberMagnet === 'boolean') {
+      magnetStrength = rawParsed.numberMagnet ? 70 : 0;
+    }
+
+    const roamingCount =
+      typeof rawParsed.roamingOnesCount === 'number' && Number.isFinite(rawParsed.roamingOnesCount)
+        ? Math.max(0, Math.min(8, Math.round(rawParsed.roamingOnesCount)))
+        : DEFAULT_PARENT_SETTINGS.roamingOnesCount;
+
     const merged: ParentSettings = {
       ...DEFAULT_PARENT_SETTINGS,
-      ...parsed,
-      numberMagnet:
-        typeof parsed.numberMagnet === 'boolean'
-          ? parsed.numberMagnet
-          : DEFAULT_PARENT_SETTINGS.numberMagnet,
+      ...rawParsed,
+      numberMagnetStrength: magnetStrength,
+      roamingOnesCount: roamingCount,
+      splitObstacles:
+        typeof rawParsed.splitObstacles === 'boolean'
+          ? rawParsed.splitObstacles
+          : DEFAULT_PARENT_SETTINGS.splitObstacles,
+      raceMathOps:
+        rawParsed.raceMathOps === 'add-sub' || rawParsed.raceMathOps === 'all-ops'
+          ? rawParsed.raceMathOps
+          : DEFAULT_PARENT_SETTINGS.raceMathOps,
       countArchBehavior:
-        parsed.countArchBehavior === 'keep' ||
-        parsed.countArchBehavior === 'step-up' ||
-        parsed.countArchBehavior === 'transform'
-          ? parsed.countArchBehavior
+        rawParsed.countArchBehavior === 'off' ||
+        rawParsed.countArchBehavior === 'keep' ||
+        rawParsed.countArchBehavior === 'step-up' ||
+        rawParsed.countArchBehavior === 'transform'
+          ? rawParsed.countArchBehavior
           : DEFAULT_PARENT_SETTINGS.countArchBehavior,
     };
     if (

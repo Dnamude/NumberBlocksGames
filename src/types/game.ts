@@ -1,4 +1,4 @@
-export type GameMode = 'count-cruise' | 'rally-math' | 'times-share';
+export type GameMode = 'count-cruise' | 'rally-math' | 'times-share' | 'rebuild-rally';
 
 export type GameScreen =
   | 'title'
@@ -82,7 +82,8 @@ export interface NumberblockSpec {
   baseSpeed: number;
 }
 
-export type CountArchBehavior = 'keep' | 'step-up' | 'transform';
+export type CountArchBehavior = 'off' | 'keep' | 'step-up' | 'transform';
+export type RaceMathOpsSetting = 'add-sub' | 'all-ops';
 export type AtmosphereTheme = 'morning' | 'sunset' | 'starlight';
 export type DesktopQualityTier = 'ultra' | 'high' | 'balanced';
 
@@ -102,8 +103,13 @@ export interface ParentSettings {
   carSpeed: CarSpeedSetting;
   raceLength: RaceLengthSetting;
   dramaticSlowMo: boolean;
-  numberMagnet: boolean;
+  /** 0 (true zero pull) to 100 (strong toddler-friendly magnetism) */
+  numberMagnetStrength: number;
   countArchBehavior: CountArchBehavior;
+  raceMathOps: RaceMathOpsSetting;
+  splitObstacles: boolean;
+  /** Number of friendly roaming Numberblock 1 buddies on the road (0..8) */
+  roamingOnesCount: number;
   atmosphereTheme: AtmosphereTheme;
   desktopQuality: DesktopQualityTier;
   showTouchControlsOnDesktop: boolean;
@@ -133,7 +139,9 @@ export type StickerId =
   | 'one-lifts-trophy'
   | 'ten-rocket-star'
   | 'super-rectangle-twelve'
-  | 'twenty-champion';
+  | 'twenty-champion'
+  | 'rebuild-hero'
+  | 'perfect-dodger';
 
 export interface StickerSpec {
   id: StickerId;
@@ -147,7 +155,13 @@ export interface StickerSpec {
 export interface PitStopQuestion {
   prompt: string;
   voicePrompt: string;
-  visualType: 'count-blocks' | 'count-wheels' | 'equation' | 'tap-count' | 'ten-frame';
+  visualType:
+    | 'count-blocks'
+    | 'count-wheels'
+    | 'equation'
+    | 'tap-count'
+    | 'ten-frame'
+    | 'rebuild-bond';
   tapItemKind?: 'blocks' | 'wheels';
   visualCount: number;
   filledCount?: number;
@@ -163,6 +177,7 @@ export interface PitStopQuestion {
 export interface HudState {
   mode: GameMode;
   currentNumber: NumberblockId;
+  targetNumber?: NumberblockId;
   countProgress: number;
   countTarget: number;
   blobsCollected: number;
@@ -191,6 +206,8 @@ export interface PodiumResult {
   equationsSolved: number;
   highestCount: number;
   isOneSurpriseWin: boolean;
+  rebuiltCount?: number;
+  perfectArches?: number;
   newlyUnlockedStickers?: StickerId[];
 }
 
@@ -207,6 +224,7 @@ export interface InputState {
 export type TrackFeatureType =
   | 'start'
   | 'count-gate'
+  | 'rebuild-gate'
   | 'rock'
   | 'double-dipper'
   | 'merge-gate'

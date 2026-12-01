@@ -32,26 +32,26 @@ interface MusicPattern {
 }
 
 const C_MAJOR_SCALE_HZ: readonly number[] = [
-  523.25, // 1: C5
-  587.33, // 2: D5
-  659.25, // 3: E5
-  698.46, // 4: F5
-  783.99, // 5: G5
-  880.0, // 6: A5
-  987.77, // 7: B5
-  1046.5, // 8: C6
-  1174.66, // 9: D6
-  1318.51, // 10: E6
-  1396.91, // 11: F6
-  1567.98, // 12: G6
-  1760.0, // 13: A6
-  1975.53, // 14: B6
-  2093.0, // 15: C7
-  2349.32, // 16: D7
-  2637.02, // 17: E7
-  2793.83, // 18: F7
-  3135.96, // 19: G7
-  3520.0, // 20: A7
+  261.63, // 1: C4
+  293.66, // 2: D4
+  329.63, // 3: E4
+  349.23, // 4: F4
+  392.00, // 5: G4
+  440.00, // 6: A4
+  493.88, // 7: B4
+  523.25, // 8: C5
+  587.33, // 9: D5
+  659.25, // 10: E5
+  698.46, // 11: F5
+  783.99, // 12: G5
+  880.00, // 13: A5
+  987.77, // 14: B5
+  1046.50, // 15: C6
+  1174.66, // 16: D6
+  1318.51, // 17: E6
+  1396.91, // 18: F6
+  1567.98, // 19: G6
+  1760.00, // 20: A6
 ];
 
 // MIDI note helper for crisp pattern authoring
@@ -272,6 +272,12 @@ export class SoundEngine {
 
   private preferredVoice: SpeechSynthesisVoice | null = null;
   private voicesBound = false;
+  private speechUnlocked = false;
+  private activeUtterances = new Set<SpeechSynthesisUtterance>();
+  private speechGen = 0;
+  private speechDeferTimer: number | null = null;
+  private speechDuckReleaseTimer: number | null = null;
+  private speechDuckActive = false;
   private readonly handleVoicesChanged = (): void => {
     this.selectPreferredVoice();
   };
@@ -287,6 +293,8 @@ export class SoundEngine {
 
   public unlock(): void {
     if (this.disposed) return;
+
+    this.unlockSpeechSynthesis();
 
     const ctx = this.ensureContext();
     if (!ctx) return;
@@ -410,7 +418,11 @@ export class SoundEngine {
     if (!ctx || !this.musicBus || !this.musicFilter) return;
 
     const now = ctx.currentTime;
-    const targetGain = active ? 0.42 * 0.22 : 0.42;
+    const targetGain = active
+      ? 0.42 * 0.22
+      : this.speechDuckActive
+        ? 0.16
+        : 0.42;
     const targetFreq = active ? 420 : 18000;
     const timeConst = active ? 0.08 : 0.14;
 
@@ -482,21 +494,35 @@ export class SoundEngine {
     const freq = C_MAJOR_SCALE_HZ[clamped - 1] ?? C_MAJOR_SCALE_HZ[0];
     const now = ctx.currentTime;
 
-    // Warm marimba body + magical celesta shimmer harmonics across two joyful octaves
-    const highNoteScale = clamped > 12 ? 0.72 : 1.0;
-    this.playMarimbaNote(ctx, this.sfxBus, freq, now, 0.42, 0.28);
+    // Warm marimba body + resonant sub-octave anchor on 11..20 (never shrill dog-whistles)
+    const highNoteScale = clamped > 10 ? 0.75 : 1.0;
+    this.playMarimbaNote(ctx, this.sfxBus, freq, now, 0.42, 0.28 * highNoteScale);
+
+    if (clamped > 10) {
+      this.playMarimbaNote(
+        ctx,
+        this.sfxBus,
+        freq * 0.5,
+        now + 0.008,
+        0.44,
+        0.18
+      );
+    } else {
+      this.playGlockenspielNote(
+        ctx,
+        this.sfxBus,
+        freq * 2,
+        now + 0.008,
+        0.38,
+        0.16 * highNoteScale
+      );
+    }
+
+    const fifthFreq = freq * 1.5 <= 2200 ? freq * 1.5 : freq * 0.75;
     this.playGlockenspielNote(
       ctx,
       this.sfxBus,
-      clamped > 14 ? freq : freq * 2,
-      now + 0.008,
-      0.38,
-      0.16 * highNoteScale
-    );
-    this.playGlockenspielNote(
-      ctx,
-      this.sfxBus,
-      freq * 1.5,
+      fifthFreq,
       now + 0.014,
       0.28,
       0.08 * highNoteScale
@@ -1330,7 +1356,11 @@ export class SoundEngine {
 
       const musicBus = ctx.createGain();
       musicBus.gain.setValueAtTime(
-        this.dramaSlowMoActive ? 0.42 * 0.22 : 0.42,
+        this.dramaSlowMoActive
+          ? 0.42 * 0.22
+          : this.speechDuckActive
+            ? 0.16
+            : 0.42,
         ctx.currentTime
       );
 
@@ -1860,36 +1890,42 @@ export class SoundEngine {
     volume: number
   ): void {
     const osc = ctx.createOscillator();
-    const overtone = ctx.createOscillator();
     const filter = ctx.createBiquadFilter();
     const gain = ctx.createGain();
-    const overGain = ctx.createGain();
 
     osc.type = 'triangle';
     osc.frequency.setValueAtTime(freq, time);
 
-    overtone.type = 'sine';
-    overtone.frequency.setValueAtTime(freq * 4, time); // bright wooden marimba strike
-    overGain.gain.setValueAtTime(0.16, time);
-    overGain.gain.exponentialRampToValueAtTime(0.005, time + 0.045);
+    const overtoneFreq = freq * 4;
+    let overtone: OscillatorNode | null = null;
+    if (overtoneFreq <= 3400) {
+      overtone = ctx.createOscillator();
+      const overGain = ctx.createGain();
+      overtone.type = 'sine';
+      overtone.frequency.setValueAtTime(overtoneFreq, time); // bright wooden marimba strike
+      overGain.gain.setValueAtTime(0.16, time);
+      overGain.gain.exponentialRampToValueAtTime(0.005, time + 0.045);
+      overtone.connect(overGain);
+      overGain.connect(filter);
+    }
 
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(Math.min(freq * 5, 5600), time);
+    filter.frequency.setValueAtTime(Math.min(freq * 5, 3400), time);
 
     gain.gain.setValueAtTime(0.001, time);
     gain.gain.linearRampToValueAtTime(volume, time + 0.008);
     gain.gain.exponentialRampToValueAtTime(0.001, time + Math.max(0.08, dur));
 
     osc.connect(filter);
-    overtone.connect(overGain);
-    overGain.connect(filter);
     filter.connect(gain);
     gain.connect(dest);
 
     osc.start(time);
-    overtone.start(time);
     osc.stop(time + dur + 0.03);
-    overtone.stop(time + 0.06);
+    if (overtone) {
+      overtone.start(time);
+      overtone.stop(time + 0.06);
+    }
   }
 
   private playGlockenspielNote(
@@ -1901,45 +1937,56 @@ export class SoundEngine {
     volume: number
   ): void {
     const fundamental = ctx.createOscillator();
-    const harmonic = ctx.createOscillator();
-    const shimmer = ctx.createOscillator();
-
     const master = ctx.createGain();
-    const harmGain = ctx.createGain();
-    const shimGain = ctx.createGain();
 
     fundamental.type = 'sine';
     fundamental.frequency.setValueAtTime(freq, time);
-
-    harmonic.type = 'sine';
-    harmonic.frequency.setValueAtTime(freq * 2, time);
-    harmGain.gain.setValueAtTime(0.28, time);
-    harmGain.gain.exponentialRampToValueAtTime(0.01, time + dur * 0.65);
-
-    shimmer.type = 'sine';
-    shimmer.frequency.setValueAtTime(freq * 3.01, time);
-    shimGain.gain.setValueAtTime(0.12, time);
-    shimGain.gain.exponentialRampToValueAtTime(0.001, time + Math.min(0.12, dur * 0.4));
 
     master.gain.setValueAtTime(0.001, time);
     master.gain.linearRampToValueAtTime(volume, time + 0.005);
     master.gain.exponentialRampToValueAtTime(0.001, time + dur);
 
     fundamental.connect(master);
-    harmonic.connect(harmGain);
-    harmGain.connect(master);
-    shimmer.connect(shimGain);
-    shimGain.connect(master);
+
+    const stopAt = time + dur + 0.03;
+    const harmonicFreq = freq * 2;
+    let harmonic: OscillatorNode | null = null;
+    if (harmonicFreq <= 3400) {
+      harmonic = ctx.createOscillator();
+      const harmGain = ctx.createGain();
+      harmonic.type = 'sine';
+      harmonic.frequency.setValueAtTime(harmonicFreq, time);
+      harmGain.gain.setValueAtTime(0.28, time);
+      harmGain.gain.exponentialRampToValueAtTime(0.01, time + dur * 0.65);
+      harmonic.connect(harmGain);
+      harmGain.connect(master);
+    }
+
+    const shimmerFreq = freq * 3.01;
+    let shimmer: OscillatorNode | null = null;
+    if (shimmerFreq <= 3400) {
+      shimmer = ctx.createOscillator();
+      const shimGain = ctx.createGain();
+      shimmer.type = 'sine';
+      shimmer.frequency.setValueAtTime(shimmerFreq, time);
+      shimGain.gain.setValueAtTime(0.12, time);
+      shimGain.gain.exponentialRampToValueAtTime(0.001, time + Math.min(0.12, dur * 0.4));
+      shimmer.connect(shimGain);
+      shimGain.connect(master);
+    }
+
     master.connect(dest);
 
     fundamental.start(time);
-    harmonic.start(time);
-    shimmer.start(time);
-
-    const stopAt = time + dur + 0.03;
     fundamental.stop(stopAt);
-    harmonic.stop(stopAt);
-    shimmer.stop(stopAt);
+    if (harmonic) {
+      harmonic.start(time);
+      harmonic.stop(stopAt);
+    }
+    if (shimmer) {
+      shimmer.start(time);
+      shimmer.stop(stopAt);
+    }
   }
 
   private playWarmLeadNote(
@@ -2049,13 +2096,85 @@ export class SoundEngine {
   // Expressive Character Web Speech API Helpers
   // =========================================================================
 
+  private unlockSpeechSynthesis(): void {
+    if (this.speechUnlocked || this.disposed) return;
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    if (typeof SpeechSynthesisUtterance === 'undefined') return;
+
+    this.speechUnlocked = true;
+    try {
+      const synth = window.speechSynthesis;
+      const primer = new SpeechSynthesisUtterance(' ');
+      primer.volume = 0;
+      primer.rate = 2;
+      primer.pitch = 1;
+      this.activeUtterances.add(primer);
+      const releasePrimer = (): void => {
+        this.activeUtterances.delete(primer);
+      };
+      primer.onend = releasePrimer;
+      primer.onerror = releasePrimer;
+      if (synth.paused) {
+        synth.resume();
+      }
+      synth.speak(primer);
+      this.selectPreferredVoice();
+    } catch {
+      // Ignore if speechSynthesis is restricted
+    }
+  }
+
+  private setSpeechDuck(active: boolean): void {
+    if (this.speechDuckReleaseTimer !== null) {
+      window.clearTimeout(this.speechDuckReleaseTimer);
+      this.speechDuckReleaseTimer = null;
+    }
+
+    this.speechDuckActive = active;
+
+    if (active && !this.disposed) {
+      this.speechDuckReleaseTimer = window.setTimeout(() => {
+        this.speechDuckReleaseTimer = null;
+        this.activeUtterances.clear();
+        this.setSpeechDuck(false);
+      }, 4200);
+    }
+
+    const ctx = this.ctx;
+    if (!ctx || !this.musicBus) return;
+
+    try {
+      const now = ctx.currentTime;
+      if (active) {
+        if (this.dramaSlowMoActive) return;
+        this.musicBus.gain.cancelScheduledValues(now);
+        this.musicBus.gain.setValueAtTime(this.musicBus.gain.value, now);
+        this.musicBus.gain.setTargetAtTime(0.16, now, 0.06);
+      } else {
+        const targetGain = this.dramaSlowMoActive ? 0.14 : 0.42;
+        this.musicBus.gain.cancelScheduledValues(now);
+        this.musicBus.gain.setValueAtTime(this.musicBus.gain.value, now);
+        this.musicBus.gain.setTargetAtTime(targetGain, now, 0.12);
+      }
+    } catch {
+      // Ignore WebAudio scheduling errors during teardown
+    }
+  }
+
   private speakWithCharacterProfile(
     speaker: VoiceSpeakerId,
     text: string,
     priority: 'high' | 'normal'
   ): void {
     if (this.disposed || !this.settings.voiceEnabled) return;
-    if (!text.trim()) return;
+    const normalized = text
+      .replace(/ah-?choo/gi, 'Achoo')
+      .replace(/×/g, ' times ')
+      .replace(/÷/g, ' divided by ')
+      .replace(/−/g, ' minus ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!normalized) return;
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     if (typeof SpeechSynthesisUtterance === 'undefined') return;
 
@@ -2063,8 +2182,12 @@ export class SoundEngine {
       const synth = window.speechSynthesis;
       if (priority === 'high') {
         this.stopActiveVoiceBuffers();
-        synth.cancel();
-      } else if (this.activeVoiceSources.size > 0) {
+        this.cancelSpeech();
+      } else if (
+        this.activeVoiceSources.size > 0 ||
+        this.activeUtterances.size > 0 ||
+        this.speechDeferTimer !== null
+      ) {
         return;
       }
 
@@ -2072,22 +2195,66 @@ export class SoundEngine {
         this.selectPreferredVoice();
       }
 
-      const profile =
-        CHARACTER_VOICE_PROFILES[speaker] ?? CHARACTER_VOICE_PROFILES.announcer;
-      const utterance = new SpeechSynthesisUtterance(text);
-
-      if (this.preferredVoice) {
-        utterance.voice = this.preferredVoice;
-        utterance.lang = this.preferredVoice.lang;
-      } else {
-        utterance.lang = 'en-GB';
+      if (this.speechDeferTimer !== null) {
+        window.clearTimeout(this.speechDeferTimer);
+        this.speechDeferTimer = null;
       }
 
-      utterance.pitch = Math.max(0.5, Math.min(2.0, profile.webSpeechPitch));
-      utterance.rate = Math.max(0.5, Math.min(2.0, profile.webSpeechRate));
-      utterance.volume = 0.96;
+      const gen = ++this.speechGen;
+      if (priority === 'normal') {
+        synth.cancel();
+      }
 
-      synth.speak(utterance);
+      this.speechDeferTimer = window.setTimeout(() => {
+        this.speechDeferTimer = null;
+        if (this.disposed || !this.settings.voiceEnabled || gen !== this.speechGen) {
+          return;
+        }
+
+        try {
+          if (!this.preferredVoice) {
+            this.selectPreferredVoice();
+          }
+
+          const profile =
+            CHARACTER_VOICE_PROFILES[speaker] ?? CHARACTER_VOICE_PROFILES.announcer;
+          const utterance = new SpeechSynthesisUtterance(normalized);
+
+          if (this.preferredVoice) {
+            utterance.voice = this.preferredVoice;
+            utterance.lang = this.preferredVoice.lang;
+          } else {
+            utterance.lang = 'en-GB';
+          }
+
+          utterance.pitch = Math.max(0.5, Math.min(2.0, profile.webSpeechPitch));
+          utterance.rate = Math.max(0.5, Math.min(2.0, profile.webSpeechRate));
+          utterance.volume = 0.96;
+
+          this.activeUtterances.add(utterance);
+
+          const finish = (): void => {
+            this.activeUtterances.delete(utterance);
+            if (gen === this.speechGen) {
+              this.setSpeechDuck(false);
+            }
+          };
+
+          utterance.onstart = (): void => {
+            if (this.disposed || gen !== this.speechGen) return;
+            this.setSpeechDuck(true);
+          };
+          utterance.onend = finish;
+          utterance.onerror = finish;
+
+          if (synth.paused) {
+            synth.resume();
+          }
+          synth.speak(utterance);
+        } catch {
+          this.setSpeechDuck(false);
+        }
+      }, 35);
     } catch {
       // Never throw if speechSynthesis is blocked or unavailable
     }
@@ -2192,6 +2359,14 @@ export class SoundEngine {
   }
 
   private cancelSpeech(): void {
+    this.speechGen++;
+    if (this.speechDeferTimer !== null) {
+      window.clearTimeout(this.speechDeferTimer);
+      this.speechDeferTimer = null;
+    }
+    this.activeUtterances.clear();
+    this.setSpeechDuck(false);
+
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     try {
       window.speechSynthesis.cancel();
