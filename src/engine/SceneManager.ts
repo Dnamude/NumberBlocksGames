@@ -3,6 +3,14 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import {
+  AtmosphereTheme,
+  DesktopQualityTier,
+  detectSoftwareRenderer,
+  IS_DESKTOP_EDITION,
+} from '../platform/capabilities';
+import { setMaxTextureAnisotropy } from '../utils/textures';
+import { UltraGraphicsPipeline } from './UltraGraphicsPipeline';
 
 interface CloudEntry {
   group: THREE.Group;
@@ -42,7 +50,11 @@ export class SceneManager {
   private envRT: THREE.WebGLRenderTarget | null = null;
   private composer: EffectComposer | null = null;
   private bloomPass: UnrealBloomPass | null = null;
+  private ultraPipeline: UltraGraphicsPipeline | null = null;
   private targetBloomStrength = 0.22;
+  private currentTheme: AtmosphereTheme = 'morning';
+  private desktopQuality: DesktopQualityTier = 'ultra';
+  private isSoftwareGpu = false;
   private readonly raceFog = new THREE.Fog('#88D4FF', 260, 820);
 
   private shakeIntensity = 0;
@@ -50,6 +62,7 @@ export class SceneManager {
   private shakeElapsed = 0;
 
   private readonly sunOffset = new THREE.Vector3(48, 72, 34);
+  private readonly sunScreenTemp = new THREE.Vector3();
   private readonly desiredCamPos = new THREE.Vector3();
   private readonly desiredLookAt = new THREE.Vector3();
   private readonly currentLookAt = new THREE.Vector3();
@@ -58,8 +71,13 @@ export class SceneManager {
   private cameraInitialized = false;
   private disposed = false;
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(
+    canvas: HTMLCanvasElement,
+    initialTheme: AtmosphereTheme = 'morning',
+    initialQuality: DesktopQualityTier = 'ultra'
+  ) {
     this.scene = new THREE.Scene();
+    this.currentTheme = initialTheme;
     // Crisp far-horizon linear fog: 0% fog from 0m to 260m so all karts, track, trees & gates are crystal clear!
     this.scene.fog = this.raceFog;
 
@@ -75,37 +93,49 @@ export class SceneManager {
       canvas,
       antialias: true,
       powerPreference: 'high-performance',
+      preserveDrawingBuffer: IS_DESKTOP_EDITION,
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(width, height, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.96;
+    // AgX preserves vivid Pixar toy-plastic chroma on bright yellow/red/blue Numberblocks without ACES hue shift!
+    this.renderer.toneMapping = THREE.AgXToneMapping;
+    this.renderer.toneMappingExposure = 1.02;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    const gl = this.renderer.getContext();
+    this.isSoftwareGpu = detectSoftwareRenderer(gl);
+    this.desktopQuality = this.isSoftwareGpu ? 'balanced' : initialQuality;
+
+    if (IS_DESKTOP_EDITION) {
+      setMaxTextureAnisotropy(Math.min(16, this.renderer.capabilities.getMaxAnisotropy()));
+    }
 
     // Procedural HDR Sunlit Numberland Studio Environment Map for rich clearcoat & chrome reflections
     this.envRT = this.createStudioEnvironmentMap();
     this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity = 0.50;
+    this.scene.environmentIntensity = 0.52;
 
-    // Rich Pixar sunlit Numberland lighting with crisp shadow contrast (zero chalky overexposure)
+    // Rich Pixar sunlit Numberland lighting with crisp shadow contrast
     this.hemiLight = new THREE.HemisphereLight('#7AD2FF', '#2E7D32', 0.62);
     this.scene.add(this.hemiLight);
 
+    const shadowRes = IS_DESKTOP_EDITION && !this.isSoftwareGpu ? 4096 : 2048;
+    const shadowHalf = IS_DESKTOP_EDITION ? 58 : 45;
     this.sunLight = new THREE.DirectionalLight('#FFF3CC', 2.25);
     this.sunLight.position.copy(this.sunOffset);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.width = 2048;
-    this.sunLight.shadow.mapSize.height = 2048;
+    this.sunLight.shadow.mapSize.width = shadowRes;
+    this.sunLight.shadow.mapSize.height = shadowRes;
     this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 220;
-    this.sunLight.shadow.camera.left = -45;
-    this.sunLight.shadow.camera.right = 45;
-    this.sunLight.shadow.camera.top = 45;
-    this.sunLight.shadow.camera.bottom = -45;
-    this.sunLight.shadow.bias = -0.0004;
-    this.sunLight.shadow.normalBias = 0.022;
+    this.sunLight.shadow.camera.far = IS_DESKTOP_EDITION ? 260 : 220;
+    this.sunLight.shadow.camera.left = -shadowHalf;
+    this.sunLight.shadow.camera.right = shadowHalf;
+    this.sunLight.shadow.camera.top = shadowHalf;
+    this.sunLight.shadow.camera.bottom = -shadowHalf;
+    this.sunLight.shadow.bias = -0.00035;
+    this.sunLight.shadow.normalBias = 0.020;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
@@ -113,24 +143,32 @@ export class SceneManager {
     this.fillLight.position.set(-40, 26, -38);
     this.scene.add(this.fillLight);
 
-    // Sky dome + warm golden sun halo flare
+    // Sky dome + warm golden sun halo flare (tagged skipAO so GTAO never shades sky!)
     this.skyDome = this.createSkyDome();
+    this.skyDome.userData.skipAO = true;
     this.scene.add(this.skyDome);
 
     this.sunFlareSprite = this.createSunFlareSprite();
+    this.sunFlareSprite.userData.skipAO = true;
     this.scene.add(this.sunFlareSprite);
 
     // Rainbow arc across the Numberland horizon
     this.rainbowGroup = this.createRainbowArc();
+    this.rainbowGroup.traverse((o) => {
+      o.userData.skipAO = true;
+    });
     this.scene.add(this.rainbowGroup);
 
-    // Distant snow-capped Numberland mountains
+    // Distant sculpted snow-capped Numberland mountain ridge rings
     this.mountainsGroup = this.createMountains();
     this.scene.add(this.mountainsGroup);
 
     // 18 stylized puffy 3D clouds
     this.cloudsGroup = new THREE.Group();
     this.createClouds(18);
+    this.cloudsGroup.traverse((o) => {
+      o.userData.skipAO = true;
+    });
     this.scene.add(this.cloudsGroup);
 
     // 4 stylized colorful striped hot-air balloons drifting across the Numberland sky
@@ -138,12 +176,145 @@ export class SceneManager {
     this.createHotAirBalloons();
     this.scene.add(this.balloonsGroup);
 
-    // True HDR Selective Bloom Pipeline (HalfFloatType + 4x MSAA + threshold > 1.0 so ONLY emissive magic glows!)
-    this.initPostProcessing(width, height);
+    // Post-processing: full Desktop Ultra multi-pass pipeline on Desktop, lean HDR Bloom on Web/Mobile
+    if (IS_DESKTOP_EDITION) {
+      try {
+        this.ultraPipeline = new UltraGraphicsPipeline(
+          this.renderer,
+          this.scene,
+          this.camera,
+          width,
+          height,
+          this.desktopQuality
+        );
+      } catch {
+        this.ultraPipeline = null;
+        this.initPostProcessing(width, height);
+      }
+    } else {
+      this.initPostProcessing(width, height);
+    }
+
+    this.setAtmosphereTheme(initialTheme);
   }
 
   public setFogEnabled(enabled: boolean): void {
     this.scene.fog = enabled ? this.raceFog : null;
+  }
+
+  public setDesktopQuality(tier: DesktopQualityTier): void {
+    const effectiveTier = this.isSoftwareGpu && tier === 'ultra' ? 'balanced' : tier;
+    this.desktopQuality = effectiveTier;
+    this.ultraPipeline?.applyQualityTier(effectiveTier);
+  }
+
+  public getDesktopQuality(): DesktopQualityTier {
+    return this.desktopQuality;
+  }
+
+  public isRunningSoftwareGpu(): boolean {
+    return this.isSoftwareGpu;
+  }
+
+  public setCinemaParams(boostFactor: number, focusDist: number, bokehAperture: number): void {
+    this.ultraPipeline?.setCinemaParams(boostFactor, focusDist, bokehAperture);
+  }
+
+  public capturePosterDataUrl(): string {
+    this.render();
+    return this.renderer.domElement.toDataURL('image/png');
+  }
+
+  public setAtmosphereTheme(theme: AtmosphereTheme): void {
+    this.currentTheme = theme;
+    const skyMat = this.skyDome.material as THREE.ShaderMaterial;
+    const u = skyMat.uniforms;
+
+    if (theme === 'sunset') {
+      this.sunOffset.set(74, 28, 62);
+      this.sunLight.color.set('#FFAE6D');
+      this.sunLight.intensity = 2.45;
+      this.hemiLight.color.set('#FFB085');
+      this.hemiLight.groundColor.set('#3E5E36');
+      this.hemiLight.intensity = 0.56;
+      this.fillLight.color.set('#A580FF');
+      this.fillLight.intensity = 0.44;
+      this.scene.environmentIntensity = 0.46;
+      this.renderer.toneMappingExposure = 1.00;
+      this.raceFog.color.set('#FFAD78');
+      this.raceFog.near = 230;
+      this.raceFog.far = 760;
+      this.sunFlareSprite.visible = true;
+      (this.sunFlareSprite.material as THREE.SpriteMaterial).opacity = 0.72;
+      this.rainbowGroup.visible = true;
+
+      if (u) {
+        u.topColor.value.set('#283593');
+        u.midColor.value.set('#E65100');
+        u.horizonColor.value.set('#FFCC80');
+        u.groundColor.value.set('#4E6E3A');
+        u.sunColor.value.set('#FFE082');
+        u.cloudColor.value.set('#FFD8B8');
+        u.sunDir.value.copy(this.sunOffset).normalize();
+        if (u.uStarlightMix) u.uStarlightMix.value = 0.0;
+      }
+    } else if (theme === 'starlight') {
+      this.sunOffset.set(-45, 58, 52);
+      this.sunLight.color.set('#B3D8FF');
+      this.sunLight.intensity = 1.15;
+      this.hemiLight.color.set('#4A5FC1');
+      this.hemiLight.groundColor.set('#192B45');
+      this.hemiLight.intensity = 0.52;
+      this.fillLight.color.set('#B388FF');
+      this.fillLight.intensity = 0.45;
+      this.scene.environmentIntensity = 0.34;
+      this.renderer.toneMappingExposure = 1.05;
+      this.raceFog.color.set('#141E3C');
+      this.raceFog.near = 240;
+      this.raceFog.far = 780;
+      this.sunFlareSprite.visible = false;
+      this.rainbowGroup.visible = true;
+
+      if (u) {
+        u.topColor.value.set('#05091A');
+        u.midColor.value.set('#101B42');
+        u.horizonColor.value.set('#263268');
+        u.groundColor.value.set('#132238');
+        u.sunColor.value.set('#B3E5FC');
+        u.cloudColor.value.set('#5C6BC0');
+        u.sunDir.value.copy(this.sunOffset).normalize();
+        if (u.uStarlightMix) u.uStarlightMix.value = 1.0;
+      }
+    } else {
+      // Sunny Morning (default canonical Mount Numberland)
+      this.sunOffset.set(48, 72, 34);
+      this.sunLight.color.set('#FFF3CC');
+      this.sunLight.intensity = 2.25;
+      this.hemiLight.color.set('#7AD2FF');
+      this.hemiLight.groundColor.set('#2E7D32');
+      this.hemiLight.intensity = 0.62;
+      this.fillLight.color.set('#FFD180');
+      this.fillLight.intensity = 0.38;
+      this.scene.environmentIntensity = 0.52;
+      this.renderer.toneMappingExposure = 1.02;
+      this.raceFog.color.set('#88D4FF');
+      this.raceFog.near = 260;
+      this.raceFog.far = 820;
+      this.sunFlareSprite.visible = true;
+      (this.sunFlareSprite.material as THREE.SpriteMaterial).opacity = 0.55;
+      this.rainbowGroup.visible = true;
+
+      if (u) {
+        u.topColor.value.set('#0277BD');
+        u.midColor.value.set('#29B6F6');
+        u.horizonColor.value.set('#9BE2FF');
+        u.groundColor.value.set('#47B34B');
+        u.sunColor.value.set('#FFF6D0');
+        u.cloudColor.value.set('#FFFFFF');
+        u.sunDir.value.copy(this.sunOffset).normalize();
+        if (u.uStarlightMix) u.uStarlightMix.value = 0.0;
+      }
+    }
   }
 
   private initPostProcessing(width: number, height: number): void {
@@ -170,9 +341,9 @@ export class SceneManager {
       const bloomH = Math.max(1, Math.floor(height * 0.35));
       const bloomPass = new UnrealBloomPass(
         new THREE.Vector2(bloomW, bloomH),
-        0.22, // crisp selective emissive glow
-        0.32, // tight halo radius — zero milky screen haze!
-        1.28  // strictly > 1.0 HDR threshold so white blocks, sky, clouds & road NEVER bloom into fog!
+        0.22,
+        0.32,
+        1.28
       );
       composer.addPass(bloomPass);
 
@@ -339,8 +510,11 @@ export class SceneManager {
         groundColor: { value: new THREE.Color('#47B34B') },
         sunColor: { value: new THREE.Color('#FFF6D0') },
         cloudColor: { value: new THREE.Color('#FFFFFF') },
+        auroraColorA: { value: new THREE.Color('#00E5FF') },
+        auroraColorB: { value: new THREE.Color('#E040FB') },
         sunDir: { value: sunDir },
         uTime: { value: 0 },
+        uStarlightMix: { value: 0 },
       },
       vertexShader: `
         varying vec3 vLocalPos;
@@ -356,8 +530,11 @@ export class SceneManager {
         uniform vec3 groundColor;
         uniform vec3 sunColor;
         uniform vec3 cloudColor;
+        uniform vec3 auroraColorA;
+        uniform vec3 auroraColorB;
         uniform vec3 sunDir;
         uniform float uTime;
+        uniform float uStarlightMix;
         varying vec3 vLocalPos;
 
         float hash21(vec2 p) {
@@ -398,17 +575,35 @@ export class SceneManager {
             col = mix(horizonColor, midColor, t1);
             col = mix(col, topColor, t2);
 
-            // Soft directional Mie sunlit atmospheric scatter (linear-safe)
+            // Soft directional Mie sunlit atmospheric scatter (day/sunset)
             float sunDot = max(dot(dir, normalize(sunDir)), 0.0);
-            float mie = pow(sunDot, 10.0) * 0.28 + pow(sunDot, 64.0) * 0.24;
-            col = mix(col, sunColor, clamp(mie, 0.0, 0.42));
+            float mie = (pow(sunDot, 10.0) * 0.28 + pow(sunDot, 64.0) * 0.24) * (1.0 - uStarlightMix * 0.72);
+            col = mix(col, sunColor, clamp(mie, 0.0, 0.44));
 
             // Drifting painted Pixar cloud wisps high in the sky
             if (h > 0.05) {
               vec2 skyUv = dir.xz / (h + 0.35) * 1.45 + vec2(uTime * 0.008, uTime * 0.004);
               float n = fbm(skyUv);
               float wisp = smoothstep(0.54, 0.78, n) * smoothstep(0.05, 0.22, h) * (1.0 - smoothstep(0.62, 0.92, h));
-              col = mix(col, cloudColor, wisp * 0.46);
+              col = mix(col, cloudColor, wisp * mix(0.46, 0.16, uStarlightMix));
+            }
+
+            // Starlight Rainbow Grand Prix: twinkling starfield + undulating Aurora Borealis curtains!
+            if (uStarlightMix > 0.01 && h > 0.04) {
+              vec2 starGrid = floor((dir.xz / (h + 0.28)) * 58.0);
+              float starRand = hash21(starGrid);
+              if (starRand > 0.986) {
+                float twinkle = 0.55 + 0.45 * sin(uTime * (2.5 + starRand * 4.0) + starRand * 40.0);
+                float starVis = smoothstep(0.06, 0.28, h) * twinkle * uStarlightMix;
+                col += vec3(0.95, 0.97, 1.0) * starVis * 0.85;
+              }
+
+              // Undulating Aurora curtains sweeping across the mid-upper horizon
+              float wave = sin(dir.x * 4.5 + uTime * 0.45) * 0.12 + cos(dir.z * 3.2 - uTime * 0.32) * 0.09;
+              float band = exp(-pow((h - (0.32 + wave)) * 5.2, 2.0));
+              float ribbon = 0.55 + 0.45 * sin(dir.x * 11.0 - dir.z * 6.0 + uTime * 0.9);
+              vec3 auroraCol = mix(auroraColorA, auroraColorB, 0.5 + 0.5 * sin(dir.x * 3.0 + uTime * 0.35));
+              col += auroraCol * (band * ribbon * 0.55 * uStarlightMix);
             }
           } else {
             col = mix(horizonColor, groundColor, smoothstep(0.0, -0.32, h));
@@ -839,29 +1034,66 @@ export class SceneManager {
       skyMat.uniforms.uTime.value = time;
     }
     this.sunFlareSprite.position.set(
-      this.camera.position.x + 210,
-      this.camera.position.y + 245,
-      this.camera.position.z + 360
+      this.camera.position.x + this.sunOffset.x * 5.2,
+      this.camera.position.y + this.sunOffset.y * 4.2,
+      this.camera.position.z + this.sunOffset.z * 5.2
     );
     this.mountainsGroup.position.set(focusPos.x * 0.35, -18, focusPos.z * 0.35);
     this.rainbowGroup.position.set(focusPos.x * 0.65 + 15, focusPos.y - 115, focusPos.z + 280);
 
-    if (this.bloomPass) {
-      const alpha = 1 - Math.exp(-Math.min(dt, 0.1) * 7.5);
+    const bloomAlpha = 1 - Math.exp(-Math.min(dt, 0.1) * 7.5);
+    if (this.ultraPipeline) {
+      const nextBloom = THREE.MathUtils.lerp(
+        this.ultraPipeline.getBloomStrength(),
+        this.targetBloomStrength,
+        bloomAlpha
+      );
+      this.ultraPipeline.setBloomStrength(nextBloom);
+
+      // Project distant sun position to screen UV for Volumetric Crepuscular Sun Shafts
+      this.sunScreenTemp.copy(this.sunFlareSprite.position).project(this.camera);
+      const isInFront = this.sunScreenTemp.z < 1.0;
+      const uvX = this.sunScreenTemp.x * 0.5 + 0.5;
+      const uvY = this.sunScreenTemp.y * 0.5 + 0.5;
+      const offscreenFade = isInFront
+        ? THREE.MathUtils.clamp(
+            1 - Math.max(Math.abs(uvX - 0.5) - 0.55, Math.abs(uvY - 0.5) - 0.55) * 1.4,
+            0,
+            1
+          )
+        : 0;
+      const baseShaft =
+        this.currentTheme === 'sunset'
+          ? 0.34
+          : this.currentTheme === 'starlight'
+            ? 0.0
+            : 0.20;
+      const shaftColor = this.currentTheme === 'sunset' ? '#FFAE63' : '#FFE8AD';
+      this.ultraPipeline.setSunScreen(uvX, uvY, baseShaft * offscreenFade, shaftColor);
+    } else if (this.bloomPass) {
       this.bloomPass.strength = THREE.MathUtils.lerp(
         this.bloomPass.strength,
         this.targetBloomStrength,
-        alpha
+        bloomAlpha
       );
     }
 
-    // Move sun shadow frustum smoothly around focusPos
+    // Move sun shadow frustum smoothly around focusPos (texel-snapped on Desktop Ultra to eliminate edge crawl!)
+    let targetX = focusPos.x;
+    let targetY = focusPos.y;
+    let targetZ = focusPos.z;
+    if (IS_DESKTOP_EDITION) {
+      const snapStep = 0.45;
+      targetX = Math.round(targetX / snapStep) * snapStep;
+      targetY = Math.round(targetY / snapStep) * snapStep;
+      targetZ = Math.round(targetZ / snapStep) * snapStep;
+    }
     this.sunLight.position.set(
-      focusPos.x + this.sunOffset.x,
-      focusPos.y + this.sunOffset.y,
-      focusPos.z + this.sunOffset.z
+      targetX + this.sunOffset.x,
+      targetY + this.sunOffset.y,
+      targetZ + this.sunOffset.z
     );
-    this.sunLight.target.position.copy(focusPos);
+    this.sunLight.target.position.set(targetX, targetY, targetZ);
     this.sunLight.target.updateMatrixWorld();
 
     // Gently drift clouds around the active area
@@ -1185,7 +1417,9 @@ export class SceneManager {
 
   public render(): void {
     if (this.disposed) return;
-    if (this.composer) {
+    if (this.ultraPipeline) {
+      this.ultraPipeline.render();
+    } else if (this.composer) {
       this.composer.render();
     } else {
       this.renderer.render(this.scene, this.camera);
@@ -1204,6 +1438,10 @@ export class SceneManager {
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(width, height, false);
+    if (this.ultraPipeline) {
+      this.ultraPipeline.resize(width, height);
+      return;
+    }
     const composerDpr = Math.min(window.devicePixelRatio || 1, 1.5);
     if (this.composer) {
       this.composer.setPixelRatio(composerDpr);
@@ -1219,6 +1457,11 @@ export class SceneManager {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+
+    if (this.ultraPipeline) {
+      this.ultraPipeline.dispose();
+      this.ultraPipeline = null;
+    }
 
     if (this.composer) {
       this.composer.dispose();

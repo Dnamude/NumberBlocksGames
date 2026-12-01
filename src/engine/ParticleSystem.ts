@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 
-type ParticleKind = 'confetti' | 'magic' | 'stardust' | 'dust' | 'mud' | 'block' | 'shockwave';
+type ParticleKind =
+  | 'confetti'
+  | 'magic'
+  | 'stardust'
+  | 'spark'
+  | 'dust'
+  | 'mud'
+  | 'block'
+  | 'shockwave';
 
 interface ParticleSlot {
   kind: ParticleKind;
@@ -40,10 +48,12 @@ export class ParticleSystem {
 
   constructor() {
     this.group = new THREE.Group();
+    this.group.userData.skipAO = true;
 
     const confettiGeom = new THREE.PlaneGeometry(0.42, 0.26);
     const magicGeom = new THREE.OctahedronGeometry(0.24, 0);
     const stardustGeom = new THREE.OctahedronGeometry(0.17, 0);
+    const sparkGeom = new THREE.OctahedronGeometry(0.14, 0);
     const dustGeom = new THREE.SphereGeometry(0.28, 10, 8);
     const mudGeom = new THREE.SphereGeometry(0.18, 8, 6);
     const blockGeom = new THREE.BoxGeometry(0.68, 0.68, 0.68);
@@ -53,6 +63,7 @@ export class ParticleSystem {
       confettiGeom,
       magicGeom,
       stardustGeom,
+      sparkGeom,
       dustGeom,
       mudGeom,
       blockGeom,
@@ -88,6 +99,20 @@ export class ParticleSystem {
         emissiveIntensity: 2.0,
         roughness: 0.12,
         metalness: 0.15,
+        transparent: true,
+        opacity: 1,
+        toneMapped: false,
+        depthWrite: false,
+      })
+    );
+
+    this.allocatePool('spark', 72, sparkGeom, () =>
+      new THREE.MeshStandardMaterial({
+        color: '#FFFFFF',
+        emissive: '#00E5FF',
+        emissiveIntensity: 2.1,
+        roughness: 0.1,
+        metalness: 0.2,
         transparent: true,
         opacity: 1,
         toneMapped: false,
@@ -151,6 +176,7 @@ export class ParticleSystem {
       mesh.visible = false;
       mesh.castShadow = kind === 'block';
       mesh.receiveShadow = false;
+      mesh.userData.skipAO = true;
       this.group.add(mesh);
 
       this.slots.push({
@@ -652,6 +678,62 @@ export class ParticleSystem {
       }
       slot.material.opacity = 1;
       slot.mesh.scale.setScalar(slot.startScale);
+      slot.mesh.visible = true;
+    }
+  }
+
+  public emitDriftSparks(origin: THREE.Vector3, tier: 1 | 2 | 3): void {
+    if (this.disposed) return;
+
+    const tierColor =
+      tier === 3 ? '#E040FB' : tier === 2 ? '#FF9100' : '#00E5FF';
+    const count = tier === 3 ? 6 : tier === 2 ? 5 : 4;
+
+    for (let i = 0; i < count; i++) {
+      const slot = this.acquireSlot('spark');
+      if (!slot) break;
+
+      const side = i % 2 === 0 ? -1 : 1;
+      const spreadX = side * (1.8 + Math.random() * 2.8 + tier * 0.45);
+      const speedY = 2.0 + Math.random() * (2.6 + tier * 0.6);
+      const speedZ = -3.4 - Math.random() * (2.8 + tier * 0.7);
+
+      slot.active = true;
+      slot.age = 0;
+      slot.maxAge = 0.24 + Math.random() * 0.14;
+      slot.mesh.position.set(
+        origin.x + (Math.random() - 0.5) * 0.28,
+        origin.y + 0.08 + Math.random() * 0.16,
+        origin.z + (Math.random() - 0.5) * 0.24
+      );
+      slot.mesh.rotation.set(
+        Math.random() * Math.PI,
+        Math.random() * Math.PI,
+        Math.random() * Math.PI
+      );
+      slot.velocity.set(spreadX, speedY, speedZ);
+      slot.rotVel.set(
+        (Math.random() - 0.5) * 14,
+        (Math.random() - 0.5) * 14,
+        (Math.random() - 0.5) * 14
+      );
+      slot.gravity = -14.0;
+      slot.groundY = origin.y - 0.06;
+      slot.bounceFactor = 0.35;
+      slot.startScale = 0.75 + tier * 0.18 + Math.random() * 0.3;
+      slot.endScale = 0.08;
+      slot.fadeOut = true;
+      slot.swirlPhase = 0;
+      slot.swirlSpeed = 0;
+
+      const isHotCore = i === 0;
+      slot.material.color.set(isHotCore ? '#FFFFFF' : tierColor);
+      if (slot.material instanceof THREE.MeshStandardMaterial) {
+        slot.material.emissive.set(tierColor);
+        slot.material.emissiveIntensity = 2.1;
+      }
+      slot.material.opacity = 1;
+      slot.mesh.scale.set(slot.startScale * 0.85, slot.startScale * 0.85, slot.startScale * 1.9);
       slot.mesh.visible = true;
     }
   }

@@ -1,0 +1,108 @@
+name: Release Numberblock Rally Desktop Ultra
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag name (e.g. v2.0.0-desktop-ultra)'
+        required: false
+        default: 'v2.0.0-desktop-ultra'
+        type: string
+
+jobs:
+  build-desktop:
+    name: Build Desktop (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Build offline Desktop Ultra bundle
+        run: npm run build:desktop
+
+      - name: Stage dist-desktop into electron/
+        run: node -e "const fs = require('node:fs'); fs.rmSync('electron/dist-desktop', { recursive: true, force: true }); fs.cpSync('dist-desktop', 'electron/dist-desktop', { recursive: true });"
+
+      - name: Install Electron dependencies
+        working-directory: electron
+        run: npm install
+
+      - name: Package installers with electron-builder
+        working-directory: electron
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder --config electron-builder.yml --publish never
+
+      - name: Upload built desktop installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-installers-${{ matrix.os }}
+          path: |
+            release-artifacts/*.dmg
+            release-artifacts/*.zip
+            release-artifacts/*.exe
+            release-artifacts/*.AppImage
+            release-artifacts/*.deb
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-desktop
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag_name }}"
+            if [ -z "$TAG" ]; then
+              TAG="v2.0.0-desktop-ultra"
+            fi
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Numberblock Rally! Desktop Ultra (${{ steps.meta.outputs.tag }})
+          files: release-files/*
+          generate_release_notes: true
+          body: |
+            ## Numberblock Rally! — Desktop Ultra Edition
+
+            Offline standalone 3D desktop app with bundled fonts, hardware-accelerated WebGL2 rendering, native PNG photo saving, and instant fullscreen (`F11` / `Cmd+Ctrl+F`).
+
+            ### Download & Install
+
+            - **macOS (Apple Silicon `arm64` & Intel `x64`)**: Download the `.dmg` (or `.zip`) matching your Mac.
+              - *Note on unsigned build*: Because this community release is ad-hoc signed without an Apple Developer ID, on first launch **Right-Click (or Control-Click) the app in Applications → Open → Open** (or allow in *System Settings → Privacy & Security*).
+            - **Windows (`x64`)**: Download the `.exe` installer (NSIS) for a Start Menu shortcut, or the portable `.exe` to run directly without installing.
+            - **Linux (`x64`)**: Download the `.AppImage` (`chmod +x` and run) or the `.deb` package (`sudo apt install ./Numberblock*.deb`).

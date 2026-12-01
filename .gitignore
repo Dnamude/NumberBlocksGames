@@ -1,5 +1,10 @@
 node_modules
 dist
+dist-desktop
+release-artifacts
+electron/dist-desktop
+electron/node_modules
 .DS_Store
 *.log
 scripts/.voice-cache.json
+

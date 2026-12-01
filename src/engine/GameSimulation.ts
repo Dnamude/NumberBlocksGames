@@ -9,7 +9,9 @@ import {
   RACE_LENGTH_PRESETS,
 } from '../data/numberblocks';
 import { StickerStore } from '../data/stickers';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
+  AtmosphereTheme,
   CountTargetSetting,
   GameMode,
   GameScreen,
@@ -24,6 +26,9 @@ import {
   PodiumResult,
   StickerId,
 } from '../types/game';
+import { getDesktopBridge, IS_DESKTOP_EDITION } from '../platform/capabilities';
+import { GamepadController } from '../input/GamepadController';
+import { DesktopHud } from '../ui/DesktopHud';
 import { UIManager } from '../ui/UIManager';
 import { NumberblockAnimState } from './NumberblockMesh';
 import { ParticleSystem } from './ParticleSystem';
@@ -31,6 +36,7 @@ import { createPoppedNumberblockActor, RallyKartRig } from './RallyKartMesh';
 import { SceneManager } from './SceneManager';
 import { TireTrailRenderer } from './TireTrailRenderer';
 import { RallyTrack } from './TrackBuilder';
+import { UltraWorldEnhancer } from './UltraWorldEnhancer';
 
 interface AiRacer {
   id: NumberblockId;
@@ -99,6 +105,19 @@ export class GameSimulation {
   private readonly sound: SoundEngine;
   private readonly particles: ParticleSystem;
   private readonly tireTrails: TireTrailRenderer;
+  private readonly gamepad = new GamepadController();
+  private readonly desktopHud: DesktopHud | null = null;
+  private ultraWorld: UltraWorldEnhancer | null = null;
+  private photoControls: OrbitControls | null = null;
+  private isPhotoMode = false;
+  private photoFov = 50;
+  private photoBokeh = 0.55;
+  private driftCharge = 0;
+  private driftTier: 0 | 1 | 2 | 3 = 0;
+  private driftSparkTimer = 0;
+  private activeGamepad = false;
+  private boostVisualFactor = 0;
+  private bokehVisualFactor = 0;
   private readonly stickerStore = new StickerStore();
   private activeBlobClusterId = -1;
   private activeBlobClusterCount = 0;
@@ -238,7 +257,11 @@ export class GameSimulation {
     this.sound = sound;
     this.settings = { ...initialSettings };
 
-    this.sceneManager = new SceneManager(canvas);
+    this.sceneManager = new SceneManager(
+      canvas,
+      this.settings.atmosphereTheme,
+      this.settings.desktopQuality
+    );
     this.particles = new ParticleSystem();
     this.sceneManager.scene.add(this.particles.group);
     this.tireTrails = new TireTrailRenderer();
@@ -248,7 +271,16 @@ export class GameSimulation {
     this.track = new RallyTrack(this.mode, this.settings.maxCountTarget, initialLength);
     this.sceneManager.scene.add(this.track.group);
 
+    if (IS_DESKTOP_EDITION) {
+      this.ultraWorld = new UltraWorldEnhancer(this.track, this.settings.atmosphereTheme);
+      this.ultraWorld.setQuality(this.sceneManager.getDesktopQuality());
+      this.sceneManager.scene.add(this.ultraWorld.group);
+    }
+
     this.playerKart = new RallyKartRig(this.selectedRacer);
+    if (IS_DESKTOP_EDITION) {
+      this.playerKart.enableHeroSpotLight();
+    }
     this.playerKart.group.visible = false;
     this.sceneManager.scene.add(this.playerKart.group);
 
@@ -263,7 +295,31 @@ export class GameSimulation {
     this.garageKart.group.position.set(0, 0.24, 0);
     this.garageTurntableSpin.add(this.garageKart.group);
 
+    const uiRoot = document.getElementById('ui-root');
+    if (IS_DESKTOP_EDITION && uiRoot) {
+      this.desktopHud = new DesktopHud(uiRoot, {
+        onTogglePhotoMode: () => this.togglePhotoMode(),
+        onSavePhoto: () => void this.savePhotoPoster(),
+        onToggleFullscreen: () => void this.toggleDesktopFullscreen(),
+        onChangeAtmosphere: (theme) => {
+          this.updateSettings({ ...this.settings, atmosphereTheme: theme });
+        },
+        onPhotoFovChange: (fov) => {
+          this.photoFov = THREE.MathUtils.clamp(fov, 25, 85);
+          if (this.isPhotoMode) {
+            this.sceneManager.camera.fov = this.photoFov;
+            this.sceneManager.camera.updateProjectionMatrix();
+          }
+        },
+        onPhotoBokehChange: (aperture) => {
+          this.photoBokeh = THREE.MathUtils.clamp(aperture, 0, 1);
+        },
+      });
+      this.syncDesktopMinimapTrack();
+    }
+
     this.setupTitleLineup();
+    this.applyNightLightsToAllKarts();
     this.ui.updateStickerBook(this.stickerStore.getUnlocked());
   }
 
@@ -320,12 +376,15 @@ export class GameSimulation {
     this.cancelGarageTour();
     this.clearPitStopTimer();
     this.cancelDramaSequence();
+    this.exitPhotoModeIfActive();
     this.paused = false;
 
     this.screen = 'garage';
     this.ui.setScreen('garage');
     this.ui.setSelectedRacer(this.selectedRacer);
     this.ui.hideCountdown();
+    this.desktopHud?.setVisible(false);
+    this.sceneManager.setCinemaParams(0, 12, 0);
     this.sound.playUiClick();
     this.sound.startMusic('menu');
 
@@ -336,6 +395,7 @@ export class GameSimulation {
     this.ui.hideForkBanner();
     this.sceneManager.setFogEnabled(false);
     this.track.group.visible = false;
+    if (this.ultraWorld) this.ultraWorld.group.visible = false;
     this.playerKart.group.visible = false;
     this.setAiRacersVisible(false);
     this.setTitleKartsVisible(false);
@@ -585,6 +645,7 @@ export class GameSimulation {
     this.raceSessionId++;
     this.cancelGarageTour();
     this.clearPitStopTimer();
+    this.exitPhotoModeIfActive();
     this.paused = false;
 
     this.sound.playUiClick();
@@ -594,15 +655,23 @@ export class GameSimulation {
     this.clearDramaFlights();
     this.cancelDramaSequence();
     this.ui.hideForkBanner();
+    this.desktopHud?.setVisible(false);
     this.activeBlobClusterId = -1;
     this.activeBlobClusterCount = 0;
     this.arrayMorphToggleIndex = 0;
+    this.driftCharge = 0;
+    this.driftTier = 0;
+    this.driftSparkTimer = 0;
+    this.boostVisualFactor = 0;
+    this.bokehVisualFactor = 0;
+    this.sceneManager.setCinemaParams(0, 12, 0);
     this.sceneManager.setFogEnabled(true);
 
     // Rebuild fresh track for the selected mode, count goal & race length
     this.rebuildTrack(this.mode, this.settings.maxCountTarget);
     this.track.setStartLightStage('off');
     this.track.group.visible = true;
+    if (this.ultraWorld) this.ultraWorld.group.visible = true;
     this.garageGroup.visible = false;
     this.disposeTitleKarts();
 
@@ -668,6 +737,7 @@ export class GameSimulation {
     this.screen = 'countdown';
     this.ui.setScreen('countdown');
     this.ui.hideCountdown();
+    this.desktopHud?.setVisible(true);
     this.sound.updateKartMotion(0, false, false);
     this.sound.setFinalStretch(false);
     this.sound.startMusic('race');
@@ -678,6 +748,10 @@ export class GameSimulation {
 
   public togglePause(forcePaused?: boolean): void {
     if (this.disposed) return;
+    if (this.isPhotoMode) {
+      this.togglePhotoMode(false);
+      return;
+    }
     if (this.screen !== 'playing' && this.screen !== 'countdown') return;
     this.paused = forcePaused !== undefined ? forcePaused : !this.paused;
     if (this.paused) {
@@ -685,13 +759,151 @@ export class GameSimulation {
     }
   }
 
+  public togglePhotoMode(forceActive?: boolean): void {
+    if (this.disposed || !IS_DESKTOP_EDITION || !this.desktopHud) return;
+    if (this.screen !== 'playing' && this.screen !== 'countdown' && !this.isPhotoMode) return;
+    const next = forceActive !== undefined ? forceActive : !this.isPhotoMode;
+    if (next === this.isPhotoMode) return;
+
+    this.isPhotoMode = next;
+    if (next) {
+      this.photoFov = Math.round(this.sceneManager.camera.fov);
+      this.sound.updateKartMotion(0, false, false);
+      const controls = new OrbitControls(
+        this.sceneManager.camera,
+        this.sceneManager.renderer.domElement
+      );
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.08;
+      controls.minDistance = 3.2;
+      controls.maxDistance = 34;
+      controls.maxPolarAngle = Math.PI * 0.49;
+      controls.target.copy(this.playerKart.group.position).add(new THREE.Vector3(0, 1.35, 0));
+      controls.update();
+      this.photoControls = controls;
+      this.desktopHud.setVisible(true);
+      this.desktopHud.setPhotoMode(true, this.photoFov, this.photoBokeh, this.settings.atmosphereTheme);
+      this.sound.playUiClick();
+    } else {
+      this.exitPhotoModeIfActive();
+      this.sound.playUiClick();
+    }
+  }
+
+  private exitPhotoModeIfActive(): void {
+    if (this.photoControls) {
+      this.photoControls.dispose();
+      this.photoControls = null;
+    }
+    if (this.isPhotoMode) {
+      this.isPhotoMode = false;
+      this.desktopHud?.setPhotoMode(false);
+      this.sceneManager.setCinemaParams(0, 12, 0);
+    }
+  }
+
+  private async savePhotoPoster(): Promise<void> {
+    if (this.disposed || !IS_DESKTOP_EDITION) return;
+    const prevVisible = true;
+    void prevVisible;
+    const dataUrl = this.sceneManager.capturePosterDataUrl();
+    const spec = NUMBERBLOCK_SPECS[this.currentNumber];
+    const suggestedName = `numberblock-rally-${spec.name.toLowerCase()}-${Date.now()}.png`;
+    const bridge = getDesktopBridge();
+    if (bridge) {
+      const res = await bridge.savePhotoPng(dataUrl, suggestedName).catch(() => ({ saved: false }));
+      if (res.saved) {
+        this.sound.playCombineMagic();
+        this.desktopHud?.showPhotoSavedToast('4K Poster Saved!');
+      }
+      return;
+    }
+    // Browser ?ultra=1 fallback download
+    try {
+      const link = document.createElement('a');
+      link.href = dataUrl;
+      link.download = suggestedName;
+      link.click();
+      this.sound.playCombineMagic();
+      this.desktopHud?.showPhotoSavedToast('Poster Downloaded!');
+    } catch {
+      // Ignore browser download restrictions
+    }
+  }
+
+  private async toggleDesktopFullscreen(): Promise<void> {
+    const bridge = getDesktopBridge();
+    if (bridge) {
+      await bridge.toggleFullscreen().catch(() => false);
+      return;
+    }
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen?.();
+      } else {
+        await document.exitFullscreen?.();
+      }
+    } catch {
+      // Ignore browser fullscreen errors
+    }
+  }
+
+  private getNightLightIntensity(theme: AtmosphereTheme = this.settings.atmosphereTheme): number {
+    if (theme === 'starlight') return 1.0;
+    if (theme === 'sunset') return 0.48;
+    return 0.0;
+  }
+
+  private applyNightLightsToAllKarts(): void {
+    const intensity = this.getNightLightIntensity();
+    this.playerKart.setNightLights(intensity);
+    for (const k of this.titleKarts) k.setNightLights(intensity);
+    for (const r of this.aiRacers) r.kart.setNightLights(intensity);
+  }
+
+  private syncDesktopMinimapTrack(): void {
+    if (!this.desktopHud) return;
+    const pts: Array<{ x: number; z: number }> = [];
+    const steps = 64;
+    for (let i = 0; i <= steps; i++) {
+      const s = (i / steps) * this.track.length;
+      const sample = this.track.sampleAt(s);
+      pts.push({ x: sample.position.x, z: sample.position.z });
+    }
+    const markers: Array<{ x: number; z: number; kind: 'fork' | 'pitstop' | 'finish' }> = [];
+    for (const f of this.track.features) {
+      if (f.type === 'fork-choice') {
+        const s = this.track.sampleAt(f.z);
+        markers.push({ x: s.position.x, z: s.position.z, kind: 'fork' });
+      }
+    }
+    const pitS = this.track.sampleAt(14 + (this.track.length - 56) * 0.46);
+    markers.push({ x: pitS.position.x, z: pitS.position.z, kind: 'pitstop' });
+    const finS = this.track.sampleAt(this.track.length - 44);
+    markers.push({ x: finS.position.x, z: finS.position.z, kind: 'finish' });
+    this.desktopHud.setTrackOutline(pts, markers);
+  }
+
   public updateSettings(settings: ParentSettings): void {
     if (this.disposed) return;
     const prevTarget = this.settings.maxCountTarget;
     const prevLength = this.settings.raceLength;
+    const prevTheme = this.settings.atmosphereTheme;
+    const prevQuality = this.settings.desktopQuality;
     this.settings = { ...settings };
     this.sound.updateSettings(this.settings);
     this.ui.updateSettings(this.settings);
+
+    if (prevTheme !== settings.atmosphereTheme) {
+      this.sceneManager.setAtmosphereTheme(settings.atmosphereTheme);
+      this.ultraWorld?.setTheme(settings.atmosphereTheme);
+      this.applyNightLightsToAllKarts();
+    }
+
+    if (prevQuality !== settings.desktopQuality) {
+      this.sceneManager.setDesktopQuality(settings.desktopQuality);
+      this.ultraWorld?.setQuality(this.sceneManager.getDesktopQuality());
+    }
 
     if (
       this.screen === 'title' &&
@@ -751,6 +963,7 @@ export class GameSimulation {
         }
         this.screen = 'playing';
         this.ui.setScreen('playing');
+        this.desktopHud?.setVisible(true);
         this.boostTimer = Math.max(this.boostTimer, 2.5);
         this.boostCharge = 0;
         this.sound.playBoost();
@@ -810,6 +1023,7 @@ export class GameSimulation {
       }
       this.screen = 'playing';
       this.ui.setScreen('playing');
+      this.desktopHud?.setVisible(true);
       this.boostTimer = Math.max(this.boostTimer, 2.5);
       this.boostCharge = 0;
       this.sound.playBoost();
@@ -841,6 +1055,7 @@ export class GameSimulation {
     this.cancelGarageTour();
     this.clearPitStopTimer();
     this.cancelDramaSequence();
+    this.exitPhotoModeIfActive();
     this.sound.updateKartMotion(0, false, false);
     this.sound.setFinalStretch(false);
 
@@ -860,6 +1075,12 @@ export class GameSimulation {
     this.garageTurntableSpin.remove(this.garageKart.group);
     this.garageKart.dispose();
 
+    if (this.ultraWorld) {
+      this.sceneManager.scene.remove(this.ultraWorld.group);
+      this.ultraWorld.dispose();
+      this.ultraWorld = null;
+    }
+
     this.sceneManager.scene.remove(this.track.group);
     this.track.dispose();
 
@@ -869,6 +1090,7 @@ export class GameSimulation {
     this.sceneManager.scene.remove(this.tireTrails.group);
     this.tireTrails.dispose();
 
+    this.desktopHud?.dispose();
     this.sceneManager.dispose();
   }
 
@@ -880,6 +1102,7 @@ export class GameSimulation {
     this.raceSessionId++;
     this.cancelGarageTour();
     this.clearPitStopTimer();
+    this.exitPhotoModeIfActive();
     this.paused = false;
 
     this.screen = 'title';
@@ -888,6 +1111,8 @@ export class GameSimulation {
     this.ui.setSelectedRacer(this.selectedRacer);
     this.ui.hideCountdown();
     this.ui.hideForkBanner();
+    this.desktopHud?.setVisible(false);
+    this.sceneManager.setCinemaParams(0, 12, 0);
     this.sound.updateKartMotion(0, false, false);
     this.sound.setFinalStretch(false);
     this.sound.startMusic('menu');
@@ -903,6 +1128,7 @@ export class GameSimulation {
     }
 
     this.track.group.visible = true;
+    if (this.ultraWorld) this.ultraWorld.group.visible = true;
     this.garageGroup.visible = false;
     this.playerKart.group.visible = false;
     this.disposeAiRacers();
@@ -910,11 +1136,23 @@ export class GameSimulation {
   }
 
   private rebuildTrack(mode: GameMode, maxCountTarget: CountTargetSetting): void {
+    if (this.ultraWorld) {
+      this.sceneManager.scene.remove(this.ultraWorld.group);
+      this.ultraWorld.dispose();
+      this.ultraWorld = null;
+    }
     this.sceneManager.scene.remove(this.track.group);
     this.track.dispose();
     const trackLength = RACE_LENGTH_PRESETS[this.settings.raceLength].trackLength;
     this.track = new RallyTrack(mode, maxCountTarget, trackLength);
     this.sceneManager.scene.add(this.track.group);
+
+    if (IS_DESKTOP_EDITION) {
+      this.ultraWorld = new UltraWorldEnhancer(this.track, this.settings.atmosphereTheme);
+      this.ultraWorld.setQuality(this.sceneManager.getDesktopQuality());
+      this.sceneManager.scene.add(this.ultraWorld.group);
+      this.syncDesktopMinimapTrack();
+    }
   }
 
   private setupTitleLineup(): void {
@@ -927,6 +1165,7 @@ export class GameSimulation {
     }
     this.setTitleKartsVisible(true);
     this.positionTitleKartsOnTrack();
+    this.applyNightLightsToAllKarts();
   }
 
   private positionTitleKartsOnTrack(): void {
@@ -1049,6 +1288,7 @@ export class GameSimulation {
       this.placeKartOnTrack(kart, racer.s, racer.laneX, 0, 0);
       this.aiRacers.push(racer);
     });
+    this.applyNightLightsToAllKarts();
   }
 
   private setAiRacersVisible(visible: boolean): void {
@@ -1229,12 +1469,14 @@ export class GameSimulation {
         break;
     }
 
-    const particleDt =
-      this.screen === 'playing' && !this.paused && this.slowMoTimer > 0
-        ? dt * 0.42
-        : dt;
-    this.particles.update(particleDt);
-    this.updatePoppedActors(particleDt);
+    if (!this.isPhotoMode) {
+      const particleDt =
+        this.screen === 'playing' && !this.paused && this.slowMoTimer > 0
+          ? dt * 0.42
+          : dt;
+      this.particles.update(particleDt);
+      this.updatePoppedActors(particleDt);
+    }
   }
 
   private updateTitle(dt: number): void {
@@ -1262,6 +1504,7 @@ export class GameSimulation {
       true
     );
     this.sceneManager.updateEnvironment(dt, this.elapsedTime, gantrySample.position);
+    this.ultraWorld?.update(dt, this.elapsedTime, this.sceneManager.camera.position);
   }
 
   private updateGarage(dt: number): void {
@@ -1298,6 +1541,12 @@ export class GameSimulation {
   }
 
   private updateCountdown(dt: number): void {
+    if (this.isPhotoMode) {
+      this.photoControls?.update();
+      const focusDist = this.sceneManager.camera.position.distanceTo(this.playerKart.group.position);
+      this.sceneManager.setCinemaParams(0, focusDist, this.photoBokeh);
+      return;
+    }
     this.track.update(dt, this.elapsedTime);
 
     if (!this.paused) {
@@ -1336,6 +1585,8 @@ export class GameSimulation {
           );
           this.screen = 'playing';
           this.ui.setScreen('playing');
+          this.desktopHud?.setVisible(true);
+          this.applyNightLightsToAllKarts();
           this.countdownHideTimer = COUNTDOWN_STEP_SECONDS;
           this.boostTimer = 0.85;
           // Give starting-grid AI smooth launch parity so the pack peels off cleanly together!
@@ -1368,9 +1619,29 @@ export class GameSimulation {
       dt
     );
     this.sceneManager.updateEnvironment(dt, this.elapsedTime, this.playerKart.group.position);
+    this.ultraWorld?.update(dt, this.elapsedTime, this.sceneManager.camera.position);
   }
 
   private updatePlaying(dt: number): void {
+    // Poll Xbox / PlayStation / Switch Pro Gamepad cleanly
+    const gp = this.gamepad.poll();
+    this.activeGamepad = gp.connected;
+    if (gp.photoPressed && IS_DESKTOP_EDITION) {
+      this.togglePhotoMode();
+    }
+    if (gp.pausePressed) {
+      this.togglePause();
+    }
+
+    // Cinematic Photo Mode: freeze simulation cleanly, orbit freely with custom FOV & Bokeh DoF!
+    if (this.isPhotoMode) {
+      this.photoControls?.update();
+      const focusDist = this.sceneManager.camera.position.distanceTo(this.playerKart.group.position);
+      this.sceneManager.setCinemaParams(0, focusDist, this.photoBokeh);
+      this.sceneManager.updateEnvironment(dt, this.elapsedTime, this.playerKart.group.position);
+      return;
+    }
+
     if (this.countdownHideTimer > 0) {
       this.countdownHideTimer -= dt;
       if (this.countdownHideTimer <= 0) {
@@ -1402,22 +1673,24 @@ export class GameSimulation {
     if (this.bumpSlowTimer > 0) this.bumpSlowTimer = Math.max(0, this.bumpSlowTimer - simDt);
     if (this.sneezeAnimTimer > 0) this.sneezeAnimTimer = Math.max(0, this.sneezeAnimTimer - simDt);
 
-    // Combine keyboard & touch input
+    // Combine keyboard, touch & Gamepad input
     const left = this.keyboardInput.left || this.touchInput.left;
     const right = this.keyboardInput.right || this.touchInput.right;
     const jumpDown = this.keyboardInput.jump || this.touchInput.jump;
     const boostDown = this.keyboardInput.boost || this.touchInput.boost;
+    const driftHeld = Boolean(this.keyboardInput.drift || gp.driftHeld);
     const manualSteer = THREE.MathUtils.clamp(
       (left ? -1 : 0) +
         (right ? 1 : 0) +
         this.keyboardInput.steerAnalog +
-        this.touchInput.steerAnalog,
+        this.touchInput.steerAnalog +
+        gp.steerAnalog,
       -1,
       1
     );
 
-    const jumpJustPressed = jumpDown && !this.prevJumpPressed;
-    const boostJustPressed = boostDown && !this.prevBoostPressed;
+    const jumpJustPressed = (jumpDown && !this.prevJumpPressed) || gp.jumpPressed;
+    const boostJustPressed = (boostDown && !this.prevBoostPressed) || gp.boostPressed;
     this.prevJumpPressed = jumpDown;
     this.prevBoostPressed = boostDown;
 
@@ -1437,12 +1710,19 @@ export class GameSimulation {
     // Advance forward along track
     this.playerS += this.playerSpeed * simDt;
 
-    // Lateral steering (+ 1-Finger Drag-to-Steer & Toddler Auto-Steer Assist)
+    // Lateral steering (+ 1-Finger Drag-to-Steer, Drift Power-Slide & Toddler Auto-Steer Assist)
     const maxLane = this.track.roadHalfWidth - 1.9;
     let effectiveSteer = manualSteer;
     let lateralDelta = 0;
 
-    const steerRate = 12.5 + baseCruise * 0.14;
+    const isActivelyDrifting =
+      driftHeld &&
+      Math.abs(manualSteer) > 0.12 &&
+      this.playerY <= 0.08 &&
+      !this.activeDrama &&
+      !this.settings.autoSteerAssist;
+
+    const steerRate = (12.5 + baseCruise * 0.14) * (isActivelyDrifting ? 1.18 : 1.0);
     if (Math.abs(manualSteer) > 0.05) {
       lateralDelta = manualSteer * steerRate * simDt;
       this.playerLane = THREE.MathUtils.clamp(
@@ -1479,6 +1759,49 @@ export class GameSimulation {
       effectiveSteer = THREE.MathUtils.clamp(diff * 0.22, -0.55, 0.55);
     }
 
+    // Mario Kart Drift Mini-Turbo charging (Blue -> Orange -> Purple Ultra-Turbo!)
+    if (isActivelyDrifting) {
+      this.driftCharge = Math.min(1, this.driftCharge + simDt / 2.1);
+      const nextTier: 0 | 1 | 2 | 3 =
+        this.driftCharge >= 0.92 ? 3 : this.driftCharge >= 0.60 ? 2 : this.driftCharge >= 0.26 ? 1 : 0;
+      if (nextTier > this.driftTier) {
+        this.driftTier = nextTier;
+        this.sound.playUiClick();
+        this.gamepad.rumble(0.2 + nextTier * 0.1, 0.25, 85);
+      }
+      const activeDriftTier = this.driftTier;
+      if (activeDriftTier >= 1) {
+        this.driftSparkTimer += simDt;
+        if (this.driftSparkTimer >= 0.055) {
+          this.driftSparkTimer = 0;
+          const sparkSample = this.track.sampleAt(this.playerS);
+          const sparkPos = this.playerKart.group.position
+            .clone()
+            .addScaledVector(sparkSample.tangent, -1.05);
+          sparkPos.y += 0.22;
+          this.particles.emitDriftSparks(sparkPos, activeDriftTier as 1 | 2 | 3);
+        }
+      }
+    } else if (this.driftCharge > 0) {
+      if (this.driftTier >= 1 && !this.activeDrama) {
+        const boostDur = this.driftTier === 3 ? 2.6 : this.driftTier === 2 ? 1.85 : 1.15;
+        this.boostTimer = Math.max(this.boostTimer, boostDur);
+        this.sound.playBoost();
+        this.gamepad.rumble(0.45 + this.driftTier * 0.12, 0.35, 160);
+        if (this.driftTier === 3) {
+          this.particles.emitDramaShockwave(this.playerKart.group.position, '#E040FB');
+          this.setCommentary('ULTRA PURPLE DRIFT TURBO!');
+        } else if (this.driftTier === 2) {
+          this.setCommentary('Super Orange Drift Boost!');
+        } else {
+          this.setCommentary('Blue Mini-Turbo!');
+        }
+      }
+      this.driftCharge = 0;
+      this.driftTier = 0;
+      this.driftSparkTimer = 0;
+    }
+
     // Jump & Turbo Boost trigger
     if (jumpJustPressed || boostJustPressed) {
       this.tryJump(jumpJustPressed);
@@ -1497,6 +1820,7 @@ export class GameSimulation {
         this.particles.emitDust(landPos, 6);
         if (this.launchedFromRamp) {
           this.sceneManager.triggerCameraShake(0.24, 0.25);
+          this.gamepad.rumble(0.55, 0.35, 150);
         }
       }
       this.playerY = 0;
@@ -1506,11 +1830,11 @@ export class GameSimulation {
     const isAirborne = this.playerY > 0.08;
     this.wasAirborne = isAirborne;
 
-    // Position and orient player kart
-    const yawOffset = Math.atan2(
-      lateralDelta / Math.max(simDt, 0.001),
-      Math.max(this.playerSpeed, 10)
-    );
+    // Position and orient player kart (with expressive power-slide drift yaw!)
+    const driftYawExtra = isActivelyDrifting ? Math.sign(manualSteer) * 0.24 : 0;
+    const yawOffset =
+      Math.atan2(lateralDelta / Math.max(simDt, 0.001), Math.max(this.playerSpeed, 10)) +
+      driftYawExtra;
     this.placeKartOnTrack(
       this.playerKart,
       this.playerS,
@@ -1631,6 +1955,16 @@ export class GameSimulation {
       );
     }
     this.sceneManager.updateEnvironment(dt, this.elapsedTime, this.playerKart.group.position);
+    this.ultraWorld?.update(simDt, this.elapsedTime, this.sceneManager.camera.position);
+
+    // Smooth Desktop Cinema post-FX: boost peripheral speed blur + Bullet-Time Bokeh DoF
+    const targetBoostFx = this.boostTimer > 0 && !this.activeDrama ? 1.0 : 0.0;
+    const targetBokehFx = this.activeDrama ? 0.55 : 0.0;
+    const fxLerp = 1 - Math.exp(-7 * dt);
+    this.boostVisualFactor = THREE.MathUtils.lerp(this.boostVisualFactor, targetBoostFx, fxLerp);
+    this.bokehVisualFactor = THREE.MathUtils.lerp(this.bokehVisualFactor, targetBokehFx, fxLerp);
+    const focusDist = this.sceneManager.camera.position.distanceTo(this.playerKart.group.position);
+    this.sceneManager.setCinemaParams(this.boostVisualFactor, focusDist, this.bokehVisualFactor);
 
     // Check normalized Pit-Stop midpoint quiz (and 2nd Pit-Stop on Long races!)
     if (this.settings.pitStopQuizzes && !this.activeDrama) {
@@ -1691,13 +2025,14 @@ export class GameSimulation {
       false
     );
     this.sceneManager.updateEnvironment(dt, this.elapsedTime, this.playerKart.group.position);
+    this.ultraWorld?.update(dt, this.elapsedTime, this.sceneManager.camera.position);
   }
 
   private updatePodium(dt: number): void {
     this.track.update(dt, this.elapsedTime);
     this.podiumOrbitAngle += dt * 0.42;
 
-    this.playerKart.update(dt, this.elapsedTime, 0, 0, false, 'celebrate', 0);
+    this.playerKart.update(this.elapsedTime > 0 ? dt : 0, this.elapsedTime, 0, 0, false, 'celebrate', 0);
 
     // Keep AI buddies cheering near the finish area
     for (let i = 0; i < this.aiRacers.length; i++) {
@@ -1721,6 +2056,7 @@ export class GameSimulation {
       1.6
     );
     this.sceneManager.updateEnvironment(dt, this.elapsedTime, podiumCenter);
+    this.ultraWorld?.update(dt, this.elapsedTime, this.sceneManager.camera.position);
   }
 
   // =========================================================================
@@ -2811,17 +3147,28 @@ export class GameSimulation {
 
   private triggerPitStopChallenge(): void {
     this.cancelDramaSequence();
+    this.exitPhotoModeIfActive();
+    this.desktopHud?.setVisible(false);
+    this.sceneManager.setCinemaParams(0, 12, 0);
     this.ui.hideForkBanner();
     this.pitStopSolved = false;
     this.screen = 'pitstop';
 
     // Clear held inputs cleanly
-    this.keyboardInput = { left: false, right: false, jump: false, boost: false, steerAnalog: 0 };
+    this.keyboardInput = {
+      left: false,
+      right: false,
+      jump: false,
+      boost: false,
+      drift: false,
+      steerAnalog: 0,
+    };
     this.touchInput = {
       left: false,
       right: false,
       jump: false,
       boost: false,
+      drift: false,
       steerAnalog: 0,
       dragSteerX: null,
     };
@@ -2992,6 +3339,9 @@ export class GameSimulation {
 
   private finishRace(): void {
     this.cancelDramaSequence();
+    this.exitPhotoModeIfActive();
+    this.desktopHud?.setVisible(false);
+    this.sceneManager.setCinemaParams(0, 12, 0);
     this.ui.hideForkBanner();
     this.screen = 'podium';
     this.paused = false;
@@ -3099,6 +3449,7 @@ export class GameSimulation {
 
     const burstPos = this.playerKart.group.position.clone().add(new THREE.Vector3(0, 2.2, 0));
     this.particles.emitConfetti(burstPos, 48);
+    this.ultraWorld?.triggerFinishFireworks(this.playerKart.group.position);
 
     this.ui.showPodium(result);
     this.ui.setScreen('podium');
@@ -3173,8 +3524,36 @@ export class GameSimulation {
       starsEarned: this.bonusStars,
       commentary: this.commentary,
       isBoosting: this.boostTimer > 0 && !this.activeDrama,
+      driftCharge: this.driftCharge,
+      driftTier: this.driftTier,
+      isPhotoMode: this.isPhotoMode,
+      activeGamepad: this.activeGamepad,
+      atmosphereTheme: this.settings.atmosphereTheme,
     };
     this.ui.updateHud(hud);
+
+    if (this.desktopHud) {
+      this.desktopHud.update(hud);
+      const racers: Array<{ id: number; x: number; z: number; color: string; isPlayer: boolean }> =
+        [];
+      for (const ai of this.aiRacers) {
+        racers.push({
+          id: ai.id,
+          x: ai.kart.group.position.x,
+          z: ai.kart.group.position.z,
+          color: NUMBERBLOCK_SPECS[ai.id].primaryColor,
+          isPlayer: false,
+        });
+      }
+      racers.push({
+        id: this.currentNumber,
+        x: this.playerKart.group.position.x,
+        z: this.playerKart.group.position.z,
+        color: NUMBERBLOCK_SPECS[this.currentNumber].primaryColor,
+        isPlayer: true,
+      });
+      this.desktopHud.updateMinimap(racers);
+    }
   }
 
   private applyPlayerNumberChange(nextVal: NumberblockId): void {

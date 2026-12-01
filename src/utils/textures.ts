@@ -14,6 +14,17 @@ function makeCanvas(width: number, height: number): {
   return { canvas, ctx };
 }
 
+let maxTextureAnisotropy = 8;
+
+export function setMaxTextureAnisotropy(max: number): void {
+  const safeMax = Number.isFinite(max) ? Math.max(1, Math.min(16, Math.round(max))) : 8;
+  maxTextureAnisotropy = safeMax;
+}
+
+export function getMaxTextureAnisotropy(): number {
+  return maxTextureAnisotropy;
+}
+
 function finalizeTexture(
   canvas: HTMLCanvasElement,
   options?: {
@@ -22,6 +33,7 @@ function finalizeTexture(
     wrapS?: THREE.Wrapping;
     wrapT?: THREE.Wrapping;
     anisotropy?: number;
+    useMaxAnisotropy?: boolean;
     srgb?: boolean;
   }
 ): THREE.CanvasTexture {
@@ -32,7 +44,10 @@ function finalizeTexture(
   if (options?.repeatX !== undefined && options?.repeatY !== undefined) {
     texture.repeat.set(options.repeatX, options.repeatY);
   }
-  texture.anisotropy = options?.anisotropy ?? 8;
+  const desired = options?.useMaxAnisotropy
+    ? maxTextureAnisotropy
+    : (options?.anisotropy ?? maxTextureAnisotropy);
+  texture.anisotropy = Math.min(maxTextureAnisotropy, Math.max(1, desired));
   texture.needsUpdate = true;
   return texture;
 }
@@ -118,7 +133,7 @@ export function createRoadTexture(): THREE.CanvasTexture {
     wrapT: THREE.RepeatWrapping,
     repeatX: 1,
     repeatY: 16,
-    anisotropy: 8,
+    useMaxAnisotropy: true,
   });
 }
 
@@ -181,7 +196,7 @@ export function createRoadRoughnessTexture(): THREE.CanvasTexture {
     wrapT: THREE.RepeatWrapping,
     repeatX: 1,
     repeatY: 22,
-    anisotropy: 8,
+    useMaxAnisotropy: true,
     srgb: false,
   });
 }
@@ -313,7 +328,7 @@ export function createGrassTexture(): THREE.CanvasTexture {
     wrapT: THREE.RepeatWrapping,
     repeatX: 14,
     repeatY: 40,
-    anisotropy: 4,
+    useMaxAnisotropy: true,
   });
 }
 
@@ -347,7 +362,7 @@ export function createCheckerTexture(): THREE.CanvasTexture {
     wrapT: THREE.RepeatWrapping,
     repeatX: 2,
     repeatY: 1,
-    anisotropy: 8,
+    useMaxAnisotropy: true,
   });
 }
 
@@ -449,7 +464,7 @@ export function createWoodRampTexture(): THREE.CanvasTexture {
   return finalizeTexture(canvas, {
     wrapS: THREE.ClampToEdgeWrapping,
     wrapT: THREE.ClampToEdgeWrapping,
-    anisotropy: 8,
+    useMaxAnisotropy: true,
   });
 }
 
@@ -798,7 +813,7 @@ export function createNumberBadgeTexture(
   return finalizeTexture(canvas, {
     wrapS: THREE.ClampToEdgeWrapping,
     wrapT: THREE.ClampToEdgeWrapping,
-    anisotropy: 8,
+    useMaxAnisotropy: true,
   });
 }
 
@@ -940,7 +955,7 @@ export function createTrackNumberDecalTexture(num: number): THREE.CanvasTexture 
   return finalizeTexture(canvas, {
     wrapS: THREE.ClampToEdgeWrapping,
     wrapT: THREE.ClampToEdgeWrapping,
-    anisotropy: 8,
+    useMaxAnisotropy: true,
   });
 }
 
@@ -996,7 +1011,7 @@ export function createAsphaltBumpTexture(): THREE.CanvasTexture {
     wrapT: THREE.RepeatWrapping,
     repeatX: 4,
     repeatY: 64,
-    anisotropy: 8,
+    useMaxAnisotropy: true,
     srgb: false,
   });
 }
@@ -1128,7 +1143,7 @@ export function createWaterTexture(): THREE.CanvasTexture {
     wrapT: THREE.RepeatWrapping,
     repeatX: 2,
     repeatY: 16,
-    anisotropy: 8,
+    useMaxAnisotropy: true,
     srgb: true,
   });
 }

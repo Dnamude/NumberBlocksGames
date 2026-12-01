@@ -141,8 +141,12 @@ export class NumberblockRig {
   private readonly bodyGroup: THREE.Group;
   private faceGroup: THREE.Group;
   private readonly eyelids: THREE.Mesh[] = [];
+  private readonly pupilEntries: Array<{ mesh: THREE.Mesh; baseX: number }> = [];
+  private smoothedSteerLook = 0;
   private leftArm: THREE.Group;
   private rightArm: THREE.Group;
+  private leftLegGroup: THREE.Group;
+  private rightLegGroup: THREE.Group;
   private readonly tentacles: Array<{ pivot: THREE.Group; side: number; index: number }> = [];
   private readonly rocketFlames: THREE.Mesh[] = [];
   private readonly speedBoltWings: THREE.Group[] = [];
@@ -171,11 +175,14 @@ export class NumberblockRig {
     this.faceGroup = new THREE.Group();
     this.leftArm = new THREE.Group();
     this.rightArm = new THREE.Group();
+    this.leftLegGroup = new THREE.Group();
+    this.rightLegGroup = new THREE.Group();
     this.totalHeight = blockSize;
     this.baseNumberlingY = blockSize;
 
     const spec = NUMBERBLOCK_SPECS[id];
     this.numberling = createNumberlingSprite(id, spec.primaryColor);
+    this.numberling.userData.skipAO = true;
     this.group.add(this.numberling);
 
     this.currentLayoutOverride = this.normalizeLayoutOverride(layoutOverride);
@@ -406,6 +413,11 @@ export class NumberblockRig {
     this.leftArm = leftArm;
     this.rightArm = rightArm;
 
+    // Articulated compact pedalling legs & boots tucked cleanly beneath the base
+    const { leftLegGroup, rightLegGroup } = this.buildLegs(spec.id, overallSpanCols, spec.primaryColor);
+    this.leftLegGroup = leftLegGroup;
+    this.rightLegGroup = rightLegGroup;
+
     // Floating Numberling sprite above head (and above tall hats)
     let hatHeadroom = blockSize * 0.55;
     if (spec.accessory === 'top-hat') hatHeadroom = blockSize * 1.15;
@@ -467,6 +479,7 @@ export class NumberblockRig {
     this.blockMeshes.length = 0;
     this.blockBaseColors.length = 0;
     this.eyelids.length = 0;
+    this.pupilEntries.length = 0;
     this.tentacles.length = 0;
     this.rocketFlames.length = 0;
     this.speedBoltWings.length = 0;
@@ -515,6 +528,7 @@ export class NumberblockRig {
       pupil.scale.set(1, 1, 0.45);
       pupil.position.set(0, -s * 0.01, s * 0.068);
       eyeGroup.add(pupil);
+      this.pupilEntries.push({ mesh: pupil, baseX: 0 });
 
       const shine1 = new THREE.Mesh(new THREE.SphereGeometry(s * 0.032, 10, 10), shineMat);
       shine1.position.set(s * 0.038, s * 0.036, s * 0.1);
@@ -561,13 +575,15 @@ export class NumberblockRig {
         eyeball.scale.set(0.96, 1.08, 0.42);
         eyeGroup.add(eyeball);
 
+        const pupilBaseX = -side * s * 0.01;
         const pupil = new THREE.Mesh(
           new THREE.SphereGeometry(eyeRadius * 0.52, 14, 12),
           pupilMat
         );
         pupil.scale.set(1, 1, 0.45);
-        pupil.position.set(-side * s * 0.01, -s * 0.008, s * 0.048);
+        pupil.position.set(pupilBaseX, -s * 0.008, s * 0.048);
         eyeGroup.add(pupil);
+        this.pupilEntries.push({ mesh: pupil, baseX: pupilBaseX });
 
         const shine1 = new THREE.Mesh(new THREE.SphereGeometry(s * 0.023, 8, 8), shineMat);
         shine1.position.set(s * 0.024, s * 0.028, s * 0.072);
@@ -620,6 +636,7 @@ export class NumberblockRig {
       const cheek = new THREE.Mesh(new THREE.SphereGeometry(s * 0.052, 10, 10), cheekMat);
       cheek.scale.set(1.2, 0.8, 0.32);
       cheek.position.set(side * cheekSpread, -s * 0.13, s * 0.012);
+      cheek.userData.skipAO = true;
       this.faceGroup.add(cheek);
     }
   }
@@ -991,6 +1008,7 @@ export class NumberblockRig {
           const flame = new THREE.Mesh(new THREE.ConeGeometry(s * 0.1, s * 0.28, 12), flameMat);
           flame.rotation.x = Math.PI;
           flame.position.y = -s * 0.6;
+          flame.userData.skipAO = true;
           rocket.add(flame);
           this.rocketFlames.push(flame);
 
@@ -1542,6 +1560,59 @@ export class NumberblockRig {
     return { leftArm, rightArm };
   }
 
+  private buildLegs(
+    id: NumberblockId,
+    columns: number,
+    primaryColor: string
+  ): { leftLegGroup: THREE.Group; rightLegGroup: THREE.Group } {
+    const s = this.blockSize;
+    const legColor = id === 7 ? '#AB47BC' : id === 10 ? '#E53935' : primaryColor;
+    const bootColor = id === 2 ? '#8E24AA' : id === 10 ? '#FFFFFF' : legColor;
+    const legMat = new THREE.MeshPhysicalMaterial({
+      color: legColor,
+      clearcoat: 0.5,
+      roughness: 0.26,
+    });
+    const bootMat = new THREE.MeshPhysicalMaterial({
+      color: bootColor,
+      clearcoat: 0.65,
+      roughness: 0.2,
+    });
+
+    const spreadX = Math.min(s * 0.42, Math.max(s * 0.17, columns * 0.16 * s));
+
+    const makeLeg = (side: -1 | 1): THREE.Group => {
+      const pivot = new THREE.Group();
+      // Tuck pivot cleanly at base front so pumping knees/boots pedal forward toward pedals without clipping floor
+      pivot.position.set(side * spreadX, s * 0.08, s * 0.24);
+
+      const thigh = new THREE.Mesh(
+        new THREE.CapsuleGeometry(s * 0.068, s * 0.11, 5, 10),
+        legMat
+      );
+      thigh.rotation.x = Math.PI / 2.8;
+      thigh.position.set(0, -s * 0.03, s * 0.11);
+      thigh.castShadow = true;
+      pivot.add(thigh);
+
+      const boot = new THREE.Mesh(
+        new THREE.SphereGeometry(s * 0.092, 12, 10),
+        bootMat
+      );
+      boot.scale.set(0.95, 0.78, 1.32);
+      boot.position.set(0, -s * 0.06, s * 0.22);
+      boot.castShadow = true;
+      pivot.add(boot);
+
+      this.bodyGroup.add(pivot);
+      return pivot;
+    };
+
+    const rightLegGroup = makeLeg(-1);
+    const leftLegGroup = makeLeg(1);
+    return { leftLegGroup, rightLegGroup };
+  }
+
   public highlightBlock(index: number | null): void {
     this.highlightedIndex = index;
 
@@ -1567,9 +1638,27 @@ export class NumberblockRig {
     }
   }
 
-  public update(dt: number, time: number, animState: NumberblockAnimState): void {
-    void dt;
+  public update(
+    dt: number,
+    time: number,
+    animState: NumberblockAnimState,
+    steerLook = 0
+  ): void {
+    const clampedDt = Math.min(Math.max(dt, 0), 0.05);
     const t = time + this.phaseOffset;
+
+    // Smooth corner-looking pupil tracking
+    const targetLook = THREE.MathUtils.clamp(steerLook, -1, 1);
+    if (clampedDt > 0) {
+      const lookLerp = 1 - Math.exp(-14 * clampedDt);
+      this.smoothedSteerLook += (targetLook - this.smoothedSteerLook) * lookLerp;
+    } else {
+      this.smoothedSteerLook = targetLook;
+    }
+    const pupilShiftX = this.smoothedSteerLook * 0.032;
+    for (const entry of this.pupilEntries) {
+      entry.mesh.position.x = entry.baseX + pupilShiftX;
+    }
 
     // Periodic blinking (~3.2s cycle)
     const blinkCycle = (t % 3.2) / 3.2;
@@ -1587,6 +1676,10 @@ export class NumberblockRig {
     let squashY = 1;
     let rotX = 0;
     let rotZ = 0;
+    let leftLegRotX = 0;
+    let rightLegRotX = 0;
+    let leftLegY = this.blockSize * 0.08;
+    let rightLegY = this.blockSize * 0.08;
 
     if (animState === 'idle') {
       bobY = Math.sin(t * 3.1) * 0.025 * this.blockSize;
@@ -1597,6 +1690,8 @@ export class NumberblockRig {
       this.rightArm.rotation.z = -Math.sin(t * 3.0) * 0.14;
       this.leftArm.rotation.x = 0;
       this.rightArm.rotation.x = 0;
+      leftLegRotX = Math.sin(t * 3.0) * 0.08;
+      rightLegRotX = -Math.sin(t * 3.0) * 0.08;
     } else if (animState === 'racing') {
       bobY = Math.abs(Math.sin(t * 11)) * 0.022 * this.blockSize;
       rotX = 0.08 + Math.sin(t * 11) * 0.025;
@@ -1604,6 +1699,12 @@ export class NumberblockRig {
       this.rightArm.rotation.x = -0.55 - Math.sin(t * 12) * 0.12;
       this.leftArm.rotation.z = -0.22;
       this.rightArm.rotation.z = 0.22;
+      // Alternating pedalling rhythm tucked cleanly over the kart floor
+      const pedalWave = Math.sin(t * 13);
+      leftLegRotX = -0.28 + pedalWave * 0.34;
+      rightLegRotX = -0.28 - pedalWave * 0.34;
+      leftLegY = this.blockSize * 0.1 + Math.max(0, pedalWave) * this.blockSize * 0.035;
+      rightLegY = this.blockSize * 0.1 + Math.max(0, -pedalWave) * this.blockSize * 0.035;
     } else if (animState === 'celebrate') {
       const bounce = Math.abs(Math.sin(t * 7.5));
       bobY = bounce * 0.22 * this.blockSize;
@@ -1614,6 +1715,8 @@ export class NumberblockRig {
       this.rightArm.rotation.z = -0.85 - Math.sin(t * 12) * 0.35;
       this.leftArm.rotation.x = -0.25;
       this.rightArm.rotation.x = -0.25;
+      leftLegRotX = -0.2 + Math.sin(t * 15) * 0.28;
+      rightLegRotX = -0.2 - Math.sin(t * 15) * 0.28;
     } else if (animState === 'sneeze') {
       // Classic Nine "Achoo!" wobble
       const sneezeWave = Math.sin(t * 18);
@@ -1623,6 +1726,8 @@ export class NumberblockRig {
       squashX = 1.05 - Math.abs(sneezeWave) * 0.05;
       this.leftArm.rotation.z = 0.35;
       this.rightArm.rotation.z = -0.35;
+      leftLegRotX = -0.15;
+      rightLegRotX = -0.15;
     } else if (animState === 'bump') {
       const wobble = Math.sin(t * 22);
       rotZ = wobble * 0.16;
@@ -1631,7 +1736,14 @@ export class NumberblockRig {
       squashX = 1.08;
       this.leftArm.rotation.z = 0.65;
       this.rightArm.rotation.z = -0.65;
+      leftLegRotX = -0.25;
+      rightLegRotX = 0.15;
     }
+
+    this.leftLegGroup.rotation.x = leftLegRotX;
+    this.rightLegGroup.rotation.x = rightLegRotX;
+    this.leftLegGroup.position.y = leftLegY;
+    this.rightLegGroup.position.y = rightLegY;
 
     this.bodyGroup.position.y = bobY;
     this.bodyGroup.scale.set(squashX, squashY, squashX);

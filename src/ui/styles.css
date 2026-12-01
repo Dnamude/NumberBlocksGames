@@ -4675,3 +4675,683 @@ body,
     height: env(viewport-segment-height 0 0);
   }
 }
+
+/* ==========================================================================
+   7. Desktop Ultra Edition — Console HUD, Minimap, Speedometer, Photo Studio
+   ========================================================================== */
+
+.nb-hud-screen.nb-hide-touch-pads .nb-hud-bottom,
+.nb-hud-screen.nb-hide-touch-pads .nb-touch-hint {
+  display: none;
+}
+
+.nb-title-gear-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nb-download-desktop-btn {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.nb-download-desktop-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.nb-title-download-pill {
+  display: none;
+  min-height: 48px;
+  padding: 6px 14px;
+  border-radius: 16px;
+  font-size: 0.9rem;
+}
+
+@media (min-width: 960px) {
+  .nb-title-download-pill {
+    display: inline-flex;
+  }
+}
+
+/* Atmosphere Theme Pill Bar on Desktop Title Screen */
+.nb-theme-bar {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px;
+  border-radius: 999px;
+  background: rgba(16, 26, 48, 0.72);
+  border: 2.5px solid rgba(255, 255, 255, 0.85);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 8px 22px rgba(10, 18, 38, 0.34);
+  backdrop-filter: blur(12px);
+}
+
+.nb-theme-pill-btn {
+  appearance: none;
+  border: none;
+  border-radius: 999px;
+  padding: 7px 15px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.84);
+  font-family: var(--nb-font-display);
+  font-size: 0.92rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease, transform 100ms ease, box-shadow 150ms ease;
+}
+
+.nb-theme-pill-btn:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.nb-theme-pill-btn:active {
+  transform: scale(0.96);
+}
+
+.nb-theme-pill-btn.is-active {
+  background: linear-gradient(180deg, #ffe57f 0%, #ffb300 100%);
+  color: var(--nb-ink);
+  box-shadow: 0 3px 0 #cc7a00;
+}
+
+.nb-theme-icon {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+}
+
+/* Desktop HUD Root Layer */
+.nb-desktop-hud {
+  position: fixed;
+  inset: 0;
+  z-index: 14;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 220ms ease;
+}
+
+.nb-desktop-hud.is-visible {
+  opacity: 1;
+  visibility: visible;
+}
+
+body.nb-desktop-edition .nb-hud-top {
+  box-sizing: border-box;
+  padding-right: 184px;
+}
+
+/* Top-Right Quick Action Chips */
+.nb-desktop-actions {
+  position: absolute;
+  top: calc(14px + var(--safe-top));
+  right: calc(18px + var(--safe-right));
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+  z-index: 18;
+}
+
+.nb-desktop-chip-btn {
+  appearance: none;
+  height: 46px;
+  padding: 0 12px;
+  border-radius: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  background: rgba(14, 22, 42, 0.78);
+  color: #ffffff;
+  backdrop-filter: blur(12px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 6px 16px rgba(8, 14, 30, 0.35);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-family: var(--nb-font-display);
+  font-weight: 700;
+  transition: transform 90ms ease, background 140ms ease, border-color 140ms ease;
+}
+
+.nb-desktop-chip-btn:hover {
+  background: rgba(24, 38, 70, 0.9);
+  border-color: rgba(255, 213, 79, 0.8);
+}
+
+.nb-desktop-chip-btn:active {
+  transform: translateY(2px);
+}
+
+.nb-desktop-chip-btn svg {
+  width: 20px;
+  height: 20px;
+}
+
+.nb-desktop-chip-key {
+  padding: 2px 6px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.16);
+  font-size: 0.72rem;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  color: #ffe082;
+}
+
+/* 1. Live Mario Kart Spline Minimap (Bottom-Left) */
+.nb-minimap-card {
+  position: absolute;
+  left: calc(18px + var(--safe-left));
+  bottom: calc(18px + var(--safe-bottom));
+  width: 150px;
+  height: 190px;
+  border-radius: 22px;
+  border: 2px solid rgba(255, 255, 255, 0.28);
+  background: rgba(12, 20, 38, 0.72);
+  backdrop-filter: blur(14px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 12px 28px rgba(6, 12, 28, 0.42);
+  overflow: hidden;
+  transition: opacity 200ms ease, transform 200ms ease;
+}
+
+.nb-minimap-head {
+  position: absolute;
+  top: 7px;
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.nb-minimap-title {
+  font-family: var(--nb-font-display);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  color: rgba(226, 238, 255, 0.85);
+}
+
+.nb-minimap-canvas {
+  display: block;
+  width: 150px;
+  height: 190px;
+}
+
+/* 2. Animated SVG Speedometer & 3-Tier Drift Mini-Turbo Arc (Bottom-Right) */
+.nb-speedo-wrap {
+  position: absolute;
+  right: calc(18px + var(--safe-right));
+  bottom: calc(18px + var(--safe-bottom));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  transition: opacity 200ms ease, transform 200ms ease;
+}
+
+.nb-speedo-card {
+  width: 168px;
+  padding: 10px 12px 11px;
+  border-radius: 24px;
+  border: 2px solid rgba(255, 255, 255, 0.28);
+  background: rgba(12, 20, 38, 0.76);
+  backdrop-filter: blur(14px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 12px 28px rgba(6, 12, 28, 0.44);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.nb-speedo-card.is-boosting {
+  border-color: rgba(255, 213, 79, 0.9);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 0 22px rgba(255, 193, 7, 0.45),
+    0 12px 28px rgba(6, 12, 28, 0.44);
+}
+
+.nb-speedo-dial {
+  position: relative;
+  width: 120px;
+  height: 108px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.nb-speedo-svg {
+  width: 120px;
+  height: 120px;
+  overflow: visible;
+}
+
+.nb-speedo-arc-bg {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.14);
+  stroke-width: 10;
+  stroke-linecap: round;
+}
+
+.nb-speedo-arc-fill {
+  fill: none;
+  stroke-width: 10;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 80ms linear;
+  filter: drop-shadow(0 0 6px rgba(41, 182, 246, 0.55));
+}
+
+.nb-speedo-ticks line {
+  stroke: rgba(255, 255, 255, 0.32);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+.nb-speedo-readout {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding-top: 10px;
+}
+
+.nb-speedo-value {
+  font-family: var(--nb-font-display);
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 0.95;
+  color: #ffffff;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+
+.nb-speedo-unit {
+  font-size: 0.68rem;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(203, 219, 245, 0.8);
+}
+
+.nb-speedo-boost-tag {
+  margin-top: 2px;
+  min-height: 16px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-family: var(--nb-font-display);
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.nb-speedo-boost-tag.is-active {
+  opacity: 1;
+}
+
+.nb-speedo-boost-tag.is-tier-1 {
+  background: rgba(41, 182, 246, 0.25);
+  color: #81d4fa;
+  border: 1px solid #29b6f6;
+}
+
+.nb-speedo-boost-tag.is-tier-2 {
+  background: rgba(255, 152, 0, 0.28);
+  color: #ffcc80;
+  border: 1px solid #ff9800;
+}
+
+.nb-speedo-boost-tag.is-tier-3 {
+  background: rgba(171, 71, 188, 0.34);
+  color: #f3c4ff;
+  border: 1px solid #e040fb;
+}
+
+.nb-speedo-boost-tag.is-turbo {
+  background: rgba(255, 213, 79, 0.28);
+  color: #fff59d;
+  border: 1px solid #ffd54f;
+}
+
+/* 3-Tier Drift Mini-Turbo Segments */
+.nb-drift-bar {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nb-drift-label {
+  font-family: var(--nb-font-display);
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: rgba(212, 226, 250, 0.72);
+  text-align: center;
+}
+
+.nb-drift-segments {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.nb-drift-seg {
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+
+.nb-drift-seg-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  transition: width 60ms linear;
+}
+
+.nb-drift-seg.is-tier-1 .nb-drift-seg-fill {
+  background: linear-gradient(90deg, #29b6f6, #81d4fa);
+}
+
+.nb-drift-seg.is-tier-2 .nb-drift-seg-fill {
+  background: linear-gradient(90deg, #fb8c00, #ffd54f);
+}
+
+.nb-drift-seg.is-tier-3 .nb-drift-seg-fill {
+  background: linear-gradient(90deg, #ab47bc, #f06292);
+}
+
+.nb-drift-seg.is-lit.is-tier-1 {
+  box-shadow: 0 0 10px rgba(41, 182, 246, 0.75);
+}
+
+.nb-drift-seg.is-lit.is-tier-2 {
+  box-shadow: 0 0 10px rgba(255, 152, 0, 0.8);
+}
+
+.nb-drift-seg.is-lit.is-tier-3 {
+  box-shadow: 0 0 12px rgba(224, 64, 251, 0.9);
+}
+
+.nb-console-hint-pill {
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(12, 20, 38, 0.72);
+  border: 1.5px solid rgba(255, 255, 255, 0.25);
+  color: rgba(236, 244, 255, 0.92);
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  backdrop-filter: blur(10px);
+}
+
+/* 4. Cinematic Photo Mode Studio Panel */
+.nb-photo-viewfinder {
+  position: fixed;
+  inset: 22px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 200ms ease;
+}
+
+.nb-vf-corner {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  border-color: rgba(255, 255, 255, 0.78);
+  border-style: solid;
+}
+
+.nb-vf-tl {
+  top: 0;
+  left: 0;
+  border-width: 3px 0 0 3px;
+  border-top-left-radius: 10px;
+}
+
+.nb-vf-tr {
+  top: 0;
+  right: 0;
+  border-width: 3px 3px 0 0;
+  border-top-right-radius: 10px;
+}
+
+.nb-vf-bl {
+  bottom: 0;
+  left: 0;
+  border-width: 0 0 3px 3px;
+  border-bottom-left-radius: 10px;
+}
+
+.nb-vf-br {
+  bottom: 0;
+  right: 0;
+  border-width: 0 3px 3px 0;
+  border-bottom-right-radius: 10px;
+}
+
+.nb-photo-vf-badge {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: rgba(12, 20, 38, 0.78);
+  border: 1.5px solid rgba(255, 255, 255, 0.3);
+  color: #ffe082;
+  font-family: var(--nb-font-display);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+}
+
+.nb-photo-vf-badge svg {
+  width: 16px;
+  height: 16px;
+}
+
+.nb-photo-bar {
+  position: absolute;
+  left: 50%;
+  bottom: calc(20px + var(--safe-bottom));
+  transform: translateX(-50%) translateY(18px);
+  width: min(960px, calc(100vw - 36px));
+  padding: 12px 16px;
+  border-radius: 24px;
+  border: 2px solid rgba(255, 255, 255, 0.32);
+  background: rgba(12, 20, 38, 0.84);
+  backdrop-filter: blur(16px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 16px 38px rgba(6, 12, 28, 0.55);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 200ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 20;
+}
+
+.nb-desktop-hud.is-photo-mode .nb-minimap-card,
+.nb-desktop-hud.is-photo-mode .nb-speedo-wrap,
+.nb-desktop-hud.is-photo-mode .nb-desktop-actions {
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(0.94);
+}
+
+body.nb-photo-mode .nb-hud-screen {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.nb-desktop-hud.is-photo-mode .nb-photo-viewfinder {
+  opacity: 1;
+}
+
+.nb-desktop-hud.is-photo-mode .nb-photo-bar {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateX(-50%) translateY(0);
+}
+
+.nb-photo-control {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 150px;
+  flex: 1;
+}
+
+.nb-photo-control-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nb-photo-label {
+  font-family: var(--nb-font-display);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: rgba(220, 232, 252, 0.82);
+}
+
+.nb-photo-val {
+  font-family: var(--nb-font-display);
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: #ffd54f;
+}
+
+.nb-photo-slider {
+  width: 100%;
+  accent-color: #ffd54f;
+  cursor: pointer;
+}
+
+.nb-photo-theme-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+
+.nb-photo-theme-btn {
+  appearance: none;
+  border: none;
+  border-radius: 10px;
+  padding: 7px 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: transparent;
+  color: rgba(232, 240, 255, 0.82);
+  font-family: var(--nb-font-display);
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.nb-photo-theme-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.nb-photo-theme-btn.is-active {
+  background: linear-gradient(180deg, #ffe57f 0%, #ffb300 100%);
+  color: var(--nb-ink);
+}
+
+.nb-photo-cta-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nb-photo-snap-btn,
+.nb-photo-resume-btn {
+  min-height: 44px;
+  padding: 8px 16px;
+  border-radius: 15px;
+  font-size: 0.94rem;
+}
+
+.nb-photo-snap-btn svg,
+.nb-photo-resume-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+.nb-photo-toast {
+  position: absolute;
+  top: calc(74px + var(--safe-top));
+  left: 50%;
+  transform: translate(-50%, -10px);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: rgba(27, 94, 32, 0.94);
+  border: 2px solid #a5d6a7;
+  color: #ffffff;
+  font-family: var(--nb-font-display);
+  font-size: 0.92rem;
+  font-weight: 700;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 200ms ease, transform 200ms ease;
+  z-index: 25;
+}
+
+.nb-photo-toast svg {
+  width: 18px;
+  height: 18px;
+}
+
+.nb-photo-toast.is-visible {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0);
+}
+

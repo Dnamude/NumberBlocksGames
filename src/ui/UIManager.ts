@@ -7,8 +7,15 @@ import {
 import { STICKER_CATALOG, STICKER_MAP, StickerStore } from '../data/stickers';
 import { FAMILY_VOICE_SLOTS, FamilyVoiceSlot } from '../data/voiceManifest';
 import {
+  DESKTOP_RELEASES_URL,
+  IS_DESKTOP_EDITION,
+  IS_ELECTRON_APP,
+} from '../platform/capabilities';
+import {
+  AtmosphereTheme,
   CarSpeedSetting,
   CountArchBehavior,
+  DesktopQualityTier,
   GameMode,
   GameScreen,
   HudState,
@@ -330,6 +337,98 @@ function createCloseIcon(): SVGSVGElement {
   ]);
 }
 
+function createDownloadIcon(className?: string): SVGSVGElement {
+  const svg = createSvgIcon('0 0 24 24', [
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M12 4v10m0 0-4-4m4 4 4-4M5 17.5V19a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19v-1.5',
+        stroke: 'currentColor',
+        'stroke-width': '2.2',
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+      },
+    },
+  ]);
+  if (className) svg.setAttribute('class', className);
+  return svg;
+}
+
+function createSunIcon(className?: string): SVGSVGElement {
+  const svg = createSvgIcon('0 0 24 24', [
+    {
+      tag: 'circle',
+      attrs: { cx: '12', cy: '12', r: '4.2', fill: 'currentColor' },
+    },
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M12 2.5v2.4M12 19.1v2.4M4.9 4.9l1.7 1.7M17.4 17.4l1.7 1.7M2.5 12h2.4M19.1 12h2.4M4.9 19.1l1.7-1.7M17.4 6.6l1.7-1.7',
+        stroke: 'currentColor',
+        'stroke-width': '2',
+        'stroke-linecap': 'round',
+      },
+    },
+  ]);
+  if (className) svg.setAttribute('class', className);
+  return svg;
+}
+
+function createSunsetIcon(className?: string): SVGSVGElement {
+  const svg = createSvgIcon('0 0 24 24', [
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M4 16h16M7 19.5h10',
+        stroke: 'currentColor',
+        'stroke-width': '2.1',
+        'stroke-linecap': 'round',
+      },
+    },
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M7.5 16a4.5 4.5 0 0 1 9 0',
+        fill: 'currentColor',
+      },
+    },
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M12 5.5V8M6.2 8.8l1.6 1.6M17.8 8.8l-1.6 1.6',
+        stroke: 'currentColor',
+        'stroke-width': '2',
+        'stroke-linecap': 'round',
+      },
+    },
+  ]);
+  if (className) svg.setAttribute('class', className);
+  return svg;
+}
+
+function createStarlightIcon(className?: string): SVGSVGElement {
+  const svg = createSvgIcon('0 0 24 24', [
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M14.8 4.2a7.5 7.5 0 1 0 5 11.7 6.3 6.3 0 0 1-5-11.7Z',
+        fill: 'currentColor',
+      },
+    },
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M18.5 5v3M17 6.5h3',
+        stroke: 'currentColor',
+        'stroke-width': '1.8',
+        'stroke-linecap': 'round',
+      },
+    },
+  ]);
+  if (className) svg.setAttribute('class', className);
+  return svg;
+}
+
 function formatOrdinal(n: number): string {
   const mod100 = n % 100;
   if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
@@ -612,9 +711,13 @@ export class UIManager {
   private togglePitStop!: HTMLButtonElement;
   private toggleDramaticSlowMo!: HTMLButtonElement;
   private toggleNumberMagnet!: HTMLButtonElement;
+  private toggleDesktopTouchControls: HTMLButtonElement | null = null;
   private segSpeedButtons = new Map<CarSpeedSetting, HTMLButtonElement>();
   private segLengthButtons = new Map<RaceLengthSetting, HTMLButtonElement>();
   private segArchButtons = new Map<CountArchBehavior, HTMLButtonElement>();
+  private segAtmosphereButtons = new Map<AtmosphereTheme, HTMLButtonElement>();
+  private titleThemeButtons = new Map<AtmosphereTheme, HTMLButtonElement>();
+  private segQualityButtons = new Map<DesktopQualityTier, HTMLButtonElement>();
   private segCount5!: HTMLButtonElement;
   private segCount10!: HTMLButtonElement;
   private segCount20!: HTMLButtonElement;
@@ -664,6 +767,7 @@ export class UIManager {
     this.settings = { ...initialSettings };
     this.handlers = handlers;
 
+    document.body.classList.toggle('nb-desktop-edition', IS_DESKTOP_EDITION);
     this.root.replaceChildren();
 
     const titleScreen = this.buildTitleScreen();
@@ -764,6 +868,22 @@ export class UIManager {
     logoStack.append(wordRow, rallyRibbon, subtitle);
 
     const gearWrap = el('div', 'nb-title-gear-wrap');
+    if (!IS_ELECTRON_APP) {
+      const downloadPill = el(
+        'a',
+        'nb-btn nb-btn--white nb-download-desktop-btn nb-title-download-pill'
+      ) as HTMLAnchorElement;
+      downloadPill.href = DESKTOP_RELEASES_URL;
+      downloadPill.target = '_blank';
+      downloadPill.rel = 'noopener noreferrer';
+      downloadPill.setAttribute('aria-label', 'Download Desktop Ultra App');
+      downloadPill.append(
+        createDownloadIcon('nb-download-desktop-icon'),
+        el('span', undefined, 'Desktop Ultra')
+      );
+      gearWrap.appendChild(downloadPill);
+    }
+
     const gearBtn = el('button', 'nb-icon-btn') as HTMLButtonElement;
     gearBtn.type = 'button';
     gearBtn.setAttribute('aria-label', 'Parent Settings');
@@ -827,7 +947,36 @@ export class UIManager {
     this.listen(playNowBtn, 'click', () => this.handlers.onStartRace());
 
     actions.append(pickRacerBtn, playNowBtn);
-    bottom.append(modeGrid, actions);
+    if (IS_DESKTOP_EDITION) {
+      const themeBar = el('div', 'nb-theme-bar');
+      themeBar.setAttribute('role', 'group');
+      themeBar.setAttribute('aria-label', 'Atmosphere Theme');
+
+      const themeOptions: Array<{
+        value: AtmosphereTheme;
+        label: string;
+        icon: () => SVGSVGElement;
+      }> = [
+        { value: 'morning', label: 'Morning', icon: () => createSunIcon('nb-theme-icon') },
+        { value: 'sunset', label: 'Sunset', icon: () => createSunsetIcon('nb-theme-icon') },
+        { value: 'starlight', label: 'Starlight', icon: () => createStarlightIcon('nb-theme-icon') },
+      ];
+
+      for (const opt of themeOptions) {
+        const btn = el('button', 'nb-theme-pill-btn') as HTMLButtonElement;
+        btn.type = 'button';
+        btn.append(opt.icon(), el('span', undefined, opt.label));
+        this.listen(btn, 'click', () =>
+          this.patchSetting({ atmosphereTheme: opt.value })
+        );
+        this.titleThemeButtons.set(opt.value, btn);
+        themeBar.appendChild(btn);
+      }
+
+      bottom.append(modeGrid, themeBar, actions);
+    } else {
+      bottom.append(modeGrid, actions);
+    }
     screen.append(top, bottom);
 
     return screen;
@@ -1703,6 +1852,94 @@ export class UIManager {
     }
     archRow.append(archLabels, archSegGroup);
     drawer.appendChild(archRow);
+
+    // Atmosphere Theme: Morning | Sunset | Starlight (available on both Web & Desktop!)
+    const atmosphereRow = el('div', 'nb-setting-row nb-setting-row--stacked');
+    const atmosphereLabels = el('div', 'nb-setting-label-wrap');
+    atmosphereLabels.append(
+      el('span', 'nb-setting-label', 'Atmosphere Theme'),
+      el('span', 'nb-setting-hint', 'Morning sun, golden Sunset, or Starlight GP')
+    );
+    const atmosphereSegGroup = el('div', 'nb-segment-group nb-segment-group--3');
+    const atmosphereOptions: Array<{ value: AtmosphereTheme; label: string }> = [
+      { value: 'morning', label: 'Morning' },
+      { value: 'sunset', label: 'Sunset' },
+      { value: 'starlight', label: 'Starlight' },
+    ];
+    for (const opt of atmosphereOptions) {
+      const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
+      btn.type = 'button';
+      this.listen(btn, 'click', () =>
+        this.patchSetting({ atmosphereTheme: opt.value })
+      );
+      this.segAtmosphereButtons.set(opt.value, btn);
+      atmosphereSegGroup.appendChild(btn);
+    }
+    atmosphereRow.append(atmosphereLabels, atmosphereSegGroup);
+    drawer.appendChild(atmosphereRow);
+
+    if (IS_DESKTOP_EDITION) {
+      // Graphics Quality: Ultra | High | Balanced
+      const qualityRow = el('div', 'nb-setting-row nb-setting-row--stacked');
+      const qualityLabels = el('div', 'nb-setting-label-wrap');
+      qualityLabels.append(
+        el('span', 'nb-setting-label', 'Graphics Quality'),
+        el('span', 'nb-setting-hint', 'Bloom, shadows & particle richness')
+      );
+      const qualitySegGroup = el('div', 'nb-segment-group nb-segment-group--3');
+      const qualityOptions: Array<{ value: DesktopQualityTier; label: string }> = [
+        { value: 'ultra', label: 'Ultra' },
+        { value: 'high', label: 'High' },
+        { value: 'balanced', label: 'Balanced' },
+      ];
+      for (const opt of qualityOptions) {
+        const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
+        btn.type = 'button';
+        this.listen(btn, 'click', () =>
+          this.patchSetting({ desktopQuality: opt.value })
+        );
+        this.segQualityButtons.set(opt.value, btn);
+        qualitySegGroup.appendChild(btn);
+      }
+      qualityRow.append(qualityLabels, qualitySegGroup);
+      drawer.appendChild(qualityRow);
+
+      this.toggleDesktopTouchControls = this.addToggleRow(
+        drawer,
+        'Show Touch Controls',
+        'Show on-screen steering & jump buttons on desktop',
+        () =>
+          this.patchSetting({
+            showTouchControlsOnDesktop: !this.settings.showTouchControlsOnDesktop,
+          })
+      );
+    }
+
+    if (!IS_ELECTRON_APP) {
+      const downloadRow = el('div', 'nb-setting-row nb-setting-row--stacked');
+      const dlLabels = el('div', 'nb-setting-label-wrap');
+      dlLabels.append(
+        el('span', 'nb-setting-label', 'Offline Desktop App'),
+        el(
+          'span',
+          'nb-setting-hint',
+          'Play offline with Desktop Ultra FX, Photo Studio & Gamepad rumble'
+        )
+      );
+      const dlLink = el(
+        'a',
+        'nb-btn nb-btn--green nb-download-desktop-btn'
+      ) as HTMLAnchorElement;
+      dlLink.href = DESKTOP_RELEASES_URL;
+      dlLink.target = '_blank';
+      dlLink.rel = 'noopener noreferrer';
+      dlLink.append(
+        createDownloadIcon('nb-download-desktop-icon'),
+        el('span', undefined, 'Download Desktop Ultra App')
+      );
+      downloadRow.append(dlLabels, dlLink);
+      drawer.appendChild(downloadRow);
+    }
 
     this.settingsBackdrop.appendChild(drawer);
     return this.settingsBackdrop;
@@ -3070,6 +3307,36 @@ export class UIManager {
       'is-active',
       settings.maxCountTarget === 20
     );
+
+    const activeTheme: AtmosphereTheme = settings.atmosphereTheme ?? 'morning';
+    for (const [themeVal, btn] of this.segAtmosphereButtons.entries()) {
+      btn.classList.toggle('is-active', activeTheme === themeVal);
+    }
+    for (const [themeVal, btn] of this.titleThemeButtons.entries()) {
+      const isAct = activeTheme === themeVal;
+      btn.classList.toggle('is-active', isAct);
+      btn.setAttribute('aria-pressed', String(isAct));
+    }
+
+    const qualityTier: DesktopQualityTier = settings.desktopQuality ?? 'ultra';
+    for (const [qVal, btn] of this.segQualityButtons.entries()) {
+      btn.classList.toggle('is-active', qualityTier === qVal);
+    }
+
+    if (this.toggleDesktopTouchControls) {
+      this.setToggleState(
+        this.toggleDesktopTouchControls,
+        Boolean(settings.showTouchControlsOnDesktop)
+      );
+    }
+
+    const hudScreen = this.screens.playing;
+    if (hudScreen) {
+      hudScreen.classList.toggle(
+        'nb-hide-touch-pads',
+        IS_DESKTOP_EDITION && !settings.showTouchControlsOnDesktop
+      );
+    }
   }
 
   public showForkBanner(
@@ -3178,6 +3445,12 @@ export class UIManager {
     this.racerTiles.clear();
     this.podiumNumberButtons.clear();
     this.voiceSlotControls.clear();
+    this.segSpeedButtons.clear();
+    this.segLengthButtons.clear();
+    this.segArchButtons.clear();
+    this.segAtmosphereButtons.clear();
+    this.titleThemeButtons.clear();
+    this.segQualityButtons.clear();
     this.recordedBlobs.clear();
     this.root.replaceChildren();
   }

@@ -1,0 +1,20 @@
+{
+  "name": "numberblock-rally-desktop",
+  "productName": "Numberblock Rally Ultra",
+  "version": "2.0.0",
+  "description": "Numberblock Rally! — Offline Desktop Ultra Edition",
+  "author": "Numberblock Rally <noreply@numberblockrally.app>",
+  "homepage": "https://dnamude.github.io/NumberBlocksGames/",
+  "main": "main.cjs",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "pack": "electron-builder --config electron-builder.yml --dir --publish never",
+    "dist": "electron-builder --config electron-builder.yml --publish never"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  }
+}

@@ -83,6 +83,8 @@ export interface NumberblockSpec {
 }
 
 export type CountArchBehavior = 'keep' | 'step-up' | 'transform';
+export type AtmosphereTheme = 'morning' | 'sunset' | 'starlight';
+export type DesktopQualityTier = 'ultra' | 'high' | 'balanced';
 
 export interface NumberblockLayoutOverride {
   cols: number;
@@ -102,6 +104,9 @@ export interface ParentSettings {
   dramaticSlowMo: boolean;
   numberMagnet: boolean;
   countArchBehavior: CountArchBehavior;
+  atmosphereTheme: AtmosphereTheme;
+  desktopQuality: DesktopQualityTier;
+  showTouchControlsOnDesktop: boolean;
 }
 
 export interface MathEventPayload {
@@ -169,6 +174,11 @@ export interface HudState {
   starsEarned: number;
   commentary: string;
   isBoosting?: boolean;
+  driftCharge?: number; // 0 to 1
+  driftTier?: 0 | 1 | 2 | 3;
+  isPhotoMode?: boolean;
+  activeGamepad?: boolean;
+  atmosphereTheme?: AtmosphereTheme;
 }
 
 export interface PodiumResult {
@@ -189,6 +199,7 @@ export interface InputState {
   right: boolean;
   jump: boolean;
   boost: boolean;
+  drift?: boolean;
   steerAnalog: number; // -1 to 1
   dragSteerX?: number | null; // normalized -1..1 target lane from 1-finger drag
 }

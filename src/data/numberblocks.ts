@@ -655,4 +655,7 @@ export const DEFAULT_PARENT_SETTINGS: ParentSettings = {
   dramaticSlowMo: true,
   numberMagnet: true,
   countArchBehavior: 'keep',
+  atmosphereTheme: 'morning',
+  desktopQuality: 'ultra',
+  showTouchControlsOnDesktop: false,
 };

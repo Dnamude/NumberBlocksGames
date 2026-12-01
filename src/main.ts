@@ -2,6 +2,7 @@ import './ui/styles.css';
 import { SoundEngine } from './audio/SoundEngine';
 import { DEFAULT_PARENT_SETTINGS } from './data/numberblocks';
 import { GameSimulation } from './engine/GameSimulation';
+import { getDesktopBridge, IS_DESKTOP_EDITION } from './platform/capabilities';
 import { GameMode, GameScreen, NumberblockId, ParentSettings } from './types/game';
 import { UIManager } from './ui/UIManager';
 
@@ -58,6 +59,23 @@ function loadSavedSettings(): ParentSettings {
       merged.raceLength !== 'long'
     ) {
       merged.raceLength = DEFAULT_PARENT_SETTINGS.raceLength;
+    }
+    if (
+      merged.atmosphereTheme !== 'morning' &&
+      merged.atmosphereTheme !== 'sunset' &&
+      merged.atmosphereTheme !== 'starlight'
+    ) {
+      merged.atmosphereTheme = DEFAULT_PARENT_SETTINGS.atmosphereTheme;
+    }
+    if (
+      merged.desktopQuality !== 'ultra' &&
+      merged.desktopQuality !== 'high' &&
+      merged.desktopQuality !== 'balanced'
+    ) {
+      merged.desktopQuality = DEFAULT_PARENT_SETTINGS.desktopQuality;
+    }
+    if (typeof merged.showTouchControlsOnDesktop !== 'boolean') {
+      merged.showTouchControlsOnDesktop = DEFAULT_PARENT_SETTINGS.showTouchControlsOnDesktop;
     }
     return merged;
   } catch {
@@ -168,7 +186,29 @@ function bootstrap(): void {
   window.addEventListener('pointerdown', unlockAudio, { passive: true });
   window.addEventListener('keydown', unlockAudio, { passive: true });
 
-  // Global keyboard controls (steering, jumping, garage quick-select 1..9 & 0->10, Escape)
+  const toggleFullscreen = async (): Promise<void> => {
+    const bridge = getDesktopBridge();
+    if (bridge) {
+      await bridge.toggleFullscreen().catch(() => false);
+      return;
+    }
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen?.();
+      } else {
+        await document.exitFullscreen?.();
+      }
+    } catch {
+      // Ignore browser fullscreen permission restrictions
+    }
+  };
+
+  const triggerPhotoModeHook = (): void => {
+    const photoSim = sim as unknown as { togglePhotoMode?: () => void } | null;
+    photoSim?.togglePhotoMode?.();
+  };
+
+  // Global keyboard controls (steering, jumping, drift, photo mode, fullscreen, garage quick-select 1..9 & 0->10, Escape)
   const onKeyDown = (e: KeyboardEvent): void => {
     if (!sim) return;
     const screen = sim.getScreen();
@@ -189,6 +229,22 @@ function bootstrap(): void {
           e.preventDefault();
         }
         sim.setKeyboardInput({ jump: true, boost: true });
+        break;
+      case 'ShiftLeft':
+      case 'ShiftRight':
+        sim.setKeyboardInput({ drift: true });
+        break;
+      case 'KeyP':
+        if (IS_DESKTOP_EDITION && !e.repeat && (screen === 'playing' || screen === 'countdown')) {
+          e.preventDefault();
+          triggerPhotoModeHook();
+        }
+        break;
+      case 'F11':
+        if (!e.repeat) {
+          e.preventDefault();
+          void toggleFullscreen();
+        }
         break;
       case 'Escape':
         if (screen === 'garage') {
@@ -237,6 +293,10 @@ function bootstrap(): void {
       case 'KeyW':
         sim.setKeyboardInput({ jump: false, boost: false });
         break;
+      case 'ShiftLeft':
+      case 'ShiftRight':
+        sim.setKeyboardInput({ drift: false });
+        break;
       default:
         break;
     }
@@ -248,6 +308,7 @@ function bootstrap(): void {
       right: false,
       jump: false,
       boost: false,
+      drift: false,
       steerAnalog: 0,
     });
     sim?.setTouchInput({ dragSteerX: null });

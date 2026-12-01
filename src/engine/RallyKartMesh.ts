@@ -19,6 +19,31 @@ const RAINBOW_COLORS = [
   '#AB47BC', // Violet
 ] as const;
 
+let cachedHeadlightBeamAlpha: THREE.CanvasTexture | null = null;
+function getHeadlightBeamAlphaTexture(): THREE.CanvasTexture {
+  if (cachedHeadlightBeamAlpha) return cachedHeadlightBeamAlpha;
+  const canvas = document.createElement('canvas');
+  canvas.width = 16;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    // ConeGeometry UV v=1 is apex (lens, canvas y=0) and v=0 is open far end (canvas y=64)
+    const grad = ctx.createLinearGradient(0, 0, 0, 64);
+    grad.addColorStop(0.0, 'rgb(255,255,255)');
+    grad.addColorStop(0.28, 'rgb(165,165,165)');
+    grad.addColorStop(0.62, 'rgb(52,52,52)');
+    grad.addColorStop(0.88, 'rgb(10,10,10)');
+    grad.addColorStop(1.0, 'rgb(0,0,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 16, 64);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  cachedHeadlightBeamAlpha = tex;
+  return tex;
+}
+
 function getSmartDriverBlockSize(id: NumberblockId): number {
   switch (id) {
     case 1:
@@ -181,6 +206,7 @@ export function createPoppedNumberblockActor(
       haloMat
     );
     haloRing.castShadow = false;
+    haloRing.userData.skipAO = true;
     haloGroup.add(haloRing);
 
     const starGeo = new THREE.ExtrudeGeometry(createStarShape(0.11, 0.048, 5), {
@@ -275,6 +301,7 @@ export function createPoppedNumberblockActor(
 export class RallyKartRig {
   public readonly group: THREE.Group;
   public readonly chassisGroup: THREE.Group;
+  public readonly wheelsGroup: THREE.Group;
   public readonly driverMount: THREE.Group;
   public driverRig: NumberblockRig;
   public readonly wheels: THREE.Group[] = [];
@@ -298,6 +325,13 @@ export class RallyKartRig {
   private readonly disposableTextures: THREE.Texture[] = [];
   private readonly contactShadowMesh: THREE.Mesh;
   private readonly contactShadowMaterial: THREE.MeshBasicMaterial;
+  private readonly headlightCones: THREE.Mesh[] = [];
+  private readonly headlightConeMaterials: THREE.MeshBasicMaterial[] = [];
+  private readonly underglowRing: THREE.Mesh;
+  private readonly underglowMaterial: THREE.MeshStandardMaterial;
+  private heroSpotLight: THREE.SpotLight | null = null;
+  private heroSpotTarget: THREE.Object3D | null = null;
+  private nightLightIntensity = 0;
 
   private pedalCrankPivot: THREE.Group | null = null;
   private leftPedalArm: THREE.Group | null = null;
@@ -348,7 +382,37 @@ export class RallyKartRig {
     this.contactShadowMesh.rotation.x = -Math.PI / 2;
     this.contactShadowMesh.position.set(0, 0.03, 0);
     this.contactShadowMesh.renderOrder = 1;
+    this.contactShadowMesh.userData.skipAO = true;
     this.group.add(this.contactShadowMesh);
+
+    // Character-colored neon underglow ring hovering cleanly at road level
+    const initialSpec = NUMBERBLOCK_SPECS[id];
+    this.underglowMaterial = new THREE.MeshStandardMaterial({
+      color: initialSpec.primaryColor,
+      emissive: initialSpec.primaryColor,
+      emissiveIntensity: 1.85,
+      roughness: 0.25,
+      metalness: 0.1,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.underglowRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.68, 1.08, 36),
+      this.underglowMaterial
+    );
+    this.underglowRing.rotation.x = -Math.PI / 2;
+    this.underglowRing.scale.set(1.0, 1.28, 1.0);
+    this.underglowRing.position.set(0, 0.05, 0);
+    this.underglowRing.renderOrder = 2;
+    this.underglowRing.visible = false;
+    this.underglowRing.userData.skipAO = true;
+    this.group.add(this.underglowRing);
+
+    this.wheelsGroup = new THREE.Group();
+    this.wheelsGroup.name = 'kart-wheels';
+    this.group.add(this.wheelsGroup);
 
     this.chassisGroup = new THREE.Group();
     this.group.add(this.chassisGroup);
@@ -449,6 +513,7 @@ export class RallyKartRig {
 
   private buildVehicleForId(id: NumberblockId): void {
     this.chassisGroup.clear();
+    this.wheelsGroup.clear();
     this.steeringWheel.clear();
     this.driverMount.clear();
 
@@ -457,6 +522,8 @@ export class RallyKartRig {
     this.wheelSpinEntries.length = 0;
     this.wheelHighlightMats.length = 0;
     this.flashChassisMaterials.length = 0;
+    this.headlightCones.length = 0;
+    this.headlightConeMaterials.length = 0;
     this.highlightedWheelIndex = null;
     this.octoLegs = [];
     this.sneezePipes = [];
@@ -468,6 +535,10 @@ export class RallyKartRig {
     this.leftPedalArm = null;
     this.rightPedalArm = null;
     this.isHandlebarSteer = false;
+
+    const spec = NUMBERBLOCK_SPECS[id];
+    this.underglowMaterial.color.set(spec.primaryColor);
+    this.underglowMaterial.emissive.set(spec.primaryColor);
 
     this.chassisGroup.add(this.steeringWheel);
     this.chassisGroup.add(this.driverMount);
@@ -539,6 +610,7 @@ export class RallyKartRig {
     }
 
     this.captureFlashMaterials();
+    this.applyNightLightsState();
   }
 
   private captureFlashMaterials(): void {
@@ -702,7 +774,7 @@ export class RallyKartRig {
       wheelPivot.add(axleStrut);
     }
 
-    this.chassisGroup.add(wheelPivot);
+    this.wheelsGroup.add(wheelPivot);
     this.wheels.push(wheelPivot);
     this.wheelHighlightMats.push({
       rimMat,
@@ -922,6 +994,35 @@ export class RallyKartRig {
         lens.position.set(p.x, p.y, p.z + 0.038);
         this.chassisGroup.add(lens);
       }
+
+      // Soft additive volumetric headlight beam cone with smooth longitudinal fade-out
+      const beamLength = 3.1;
+      const beamGeo = new THREE.ConeGeometry(0.54, beamLength, 18, 1, true);
+      // Tip at headlight lens (0, 0, 0), flaring forward along +Z and slightly downward
+      beamGeo.translate(0, -beamLength * 0.5, 0);
+      beamGeo.rotateX(-Math.PI / 2);
+
+      const coneMat = new THREE.MeshBasicMaterial({
+        color: '#FFF6D8',
+        alphaMap: getHeadlightBeamAlphaTexture(),
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+      });
+
+      const cone = new THREE.Mesh(beamGeo, coneMat);
+      cone.position.set(p.x, p.y, p.z + 0.06);
+      cone.rotation.x = 0.09;
+      cone.castShadow = false;
+      cone.receiveShadow = false;
+      cone.visible = false;
+      cone.userData.skipAO = true;
+      this.chassisGroup.add(cone);
+
+      this.headlightCones.push(cone);
+      this.headlightConeMaterials.push(coneMat);
     }
   }
 
@@ -1117,6 +1218,7 @@ export class RallyKartRig {
 
       const glass = new THREE.Mesh(new THREE.CircleGeometry(0.135, 18), lensMat);
       glass.position.set(side * 0.175, 0, 0.005);
+      glass.userData.skipAO = true;
       glassesGroup.add(glass);
     }
     const bridge = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.1, 8), purpleMat);
@@ -2314,12 +2416,14 @@ export class RallyKartRig {
       const outerFlame = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.44, 14), innerFlameMat);
       outerFlame.rotation.x = -Math.PI / 2;
       outerFlame.position.z = -0.48;
+      outerFlame.userData.skipAO = true;
       thruster.add(outerFlame);
       this.rocketFlames.push(outerFlame);
 
       const coreFlame = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.32, 12), flameMat);
       coreFlame.rotation.x = -Math.PI / 2;
       coreFlame.position.z = -0.44;
+      coreFlame.userData.skipAO = true;
       thruster.add(coreFlame);
       this.rocketFlames.push(coreFlame);
 
@@ -2388,12 +2492,14 @@ export class RallyKartRig {
       const outerFlame = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.38, 12), outerMat);
       outerFlame.rotation.x = -Math.PI / 2;
       outerFlame.position.z = -0.44;
+      outerFlame.userData.skipAO = true;
       exhaust.add(outerFlame);
       this.rocketFlames.push(outerFlame);
 
       const coreFlame = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.28, 10), coreMat);
       coreFlame.rotation.x = -Math.PI / 2;
       coreFlame.position.z = -0.4;
+      coreFlame.userData.skipAO = true;
       exhaust.add(coreFlame);
       this.rocketFlames.push(coreFlame);
 
@@ -3280,6 +3386,56 @@ export class RallyKartRig {
   }
 
   /**
+   * Attaches a real forward SpotLight + target onto the player kart for Sunset & Starlight GP.
+   */
+  public enableHeroSpotLight(): void {
+    if (this.heroSpotLight) return;
+
+    const spot = new THREE.SpotLight('#FFF4D6', 0, 48, Math.PI / 4.2, 0.55, 1.4);
+    spot.position.set(0, 0.88, 1.18);
+    spot.castShadow = false;
+
+    const target = new THREE.Object3D();
+    target.position.set(0, 0.05, 14.0);
+
+    this.chassisGroup.add(spot);
+    this.chassisGroup.add(target);
+    spot.target = target;
+
+    this.heroSpotLight = spot;
+    this.heroSpotTarget = target;
+    this.applyNightLightsState();
+  }
+
+  /**
+   * Controls atmospheric headlight cones, colored neon underglow, and hero SpotLight:
+   * 0 = Morning (hidden), ~0.45 = Sunset, 1.0 = Starlight GP.
+   */
+  public setNightLights(intensity: number): void {
+    this.nightLightIntensity = THREE.MathUtils.clamp(intensity, 0, 1);
+    this.applyNightLightsState();
+  }
+
+  private applyNightLightsState(): void {
+    const level = this.nightLightIntensity;
+    const active = level > 0.01;
+
+    for (let i = 0; i < this.headlightCones.length; i++) {
+      this.headlightCones[i].visible = active;
+      this.headlightConeMaterials[i].opacity = active ? level * 0.22 : 0;
+    }
+
+    this.underglowRing.visible = active;
+    this.underglowMaterial.opacity = active ? level * 0.48 : 0;
+    this.underglowMaterial.emissiveIntensity = 1.85 * Math.max(0.2, level);
+
+    if (this.heroSpotLight) {
+      this.heroSpotLight.visible = active;
+      this.heroSpotLight.intensity = active ? level * 32.0 : 0;
+    }
+  }
+
+  /**
    * Morphs the seated Numberblock driver into an alternate factor-array rectangle
    * (or resets to default formation when undefined) with a joyful hop + transform flash.
    */
@@ -3419,13 +3575,28 @@ export class RallyKartRig {
     this.chassisGroup.rotation.z = leanRoll + hopWiggleZ;
     this.chassisGroup.rotation.x = pitchTilt + hopPitchX;
 
-    // Grounded Contact Shadow stays pinned to road ground level underneath the kart
+    // Grounded Wheel Suspension: keep tires planted firmly at y = 0 on the asphalt while chassis bounces/leans,
+    // and lift gently off the ground during hops/airtime.
+    const hopLift = hopY > 0.08 ? hopY * 0.85 : 0;
+    const airWheelLift = altitude > 0.05 ? Math.min(0.18, altitude * 0.08) : 0;
+    this.wheelsGroup.position.y = hopLift + airWheelLift + flashHoverY * 0.72;
+    this.wheelsGroup.rotation.y = flashSpinY;
+
+    // Grounded Contact Shadow & Underglow Ring stay pinned to road ground level underneath the kart
     const effectiveAlt = Math.max(0, altitude);
     const shadowTotalAlt = effectiveAlt + (hopY + flashHoverY) * 0.85;
     this.contactShadowMesh.position.y = 0.03 - effectiveAlt;
     const shadowScale = Math.max(0.55, 1 - shadowTotalAlt * 0.075);
     this.contactShadowMesh.scale.set(shadowScale, shadowScale, 1);
     this.contactShadowMaterial.opacity = Math.max(0.18, 0.85 - shadowTotalAlt * 0.08);
+
+    this.underglowRing.position.y = 0.05 - effectiveAlt;
+    if (this.underglowRing.visible) {
+      const glowScale = Math.max(0.72, 1 - shadowTotalAlt * 0.05);
+      this.underglowRing.scale.set(glowScale, glowScale * 1.28, 1);
+      this.underglowMaterial.opacity =
+        Math.max(0.08, this.nightLightIntensity * 0.48 * Math.max(0.25, 1 - shadowTotalAlt * 0.1));
+    }
 
     // Character-specific car extras animation
     if (this.jesterTailFin) {
@@ -3496,17 +3667,17 @@ export class RallyKartRig {
       this.wheels[this.highlightedWheelIndex].scale.setScalar(1.28);
     }
 
-    // Delegate animation to driver NumberblockRig
+    // Delegate animation to driver NumberblockRig (forwarding steerAngle so pupils look into turns)
     const resolvedAnim: NumberblockAnimState =
       animState ?? (Math.abs(speed) > 1.5 ? 'racing' : 'idle');
-    this.driverRig.update(clampedDt, time, resolvedAnim);
+    this.driverRig.update(clampedDt, time, resolvedAnim, -steerAngle * 1.4);
   }
 
-  private disposeChassisContents(): void {
+  private disposeObjectTree(root: THREE.Object3D): void {
     const disposedGeos = new Set<THREE.BufferGeometry>();
     const disposedMats = new Set<THREE.Material>();
 
-    this.chassisGroup.traverse((obj) => {
+    root.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         if (obj.geometry && !disposedGeos.has(obj.geometry)) {
           obj.geometry.dispose();
@@ -3524,6 +3695,25 @@ export class RallyKartRig {
         }
       }
     });
+  }
+
+  private disposeChassisContents(): void {
+    if (this.heroSpotLight) {
+      this.chassisGroup.remove(this.heroSpotLight);
+    }
+    if (this.heroSpotTarget) {
+      this.chassisGroup.remove(this.heroSpotTarget);
+    }
+
+    this.disposeObjectTree(this.chassisGroup);
+    this.disposeObjectTree(this.wheelsGroup);
+
+    if (this.heroSpotLight) {
+      this.chassisGroup.add(this.heroSpotLight);
+    }
+    if (this.heroSpotTarget) {
+      this.chassisGroup.add(this.heroSpotTarget);
+    }
 
     for (const tex of this.disposableTextures) {
       tex.dispose();
@@ -3536,10 +3726,19 @@ export class RallyKartRig {
     this.driverRig.dispose();
     this.disposeChassisContents();
 
+    if (this.heroSpotLight) {
+      this.heroSpotLight.dispose();
+      this.heroSpotLight = null;
+      this.heroSpotTarget = null;
+    }
+
     this.contactShadowMesh.geometry.dispose();
     if (this.contactShadowMaterial.map) {
       this.contactShadowMaterial.map.dispose();
     }
     this.contactShadowMaterial.dispose();
+
+    this.underglowRing.geometry.dispose();
+    this.underglowMaterial.dispose();
   }
 }
