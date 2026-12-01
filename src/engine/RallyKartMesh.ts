@@ -1,13 +1,13 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { NUMBERBLOCK_SPECS } from '../data/numberblocks';
-import { NumberblockId } from '../types/game';
+import { NumberblockId, NumberblockLayoutOverride } from '../types/game';
 import {
   createContactShadowTexture,
   createDiceFaceTexture,
   createNumberBadgeTexture,
 } from '../utils/textures';
-import { NumberblockAnimState, NumberblockRig } from './NumberblockMesh';
+import { applyPixarRimShader, NumberblockAnimState, NumberblockRig } from './NumberblockMesh';
 
 const RAINBOW_COLORS = [
   '#E53935', // Red
@@ -385,28 +385,37 @@ export class RallyKartRig {
 
   private createSharedMaterials(id: NumberblockId): SharedCarMaterials {
     const spec = NUMBERBLOCK_SPECS[id];
+    const body = new THREE.MeshPhysicalMaterial({
+      color: spec.kartColor,
+      clearcoat: 0.78,
+      clearcoatRoughness: 0.14,
+      roughness: 0.2,
+      metalness: 0.06,
+    });
+    applyPixarRimShader(body);
+
+    const stripe = new THREE.MeshPhysicalMaterial({
+      color: spec.kartStripeColor,
+      clearcoat: 0.65,
+      clearcoatRoughness: 0.18,
+      roughness: 0.22,
+      metalness: 0.04,
+    });
+    applyPixarRimShader(stripe);
+
+    const accent = new THREE.MeshPhysicalMaterial({
+      color: spec.accentColor,
+      clearcoat: 0.6,
+      clearcoatRoughness: 0.2,
+      roughness: 0.24,
+      metalness: 0.08,
+    });
+    applyPixarRimShader(accent);
+
     return {
-      body: new THREE.MeshPhysicalMaterial({
-        color: spec.kartColor,
-        clearcoat: 0.78,
-        clearcoatRoughness: 0.14,
-        roughness: 0.2,
-        metalness: 0.06,
-      }),
-      stripe: new THREE.MeshPhysicalMaterial({
-        color: spec.kartStripeColor,
-        clearcoat: 0.65,
-        clearcoatRoughness: 0.18,
-        roughness: 0.22,
-        metalness: 0.04,
-      }),
-      accent: new THREE.MeshPhysicalMaterial({
-        color: spec.accentColor,
-        clearcoat: 0.6,
-        clearcoatRoughness: 0.2,
-        roughness: 0.24,
-        metalness: 0.08,
-      }),
+      body,
+      stripe,
+      accent,
       darkFrame: new THREE.MeshPhysicalMaterial({
         color: '#263238',
         clearcoat: 0.32,
@@ -926,6 +935,7 @@ export class RallyKartRig {
       clearcoatRoughness: 0.14,
       roughness: 0.2,
     });
+    applyPixarRimShader(redMat);
 
     // 1. Single giant centered glossy wheel
     this.addWheel(
@@ -1809,6 +1819,7 @@ export class RallyKartRig {
         clearcoatRoughness: 0.15,
         roughness: 0.2,
       });
+      applyPixarRimShader(bandMat);
       const zCenter = 0.82 - i * 0.33;
       const bandWidth = i < 2 ? 0.92 + i * 0.14 : 1.28;
       const bandHeight = i >= 5 ? 0.42 : 0.32;
@@ -2004,16 +2015,19 @@ export class RallyKartRig {
       clearcoat: 0.58,
       roughness: 0.26,
     });
+    applyPixarRimShader(greyLight);
     const greyMid = new THREE.MeshPhysicalMaterial({
       color: '#9E9E9E',
       clearcoat: 0.58,
       roughness: 0.26,
     });
+    applyPixarRimShader(greyMid);
     const greyDark = new THREE.MeshPhysicalMaterial({
       color: '#757575',
       clearcoat: 0.58,
       roughness: 0.26,
     });
+    applyPixarRimShader(greyDark);
     const charcoal = new THREE.MeshPhysicalMaterial({
       color: '#424242',
       clearcoat: 0.35,
@@ -2146,12 +2160,14 @@ export class RallyKartRig {
       clearcoatRoughness: 0.12,
       roughness: 0.16,
     });
+    applyPixarRimShader(whiteShellMat);
     const redBorderMat = new THREE.MeshPhysicalMaterial({
       color: '#E53935',
       clearcoat: 0.78,
       clearcoatRoughness: 0.14,
       roughness: 0.18,
     });
+    applyPixarRimShader(redBorderMat);
     const flameMat = new THREE.MeshStandardMaterial({
       color: '#FFF59D',
       emissive: '#FFAB00',
@@ -2424,11 +2440,13 @@ export class RallyKartRig {
       clearcoat: 0.82,
       roughness: 0.18,
     });
+    applyPixarRimShader(redMat);
     const whiteMat = new THREE.MeshPhysicalMaterial({
       color: '#FFFFFF',
       clearcoat: 0.82,
       roughness: 0.16,
     });
+    applyPixarRimShader(whiteMat);
     const darkTrim = new THREE.MeshPhysicalMaterial({
       color: '#1E2430',
       clearcoat: 0.5,
@@ -2510,6 +2528,7 @@ export class RallyKartRig {
       clearcoat: 0.78,
       roughness: 0.2,
     });
+    applyPixarRimShader(orangeMat);
 
     this.addTurboWheels([1.05, 0.35, -0.35, -1.05], 0.94, 0.32, '#FFD54F', '#FB8C00', mats);
 
@@ -2639,6 +2658,7 @@ export class RallyKartRig {
       clearcoat: 0.82,
       roughness: 0.18,
     });
+    applyPixarRimShader(greenMat);
     const gripMat = new THREE.MeshPhysicalMaterial({
       color: '#263238',
       roughness: 0.78,
@@ -2717,6 +2737,7 @@ export class RallyKartRig {
       clearcoat: 0.82,
       roughness: 0.16,
     });
+    applyPixarRimShader(agentBlueMat);
     const goldMat = new THREE.MeshPhysicalMaterial({
       color: '#FFD54F',
       emissive: '#FF8F00',
@@ -2795,6 +2816,7 @@ export class RallyKartRig {
       clearcoat: 0.75,
       roughness: 0.2,
     });
+    applyPixarRimShader(purpleMat);
     const goldMat = new THREE.MeshPhysicalMaterial({
       color: '#FFD54F',
       emissive: '#FFA000',
@@ -2870,11 +2892,13 @@ export class RallyKartRig {
       clearcoat: 0.78,
       roughness: 0.18,
     });
+    applyPixarRimShader(tealMat);
     const pinkMat = new THREE.MeshPhysicalMaterial({
       color: '#EC407A',
       clearcoat: 0.78,
       roughness: 0.18,
     });
+    applyPixarRimShader(pinkMat);
 
     this.addTurboWheels([1.02, 0.0, -1.02], 0.92, 0.34, '#EC407A', '#FDD835', mats);
 
@@ -2934,6 +2958,7 @@ export class RallyKartRig {
       clearcoat: 0.85,
       roughness: 0.15,
     });
+    applyPixarRimShader(magentaMat);
     const boltYellowMat = new THREE.MeshPhysicalMaterial({
       color: '#FFEA00',
       emissive: '#FFC400',
@@ -3014,11 +3039,13 @@ export class RallyKartRig {
       clearcoat: 0.78,
       roughness: 0.18,
     });
+    applyPixarRimShader(pinkMat);
     const cyanMat = new THREE.MeshPhysicalMaterial({
       color: '#26C6DA',
       clearcoat: 0.78,
       roughness: 0.18,
     });
+    applyPixarRimShader(cyanMat);
     const goldMat = new THREE.MeshPhysicalMaterial({
       color: '#FFD54F',
       emissive: '#FFAB00',
@@ -3076,6 +3103,7 @@ export class RallyKartRig {
       clearcoatRoughness: 0.12,
       roughness: 0.16,
     });
+    applyPixarRimShader(apricotMat);
     const goldMat = new THREE.MeshPhysicalMaterial({
       color: '#FFD54F',
       emissive: '#FFAB00',
@@ -3089,6 +3117,7 @@ export class RallyKartRig {
       clearcoat: 0.78,
       roughness: 0.18,
     });
+    applyPixarRimShader(orangeTrimMat);
 
     // 5 pairs = 10 chunky glowing golden-rim wheels along the grand limousine chassis!
     this.addTurboWheels([1.22, 0.61, 0.0, -0.61, -1.22], 1.02, 0.33, '#FFD54F', '#FF7043', mats);
@@ -3227,6 +3256,37 @@ export class RallyKartRig {
     this.transformBounceTimer = 0.45;
     this.transformFlashColor.set(colorHex);
     this.chassisGroup.scale.set(1.18, 0.84, 1.18);
+  }
+
+  /**
+   * Returns lateral rear-wheel half-track width in kart-local X units so
+   * TireTrailRenderer aligns directly under each kart's actual rear tires.
+   * Returns 0 for inline 1-wheel (One) and 2-wheel (Two) vehicles.
+   */
+  public getRearWheelTrackHalfWidth(): number {
+    if (this.currentId === 1 || this.currentId === 2) {
+      return 0;
+    }
+    let maxHalfWidth = 0;
+    for (const wheel of this.wheels) {
+      if (wheel.position.z <= 0.15) {
+        const absX = Math.abs(wheel.position.x);
+        if (absX > maxHalfWidth) {
+          maxHalfWidth = absX;
+        }
+      }
+    }
+    return maxHalfWidth > 0.05 ? maxHalfWidth : 0.95;
+  }
+
+  /**
+   * Morphs the seated Numberblock driver into an alternate factor-array rectangle
+   * (or resets to default formation when undefined) with a joyful hop + transform flash.
+   */
+  public setDriverLayout(override?: NumberblockLayoutOverride): void {
+    this.driverRig.setLayoutOverride(override);
+    this.triggerHappyHop();
+    this.triggerTransformFlash(NUMBERBLOCK_SPECS[this.currentId].primaryColor);
   }
 
   public update(

@@ -718,8 +718,16 @@ body,
 }
 
 .nb-garage-wheels-icon {
-  font-size: 1.18rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   line-height: 1;
+}
+
+.nb-garage-wheels-svg {
+  width: 22px;
+  height: 22px;
+  display: block;
 }
 
 .nb-garage-banner {
@@ -1027,13 +1035,20 @@ body,
 .nb-racer-badge-wheels {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
   margin-top: 2px;
   font-size: 0.7rem;
   font-weight: 900;
   color: var(--nb-sky-shadow);
   line-height: 1;
   white-space: nowrap;
+}
+
+.nb-hud-wheel-svg {
+  width: 13px;
+  height: 13px;
+  display: inline-block;
+  flex-shrink: 0;
 }
 
 .nb-blobs-pill {
@@ -1198,8 +1213,16 @@ body,
 }
 
 .nb-track-flag {
-  font-size: 1.15rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   line-height: 1;
+}
+
+.nb-track-flag-svg {
+  width: 20px;
+  height: 20px;
+  display: block;
 }
 
 .nb-commentary-pill {
@@ -1298,18 +1321,18 @@ body,
 
 .nb-count-popup {
   position: absolute;
-  top: 25%;
+  top: 13%;
   display: none;
-  flex-direction: column;
+  flex-direction: row;
   align-items: center;
-  gap: 6px;
-  padding: 14px 30px;
-  border-radius: 32px;
-  border: 5px solid #ffffff;
+  gap: 10px;
+  padding: 8px 18px;
+  border-radius: 999px;
+  border: 4px solid #ffffff;
   background: rgba(255, 255, 255, 0.96);
   box-shadow:
-    0 9px 0 rgba(18, 42, 86, 0.2),
-    0 20px 36px rgba(18, 42, 86, 0.25);
+    0 7px 0 rgba(18, 42, 86, 0.2),
+    0 16px 28px rgba(18, 42, 86, 0.24);
 }
 
 .nb-count-popup.is-visible {
@@ -1319,14 +1342,14 @@ body,
 
 .nb-count-popup-num {
   font-family: var(--nb-font-display);
-  font-size: 3.4rem;
+  font-size: 2.35rem;
   font-weight: 700;
   line-height: 1;
 }
 
 .nb-count-popup-word {
   font-family: var(--nb-font-display);
-  font-size: 1.5rem;
+  font-size: 1.25rem;
   font-weight: 700;
   color: var(--nb-ink);
 }
@@ -1344,32 +1367,32 @@ body,
   justify-content: center;
   justify-items: center;
   align-items: center;
-  gap: 8px;
-  margin-top: 4px;
-  padding: 8px 12px;
-  border-radius: 18px;
+  gap: 5px;
+  margin-top: 0;
+  padding: 5px 8px;
+  border-radius: 14px;
   background: #f2f7ff;
   border: 2px solid #dbe9fe;
   max-width: none;
 }
 
 .nb-count-popup-block {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  border: 2.5px solid #ffffff;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 2px solid #ffffff;
   box-shadow:
-    inset 0 3px 0 rgba(255, 255, 255, 0.55),
-    inset 0 -3px 0 rgba(0, 0, 0, 0.16),
-    0 3px 0 rgba(18, 42, 86, 0.22);
+    inset 0 2px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.16),
+    0 2px 0 rgba(18, 42, 86, 0.22);
   animation: nb-subitize-pop 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .nb-count-popup-block.is-compact {
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
-  border-width: 2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 5px;
+  border-width: 1.5px;
 }
 
 @keyframes nb-subitize-pop {
@@ -1397,19 +1420,19 @@ body,
 
 .nb-math-banner {
   position: absolute;
-  top: 18%;
+  top: 12%;
   display: none;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  max-width: min(520px, 94vw);
-  padding: 14px 26px;
-  border-radius: 30px;
-  border: 5px solid #ffffff;
+  gap: 6px;
+  max-width: min(500px, 94vw);
+  padding: 10px 20px;
+  border-radius: 26px;
+  border: 4px solid #ffffff;
   background: linear-gradient(180deg, #fffdf5 0%, #fff4cc 100%);
   box-shadow:
-    0 8px 0 #d98200,
-    0 18px 34px rgba(18, 42, 86, 0.28);
+    0 7px 0 #d98200,
+    0 16px 28px rgba(18, 42, 86, 0.26);
   text-align: center;
 }
 
@@ -1494,6 +1517,99 @@ body,
   font-weight: 900;
   font-size: 0.96rem;
   color: var(--nb-ink-soft);
+}
+
+/* Split-Fork Callout Banner (Top-Corridor Floating Pill) */
+.nb-fork-banner {
+  position: absolute;
+  top: 11%;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  max-width: min(460px, 92vw);
+  padding: 8px 18px;
+  border-radius: 999px;
+  border: 4px solid #ffb300;
+  background: linear-gradient(180deg, rgba(255, 254, 246, 0.97) 0%, rgba(255, 243, 200, 0.97) 100%);
+  box-shadow:
+    inset 0 3px 0 #ffffff,
+    0 6px 0 #d98200,
+    0 14px 26px rgba(18, 42, 86, 0.26);
+  z-index: 8;
+}
+
+.nb-fork-banner.is-visible {
+  display: inline-flex;
+  animation: nb-fork-pop-in 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes nb-fork-pop-in {
+  0% {
+    opacity: 0;
+    transform: translateX(-50%) scale(0.75) translateY(-6px);
+  }
+  70% {
+    opacity: 1;
+    transform: translateX(-50%) scale(1.05) translateY(0);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(-50%) scale(1) translateY(0);
+  }
+}
+
+.nb-fork-prompt {
+  font-family: var(--nb-font-display);
+  font-weight: 700;
+  font-size: clamp(1.02rem, 2.8vw, 1.32rem);
+  color: var(--nb-ink);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.nb-fork-visual {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.nb-fork-dice {
+  display: grid;
+  gap: 3px;
+  padding: 5px;
+  border-radius: 11px;
+  background: #ffffff;
+  border: 2px solid #dbe9fe;
+  box-shadow: inset 0 2px 3px rgba(18, 42, 86, 0.1);
+}
+
+.nb-fork-dice.is-die-3x3 {
+  grid-template-columns: repeat(3, 9px);
+  grid-template-rows: repeat(3, 9px);
+}
+
+.nb-fork-dice.is-ten-dots {
+  grid-template-columns: repeat(5, 9px);
+  gap: 3.5px;
+}
+
+.nb-fork-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+
+.nb-fork-dot.is-on {
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow: 0 1px 2px rgba(18, 42, 86, 0.25);
+}
+
+.nb-fork-dot.is-off {
+  opacity: 0;
 }
 
 /* ==========================================================================
@@ -1840,6 +1956,101 @@ body,
   font-weight: 700;
   font-size: 1.25rem;
   color: var(--nb-ink-soft);
+}
+
+/* Ten-Frame Diagram inside Dramatic Math Cutscene */
+.nb-tenframe-pair {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.nb-tenframe-tray {
+  display: grid;
+  grid-template-columns: repeat(5, 22px);
+  grid-template-rows: repeat(2, 22px);
+  gap: 4px;
+  padding: 7px;
+  border-radius: 14px;
+  background: #ffffff;
+  border: 3px solid #b9d1f6;
+  box-shadow:
+    inset 0 2px 4px rgba(18, 42, 86, 0.1),
+    0 4px 0 #b7cde8;
+}
+
+.nb-tenframe-tray.is-compact {
+  grid-template-columns: repeat(5, 16px);
+  grid-template-rows: repeat(2, 16px);
+  gap: 3px;
+  padding: 5px;
+  border-radius: 11px;
+}
+
+.nb-tenframe-cell {
+  width: 100%;
+  height: 100%;
+  border-radius: 6px;
+  border: 2px solid #d2e2f7;
+  background: #edf4ff;
+}
+
+.nb-tenframe-tray.is-compact .nb-tenframe-cell {
+  border-radius: 4px;
+  border-width: 1.5px;
+}
+
+.nb-tenframe-cell.is-filled {
+  border-color: #ffffff;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.16),
+    0 2px 0 rgba(18, 42, 86, 0.2);
+}
+
+.nb-tenframe-cell.is-added-pulse {
+  animation: nb-tenframe-pulse 560ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes nb-tenframe-pulse {
+  0% {
+    opacity: 0.25;
+    transform: scale(0.5);
+    box-shadow: 0 0 0 0 rgba(255, 213, 79, 0.85);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.16);
+    box-shadow: 0 0 0 6px rgba(255, 213, 79, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    box-shadow:
+      inset 0 2px 0 rgba(255, 255, 255, 0.55),
+      inset 0 -2px 0 rgba(0, 0, 0, 0.16),
+      0 2px 0 rgba(18, 42, 86, 0.2);
+  }
+}
+
+.nb-tenframe-cell.is-ghost-removed {
+  background: rgba(255, 255, 255, 0.65);
+  border: 2px dashed #9fb8de;
+  box-shadow: none;
+  animation: nb-tenframe-ghost 720ms ease both;
+}
+
+@keyframes nb-tenframe-ghost {
+  0% {
+    opacity: 0.95;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0.48;
+    transform: scale(0.88);
+  }
 }
 
 .nb-drama-subtitle {
@@ -2295,6 +2506,104 @@ body,
   font-weight: 700;
 }
 
+/* Interactive Ten-Frame Builder inside Pit-Stop Quiz */
+.nb-pitstop-visuals.is-ten-frame {
+  padding: 16px 14px;
+  background: linear-gradient(180deg, #f4f9ff 0%, #e4f0ff 100%);
+}
+
+.nb-pitstop-tenframe-pair {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.nb-pitstop-tenframe-tray {
+  display: grid;
+  grid-template-columns: repeat(5, 52px);
+  grid-template-rows: repeat(2, 52px);
+  gap: 8px;
+  padding: 12px;
+  border-radius: 20px;
+  background: #ffffff;
+  border: 4px solid #b9d1f6;
+  box-shadow:
+    inset 0 3px 6px rgba(18, 42, 86, 0.1),
+    0 6px 0 #b7cde8;
+}
+
+.nb-pitstop-tenframe-tray.is-compact {
+  grid-template-columns: repeat(5, 38px);
+  grid-template-rows: repeat(2, 38px);
+  gap: 6px;
+  padding: 9px;
+  border-radius: 16px;
+}
+
+.nb-pitstop-tf-slot {
+  width: 100%;
+  height: 100%;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  font-family: var(--nb-font-display);
+  font-weight: 700;
+}
+
+.nb-pitstop-tenframe-tray.is-compact .nb-pitstop-tf-slot {
+  border-radius: 9px;
+}
+
+.nb-pitstop-tf-slot.is-locked {
+  border: 3px solid #ffffff;
+  box-shadow:
+    inset 0 4px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.16),
+    0 4px 0 rgba(18, 42, 86, 0.22);
+}
+
+.nb-pitstop-tf-slot.is-empty-tile {
+  appearance: none;
+  cursor: pointer;
+  background: #f0f6ff;
+  border: 3px dashed #8cb0e6;
+  box-shadow: inset 0 2px 5px rgba(18, 42, 86, 0.08);
+  transition: transform 110ms ease, background 120ms ease, border-color 120ms ease;
+}
+
+.nb-pitstop-tf-slot.is-empty-tile:hover {
+  background: #fff9e1;
+  border-color: #ffb300;
+  transform: scale(1.04);
+}
+
+.nb-pitstop-tf-slot.is-empty-tile:active {
+  transform: scale(0.93);
+}
+
+.nb-pitstop-tf-slot.is-filled-tap {
+  appearance: none;
+  border: 3px solid #ffffff;
+  box-shadow:
+    0 0 0 3px #ffd54f,
+    inset 0 4px 0 rgba(255, 255, 255, 0.55),
+    0 4px 0 rgba(18, 42, 86, 0.24);
+  animation: nb-counted-pop 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nb-pitstop-tf-stamp {
+  font-size: 1.45rem;
+  line-height: 1;
+}
+
+.nb-pitstop-tenframe-tray.is-compact .nb-pitstop-tf-stamp {
+  font-size: 1.1rem;
+}
+
 .nb-pitstop-choices {
   display: grid;
   grid-template-columns: repeat(3, minmax(84px, 130px));
@@ -2683,8 +2992,17 @@ body,
   position: absolute;
   top: 7px;
   right: 8px;
-  font-size: 0.82rem;
-  opacity: 0.65;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #6b84ad;
+  opacity: 0.78;
+}
+
+.nb-sticker-lock-svg {
+  width: 18px;
+  height: 18px;
+  display: block;
 }
 
 .nb-sticker-badge {
@@ -2791,6 +3109,22 @@ body,
   border: 2px solid #dde9fb;
 }
 
+.nb-setting-row--stacked {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.nb-setting-row--stacked .nb-segment-group {
+  width: 100%;
+  justify-content: space-between;
+}
+
+.nb-setting-row--stacked .nb-segment-btn {
+  flex: 1;
+  text-align: center;
+}
+
 .nb-setting-label-wrap {
   display: flex;
   flex-direction: column;
@@ -2803,6 +3137,18 @@ body,
   font-weight: 900;
   font-size: 1rem;
   color: var(--nb-ink);
+}
+
+.nb-setting-label--icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nb-setting-inline-svg {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
 }
 
 .nb-setting-hint {
@@ -3318,11 +3664,31 @@ body,
   }
 
   .nb-math-banner {
-    top: 22%;
-    padding: 10px 16px;
-    border-radius: 24px;
-    border-width: 4px;
-    gap: 6px;
+    top: 12%;
+    padding: 8px 14px;
+    border-radius: 22px;
+    border-width: 3.5px;
+    gap: 5px;
+  }
+
+  .nb-count-popup {
+    top: 13%;
+    padding: 6px 14px;
+    gap: 8px;
+  }
+
+  .nb-count-popup-num {
+    font-size: 1.95rem;
+  }
+
+  .nb-count-popup-word {
+    font-size: 1.05rem;
+  }
+
+  .nb-fork-banner {
+    top: 11%;
+    padding: 6px 14px;
+    gap: 8px;
   }
 
   .nb-math-title {
@@ -3506,9 +3872,30 @@ body,
   }
 
   .nb-count-popup-block {
-    width: 24px;
-    height: 24px;
-    border-radius: 7px;
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+  }
+
+  .nb-tenframe-tray.is-compact {
+    grid-template-columns: repeat(5, 14px);
+    grid-template-rows: repeat(2, 14px);
+    gap: 2.5px;
+    padding: 4px;
+  }
+
+  .nb-pitstop-tenframe-tray {
+    grid-template-columns: repeat(5, 44px);
+    grid-template-rows: repeat(2, 44px);
+    gap: 6px;
+    padding: 9px;
+  }
+
+  .nb-pitstop-tenframe-tray.is-compact {
+    grid-template-columns: repeat(5, 32px);
+    grid-template-rows: repeat(2, 32px);
+    gap: 4px;
+    padding: 7px;
   }
 
   .nb-sticker-modal {

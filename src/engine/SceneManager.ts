@@ -148,26 +148,28 @@ export class SceneManager {
 
   private initPostProcessing(width: number, height: number): void {
     try {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const composerDpr = Math.min(window.devicePixelRatio || 1, 1.5);
       const isWebGL2 = this.renderer.capabilities.isWebGL2;
       const rt = new THREE.WebGLRenderTarget(
-        Math.max(1, Math.floor(width * dpr)),
-        Math.max(1, Math.floor(height * dpr)),
+        Math.max(1, Math.floor(width * composerDpr)),
+        Math.max(1, Math.floor(height * composerDpr)),
         {
           type: THREE.HalfFloatType,
-          samples: isWebGL2 && dpr <= 1.5 ? 2 : 0,
+          samples: isWebGL2 ? 2 : 0,
         }
       );
 
       const composer = new EffectComposer(this.renderer, rt);
-      composer.setPixelRatio(dpr);
+      composer.setPixelRatio(composerDpr);
       composer.setSize(width, height);
 
       const renderPass = new RenderPass(this.scene, this.camera);
       composer.addPass(renderPass);
 
+      const bloomW = Math.max(1, Math.floor(width * 0.35));
+      const bloomH = Math.max(1, Math.floor(height * 0.35));
       const bloomPass = new UnrealBloomPass(
-        new THREE.Vector2(Math.max(1, Math.floor(width * 0.5)), Math.max(1, Math.floor(height * 0.5))),
+        new THREE.Vector2(bloomW, bloomH),
         0.22, // crisp selective emissive glow
         0.32, // tight halo radius — zero milky screen haze!
         1.28  // strictly > 1.0 HDR threshold so white blocks, sky, clouds & road NEVER bloom into fog!
@@ -179,6 +181,7 @@ export class SceneManager {
 
       this.composer = composer;
       this.bloomPass = bloomPass;
+      this.bloomPass.setSize(bloomW, bloomH);
     } catch {
       this.composer = null;
       this.bloomPass = null;
@@ -323,7 +326,8 @@ export class SceneManager {
   }
 
   private createSkyDome(): THREE.Mesh {
-    const geom = new THREE.SphereGeometry(850, 32, 24);
+    const geom = new THREE.SphereGeometry(850, 36, 28);
+    const sunDir = this.sunOffset.clone().normalize();
     const mat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -332,7 +336,11 @@ export class SceneManager {
         topColor: { value: new THREE.Color('#0277BD') },
         midColor: { value: new THREE.Color('#29B6F6') },
         horizonColor: { value: new THREE.Color('#9BE2FF') },
-        groundColor: { value: new THREE.Color('#56C568') },
+        groundColor: { value: new THREE.Color('#47B34B') },
+        sunColor: { value: new THREE.Color('#FFF6D0') },
+        cloudColor: { value: new THREE.Color('#FFFFFF') },
+        sunDir: { value: sunDir },
+        uTime: { value: 0 },
       },
       vertexShader: `
         varying vec3 vLocalPos;
@@ -346,17 +354,64 @@ export class SceneManager {
         uniform vec3 midColor;
         uniform vec3 horizonColor;
         uniform vec3 groundColor;
+        uniform vec3 sunColor;
+        uniform vec3 cloudColor;
+        uniform vec3 sunDir;
+        uniform float uTime;
         varying vec3 vLocalPos;
+
+        float hash21(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+
+        float valueNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          float a = hash21(i);
+          float b = hash21(i + vec2(1.0, 0.0));
+          float c = hash21(i + vec2(0.0, 1.0));
+          float d = hash21(i + vec2(1.0, 1.0));
+          return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+        }
+
+        float fbm(vec2 p) {
+          float v = 0.0;
+          float amp = 0.52;
+          for (int i = 0; i < 3; i++) {
+            v += amp * valueNoise(p);
+            p *= 2.05;
+            amp *= 0.5;
+          }
+          return v;
+        }
+
         void main() {
-          float h = vLocalPos.y;
+          vec3 dir = normalize(vLocalPos);
+          float h = dir.y;
           vec3 col;
           if (h >= 0.0) {
-            float t1 = smoothstep(0.0, 0.28, h);
-            float t2 = smoothstep(0.22, 0.85, h);
+            float t1 = smoothstep(0.0, 0.26, h);
+            float t2 = smoothstep(0.20, 0.85, h);
             col = mix(horizonColor, midColor, t1);
             col = mix(col, topColor, t2);
+
+            // Soft directional Mie sunlit atmospheric scatter (linear-safe)
+            float sunDot = max(dot(dir, normalize(sunDir)), 0.0);
+            float mie = pow(sunDot, 10.0) * 0.28 + pow(sunDot, 64.0) * 0.24;
+            col = mix(col, sunColor, clamp(mie, 0.0, 0.42));
+
+            // Drifting painted Pixar cloud wisps high in the sky
+            if (h > 0.05) {
+              vec2 skyUv = dir.xz / (h + 0.35) * 1.45 + vec2(uTime * 0.008, uTime * 0.004);
+              float n = fbm(skyUv);
+              float wisp = smoothstep(0.54, 0.78, n) * smoothstep(0.05, 0.22, h) * (1.0 - smoothstep(0.62, 0.92, h));
+              col = mix(col, cloudColor, wisp * 0.46);
+            }
           } else {
-            col = mix(horizonColor, groundColor, smoothstep(0.0, -0.35, h));
+            col = mix(horizonColor, groundColor, smoothstep(0.0, -0.32, h));
           }
           gl_FragColor = vec4(col, 1.0);
         }
@@ -405,58 +460,126 @@ export class SceneManager {
     return group;
   }
 
+  private buildMountainRidgeRing(
+    radius: number,
+    baseY: number,
+    minHeight: number,
+    maxHeight: number,
+    segments: number,
+    phase: number,
+    baseColorHex: string,
+    midColorHex: string,
+    snowColorHex: string
+  ): THREE.Mesh {
+    const rows = 5;
+    const positions: number[] = [];
+    const colors: number[] = [];
+    const indices: number[] = [];
+
+    const cBase = new THREE.Color(baseColorHex);
+    const cMid = new THREE.Color(midColorHex);
+    const cSnow = new THREE.Color(snowColorHex);
+    const tmpCol = new THREE.Color();
+
+    for (let i = 0; i <= segments; i++) {
+      const u = i / segments;
+      const angle = u * Math.PI * 2;
+      // Rich harmonic ridge silhouette (peaks, saddles, alpine shoulders)
+      const hNoise =
+        0.5 +
+        0.24 * Math.sin(angle * 5 + phase) +
+        0.16 * Math.sin(angle * 11 + phase * 1.7) +
+        0.10 * Math.cos(angle * 19 - phase * 0.9) +
+        0.06 * Math.sin(angle * 31 + phase * 2.3);
+      const ridgeH = THREE.MathUtils.lerp(minHeight, maxHeight, THREE.MathUtils.clamp(hNoise, 0, 1));
+      const radialWobble = Math.sin(angle * 7 + phase) * 24 + Math.cos(angle * 13 - phase) * 14;
+      const cosA = Math.cos(angle);
+      const sinA = Math.sin(angle);
+
+      for (let r = 0; r <= rows; r++) {
+        const v = r / rows; // 0 = base skirt, 1 = alpine peak crest
+        // Gently lean outer skirt inward toward the crest like natural mountain slopes
+        const slopePush = (1 - v) * 65;
+        const dist = radius + radialWobble - slopePush;
+        const y = baseY + Math.pow(v, 1.15) * ridgeH;
+
+        positions.push(cosA * dist, y, sinA * dist);
+
+        // Natural elevation gradient: meadow/rocky base -> teal-green alpine slope -> crisp sunlit snow cap
+        const snowStart = 0.72 - (ridgeH - minHeight) / Math.max(1, maxHeight - minHeight) * 0.14;
+        if (v < 0.45) {
+          tmpCol.copy(cBase).lerp(cMid, v / 0.45);
+        } else if (v < snowStart) {
+          tmpCol.copy(cMid);
+        } else {
+          const st = THREE.MathUtils.clamp((v - snowStart) / Math.max(0.08, 1 - snowStart), 0, 1);
+          tmpCol.copy(cMid).lerp(cSnow, st * st);
+        }
+        colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
+      }
+    }
+
+    const stride = rows + 1;
+    for (let i = 0; i < segments; i++) {
+      for (let r = 0; r < rows; r++) {
+        const a = i * stride + r;
+        const b = a + 1;
+        const c = (i + 1) * stride + r;
+        const d = c + 1;
+        indices.push(a, c, b, b, c, d);
+      }
+    }
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geom.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geom.setIndex(indices);
+    geom.computeVertexNormals();
+
+    const mat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.88,
+      metalness: 0.02,
+      flatShading: true,
+      side: THREE.DoubleSide,
+    });
+
+    const mesh = new THREE.Mesh(geom, mat);
+    return mesh;
+  }
+
   private createMountains(): THREE.Group {
     const group = new THREE.Group();
-    const mountainMat = new THREE.MeshStandardMaterial({
-      color: '#6BB8A8',
-      roughness: 0.85,
-      metalness: 0.02,
-      flatShading: true,
-    });
-    const farMountainMat = new THREE.MeshStandardMaterial({
-      color: '#88C8DA',
-      roughness: 0.9,
-      metalness: 0.02,
-      flatShading: true,
-    });
-    const snowMat = new THREE.MeshStandardMaterial({
-      color: '#FFFFFF',
-      roughness: 0.45,
-      metalness: 0.05,
-      flatShading: true,
-    });
 
-    const peakCount = 26;
-    for (let i = 0; i < peakCount; i++) {
-      const angle = (i / peakCount) * Math.PI * 2;
-      const isFar = i % 2 === 0;
-      const dist = isFar ? 470 + (i % 3) * 45 : 370 + (i % 4) * 30;
-      const height = isFar ? 135 + ((i * 29) % 75) : 95 + ((i * 23) % 55);
-      const radius = isFar ? 72 + ((i * 13) % 28) : 54 + ((i * 17) % 22);
+    // Inner verdant sculpted foothill range overlapping seamlessly with our ±240m valley skirt
+    const innerRing = this.buildMountainRidgeRing(
+      345,
+      -42,
+      58,
+      138,
+      96,
+      0.8,
+      '#469B56',
+      '#58A89A',
+      '#F4FAFF'
+    );
+    innerRing.position.z = 220;
+    group.add(innerRing);
 
-      const peakGroup = new THREE.Group();
-      const bodyGeom = new THREE.ConeGeometry(radius, height, 7);
-      const body = new THREE.Mesh(bodyGeom, isFar ? farMountainMat : mountainMat);
-      body.position.y = height * 0.5 - 35;
-      body.rotation.y = i * 0.7;
-      peakGroup.add(body);
-
-      // Snow cap cone
-      const capHeight = height * 0.34;
-      const capRadius = radius * 0.35;
-      const capGeom = new THREE.ConeGeometry(capRadius, capHeight, 7);
-      const cap = new THREE.Mesh(capGeom, snowMat);
-      cap.position.y = height - capHeight * 0.5 - 34.4;
-      cap.rotation.y = i * 0.7;
-      peakGroup.add(cap);
-
-      peakGroup.position.set(
-        Math.cos(angle) * dist,
-        0,
-        Math.sin(angle) * dist + 250
-      );
-      group.add(peakGroup);
-    }
+    // Outer majestic snow-capped Alpine Numberland horizon range with subtle aerial-perspective blue
+    const outerRing = this.buildMountainRidgeRing(
+      510,
+      -52,
+      108,
+      225,
+      112,
+      2.4,
+      '#5A9FB8',
+      '#7AB8D4',
+      '#FFFFFF'
+    );
+    outerRing.position.z = 250;
+    group.add(outerRing);
 
     return group;
   }
@@ -711,6 +834,10 @@ export class SceneManager {
 
     // Keep sky dome, golden sun halo, and distant mountains centered around the camera/focus area
     this.skyDome.position.copy(this.camera.position);
+    const skyMat = this.skyDome.material as THREE.ShaderMaterial;
+    if (skyMat.uniforms?.uTime) {
+      skyMat.uniforms.uTime.value = time;
+    }
     this.sunFlareSprite.position.set(
       this.camera.position.x + 210,
       this.camera.position.y + 245,
@@ -1077,15 +1204,15 @@ export class SceneManager {
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(width, height, false);
+    const composerDpr = Math.min(window.devicePixelRatio || 1, 1.5);
     if (this.composer) {
-      this.composer.setPixelRatio(dpr);
+      this.composer.setPixelRatio(composerDpr);
       this.composer.setSize(width, height);
     }
     if (this.bloomPass) {
-      this.bloomPass.resolution.set(
-        Math.max(1, Math.floor(width * 0.5)),
-        Math.max(1, Math.floor(height * 0.5))
-      );
+      const bloomW = Math.max(1, Math.floor(width * 0.35));
+      const bloomH = Math.max(1, Math.floor(height * 0.35));
+      this.bloomPass.setSize(bloomW, bloomH);
     }
   }
 

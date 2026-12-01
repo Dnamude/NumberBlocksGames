@@ -32,6 +32,12 @@ function loadSavedSettings(): ParentSettings {
         typeof parsed.numberMagnet === 'boolean'
           ? parsed.numberMagnet
           : DEFAULT_PARENT_SETTINGS.numberMagnet,
+      countArchBehavior:
+        parsed.countArchBehavior === 'keep' ||
+        parsed.countArchBehavior === 'step-up' ||
+        parsed.countArchBehavior === 'transform'
+          ? parsed.countArchBehavior
+          : DEFAULT_PARENT_SETTINGS.countArchBehavior,
     };
     if (
       merged.maxCountTarget !== 5 &&

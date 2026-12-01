@@ -654,4 +654,5 @@ export const DEFAULT_PARENT_SETTINGS: ParentSettings = {
   raceLength: 'medium',
   dramaticSlowMo: true,
   numberMagnet: true,
+  countArchBehavior: 'keep',
 };

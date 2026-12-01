@@ -8,6 +8,7 @@ import { STICKER_CATALOG, STICKER_MAP, StickerStore } from '../data/stickers';
 import { FAMILY_VOICE_SLOTS, FamilyVoiceSlot } from '../data/voiceManifest';
 import {
   CarSpeedSetting,
+  CountArchBehavior,
   GameMode,
   GameScreen,
   HudState,
@@ -161,8 +162,8 @@ function createStarIcon(className: string): SVGSVGElement {
   return svg;
 }
 
-function createWheelSvg(): SVGSVGElement {
-  return createSvgIcon('0 0 48 48', [
+function createWheelSvg(className?: string): SVGSVGElement {
+  const svg = createSvgIcon('0 0 48 48', [
     {
       tag: 'circle',
       attrs: { cx: '24', cy: '24', r: '20', fill: '#263238', stroke: '#ffffff', 'stroke-width': '3' },
@@ -176,6 +177,143 @@ function createWheelSvg(): SVGSVGElement {
       attrs: { cx: '24', cy: '24', r: '4.5', fill: '#ffb300' },
     },
   ]);
+  if (className) {
+    svg.setAttribute('class', className);
+  }
+  return svg;
+}
+
+function createFlagSvg(className?: string): SVGSVGElement {
+  const svg = createSvgIcon('0 0 24 24', [
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M5 3v18',
+        stroke: '#1b2a4a',
+        'stroke-width': '2.4',
+        'stroke-linecap': 'round',
+      },
+    },
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M6 4h12l-1.8 4.5L18 13H6V4Z',
+        fill: '#ffffff',
+        stroke: '#1b2a4a',
+        'stroke-width': '1.8',
+        'stroke-linejoin': 'round',
+      },
+    },
+    {
+      tag: 'rect',
+      attrs: { x: '6.8', y: '4.8', width: '3.2', height: '3.8', fill: '#1b2a4a' },
+    },
+    {
+      tag: 'rect',
+      attrs: { x: '13.2', y: '4.8', width: '3.2', height: '3.8', fill: '#1b2a4a' },
+    },
+    {
+      tag: 'rect',
+      attrs: { x: '10', y: '8.6', width: '3.2', height: '3.8', fill: '#1b2a4a' },
+    },
+  ]);
+  if (className) {
+    svg.setAttribute('class', className);
+  }
+  return svg;
+}
+
+function createLockSvg(className?: string): SVGSVGElement {
+  const svg = createSvgIcon('0 0 24 24', [
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M7.5 11V7.8a4.5 4.5 0 0 1 9 0V11',
+        stroke: 'currentColor',
+        'stroke-width': '2.2',
+        'stroke-linecap': 'round',
+      },
+    },
+    {
+      tag: 'rect',
+      attrs: {
+        x: '5',
+        y: '11',
+        width: '14',
+        height: '10',
+        rx: '3',
+        fill: 'currentColor',
+        opacity: '0.18',
+        stroke: 'currentColor',
+        'stroke-width': '2',
+      },
+    },
+    {
+      tag: 'circle',
+      attrs: { cx: '12', cy: '16', r: '1.5', fill: 'currentColor' },
+    },
+  ]);
+  if (className) {
+    svg.setAttribute('class', className);
+  }
+  return svg;
+}
+
+function createMicSvg(className?: string): SVGSVGElement {
+  const svg = createSvgIcon('0 0 24 24', [
+    {
+      tag: 'rect',
+      attrs: {
+        x: '9',
+        y: '3',
+        width: '6',
+        height: '11',
+        rx: '3',
+        fill: '#29B6F6',
+        stroke: '#1b2a4a',
+        'stroke-width': '1.8',
+      },
+    },
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7',
+        stroke: '#1b2a4a',
+        'stroke-width': '2',
+        'stroke-linecap': 'round',
+      },
+    },
+  ]);
+  if (className) {
+    svg.setAttribute('class', className);
+  }
+  return svg;
+}
+
+function createMagnetSvg(className?: string): SVGSVGElement {
+  const svg = createSvgIcon('0 0 24 24', [
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M6 4v7a6 6 0 0 0 12 0V4',
+        stroke: '#E53935',
+        'stroke-width': '4.2',
+        'stroke-linecap': 'butt',
+      },
+    },
+    {
+      tag: 'rect',
+      attrs: { x: '3.9', y: '3', width: '4.2', height: '3.4', rx: '1', fill: '#cfd8dc', stroke: '#1b2a4a', 'stroke-width': '1.1' },
+    },
+    {
+      tag: 'rect',
+      attrs: { x: '15.9', y: '3', width: '4.2', height: '3.4', rx: '1', fill: '#cfd8dc', stroke: '#1b2a4a', 'stroke-width': '1.1' },
+    },
+  ]);
+  if (className) {
+    svg.setAttribute('class', className);
+  }
+  return svg;
 }
 
 function createCloseIcon(): SVGSVGElement {
@@ -397,6 +535,7 @@ export class UIManager {
   private hudRacerNum!: HTMLElement;
   private hudRacerName!: HTMLElement;
   private hudRacerWheels!: HTMLElement;
+  private hudRacerWheelsText!: HTMLElement;
   private hudBlobsValue!: HTMLElement;
   private hudCountTrack!: HTMLElement;
   private hudCountPips!: HTMLElement;
@@ -419,6 +558,9 @@ export class UIManager {
   private hudMathTitle!: HTMLElement;
   private hudMathEquation!: HTMLElement;
   private hudMathSubtitle!: HTMLElement;
+  private hudForkBanner!: HTMLElement;
+  private hudForkPrompt!: HTMLElement;
+  private hudForkVisual!: HTMLElement;
   private hudTouchHint!: HTMLElement;
   private jumpTouchBtn!: HTMLButtonElement;
   private jumpBoostSub!: HTMLElement;
@@ -472,6 +614,7 @@ export class UIManager {
   private toggleNumberMagnet!: HTMLButtonElement;
   private segSpeedButtons = new Map<CarSpeedSetting, HTMLButtonElement>();
   private segLengthButtons = new Map<RaceLengthSetting, HTMLButtonElement>();
+  private segArchButtons = new Map<CountArchBehavior, HTMLButtonElement>();
   private segCount5!: HTMLButtonElement;
   private segCount10!: HTMLButtonElement;
   private segCount20!: HTMLButtonElement;
@@ -778,7 +921,8 @@ export class UIManager {
     ) as HTMLButtonElement;
     wheelsBtn.type = 'button';
     wheelsBtn.setAttribute('aria-label', 'Count Wheels');
-    const wheelsIcon = el('span', 'nb-garage-wheels-icon', '🛞');
+    const wheelsIcon = el('span', 'nb-garage-wheels-icon');
+    wheelsIcon.appendChild(createWheelSvg('nb-garage-wheels-svg'));
     const wheelsLabel = el('span', undefined, 'Wheels!');
     wheelsBtn.append(wheelsIcon, wheelsLabel);
     this.listen(wheelsBtn, 'click', () =>
@@ -891,7 +1035,12 @@ export class UIManager {
     const racerMeta = el('div', 'nb-racer-badge-meta');
     this.hudRacerNum = el('div', 'nb-racer-badge-num', '4');
     this.hudRacerName = el('div', 'nb-racer-badge-name', 'Four');
-    this.hudRacerWheels = el('div', 'nb-racer-badge-wheels', '4 🛞');
+    this.hudRacerWheels = el('div', 'nb-racer-badge-wheels');
+    this.hudRacerWheelsText = el('span', undefined, '4');
+    this.hudRacerWheels.append(
+      this.hudRacerWheelsText,
+      createWheelSvg('nb-hud-wheel-svg')
+    );
     racerMeta.append(this.hudRacerNum, this.hudRacerName, this.hudRacerWheels);
     racerBadge.append(this.hudMiniGrid, racerMeta);
 
@@ -915,7 +1064,8 @@ export class UIManager {
     this.hudTrackFill = el('div', 'nb-track-fill');
     this.hudTrackKartDot = el('div', 'nb-track-kart-dot');
     trackBar.append(this.hudTrackFill, this.hudTrackKartDot);
-    const flag = el('span', 'nb-track-flag', '🏁');
+    const flag = el('span', 'nb-track-flag');
+    flag.appendChild(createFlagSvg('nb-track-flag-svg'));
     this.hudRallyWrap.append(this.hudPosPill, trackBar, flag);
 
     this.hudCommentaryPill = el('div', 'nb-commentary-pill');
@@ -974,10 +1124,16 @@ export class UIManager {
       this.hudMathSubtitle
     );
 
+    this.hudForkBanner = el('div', 'nb-fork-banner');
+    this.hudForkPrompt = el('div', 'nb-fork-prompt');
+    this.hudForkVisual = el('div', 'nb-fork-visual');
+    this.hudForkBanner.append(this.hudForkPrompt, this.hudForkVisual);
+
     overlays.append(
       this.hudCountdownStamp,
       this.hudCountPopup,
-      this.hudMathBanner
+      this.hudMathBanner,
+      this.hudForkBanner
     );
 
     // Bottom Touch Controls + Desktop Keyboard Hint
@@ -1342,9 +1498,14 @@ export class UIManager {
         badge.textContent = '?';
       }
 
-      const star = unlocked
-        ? createStarIcon('nb-sticker-card-star')
-        : el('span', 'nb-sticker-lock-pill', '🔒');
+      let star: HTMLElement | SVGSVGElement;
+      if (unlocked) {
+        star = createStarIcon('nb-sticker-card-star');
+      } else {
+        const lockPill = el('span', 'nb-sticker-lock-pill');
+        lockPill.appendChild(createLockSvg('nb-sticker-lock-svg'));
+        star = lockPill;
+      }
 
       const name = el('div', 'nb-sticker-card-title', sticker.title);
       const hint = el('div', 'nb-sticker-card-hint', sticker.subtitle);
@@ -1429,7 +1590,8 @@ export class UIManager {
       drawer,
       'Number Magnet',
       'Pulls nearby numbers & blobs toward your car',
-      () => this.patchSetting({ numberMagnet: !this.settings.numberMagnet })
+      () => this.patchSetting({ numberMagnet: !this.settings.numberMagnet }),
+      createMagnetSvg('nb-setting-inline-svg')
     );
 
     // Car Speed: Slow | Normal | Fast
@@ -1517,6 +1679,31 @@ export class UIManager {
     goalRow.append(goalLabels, segGroup);
     drawer.appendChild(goalRow);
 
+    // Counting Arches: Keep Car | Grow Only | All Change
+    const archRow = el('div', 'nb-setting-row nb-setting-row--stacked');
+    const archLabels = el('div', 'nb-setting-label-wrap');
+    archLabels.append(
+      el('span', 'nb-setting-label', 'Counting Arches'),
+      el('span', 'nb-setting-hint', 'Choose if numbered arches change your car')
+    );
+    const archSegGroup = el('div', 'nb-segment-group nb-segment-group--3');
+    const archOptions: Array<{ value: CountArchBehavior; label: string }> = [
+      { value: 'keep', label: 'Keep Car' },
+      { value: 'step-up', label: 'Grow Only' },
+      { value: 'transform', label: 'All Change' },
+    ];
+    for (const opt of archOptions) {
+      const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
+      btn.type = 'button';
+      this.listen(btn, 'click', () =>
+        this.patchSetting({ countArchBehavior: opt.value })
+      );
+      this.segArchButtons.set(opt.value, btn);
+      archSegGroup.appendChild(btn);
+    }
+    archRow.append(archLabels, archSegGroup);
+    drawer.appendChild(archRow);
+
     this.settingsBackdrop.appendChild(drawer);
     return this.settingsBackdrop;
   }
@@ -1533,7 +1720,11 @@ export class UIManager {
     headerBtn.setAttribute('aria-expanded', 'false');
 
     const titleWrap = el('div', 'nb-voice-studio-title-wrap');
-    const title = el('span', 'nb-setting-label', 'Family Voice Studio 🎙️');
+    const title = el('span', 'nb-setting-label nb-setting-label--icon');
+    title.append(
+      el('span', undefined, 'Family Voice Studio'),
+      createMicSvg('nb-setting-inline-svg')
+    );
     const hint = el(
       'span',
       'nb-setting-hint',
@@ -1827,12 +2018,19 @@ export class UIManager {
     parent: HTMLElement,
     label: string,
     hint: string,
-    onToggle: () => void
+    onToggle: () => void,
+    icon?: SVGSVGElement
   ): HTMLButtonElement {
     const row = el('div', 'nb-setting-row');
     const labelWrap = el('div', 'nb-setting-label-wrap');
+    const labelEl = icon
+      ? el('span', 'nb-setting-label nb-setting-label--icon')
+      : el('span', 'nb-setting-label', label);
+    if (icon) {
+      labelEl.append(icon, el('span', undefined, label));
+    }
     labelWrap.append(
-      el('span', 'nb-setting-label', label),
+      labelEl,
       el('span', 'nb-setting-hint', hint)
     );
     const toggle = el('button', 'nb-toggle') as HTMLButtonElement;
@@ -1893,6 +2091,7 @@ export class UIManager {
       this.clearCommentaryToast();
       this.hideTouchHint();
       this.hideDramaCutscene();
+      this.hideForkBanner();
     } else if (screen === 'playing' && prevScreen !== 'playing') {
       this.showTouchHintBriefly();
     }
@@ -1966,7 +2165,7 @@ export class UIManager {
     renderMiniGrid(this.hudMiniGrid, hud.currentNumber);
     this.hudRacerNum.textContent = String(hud.currentNumber);
     this.hudRacerName.textContent = spec.name;
-    this.hudRacerWheels.textContent = `${hud.currentNumber} 🛞`;
+    this.hudRacerWheelsText.textContent = String(hud.currentNumber);
     this.hudBlobsValue.textContent = String(hud.blobsCollected);
 
     const isCruise = hud.mode === 'count-cruise';
@@ -2110,6 +2309,51 @@ export class UIManager {
     return block;
   }
 
+  private styleTenFrameCell(
+    cell: HTMLElement,
+    colorSourceId: number,
+    mode: 'solid' | 'pulse' | 'ghost' | 'empty',
+    delayMs = 0
+  ): void {
+    if (mode === 'empty') {
+      cell.className = 'nb-tenframe-cell is-empty';
+      return;
+    }
+    const spec = getNumberblockSpecSafe(colorSourceId);
+    const fallbackColor =
+      spec.primaryColor.toLowerCase() === '#ffffff'
+        ? '#E53935'
+        : spec.primaryColor;
+
+    if (mode === 'ghost') {
+      cell.className = 'nb-tenframe-cell is-ghost-removed';
+      cell.style.borderColor = fallbackColor;
+      if (delayMs > 0) {
+        cell.style.animationDelay = `${delayMs}ms`;
+      }
+      return;
+    }
+
+    cell.className =
+      mode === 'pulse'
+        ? 'nb-tenframe-cell is-filled is-added-pulse'
+        : 'nb-tenframe-cell is-filled';
+    if (isRainbowSpec(spec.id)) {
+      cell.style.background =
+        'linear-gradient(135deg, #E53935, #FDD835, #29B6F6, #AB47BC)';
+      cell.style.borderColor = '#ffffff';
+    } else if (isWhiteRedBorderSpec(spec.id, spec.primaryColor)) {
+      cell.style.backgroundColor = '#ffffff';
+      cell.style.borderColor = '#E53935';
+    } else {
+      cell.style.backgroundColor = fallbackColor;
+      cell.style.borderColor = '#ffffff';
+    }
+    if (delayMs > 0) {
+      cell.style.animationDelay = `${delayMs}ms`;
+    }
+  }
+
   private renderDramaDiagram(event: MathEventPayload): void {
     this.dramaDiagram.replaceChildren();
     const leftVal = Math.max(1, Math.min(20, Math.round(event.left)));
@@ -2138,26 +2382,55 @@ export class UIManager {
         }
         this.dramaDiagram.appendChild(box);
       }
-    } else if (event.operator === '-') {
-      const box = el('div', 'nb-math-group-box is-inline');
-      for (let i = 0; i < resultVal; i += 1) {
-        box.appendChild(this.createDramaMiniBlock(leftVal));
-      }
-      for (let i = 0; i < rightVal; i += 1) {
-        box.appendChild(this.createDramaMiniBlock(rightVal, true));
-      }
-      this.dramaDiagram.appendChild(box);
     } else {
-      const leftBox = el('div', 'nb-math-group-box is-inline');
-      for (let i = 0; i < leftVal; i += 1) {
-        leftBox.appendChild(this.createDramaMiniBlock(leftVal));
+      const twoFrames = Math.max(leftVal, resultVal) > 10;
+      const frameCount = twoFrames ? 2 : 1;
+      const wrap = el(
+        'div',
+        twoFrames ? 'nb-tenframe-pair is-dual' : 'nb-tenframe-pair'
+      );
+
+      for (let f = 0; f < frameCount; f += 1) {
+        const tray = el(
+          'div',
+          twoFrames ? 'nb-tenframe-tray is-compact' : 'nb-tenframe-tray'
+        );
+        for (let i = 0; i < 10; i += 1) {
+          const slotIdx = f * 10 + i;
+          const cell = el('span', 'nb-tenframe-cell');
+          if (event.operator === '-') {
+            if (slotIdx < resultVal) {
+              this.styleTenFrameCell(cell, resultVal, 'solid');
+            } else if (slotIdx < resultVal + rightVal) {
+              this.styleTenFrameCell(
+                cell,
+                rightVal,
+                'ghost',
+                220 + (slotIdx - resultVal) * 70
+              );
+            } else {
+              this.styleTenFrameCell(cell, leftVal, 'empty');
+            }
+          } else {
+            // '+' event: first A cells with A's color, next B cells pulse with B's color
+            if (slotIdx < leftVal) {
+              this.styleTenFrameCell(cell, leftVal, 'solid');
+            } else if (slotIdx < leftVal + rightVal) {
+              this.styleTenFrameCell(
+                cell,
+                rightVal,
+                'pulse',
+                220 + (slotIdx - leftVal) * 70
+              );
+            } else {
+              this.styleTenFrameCell(cell, leftVal, 'empty');
+            }
+          }
+          tray.appendChild(cell);
+        }
+        wrap.appendChild(tray);
       }
-      const plus = el('span', 'nb-drama-diagram-op', '+');
-      const rightBox = el('div', 'nb-math-group-box is-inline');
-      for (let i = 0; i < rightVal; i += 1) {
-        rightBox.appendChild(this.createDramaMiniBlock(rightVal));
-      }
-      this.dramaDiagram.append(leftBox, plus, rightBox);
+      this.dramaDiagram.appendChild(wrap);
     }
   }
 
@@ -2285,6 +2558,7 @@ export class UIManager {
     this.pitStopFeedbackEl.textContent = '';
 
     const isTapCount = question.visualType === 'tap-count';
+    const isTenFrame = question.visualType === 'ten-frame';
     const total = Math.max(1, Math.min(20, Math.round(question.visualCount)));
     let countedSoFar = 0;
     let tapCompleted = false;
@@ -2292,12 +2566,27 @@ export class UIManager {
     this.pitStopCardEl.classList.toggle('is-tap-count', isTapCount);
     this.pitStopChoicesEl.style.display = isTapCount ? 'none' : '';
 
-    this.pitStopProgressPillEl.className = isTapCount
-      ? 'nb-pitstop-progress-pill is-visible'
-      : 'nb-pitstop-progress-pill is-visible is-aid';
-    this.pitStopProgressPillEl.textContent = isTapCount
-      ? `0 / ${total}`
-      : `Tap to count: 0 / ${total}`;
+    if (isTenFrame) {
+      const targetTotal = Math.max(
+        1,
+        Math.min(20, Math.round(question.targetTotal ?? 10))
+      );
+      const filledCount = Math.max(
+        0,
+        Math.min(targetTotal, Math.round(question.filledCount ?? 0))
+      );
+      const remainingSlots = Math.max(0, targetTotal - filledCount);
+      this.pitStopProgressPillEl.className =
+        'nb-pitstop-progress-pill is-visible';
+      this.pitStopProgressPillEl.textContent = `Added: 0 / ${remainingSlots}`;
+    } else {
+      this.pitStopProgressPillEl.className = isTapCount
+        ? 'nb-pitstop-progress-pill is-visible'
+        : 'nb-pitstop-progress-pill is-visible is-aid';
+      this.pitStopProgressPillEl.textContent = isTapCount
+        ? `0 / ${total}`
+        : `Tap to count: 0 / ${total}`;
+    }
 
     const registerTapItem = (
       btn: HTMLButtonElement,
@@ -2393,7 +2682,9 @@ export class UIManager {
     this.pitStopVisualsEl.replaceChildren();
     this.pitStopVisualsEl.className = isTapCount
       ? 'nb-pitstop-visuals is-tap-count'
-      : 'nb-pitstop-visuals';
+      : isTenFrame
+        ? 'nb-pitstop-visuals is-ten-frame'
+        : 'nb-pitstop-visuals';
 
     if (isTapCount) {
       const itemKind = question.tapItemKind ?? 'blocks';
@@ -2413,6 +2704,119 @@ export class UIManager {
           );
         }
       }
+    } else if (isTenFrame) {
+      const targetTotal = Math.max(
+        1,
+        Math.min(20, Math.round(question.targetTotal ?? 10))
+      );
+      const filledCount = Math.max(
+        0,
+        Math.min(targetTotal, Math.round(question.filledCount ?? 0))
+      );
+      const remainingSlots = Math.max(0, targetTotal - filledCount);
+      const frameCount = targetTotal > 10 ? 2 : 1;
+
+      const filledSpec = getNumberblockSpecSafe(Math.max(1, filledCount));
+      const addSpec = getNumberblockSpecSafe(
+        Math.max(1, question.correctAnswer)
+      );
+      const lockedColor =
+        question.accentColor || filledSpec.primaryColor || '#29B6F6';
+      const addedColor =
+        addSpec.primaryColor.toLowerCase() === '#ffffff'
+          ? '#E53935'
+          : addSpec.primaryColor;
+
+      let tappedTenFrame = 0;
+      let tenFrameSolved = false;
+
+      const pair = el(
+        'div',
+        frameCount > 1 ? 'nb-pitstop-tenframe-pair is-dual' : 'nb-pitstop-tenframe-pair'
+      );
+
+      for (let f = 0; f < frameCount; f += 1) {
+        const tray = el(
+          'div',
+          frameCount > 1
+            ? 'nb-pitstop-tenframe-tray is-compact'
+            : 'nb-pitstop-tenframe-tray'
+        );
+        for (let i = 0; i < 10; i += 1) {
+          const slotIndex = f * 10 + i;
+          if (slotIndex >= targetTotal) break;
+
+          if (slotIndex < filledCount) {
+            const lockedSlot = el('div', 'nb-pitstop-tf-slot is-locked');
+            if (isRainbowSpec(filledCount) && filledSpec.blocks[slotIndex]) {
+              lockedSlot.style.backgroundColor = filledSpec.blocks[slotIndex].color;
+              lockedSlot.style.borderColor = '#ffffff';
+            } else if (
+              isWhiteRedBorderSpec(filledCount, lockedColor) ||
+              lockedColor.toLowerCase() === '#ffffff'
+            ) {
+              lockedSlot.style.backgroundColor = '#ffffff';
+              lockedSlot.style.borderColor = '#E53935';
+            } else {
+              lockedSlot.style.backgroundColor = lockedColor;
+              lockedSlot.style.borderColor = '#ffffff';
+            }
+            tray.appendChild(lockedSlot);
+          } else {
+            const emptyBtn = el(
+              'button',
+              'nb-pitstop-tf-slot is-empty-tile'
+            ) as HTMLButtonElement;
+            emptyBtn.type = 'button';
+            emptyBtn.setAttribute(
+              'aria-label',
+              `Fill empty slot ${slotIndex + 1}`
+            );
+            const stamp = el('span', 'nb-pitstop-tf-stamp');
+            emptyBtn.appendChild(stamp);
+
+            const onSlotTap = (): void => {
+              if (tenFrameSolved || emptyBtn.dataset.filled === 'true') return;
+              emptyBtn.dataset.filled = 'true';
+              tappedTenFrame += 1;
+              emptyBtn.classList.remove('is-empty-tile');
+              emptyBtn.classList.add('is-filled-tap');
+              emptyBtn.style.backgroundColor = addedColor;
+              emptyBtn.style.color = getReadableBadgeTextColor(addedColor);
+              stamp.textContent = String(tappedTenFrame);
+
+              this.pitStopProgressPillEl.textContent = `Added: ${tappedTenFrame} / ${remainingSlots}`;
+              this.pitStopProgressPillEl.classList.remove('is-complete');
+              if (tappedTenFrame >= remainingSlots) {
+                this.pitStopProgressPillEl.textContent = `${tappedTenFrame}!`;
+                this.pitStopProgressPillEl.classList.add('is-complete');
+              }
+
+              this.handlers.onTapCountStep?.(
+                tappedTenFrame,
+                question.correctAnswer
+              );
+
+              if (
+                tappedTenFrame === remainingSlots ||
+                tappedTenFrame === question.correctAnswer
+              ) {
+                tenFrameSolved = true;
+                this.handlers.onPitStopAnswer(question.correctAnswer);
+              }
+            };
+
+            emptyBtn.addEventListener('click', onSlotTap);
+            this.pitStopCleanups.push(() =>
+              emptyBtn.removeEventListener('click', onSlotTap)
+            );
+            tray.appendChild(emptyBtn);
+          }
+        }
+        pair.appendChild(tray);
+      }
+
+      this.pitStopVisualsEl.appendChild(pair);
     } else if (
       question.visualType === 'equation' &&
       question.leftNum !== undefined &&
@@ -2652,6 +3056,10 @@ export class UIManager {
     for (const [lenVal, btn] of this.segLengthButtons.entries()) {
       btn.classList.toggle('is-active', settings.raceLength === lenVal);
     }
+    const archBehavior: CountArchBehavior = settings.countArchBehavior ?? 'keep';
+    for (const [archVal, btn] of this.segArchButtons.entries()) {
+      btn.classList.toggle('is-active', archBehavior === archVal);
+    }
 
     this.segCount5.classList.toggle('is-active', settings.maxCountTarget === 5);
     this.segCount10.classList.toggle(
@@ -2662,6 +3070,85 @@ export class UIManager {
       'is-active',
       settings.maxCountTarget === 20
     );
+  }
+
+  public showForkBanner(
+    prompt: string,
+    visualCount?: number,
+    accentColor?: string
+  ): void {
+    this.hudForkPrompt.textContent = prompt;
+    this.hudForkVisual.replaceChildren();
+
+    const safeAccent =
+      accentColor && accentColor.trim().toLowerCase() !== '#ffffff'
+        ? accentColor
+        : '#FFB300';
+    this.hudForkBanner.style.borderColor = safeAccent;
+
+    if (visualCount !== undefined && visualCount > 0) {
+      const count = Math.max(1, Math.min(10, Math.round(visualCount)));
+      const spec = getNumberblockSpecSafe(count);
+      const dotColor =
+        accentColor ??
+        (spec.primaryColor.toLowerCase() === '#ffffff'
+          ? '#E53935'
+          : spec.primaryColor);
+
+      const diceGrid = el('div', 'nb-fork-dice');
+      if (count <= 6) {
+        diceGrid.classList.add('is-die-3x3');
+        const diceMaps: Record<number, number[]> = {
+          1: [4],
+          2: [0, 8],
+          3: [0, 4, 8],
+          4: [0, 2, 6, 8],
+          5: [0, 2, 4, 6, 8],
+          6: [0, 2, 3, 5, 6, 8],
+        };
+        const activeCells = new Set(diceMaps[count] ?? []);
+        for (let i = 0; i < 9; i += 1) {
+          const cell = el(
+            'span',
+            activeCells.has(i) ? 'nb-fork-dot is-on' : 'nb-fork-dot is-off'
+          );
+          if (activeCells.has(i)) {
+            cell.style.backgroundColor =
+              dotColor.toLowerCase() === '#ffffff' ? '#E53935' : dotColor;
+          }
+          diceGrid.appendChild(cell);
+        }
+      } else {
+        diceGrid.classList.add('is-ten-dots');
+        for (let i = 0; i < count; i += 1) {
+          const dot = el('span', 'nb-fork-dot is-on');
+          const c =
+            isRainbowSpec(count) && spec.blocks[i]
+              ? spec.blocks[i].color
+              : dotColor;
+          if (c.toLowerCase() === '#ffffff') {
+            dot.style.backgroundColor = '#ffffff';
+            dot.style.borderColor = '#E53935';
+          } else {
+            dot.style.backgroundColor = c;
+          }
+          diceGrid.appendChild(dot);
+        }
+      }
+      this.hudForkVisual.appendChild(diceGrid);
+      this.hudForkVisual.style.display = 'flex';
+    } else {
+      this.hudForkVisual.style.display = 'none';
+    }
+
+    this.hudForkBanner.classList.remove('is-visible');
+    void this.hudForkBanner.offsetWidth;
+    this.hudForkBanner.classList.add('is-visible');
+  }
+
+  public hideForkBanner(): void {
+    if (!this.hudForkBanner) return;
+    this.hudForkBanner.classList.remove('is-visible');
   }
 
   public dispose(): void {
@@ -2680,6 +3167,7 @@ export class UIManager {
     this.hideTouchHint();
     this.clearCommentaryToast();
     this.hideDramaCutscene();
+    this.hideForkBanner();
     this.setSpeedLines(false);
     this.clearPitStopListeners();
     this.clearHeldTouchInputs();

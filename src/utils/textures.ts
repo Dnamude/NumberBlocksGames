@@ -50,21 +50,22 @@ function mulberry32(seed: number): () => number {
 }
 
 /**
- * Crisp Mario Kart 8 slate rally asphalt (#384454) with subtle tire wear lines,
- * crisp high-contrast white dashed lane dividers, and bright red/white shoulder curbs.
+ * Crisp Mario Kart 8 slate rally asphalt (#354152 center, #2A3442 edges) with subtle 3-lane
+ * worn tire tracks, crisp bright white edge shoulder lines, and bold dashed white lane dividers.
+ * (No painted side curb bands here — 3D beveled red/white curbs flank the road mesh.)
  */
 export function createRoadTexture(): THREE.CanvasTexture {
   const size = 512;
   const { canvas, ctx } = makeCanvas(size, size);
   const rand = mulberry32(1042);
 
-  // Crisp Mario Kart 8 slate base gradient across width (#384454)
+  // Rich deep slate asphalt base gradient across width (#354152 center, #2A3442 edges)
   const baseGrad = ctx.createLinearGradient(0, 0, size, 0);
-  baseGrad.addColorStop(0, '#2B3543');
-  baseGrad.addColorStop(0.12, '#354151');
-  baseGrad.addColorStop(0.5, '#384454');
-  baseGrad.addColorStop(0.88, '#354151');
-  baseGrad.addColorStop(1, '#2B3543');
+  baseGrad.addColorStop(0, '#2A3442');
+  baseGrad.addColorStop(0.14, '#303B4B');
+  baseGrad.addColorStop(0.5, '#354152');
+  baseGrad.addColorStop(0.86, '#303B4B');
+  baseGrad.addColorStop(1, '#2A3442');
   ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, size, size);
 
@@ -91,21 +92,12 @@ export function createRoadTexture(): THREE.CanvasTexture {
     ctx.fill();
   }
 
-  // Bright alternating red & white shoulder curbs along road edges
-  const curbSegs = 4;
-  const curbSegLen = size / curbSegs;
-  for (let c = 0; c < curbSegs; c++) {
-    ctx.fillStyle = c % 2 === 0 ? '#F44336' : '#FFFFFF';
-    ctx.fillRect(0, c * curbSegLen, 18, curbSegLen);
-    ctx.fillRect(size - 18, c * curbSegLen, 18, curbSegLen);
-  }
-
-  // Crisp high-contrast white outer edge boundary stripes
+  // Crisp bright white outer edge shoulder lines
   ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(22, 0, 12, size);
-  ctx.fillRect(size - 34, 0, 12, size);
+  ctx.fillRect(8, 0, 14, size);
+  ctx.fillRect(size - 22, 0, 14, size);
 
-  // Crisp high-contrast white dashed lane dividers (3 lanes -> 2 divider lines)
+  // Bold dashed white lane dividers (3 lanes -> 2 divider lines)
   const lanePositions = [size / 3, (size * 2) / 3];
   const dashCount = 4;
   const step = size / dashCount;
@@ -116,7 +108,7 @@ export function createRoadTexture(): THREE.CanvasTexture {
     for (let d = 0; d < dashCount; d++) {
       const y = d * step + (step - dashLen) * 0.5;
       ctx.beginPath();
-      ctx.roundRect(lx - 6, y, 12, dashLen, 6);
+      ctx.roundRect(lx - 7, y, 14, dashLen, 7);
       ctx.fill();
     }
   }
@@ -128,6 +120,118 @@ export function createRoadTexture(): THREE.CanvasTexture {
     repeatY: 16,
     anisotropy: 8,
   });
+}
+
+/**
+ * 512x512 grayscale roughness map for asphalt road:
+ * 3 worn tire-groove corridors are darker/glossier (rgb(92,92,92) -> roughness ~0.36)
+ * while outer asphalt and center strips are rougher (rgb(214,214,214) -> roughness ~0.84)
+ * with fine speckle so sunlight gleams naturally along the racing lines.
+ */
+export function createRoadRoughnessTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const { canvas, ctx } = makeCanvas(size, size);
+  const rand = mulberry32(4170);
+
+  // Rough outer asphalt & center base: rgb(214,214,214) (~0.84 roughness)
+  ctx.fillStyle = 'rgb(214, 214, 214)';
+  ctx.fillRect(0, 0, size, size);
+
+  // Paint the 3 worn tire-groove corridors (left, center, right lanes) as glossier tracks rgb(92,92,92) (~0.36)
+  const corridors: Array<[number, number]> = [
+    [size * 0.13, size * 0.065],
+    [size * 0.23, size * 0.065],
+    [size * 0.44, size * 0.048],
+    [size * 0.512, size * 0.048],
+    [size * 0.70, size * 0.065],
+    [size * 0.80, size * 0.065],
+  ];
+
+  for (const [startX, width] of corridors) {
+    const cx = startX + width * 0.5;
+    const grad = ctx.createLinearGradient(startX - 10, 0, startX + width + 10, 0);
+    grad.addColorStop(0, 'rgba(92, 92, 92, 0)');
+    grad.addColorStop(0.28, 'rgba(92, 92, 92, 0.92)');
+    grad.addColorStop(0.5, 'rgba(92, 92, 92, 1)');
+    grad.addColorStop(0.72, 'rgba(92, 92, 92, 0.92)');
+    grad.addColorStop(1, 'rgba(92, 92, 92, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(cx - width * 0.5 - 10, 0, width + 20, size);
+  }
+
+  // Painted white shoulder & lane divider paint slightly glossier than raw tarmac
+  ctx.fillStyle = 'rgba(136, 136, 136, 0.65)';
+  ctx.fillRect(8, 0, 14, size);
+  ctx.fillRect(size - 22, 0, 14, size);
+
+  // Fine tileable mineral roughness speckle
+  for (let i = 0; i < 6500; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const r = 0.6 + rand() * 1.4;
+    const bright = rand() > 0.48;
+    const v = bright ? 236 : 74;
+    const alpha = 0.12 + rand() * 0.16;
+    ctx.fillStyle = `rgba(${v}, ${v}, ${v}, ${alpha})`;
+    ctx.fillRect(x, y, r, r);
+  }
+
+  return finalizeTexture(canvas, {
+    wrapS: THREE.RepeatWrapping,
+    wrapT: THREE.RepeatWrapping,
+    repeatX: 1,
+    repeatY: 22,
+    anisotropy: 8,
+    srgb: false,
+  });
+}
+
+/**
+ * 128x128 grayscale ambient occlusion texture for interlocking Numberblock cubes:
+ * pure white (#FFFFFF) center fading smoothly near all 4 borders (8px inset) to #B2B2B2.
+ * Uses channel = 0 for Three r170 RoundedBoxGeometry UV compatibility.
+ */
+export function createBlockSeamAoTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const { canvas, ctx } = makeCanvas(size, size);
+  const inset = 8;
+
+  const imgData = ctx.createImageData(size, size);
+  const data = imgData.data;
+
+  // Center = 255 (#FFFFFF), outer 8px border = 178 (#B2B2B2) with smoothstep falloff
+  const innerVal = 255;
+  const edgeVal = 178; // 0xB2 = 178
+
+  for (let y = 0; y < size; y++) {
+    const distY = Math.min(y, size - 1 - y);
+    const ty = THREE.MathUtils.clamp(distY / inset, 0, 1);
+    const sy = ty * ty * (3 - 2 * ty);
+
+    for (let x = 0; x < size; x++) {
+      const distX = Math.min(x, size - 1 - x);
+      const tx = THREE.MathUtils.clamp(distX / inset, 0, 1);
+      const sx = tx * tx * (3 - 2 * tx);
+
+      const factor = Math.min(sx, sy);
+      const v = Math.round(edgeVal + (innerVal - edgeVal) * factor);
+      const idx = (y * size + x) * 4;
+      data[idx] = v;
+      data[idx + 1] = v;
+      data[idx + 2] = v;
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+
+  const tex = finalizeTexture(canvas, {
+    wrapS: THREE.ClampToEdgeWrapping,
+    wrapT: THREE.ClampToEdgeWrapping,
+    anisotropy: 4,
+    srgb: false,
+  });
+  tex.channel = 0;
+  return tex;
 }
 
 /**

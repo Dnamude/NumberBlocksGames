@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { NUMBERBLOCK_SPECS } from '../data/numberblocks';
-import { NumberblockId } from '../types/game';
+import { BlockOffset, NumberblockId, NumberblockLayoutOverride } from '../types/game';
 import {
   createBorderedBlockTexture,
   createDiceFaceTexture,
@@ -9,6 +9,84 @@ import {
 } from '../utils/textures';
 
 export type NumberblockAnimState = 'idle' | 'racing' | 'celebrate' | 'sneeze' | 'bump';
+
+let cachedBlockSeamAoTexture: THREE.CanvasTexture | null = null;
+
+/**
+ * 128x128 procedural block-seam ambient occlusion map:
+ * pure #FFFFFF center fading smoothly over a 9px border to #A8A8A8,
+ * explicitly pinned to UV channel 0 for Three r170 RoundedBoxGeometry.
+ */
+function getBlockSeamAoTexture(): THREE.CanvasTexture {
+  if (cachedBlockSeamAoTexture) {
+    return cachedBlockSeamAoTexture;
+  }
+
+  const size = 128;
+  const border = 9;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  if (ctx) {
+    // Base edge AO color (#A8A8A8)
+    ctx.fillStyle = '#A8A8A8';
+    ctx.fillRect(0, 0, size, size);
+
+    // Smoothly step inward across the 9px border from #A8A8A8 (168) to #FFFFFF (255)
+    for (let i = 0; i <= border; i++) {
+      const t = i / border;
+      const smooth = t * t * (3 - 2 * t);
+      const val = Math.round(168 + (255 - 168) * smooth);
+      ctx.fillStyle = `rgb(${val},${val},${val})`;
+      const inset = i;
+      const extent = size - i * 2;
+      if (extent > 0) {
+        const cornerR = Math.max(2, 10 - i * 0.6);
+        ctx.beginPath();
+        ctx.roundRect(inset, inset, extent, extent, cornerR);
+        ctx.fill();
+      }
+    }
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(border, border, size - border * 2, size - border * 2);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.channel = 0;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  cachedBlockSeamAoTexture = tex;
+  return tex;
+}
+
+/**
+ * Injects a subtle Pixar studio Fresnel rim + warm ground bounce highlight into
+ * MeshPhysicalMaterial at `#include <dithering_fragment>`, strictly capped below
+ * the HDR bloom threshold (1.28) so silhouettes pop cleanly without glowing white.
+ */
+export function applyPixarRimShader(mat: THREE.MeshPhysicalMaterial): void {
+  mat.customProgramCacheKey = () => 'nb-pixar-rim-v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <dithering_fragment>',
+      `
+      #include <dithering_fragment>
+      {
+        vec3 nbViewDir = normalize(vViewPosition);
+        vec3 nbN = normalize(normal);
+        float nbFresnel = pow(1.0 - clamp(abs(dot(nbN, nbViewDir)), 0.0, 1.0), 3.0);
+        gl_FragColor.rgb += vec3(1.0, 0.97, 0.88) * nbFresnel * 0.24;
+      }
+      `
+    );
+  };
+  mat.needsUpdate = true;
+}
 
 function createStarShape(outerRadius: number, innerRadius: number, points = 5): THREE.Shape {
   const shape = new THREE.Shape();
@@ -54,31 +132,129 @@ export class NumberblockRig {
   public readonly group: THREE.Group;
   public readonly id: NumberblockId;
   public readonly blockMeshes: THREE.Mesh[] = [];
-  public readonly numberling: THREE.Sprite;
-  public readonly totalHeight: number;
+  public numberling: THREE.Sprite;
+  public totalHeight: number;
 
-  private readonly blockSize: number;
+  private readonly baseBlockSize: number;
+  private blockSize: number;
+  private currentLayoutOverride?: NumberblockLayoutOverride;
   private readonly bodyGroup: THREE.Group;
-  private readonly faceGroup: THREE.Group;
+  private faceGroup: THREE.Group;
   private readonly eyelids: THREE.Mesh[] = [];
-  private readonly leftArm: THREE.Group;
-  private readonly rightArm: THREE.Group;
+  private leftArm: THREE.Group;
+  private rightArm: THREE.Group;
   private readonly tentacles: Array<{ pivot: THREE.Group; side: number; index: number }> = [];
   private readonly rocketFlames: THREE.Mesh[] = [];
   private readonly speedBoltWings: THREE.Group[] = [];
-  private readonly baseNumberlingY: number;
+  private baseNumberlingY: number;
   private readonly phaseOffset: number;
   private readonly disposableTextures: THREE.Texture[] = [];
   private readonly blockBaseColors: number[] = [];
   private highlightedIndex: number | null = null;
 
-  constructor(id: NumberblockId, blockSize = 0.56) {
+  constructor(
+    id: NumberblockId,
+    blockSize = 0.56,
+    layoutOverride?: NumberblockLayoutOverride
+  ) {
     this.id = id;
+    this.baseBlockSize = blockSize;
     this.blockSize = blockSize;
     this.phaseOffset = id * 0.93;
 
+    this.group = new THREE.Group();
+    this.group.name = `numberblock-${id}`;
+
+    this.bodyGroup = new THREE.Group();
+    this.group.add(this.bodyGroup);
+
+    this.faceGroup = new THREE.Group();
+    this.leftArm = new THREE.Group();
+    this.rightArm = new THREE.Group();
+    this.totalHeight = blockSize;
+    this.baseNumberlingY = blockSize;
+
     const spec = NUMBERBLOCK_SPECS[id];
-    const blocks = spec.blocks;
+    this.numberling = createNumberlingSprite(id, spec.primaryColor);
+    this.group.add(this.numberling);
+
+    this.currentLayoutOverride = this.normalizeLayoutOverride(layoutOverride);
+    this.rebuildStructure(this.currentLayoutOverride);
+  }
+
+  private normalizeLayoutOverride(
+    override?: NumberblockLayoutOverride
+  ): NumberblockLayoutOverride | undefined {
+    if (
+      override &&
+      Number.isFinite(override.cols) &&
+      Number.isFinite(override.rows) &&
+      override.cols > 0 &&
+      override.rows > 0 &&
+      Math.round(override.cols) * Math.round(override.rows) === this.id
+    ) {
+      return {
+        cols: Math.round(override.cols),
+        rows: Math.round(override.rows),
+      };
+    }
+    return undefined;
+  }
+
+  public setLayoutOverride(override?: NumberblockLayoutOverride): void {
+    const normalized = this.normalizeLayoutOverride(override);
+    const same =
+      (!this.currentLayoutOverride && !normalized) ||
+      (this.currentLayoutOverride &&
+        normalized &&
+        this.currentLayoutOverride.cols === normalized.cols &&
+        this.currentLayoutOverride.rows === normalized.rows);
+    if (same) return;
+
+    this.currentLayoutOverride = normalized;
+    this.disposeBodyContents();
+    this.rebuildStructure(normalized);
+  }
+
+  private resolveBlocksForLayout(override?: NumberblockLayoutOverride): BlockOffset[] {
+    const spec = NUMBERBLOCK_SPECS[this.id];
+    if (!override) {
+      return spec.blocks;
+    }
+
+    const { cols, rows } = override;
+    const arrayBlocks: BlockOffset[] = [];
+    const halfCols = (cols - 1) * 0.5;
+    let idx = 0;
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const template = spec.blocks[idx] ?? spec.blocks[spec.blocks.length - 1];
+        arrayBlocks.push({
+          x: c - halfCols,
+          y: r,
+          z: 0,
+          color: template ? template.color : spec.primaryColor,
+          borderColor: template?.borderColor,
+          hasDiceDots: template?.hasDiceDots,
+        });
+        idx++;
+      }
+    }
+    return arrayBlocks;
+  }
+
+  private rebuildStructure(override?: NumberblockLayoutOverride): void {
+    const spec = NUMBERBLOCK_SPECS[this.id];
+    const blocks = this.resolveBlocksForLayout(override);
+
+    if (override && (override.cols >= 5 || override.rows >= 6)) {
+      this.blockSize = Math.min(this.baseBlockSize, 0.38);
+    } else {
+      this.blockSize = this.baseBlockSize;
+    }
+    const blockSize = this.blockSize;
+
     const minX = blocks.length > 0 ? Math.min(...blocks.map((b) => b.x)) : 0;
     const maxX = blocks.length > 0 ? Math.max(...blocks.map((b) => b.x)) : 0;
     const minY = blocks.length > 0 ? Math.min(...blocks.map((b) => b.y)) : 0;
@@ -90,13 +266,9 @@ export class NumberblockRig {
 
     this.totalHeight = rowCount * blockSize;
 
-    this.group = new THREE.Group();
-    this.group.name = `numberblock-${id}`;
+    const aoTex = getBlockSeamAoTexture();
 
-    this.bodyGroup = new THREE.Group();
-    this.group.add(this.bodyGroup);
-
-    // Build glossy toy-plastic blocks
+    // Build glossy toy-plastic blocks with seam AO + Pixar studio Fresnel rim
     const cubeExtent = blockSize * 0.96;
     const cubeRadius = blockSize * 0.14;
     const blockGeo = new RoundedBoxGeometry(cubeExtent, cubeExtent, cubeExtent, 4, cubeRadius);
@@ -110,47 +282,72 @@ export class NumberblockRig {
 
         const sideMat = new THREE.MeshPhysicalMaterial({
           color: block.color,
+          aoMap: aoTex,
+          aoMapIntensity: 0.55,
           clearcoat: 0.55,
           clearcoatRoughness: 0.18,
           roughness: 0.25,
           metalness: 0.04,
         });
+        applyPixarRimShader(sideMat);
+
         const faceMat = new THREE.MeshPhysicalMaterial({
           color: '#ffffff',
           map: diceTex,
+          aoMap: aoTex,
+          aoMapIntensity: 0.55,
           clearcoat: 0.55,
           clearcoatRoughness: 0.18,
           roughness: 0.25,
           metalness: 0.04,
         });
+        applyPixarRimShader(faceMat);
+
+        const sideMatClone = sideMat.clone();
+        applyPixarRimShader(sideMatClone);
+        const sideMatClone2 = sideMat.clone();
+        applyPixarRimShader(sideMatClone2);
+        const sideMatClone3 = sideMat.clone();
+        applyPixarRimShader(sideMatClone3);
+        const faceMatClone = faceMat.clone();
+        applyPixarRimShader(faceMatClone);
+
         // RoundedBoxGeometry material groups: 0:+X, 1:-X, 2:+Y, 3:-Y, 4:+Z (front), 5:-Z (back)
         materialOrArray = [
           sideMat,
-          sideMat.clone(),
-          sideMat.clone(),
-          sideMat.clone(),
+          sideMatClone,
+          sideMatClone2,
+          sideMatClone3,
           faceMat,
-          faceMat.clone(),
+          faceMatClone,
         ];
       } else if (block.borderColor) {
         const borderTex = createBorderedBlockTexture(block.color, block.borderColor);
         this.disposableTextures.push(borderTex);
-        materialOrArray = new THREE.MeshPhysicalMaterial({
+        const mat = new THREE.MeshPhysicalMaterial({
           color: '#ffffff',
           map: borderTex,
+          aoMap: aoTex,
+          aoMapIntensity: 0.55,
           clearcoat: 0.55,
           clearcoatRoughness: 0.18,
           roughness: 0.25,
           metalness: 0.04,
         });
+        applyPixarRimShader(mat);
+        materialOrArray = mat;
       } else {
-        materialOrArray = new THREE.MeshPhysicalMaterial({
+        const mat = new THREE.MeshPhysicalMaterial({
           color: block.color,
+          aoMap: aoTex,
+          aoMapIntensity: 0.55,
           clearcoat: 0.55,
           clearcoatRoughness: 0.18,
           roughness: 0.25,
           metalness: 0.04,
         });
+        applyPixarRimShader(mat);
+        materialOrArray = mat;
       }
 
       const mesh = new THREE.Mesh(blockGeo, materialOrArray);
@@ -228,11 +425,51 @@ export class NumberblockRig {
     }
 
     this.baseNumberlingY = this.totalHeight + hatHeadroom;
-    this.numberling = createNumberlingSprite(id, spec.primaryColor);
     this.numberling.position.set(topCenterX * blockSize, this.baseNumberlingY, 0);
-    const numScale = Math.max(0.56, Math.min(0.88, blockSize * (id >= 10 ? 1.38 : 1.28)));
+    const numScale = Math.max(0.56, Math.min(0.88, blockSize * (this.id >= 10 ? 1.38 : 1.28)));
     this.numberling.scale.set(numScale, numScale, 1);
-    this.group.add(this.numberling);
+
+    if (this.highlightedIndex !== null) {
+      const idx = this.highlightedIndex < this.blockMeshes.length ? this.highlightedIndex : null;
+      this.highlightBlock(idx);
+    }
+  }
+
+  private disposeBodyContents(): void {
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
+
+    this.bodyGroup.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        if (obj.geometry && !disposedGeos.has(obj.geometry)) {
+          obj.geometry.dispose();
+          disposedGeos.add(obj.geometry);
+        }
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const mat of mats) {
+          if (mat && !disposedMats.has(mat)) {
+            if ('map' in mat && mat.map instanceof THREE.Texture) {
+              mat.map.dispose();
+            }
+            mat.dispose();
+            disposedMats.add(mat);
+          }
+        }
+      }
+    });
+
+    for (const tex of this.disposableTextures) {
+      tex.dispose();
+    }
+    this.disposableTextures.length = 0;
+
+    this.bodyGroup.clear();
+    this.blockMeshes.length = 0;
+    this.blockBaseColors.length = 0;
+    this.eyelids.length = 0;
+    this.tentacles.length = 0;
+    this.rocketFlames.length = 0;
+    this.speedBoltWings.length = 0;
   }
 
   private buildFace(id: NumberblockId, columns: number, primaryColor: string): void {

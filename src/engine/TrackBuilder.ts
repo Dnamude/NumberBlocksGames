@@ -9,12 +9,13 @@ import {
 import {
   createAsphaltBumpTexture,
   createCheckerTexture,
+  createContactShadowTexture,
   createGrassTexture,
   createMudTexture,
   createNumberBadgeTexture,
+  createRoadRoughnessTexture,
   createRoadTexture,
   createTrackNumberDecalTexture,
-  createWaterTexture,
   createWoodRampTexture,
 } from '../utils/textures';
 
@@ -22,6 +23,7 @@ export interface TrackSample {
   position: THREE.Vector3;
   tangent: THREE.Vector3;
   right: THREE.Vector3;
+  up: THREE.Vector3;
   width: number;
   dipHeight: number;
 }
@@ -31,8 +33,12 @@ export interface BlobPickup {
   mesh: THREE.Group;
   s: number;
   laneX: number;
+  baseY: number;
   collected: boolean;
   color: string;
+  clusterId?: number;
+  clusterIndex?: number;
+  clusterSize?: number;
 }
 
 interface AnimatedBadge {
@@ -61,10 +67,18 @@ const BLOB_COLORS = [
   '#EC407A',
 ];
 
-interface AnimatedFlower {
-  mesh: THREE.Object3D;
-  phase: number;
-  baseRotZ: number;
+interface ShadowDiscSpec {
+  position: THREE.Vector3;
+  radius: number;
+  up: THREE.Vector3;
+  right: THREE.Vector3;
+  tangent: THREE.Vector3;
+}
+
+interface StartLightMats {
+  red: THREE.MeshStandardMaterial;
+  amber: THREE.MeshStandardMaterial;
+  green: THREE.MeshStandardMaterial;
 }
 
 export class RallyTrack {
@@ -79,39 +93,16 @@ export class RallyTrack {
   private windmills: THREE.Object3D[] = [];
   private animatedBadges: AnimatedBadge[] = [];
   private spectators: AnimatedSpectator[] = [];
-  private animatedFlowers: AnimatedFlower[] = [];
-  private riverTexture: THREE.CanvasTexture | null = null;
-  private treeSphereCache: Map<number, THREE.SphereGeometry> = new Map();
-  private pineResources: {
-    trunkMat: THREE.MeshStandardMaterial;
-    lowerTrunkGeom: THREE.CylinderGeometry;
-    upperTrunkGeom: THREE.CylinderGeometry;
-    deepGreen: THREE.MeshStandardMaterial;
-    sunnyGreen: THREE.MeshStandardMaterial;
-    highlightGreen: THREE.MeshStandardMaterial;
-  } | null = null;
-  private lollipopResources: {
-    trunkMat: THREE.MeshStandardMaterial;
-    baseTrunkGeom: THREE.CylinderGeometry;
-    upperTrunkGeom: THREE.CylinderGeometry;
-    canopyMats: Map<
-      string,
-      {
-        main: THREE.MeshStandardMaterial;
-        highlight: THREE.MeshStandardMaterial;
-        shade: THREE.MeshStandardMaterial;
-      }
-    >;
-  } | null = null;
-  private daisyResources: {
-    stemMat: THREE.MeshStandardMaterial;
-    petalMat: THREE.MeshStandardMaterial;
-    centerMats: Map<string, THREE.MeshStandardMaterial>;
-    stemGeom: THREE.CylinderGeometry;
-    leafGeom: THREE.SphereGeometry;
-    buttonGeom: THREE.SphereGeometry;
-    petalGeom: THREE.SphereGeometry;
-  } | null = null;
+  private waterShaderMat: THREE.ShaderMaterial | null = null;
+  private waterfallShaderMat: THREE.ShaderMaterial | null = null;
+  private waterfallMistSpheres: Array<{ mesh: THREE.Mesh; baseScale: number; phase: number }> = [];
+  private windUniform = { value: 0 };
+  private startLightMats: StartLightMats | null = null;
+  private contactShadowSpecs: ShadowDiscSpec[] = [];
+  private extraDisposableMaterials: THREE.Material[] = [];
+  private extraDisposableGeometries: THREE.BufferGeometry[] = [];
+  private extraDisposableTextures: THREE.Texture[] = [];
+
   private buntingResources: {
     poleMat: THREE.MeshStandardMaterial;
     cordMat: THREE.MeshStandardMaterial;
@@ -151,6 +142,73 @@ export class RallyTrack {
     } else {
       this.buildRallyMathFeatures();
     }
+
+    // Build single-draw-call InstancedMesh contact shadows for all ground props & gates
+    this.buildContactShadowBatch();
+  }
+
+  private addContactShadow(sample: TrackSample, lateralMeters: number, radius: number, yOffset = 0): void {
+    const pos = sample.position.clone().addScaledVector(sample.right, lateralMeters);
+    pos.addScaledVector(sample.up, yOffset + 0.045);
+    this.contactShadowSpecs.push({
+      position: pos,
+      radius,
+      up: sample.up.clone(),
+      right: sample.right.clone(),
+      tangent: sample.tangent.clone(),
+    });
+  }
+
+  private addWorldContactShadow(position: THREE.Vector3, radius: number, up = WORLD_UP): void {
+    const right = new THREE.Vector3(1, 0, 0);
+    const tangent = new THREE.Vector3(0, 0, 1);
+    const pos = position.clone();
+    pos.y += 0.05;
+    this.contactShadowSpecs.push({
+      position: pos,
+      radius,
+      up: up.clone(),
+      right,
+      tangent,
+    });
+  }
+
+  private buildContactShadowBatch(): void {
+    if (this.contactShadowSpecs.length === 0) return;
+    const shadowTex = createContactShadowTexture();
+    const geom = new THREE.PlaneGeometry(1, 1);
+    geom.rotateX(-Math.PI / 2);
+
+    const mat = new THREE.MeshBasicMaterial({
+      map: shadowTex,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+
+    const inst = new THREE.InstancedMesh(geom, mat, this.contactShadowSpecs.length);
+    inst.receiveShadow = false;
+    inst.castShadow = false;
+
+    const dummy = new THREE.Object3D();
+    const m4 = new THREE.Matrix4();
+    const basis = new THREE.Matrix4();
+    const forward = new THREE.Vector3();
+
+    for (let i = 0; i < this.contactShadowSpecs.length; i++) {
+      const spec = this.contactShadowSpecs[i];
+      forward.crossVectors(spec.up, spec.right).normalize();
+      basis.makeBasis(spec.right, spec.up, forward);
+      dummy.position.copy(spec.position);
+      dummy.quaternion.setFromRotationMatrix(basis);
+      dummy.scale.set(spec.radius * 2, 1, spec.radius * 2);
+      dummy.updateMatrix();
+      m4.copy(dummy.matrix);
+      inst.setMatrixAt(i, m4);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    this.group.add(inst);
   }
 
   private computeTrackPoint(s: number, out: THREE.Vector3): number {
@@ -191,12 +249,28 @@ export class RallyTrack {
 
     const tangent = next.sub(prev).normalize();
     // Right-handed: tangent (+Z) x up (+Y) = -X (screen-right from chase cam)
-    const right = new THREE.Vector3().crossVectors(tangent, WORLD_UP).normalize();
+    const flatRight = new THREE.Vector3().crossVectors(tangent, WORLD_UP).normalize();
+
+    // Analytical 2nd derivative ddx of x(s) for smooth ±6.0° Mario Kart corner banking
+    const ddx =
+      -Math.sin(clampedS * 0.0075) * (34 * 0.0075 * 0.0075) -
+      Math.sin(clampedS * 0.017) * (14 * 0.017 * 0.017) -
+      Math.sin(clampedS * 0.0032) * (18 * 0.0032 * 0.0032);
+    const bank = THREE.MathUtils.clamp(ddx * 16.0, -Math.PI / 30, Math.PI / 30);
+
+    // When turning left (ddx > 0), bank upward on +right
+    const rightBanked = flatRight
+      .clone()
+      .multiplyScalar(Math.cos(bank))
+      .addScaledVector(WORLD_UP, Math.sin(bank))
+      .normalize();
+    const upBanked = new THREE.Vector3().crossVectors(rightBanked, tangent).normalize();
 
     return {
       position,
       tangent,
-      right,
+      right: rightBanked,
+      up: upBanked,
       width: this.roadHalfWidth * 2,
       dipHeight,
     };
@@ -206,13 +280,14 @@ export class RallyTrack {
     const sample = this.sampleAt(s);
     const pos = sample.position.clone();
     pos.addScaledVector(sample.right, laneOffset * this.roadHalfWidth);
-    pos.y += yOffset;
+    pos.addScaledVector(sample.up, yOffset);
     return pos;
   }
 
   private orientToTrack(obj: THREE.Object3D, sample: TrackSample): void {
     const lookTarget = sample.position.clone().add(sample.tangent);
     obj.position.copy(sample.position);
+    obj.up.copy(sample.up);
     obj.lookAt(lookTarget);
   }
 
@@ -225,7 +300,7 @@ export class RallyTrack {
       samples.push(this.sampleAt(s));
     }
 
-    // 1. Asphalt Road Ribbon
+    // 1. Asphalt Road Ribbon with PBR Roughness Map (0.36 tire grooves .. 0.84 outer asphalt)
     const roadGeom = this.buildRibbonGeometry(
       samples,
       -this.roadHalfWidth,
@@ -241,6 +316,11 @@ export class RallyTrack {
     roadTex.wrapT = THREE.RepeatWrapping;
     roadTex.repeat.set(1, 1);
 
+    const roadRoughnessTex = createRoadRoughnessTexture();
+    roadRoughnessTex.wrapS = THREE.RepeatWrapping;
+    roadRoughnessTex.wrapT = THREE.RepeatWrapping;
+    roadRoughnessTex.repeat.set(1, 1.4);
+
     const roadBumpTex = createAsphaltBumpTexture();
     roadBumpTex.wrapS = THREE.RepeatWrapping;
     roadBumpTex.wrapT = THREE.RepeatWrapping;
@@ -248,22 +328,23 @@ export class RallyTrack {
 
     const roadMat = new THREE.MeshStandardMaterial({
       map: roadTex,
+      roughnessMap: roadRoughnessTex,
       bumpMap: roadBumpTex,
       bumpScale: 0.04,
-      roughness: 0.72,
+      roughness: 1.0,
       metalness: 0.05,
     });
     const roadMesh = new THREE.Mesh(roadGeom, roadMat);
     roadMesh.receiveShadow = true;
     this.group.add(roadMesh);
 
-    // 2. Red-and-White Racing Curbs (left & right)
+    // 2. Red-and-White Racing Curbs (left & right, aligned to banked sample.up)
     const curbWidth = 1.25;
     const leftCurbGeom = this.buildCurbGeometry(
       samples,
       -this.roadHalfWidth - curbWidth,
       -this.roadHalfWidth + 0.08,
-      0.06,
+      0.08,
       0.02,
       step
     );
@@ -272,12 +353,12 @@ export class RallyTrack {
       this.roadHalfWidth - 0.08,
       this.roadHalfWidth + curbWidth,
       0.02,
-      0.06,
+      0.08,
       step
     );
     const curbMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.38,
+      roughness: 0.36,
       metalness: 0.05,
     });
     const leftCurb = new THREE.Mesh(leftCurbGeom, curbMat);
@@ -286,7 +367,7 @@ export class RallyTrack {
     rightCurb.receiveShadow = true;
     this.group.add(leftCurb, rightCurb);
 
-    // 3. Lush Rolling Green Hillside Terrain Aprons (±75 units)
+    // 3. Continuous Valley Skirt (±240m) fading into distant emerald mist
     const grassTex = createGrassTexture();
     grassTex.wrapS = THREE.RepeatWrapping;
     grassTex.wrapT = THREE.RepeatWrapping;
@@ -327,10 +408,12 @@ export class RallyTrack {
 
     for (let i = 0; i < count; i++) {
       const smp = samples[i];
-      pL.copy(smp.position).addScaledVector(smp.right, leftOffset);
-      pL.y += leftY;
-      pR.copy(smp.position).addScaledVector(smp.right, rightOffset);
-      pR.y += rightY;
+      pL.copy(smp.position)
+        .addScaledVector(smp.right, leftOffset)
+        .addScaledVector(smp.up, leftY);
+      pR.copy(smp.position)
+        .addScaledVector(smp.right, rightOffset)
+        .addScaledVector(smp.up, rightY);
 
       const vIdx = i * 2;
       positions[vIdx * 3] = pL.x;
@@ -388,15 +471,11 @@ export class RallyTrack {
       const s0 = samples[i];
       const s1 = samples[i + 1];
 
-      p0L.copy(s0.position).addScaledVector(s0.right, innerOffset);
-      p0L.y += innerY;
-      p0R.copy(s0.position).addScaledVector(s0.right, outerOffset);
-      p0R.y += outerY;
+      p0L.copy(s0.position).addScaledVector(s0.right, innerOffset).addScaledVector(s0.up, innerY);
+      p0R.copy(s0.position).addScaledVector(s0.right, outerOffset).addScaledVector(s0.up, outerY);
 
-      p1L.copy(s1.position).addScaledVector(s1.right, innerOffset);
-      p1L.y += innerY;
-      p1R.copy(s1.position).addScaledVector(s1.right, outerOffset);
-      p1R.y += outerY;
+      p1L.copy(s1.position).addScaledVector(s1.right, innerOffset).addScaledVector(s1.up, innerY);
+      p1R.copy(s1.position).addScaledVector(s1.right, outerOffset).addScaledVector(s1.up, outerY);
 
       const base = i * 4;
       const pts = [p0L, p0R, p1L, p1R];
@@ -429,8 +508,8 @@ export class RallyTrack {
     sideSign: -1 | 1,
     step: number
   ): THREE.BufferGeometry {
-    // Multi-strip cross-section from curb edge out to ±75 units
-    const latOffsets = [12.1, 18, 28, 46, 75];
+    // Continuous valley skirt out to ±240m so terrain blends seamlessly into distant mountains
+    const latOffsets = [12.1, 18, 28, 48, 85, 145, 240];
     const cols = latOffsets.length;
     const rows = samples.length;
 
@@ -442,6 +521,8 @@ export class RallyTrack {
     const lightGrass = new THREE.Color('#80DB68');
     const midGrass = new THREE.Color('#64C250');
     const hillGrass = new THREE.Color('#4BA83E');
+    const valleyGrass = new THREE.Color('#459A4D');
+    const mistEmerald = new THREE.Color('#5AA682');
     const tempCol = new THREE.Color();
     const p = new THREE.Vector3();
 
@@ -455,13 +536,17 @@ export class RallyTrack {
 
         let hillY = -0.08;
         if (c === 1) {
-          hillY = -0.25 + Math.sin(sVal * 0.04 + sideSign) * 0.35;
+          hillY = -0.22 + Math.sin(sVal * 0.04 + sideSign) * 0.32;
         } else if (c === 2) {
-          hillY = 1.2 + Math.sin(sVal * 0.032 + sideSign * 1.4) * 1.4;
+          hillY = 1.2 + Math.sin(sVal * 0.032 + sideSign * 1.4) * 1.35;
         } else if (c === 3) {
-          hillY = 4.8 + Math.sin(sVal * 0.025 + sideSign * 2.1) * 2.6;
+          hillY = 4.6 + Math.sin(sVal * 0.024 + sideSign * 2.1) * 2.6;
         } else if (c === 4) {
-          hillY = 10.5 + Math.sin(sVal * 0.02 + sideSign * 0.7) * 4.0;
+          hillY = 9.5 + Math.sin(sVal * 0.018 + sideSign * 0.7) * 4.2;
+        } else if (c === 5) {
+          hillY = 14.0 + Math.sin(sVal * 0.014 + sideSign * 1.9) * 5.8;
+        } else if (c === 6) {
+          hillY = 18.5 + Math.sin(sVal * 0.011 + sideSign * 2.6) * 7.2;
         }
         p.y += hillY;
 
@@ -470,17 +555,23 @@ export class RallyTrack {
         positions[vIdx * 3 + 1] = p.y;
         positions[vIdx * 3 + 2] = p.z;
 
-        uvs[vIdx * 2] = latOffsets[c] / 12;
-        uvs[vIdx * 2 + 1] = sVal / 12;
+        uvs[vIdx * 2] = latOffsets[c] / 14;
+        uvs[vIdx * 2 + 1] = sVal / 14;
 
         if (c <= 1) {
           tempCol.copy(lightGrass);
         } else if (c === 2) {
           tempCol.copy(midGrass);
-        } else {
+        } else if (c === 3) {
           tempCol.copy(hillGrass);
+        } else if (c === 4) {
+          tempCol.copy(valleyGrass);
+        } else if (c === 5) {
+          tempCol.copy(valleyGrass).lerp(mistEmerald, 0.52);
+        } else {
+          tempCol.copy(mistEmerald);
         }
-        const wave = Math.sin(sVal * 0.06 + c) * 0.04;
+        const wave = Math.sin(sVal * 0.06 + c) * 0.035;
         colors[vIdx * 3] = THREE.MathUtils.clamp(tempCol.r + wave, 0, 1);
         colors[vIdx * 3 + 1] = THREE.MathUtils.clamp(tempCol.g + wave, 0, 1);
         colors[vIdx * 3 + 2] = THREE.MathUtils.clamp(tempCol.b + wave, 0, 1);
@@ -511,6 +602,14 @@ export class RallyTrack {
     return geom;
   }
 
+  public setStartLightStage(stage: 'off' | 'red' | 'amber' | 'green'): void {
+    if (!this.startLightMats) return;
+    const { red, amber, green } = this.startLightMats;
+    red.emissiveIntensity = stage === 'red' ? 2.4 : 0.08;
+    amber.emissiveIntensity = stage === 'amber' ? 2.4 : 0.08;
+    green.emissiveIntensity = stage === 'green' ? 2.5 : 0.08;
+  }
+
   private buildStartGantry(s: number): void {
     const sample = this.sampleAt(s);
     const gantry = new THREE.Group();
@@ -522,6 +621,11 @@ export class RallyTrack {
     const goldMat = new THREE.MeshStandardMaterial({
       color: '#FFD54F',
       roughness: 0.25,
+      metalness: 0.35,
+    });
+    const darkPodMat = new THREE.MeshStandardMaterial({
+      color: '#263238',
+      roughness: 0.38,
       metalness: 0.35,
     });
 
@@ -541,6 +645,8 @@ export class RallyTrack {
       cap.position.set(pillarX, 11.8, 0);
       cap.castShadow = true;
       gantry.add(cap);
+
+      this.addContactShadow(sample, pillarX, 1.4);
     }
 
     // Checkered overhead banner
@@ -560,6 +666,69 @@ export class RallyTrack {
     banner.castShadow = true;
     gantry.add(banner);
 
+    // Hanging 3-Lamp Countdown Traffic Light Pod suspended at center under banner
+    const podGroup = new THREE.Group();
+    podGroup.position.set(0, 8.75, 0);
+
+    const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 1.5, 10), darkPodMat);
+    strut.position.set(0, 1.1, 0);
+    podGroup.add(strut);
+
+    const podHousing = new THREE.Mesh(new THREE.BoxGeometry(4.4, 1.45, 0.85), darkPodMat);
+    podHousing.castShadow = true;
+    podGroup.add(podHousing);
+
+    const podTrim = new THREE.Mesh(new THREE.BoxGeometry(4.65, 0.22, 0.96), goldMat);
+    podTrim.position.set(0, 0.72, 0);
+    podGroup.add(podTrim);
+
+    const redLampMat = new THREE.MeshStandardMaterial({
+      color: '#FF5252',
+      emissive: '#FF1744',
+      emissiveIntensity: 0.08,
+      roughness: 0.15,
+    });
+    const amberLampMat = new THREE.MeshStandardMaterial({
+      color: '#FFD740',
+      emissive: '#FFAB00',
+      emissiveIntensity: 0.08,
+      roughness: 0.15,
+    });
+    const greenLampMat = new THREE.MeshStandardMaterial({
+      color: '#69F0AE',
+      emissive: '#00E676',
+      emissiveIntensity: 0.08,
+      roughness: 0.15,
+    });
+    this.startLightMats = {
+      red: redLampMat,
+      amber: amberLampMat,
+      green: greenLampMat,
+    };
+
+    const bulbGeom = new THREE.SphereGeometry(0.42, 16, 12);
+    const visorGeom = new THREE.CylinderGeometry(0.48, 0.48, 0.35, 16, 1, true, 0, Math.PI);
+    const lampSpecs: Array<{ x: number; mat: THREE.MeshStandardMaterial }> = [
+      { x: -1.3, mat: redLampMat },
+      { x: 0, mat: amberLampMat },
+      { x: 1.3, mat: greenLampMat },
+    ];
+    for (const ls of lampSpecs) {
+      for (const zSide of [-1, 1]) {
+        const bulb = new THREE.Mesh(bulbGeom, ls.mat);
+        bulb.position.set(ls.x, 0, zSide * 0.36);
+        bulb.scale.set(1, 1, 0.65);
+        podGroup.add(bulb);
+
+        const visor = new THREE.Mesh(visorGeom, darkPodMat);
+        visor.rotation.z = Math.PI / 2;
+        visor.rotation.y = zSide > 0 ? 0 : Math.PI;
+        visor.position.set(ls.x, 0.12, zSide * 0.48);
+        podGroup.add(visor);
+      }
+    }
+    gantry.add(podGroup);
+
     // Painted starting grid decal
     const startLineMat = new THREE.MeshStandardMaterial({
       map: checkerTex,
@@ -574,10 +743,45 @@ export class RallyTrack {
     startStrip.receiveShadow = true;
     gantry.add(startStrip);
 
-    // Colorful pennant triangles under banner
+    // Painted crisp white L-shaped starting-grid box brackets along s = 12..22
+    const gridMat = new THREE.MeshBasicMaterial({
+      color: '#FFFFFF',
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+    const longBarGeom = new THREE.PlaneGeometry(0.28, 1.55);
+    const shortBarGeom = new THREE.PlaneGeometry(1.15, 0.28);
+    const gridRows = [13.5, 17.5, 21.5];
+    const gridLanes = [-0.55, 0.0, 0.55];
+    for (const gs of gridRows) {
+      const gSmp = this.sampleAt(gs);
+      for (const gl of gridLanes) {
+        const boxGroup = new THREE.Group();
+        this.orientToTrack(boxGroup, gSmp);
+        boxGroup.position.addScaledVector(gSmp.right, gl * this.roadHalfWidth);
+        boxGroup.position.addScaledVector(gSmp.up, 0.045);
+
+        for (const side of [-1, 1]) {
+          const frontCornerX = new THREE.Mesh(shortBarGeom, gridMat);
+          frontCornerX.rotation.x = -Math.PI / 2;
+          frontCornerX.position.set(side * 1.12, 0, 1.0);
+          boxGroup.add(frontCornerX);
+
+          const frontCornerZ = new THREE.Mesh(longBarGeom, gridMat);
+          frontCornerZ.rotation.x = -Math.PI / 2;
+          frontCornerZ.position.set(side * 1.56, 0, 0.36);
+          boxGroup.add(frontCornerZ);
+        }
+        this.group.add(boxGroup);
+      }
+    }
+
+    // Colorful pennant triangles under banner (skip center around traffic light pod)
     const pennantColors = ['#FF4B4B', '#FF9800', '#FFEB3B', '#4CAF50', '#29B6F6', '#AB47BC'];
     const pennantGeom = new THREE.ConeGeometry(0.55, 1.15, 3);
     for (let i = -8; i <= 8; i++) {
+      if (Math.abs(i) <= 2) continue;
       const mat = new THREE.MeshStandardMaterial({
         color: pennantColors[Math.abs(i) % pennantColors.length],
         roughness: 0.4,
@@ -720,6 +924,8 @@ export class RallyTrack {
       const star = new THREE.Mesh(new THREE.OctahedronGeometry(1.3, 0), goldMat);
       star.position.set(side * span, 12.2, 0);
       finishGroup.add(star);
+
+      this.addContactShadow(sample, side * span, 1.7);
     }
 
     // Overhead Checkered Arch Beam
@@ -755,6 +961,93 @@ export class RallyTrack {
       bleacher.position.set(side * (this.roadHalfWidth + 6.5), 0, -4);
       bleacher.rotation.y = side === 1 ? -Math.PI * 0.42 : Math.PI * 0.42;
       finishGroup.add(bleacher);
+      this.addContactShadow(sample, side * (this.roadHalfWidth + 6.5), 5.5);
+    }
+
+    // Grand Prix Finish Stadium: 4 tall stadium light towers (HDR emissive 2.0) + colorful curbside banner flags framing final 80m
+    const poleSteelMat = new THREE.MeshStandardMaterial({
+      color: '#CFD8DC',
+      roughness: 0.32,
+      metalness: 0.6,
+    });
+    const stadiumLampMat = new THREE.MeshStandardMaterial({
+      color: '#FFFDE7',
+      emissive: '#FFF59D',
+      emissiveIntensity: 2.0,
+      roughness: 0.12,
+    });
+    const stadiumHousingMat = new THREE.MeshStandardMaterial({
+      color: '#37474F',
+      roughness: 0.45,
+      metalness: 0.4,
+    });
+
+    const towerFracs = [s - 62, s - 22];
+    for (const ts of towerFracs) {
+      const tSample = this.sampleAt(ts);
+      for (const side of [-1, 1]) {
+        const tower = new THREE.Group();
+        const pos = tSample.position.clone().addScaledVector(tSample.right, side * (this.roadHalfWidth + 10.5));
+        tower.position.copy(pos);
+        tower.rotation.y = Math.atan2(tSample.tangent.x, tSample.tangent.z) + (side === 1 ? -0.45 : 0.45);
+
+        const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.52, 16.5, 12), poleSteelMat);
+        mast.position.y = 8.25;
+        mast.castShadow = true;
+        tower.add(mast);
+
+        const bankFrame = new THREE.Mesh(new THREE.BoxGeometry(4.6, 2.2, 0.75), stadiumHousingMat);
+        bankFrame.position.set(0, 16.4, 0);
+        bankFrame.rotation.x = 0.28;
+        tower.add(bankFrame);
+
+        for (let lx = -1.5; lx <= 1.5; lx += 1.0) {
+          for (let ly = -0.45; ly <= 0.45; ly += 0.9) {
+            const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.65, 0.25), stadiumLampMat);
+            lamp.position.set(lx, 16.4 + ly, -0.35);
+            lamp.rotation.x = 0.28;
+            tower.add(lamp);
+          }
+        }
+        this.group.add(tower);
+        this.addWorldContactShadow(pos, 1.5);
+      }
+    }
+
+    // Colorful curbside Grand Prix banner flags along the final 80m before the finish arch
+    const flagColors = ['#E53935', '#FB8C00', '#FDD835', '#43A047', '#29B6F6', '#AB47BC'];
+    const bannerMats = flagColors.map(
+      (col) =>
+        new THREE.MeshStandardMaterial({
+          color: col,
+          roughness: 0.38,
+          side: THREE.DoubleSide,
+        })
+    );
+    const flagPoleGeom = new THREE.CylinderGeometry(0.08, 0.1, 4.8, 8);
+    const bannerClothGeom = new THREE.PlaneGeometry(1.15, 2.35);
+    for (let i = 0; i < 8; i++) {
+      const fs = s - 78 + i * 10;
+      const fSample = this.sampleAt(fs);
+      for (const side of [-1, 1]) {
+        const flagGroup = new THREE.Group();
+        const pos = fSample.position.clone().addScaledVector(fSample.right, side * (this.roadHalfWidth + 1.85));
+        flagGroup.position.copy(pos);
+        flagGroup.rotation.y = Math.atan2(fSample.tangent.x, fSample.tangent.z);
+
+        const pole = new THREE.Mesh(flagPoleGeom, poleSteelMat);
+        pole.position.y = 2.4;
+        flagGroup.add(pole);
+
+        const cloth = new THREE.Mesh(
+          bannerClothGeom,
+          bannerMats[(i + (side > 0 ? 3 : 0)) % bannerMats.length]
+        );
+        cloth.position.set(side * -0.62, 3.45, 0);
+        flagGroup.add(cloth);
+
+        this.group.add(flagGroup);
+      }
     }
 
     // Golden Numberblock Rally Trophy on Podium Pedestal past the finish line
@@ -863,51 +1156,68 @@ export class RallyTrack {
     return g;
   }
 
+  private applyWindSwayMaterial(mat: THREE.MeshStandardMaterial, amplitude = 0.14): void {
+    const windU = this.windUniform;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWindTime = windU;
+      shader.vertexShader =
+        `uniform float uWindTime;\n` +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          float instX = 0.0;
+          float instZ = 0.0;
+          #ifdef USE_INSTANCING
+            instX = instanceMatrix[3][0];
+            instZ = instanceMatrix[3][2];
+          #endif
+          float heightFactor = clamp(position.y * 0.5 + 0.35, 0.0, 1.5);
+          transformed.x += sin(uWindTime * 1.8 + instX * 0.17 + instZ * 0.13) * heightFactor * ${amplitude.toFixed(3)};
+          transformed.z += cos(uWindTime * 1.45 + instZ * 0.19) * heightFactor * ${(amplitude * 0.55).toFixed(3)};`
+        );
+    };
+    mat.customProgramCacheKey = () => `wind_sway_${amplitude.toFixed(3)}`;
+  }
+
+  private createInstancedBatch(
+    geom: THREE.BufferGeometry,
+    mat: THREE.Material,
+    transforms: THREE.Matrix4[],
+    colors: THREE.Color[] | null,
+    castShadow: boolean,
+    receiveShadow: boolean
+  ): THREE.InstancedMesh | null {
+    if (transforms.length === 0) return null;
+    const inst = new THREE.InstancedMesh(geom, mat, transforms.length);
+    inst.castShadow = castShadow;
+    inst.receiveShadow = receiveShadow;
+    for (let i = 0; i < transforms.length; i++) {
+      inst.setMatrixAt(i, transforms[i]);
+      if (colors) {
+        inst.setColorAt(i, colors[i]);
+      }
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    if (colors && inst.instanceColor) {
+      inst.instanceColor.needsUpdate = true;
+    }
+    this.group.add(inst);
+    return inst;
+  }
+
   private buildScenicProps(): void {
     const riverS = this.length * 0.3;
 
-    // 1. Multi-puff sculpted Pixar trees along the sunny valley hillsides (~45–65 scaled gently with trackLength)
-    const treeStartS = 30;
-    const treeEndS = this.length - 54;
-    const treeSpan = Math.max(100, treeEndS - treeStartS);
-    const lengthFactor = THREE.MathUtils.clamp((this.length - 1150) / (2850 - 1150), 0, 1);
-    const treeRowCount = Math.round(THREE.MathUtils.lerp(23, 33, lengthFactor));
-    const treeStep = treeSpan / Math.max(1, treeRowCount - 1);
+    // 1. Batched InstancedMesh Pixar Trees (lollipop + pine) along sunny valley hillsides
+    this.buildBatchedTrees(riverS);
 
-    for (let i = 0; i < treeRowCount; i++) {
-      for (const side of [-1, 1]) {
-        const s = treeStartS + i * treeStep + (side > 0 ? treeStep * 0.42 : 0);
-        if (s >= treeEndS) continue;
-        // Leave clear sightline right at the river crossing
-        if (Math.abs(s - riverS) < 22) continue;
-
-        const sample = this.sampleAt(s);
-        const dist = this.roadHalfWidth + 6.5 + ((Math.round(s) * 7 + (side > 0 ? 13 : 3)) % 14);
-        const pos = sample.position.clone().addScaledVector(sample.right, side * dist);
-        pos.y += (dist - this.roadHalfWidth) * 0.08;
-
-        if ((i + (side > 0 ? 1 : 0)) % 2 === 0) {
-          const colorIdx = (i + (side > 0 ? 2 : 0)) % BLOB_COLORS.length;
-          const tree = this.createLollipopTree(BLOB_COLORS[colorIdx]);
-          tree.position.copy(pos);
-          tree.rotation.y = (s * 0.37 + side) % (Math.PI * 2);
-          this.group.add(tree);
-        } else {
-          const pine = this.createPineTree(0.92 + (i % 5) * 0.14);
-          pine.position.copy(pos);
-          pine.rotation.y = (s * 0.51 + side * 1.3) % (Math.PI * 2);
-          this.group.add(pine);
-        }
-      }
-    }
-
-    // 2. Giant cheerful roadside Numberland daisies & flowers swaying along grass edges
+    // 2. Batched InstancedMesh Roadside Numberland Daisies with vertex-wind sway
     this.buildRoadsideFlowers(riverS);
 
-    // 3. White toy-box wooden picket fence sections curving gracefully along scenic outer bends
+    // 3. Batched InstancedMesh White Picket Fences curving gracefully along scenic outer bends
     this.buildScenicPicketFences(riverS);
 
-    // 4. Sparkling Blue River & Wooden Boardwalk Bridge crossing under the road around s ≈ 0.30 * length
+    // 4. Animated Stylized Shader Water River, Cliffside Waterfall & Wooden Boardwalk Bridge
     this.buildRiverAndBoardwalkBridge(riverS);
 
     // 5. Four colorful animated Numberland Windmills placed cleanly off the roadside (±28m at 20%, 45%, 70%, 88%)
@@ -931,6 +1241,7 @@ export class RallyTrack {
       mill.position.copy(pos);
       mill.rotation.y = wp.side === 1 ? -0.52 : 0.52;
       this.group.add(mill);
+      this.addWorldContactShadow(pos, 3.2);
     }
 
     // 5b. Three festive overhead Pennant Bunting Garlands strung across scenic milestones
@@ -986,7 +1297,149 @@ export class RallyTrack {
       bleacher.rotation.y = mb.side === 1 ? -Math.PI * 0.45 : Math.PI * 0.45;
       container.add(bleacher);
       this.group.add(container);
+      this.addContactShadow(sample, mb.side * (this.roadHalfWidth + 6.5), 5.2, 0.15);
     }
+  }
+
+  private buildBatchedTrees(riverS: number): void {
+    const treeStartS = 30;
+    const treeEndS = this.length - 54;
+    const treeSpan = Math.max(100, treeEndS - treeStartS);
+    const lengthFactor = THREE.MathUtils.clamp((this.length - 1150) / (2850 - 1150), 0, 1);
+    const treeRowCount = Math.round(THREE.MathUtils.lerp(23, 33, lengthFactor));
+    const treeStep = treeSpan / Math.max(1, treeRowCount - 1);
+
+    const trunkMatrices: THREE.Matrix4[] = [];
+    const canopyMatrices: THREE.Matrix4[] = [];
+    const canopyColors: THREE.Color[] = [];
+
+    const parentObj = new THREE.Object3D();
+    const childObj = new THREE.Object3D();
+    const m4 = new THREE.Matrix4();
+
+    const pineDeep = new THREE.Color('#2E8B3E');
+    const pineSunny = new THREE.Color('#48B849');
+    const pineHi = new THREE.Color('#6FD956');
+    const warmYellow = new THREE.Color('#FFF59D');
+    const deepGreen = new THREE.Color('#2E7D32');
+
+    const lollipopPuffs = [
+      { x: 0.05, y: 4.55, z: 0, r: 1.65, tone: 'main' as const },
+      { x: -1.15, y: 4.25, z: 0.45, r: 1.15, tone: 'shade' as const },
+      { x: 1.2, y: 4.3, z: -0.35, r: 1.18, tone: 'main' as const },
+      { x: 0.2, y: 4.35, z: 1.1, r: 1.08, tone: 'hi' as const },
+      { x: -0.25, y: 4.3, z: -1.05, r: 1.05, tone: 'shade' as const },
+      { x: 0.15, y: 5.7, z: 0.15, r: 1.12, tone: 'hi' as const },
+    ];
+
+    const pinePuffs = [
+      { x: 0, y: 3.1, z: 0, r: 1.75, sx: 1.12, sy: 0.88, col: pineDeep },
+      { x: -1.15, y: 2.9, z: 0.55, r: 1.25, sx: 1, sy: 0.92, col: pineSunny },
+      { x: 1.15, y: 2.95, z: -0.45, r: 1.28, sx: 1, sy: 0.92, col: pineDeep },
+      { x: 0.35, y: 3.15, z: 1.1, r: 1.18, sx: 1, sy: 0.9, col: pineSunny },
+      { x: -0.35, y: 3.2, z: -1.05, r: 1.15, sx: 1, sy: 0.9, col: pineSunny },
+      { x: -0.55, y: 4.35, z: 0.35, r: 1.22, sx: 1, sy: 0.95, col: pineSunny },
+      { x: 0.62, y: 4.4, z: -0.25, r: 1.18, sx: 1, sy: 0.95, col: pineHi },
+      { x: 0, y: 5.35, z: 0.05, r: 1.05, sx: 1, sy: 1.04, col: pineHi },
+    ];
+
+    for (let i = 0; i < treeRowCount; i++) {
+      for (const side of [-1, 1]) {
+        const s = treeStartS + i * treeStep + (side > 0 ? treeStep * 0.42 : 0);
+        if (s >= treeEndS) continue;
+        if (Math.abs(s - riverS) < 22) continue;
+
+        const sample = this.sampleAt(s);
+        const dist = this.roadHalfWidth + 6.5 + ((Math.round(s) * 7 + (side > 0 ? 13 : 3)) % 14);
+        const pos = sample.position.clone().addScaledVector(sample.right, side * dist);
+        pos.y += (dist - this.roadHalfWidth) * 0.08;
+
+        const isLollipop = (i + (side > 0 ? 1 : 0)) % 2 === 0;
+        const scale = isLollipop ? 1.0 : 0.92 + (i % 5) * 0.14;
+        const rotY = isLollipop
+          ? (s * 0.37 + side) % (Math.PI * 2)
+          : (s * 0.51 + side * 1.3) % (Math.PI * 2);
+
+        parentObj.position.copy(pos);
+        parentObj.rotation.set(0, rotY, 0);
+        parentObj.scale.setScalar(scale);
+        parentObj.updateMatrix();
+
+        // Register ground contact shadow disc
+        this.addWorldContactShadow(pos, 2.3 * scale);
+
+        if (isLollipop) {
+          // Two trunk segments
+          childObj.position.set(0, 1.0, 0);
+          childObj.rotation.set(0, 0, -0.07);
+          childObj.scale.set(0.46, 2.0, 0.46);
+          childObj.updateMatrix();
+          trunkMatrices.push(m4.multiplyMatrices(parentObj.matrix, childObj.matrix).clone());
+
+          childObj.position.set(0.11, 2.85, 0);
+          childObj.rotation.set(0, 0, 0.08);
+          childObj.scale.set(0.31, 2.0, 0.31);
+          childObj.updateMatrix();
+          trunkMatrices.push(m4.multiplyMatrices(parentObj.matrix, childObj.matrix).clone());
+
+          const colorIdx = (i + (side > 0 ? 2 : 0)) % BLOB_COLORS.length;
+          const baseCol = new THREE.Color(BLOB_COLORS[colorIdx]);
+          const hiCol = baseCol.clone().lerp(warmYellow, 0.28);
+          const shadeCol = baseCol.clone().lerp(deepGreen, 0.24);
+
+          for (const p of lollipopPuffs) {
+            childObj.position.set(p.x, p.y, p.z);
+            childObj.rotation.set(0, 0, 0);
+            childObj.scale.setScalar(p.r);
+            childObj.updateMatrix();
+            canopyMatrices.push(m4.multiplyMatrices(parentObj.matrix, childObj.matrix).clone());
+            canopyColors.push(
+              p.tone === 'hi' ? hiCol.clone() : p.tone === 'shade' ? shadeCol.clone() : baseCol.clone()
+            );
+          }
+        } else {
+          childObj.position.set(0, 0.75, 0);
+          childObj.rotation.set(0, 0, 0.06);
+          childObj.scale.set(0.5, 1.5, 0.5);
+          childObj.updateMatrix();
+          trunkMatrices.push(m4.multiplyMatrices(parentObj.matrix, childObj.matrix).clone());
+
+          childObj.position.set(-0.08, 2.0, 0.04);
+          childObj.rotation.set(0, 0, -0.07);
+          childObj.scale.set(0.32, 1.4, 0.32);
+          childObj.updateMatrix();
+          trunkMatrices.push(m4.multiplyMatrices(parentObj.matrix, childObj.matrix).clone());
+
+          for (const p of pinePuffs) {
+            childObj.position.set(p.x, p.y, p.z);
+            childObj.rotation.set(0, 0, 0);
+            childObj.scale.set(p.r * p.sx, p.r * p.sy, p.r * p.sx);
+            childObj.updateMatrix();
+            canopyMatrices.push(m4.multiplyMatrices(parentObj.matrix, childObj.matrix).clone());
+            canopyColors.push(p.col.clone());
+          }
+        }
+      }
+    }
+
+    const trunkGeom = new THREE.CylinderGeometry(0.8, 1.15, 1.0, 10);
+    const trunkMat = new THREE.MeshStandardMaterial({
+      color: '#84563C',
+      roughness: 0.72,
+      metalness: 0.0,
+      envMapIntensity: 0.45,
+    });
+    this.createInstancedBatch(trunkGeom, trunkMat, trunkMatrices, null, true, false);
+
+    const canopyGeom = new THREE.SphereGeometry(1.0, 10, 8);
+    const canopyMat = new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      roughness: 0.58,
+      metalness: 0.0,
+      envMapIntensity: 0.45,
+    });
+    this.applyWindSwayMaterial(canopyMat, 0.14);
+    this.createInstancedBatch(canopyGeom, canopyMat, canopyMatrices, canopyColors, true, true);
   }
 
   private buildRoadsideFlowers(riverS: number): void {
@@ -996,6 +1449,17 @@ export class RallyTrack {
     const lengthFactor = THREE.MathUtils.clamp((this.length - 1150) / (2850 - 1150), 0, 1);
     const clusterCount = Math.round(THREE.MathUtils.lerp(21, 31, lengthFactor));
     const flowerStep = Math.max(18, (flowerEndS - flowerStartS) / Math.max(1, clusterCount - 1));
+
+    const stemMatrices: THREE.Matrix4[] = [];
+    const centerMatrices: THREE.Matrix4[] = [];
+    const centerColors: THREE.Color[] = [];
+    const petalMatrices: THREE.Matrix4[] = [];
+
+    const flowerObj = new THREE.Object3D();
+    const headObj = new THREE.Object3D();
+    const partObj = new THREE.Object3D();
+    const headWorld = new THREE.Matrix4();
+    const m4 = new THREE.Matrix4();
 
     for (let i = 0; i < clusterCount; i++) {
       const s = flowerStartS + i * flowerStep;
@@ -1015,102 +1479,84 @@ export class RallyTrack {
           .addScaledVector(localSample.right, side * lat);
         pos.y -= 0.05;
 
-        const centerColor = centerPalette[(i + c + (side > 0 ? 1 : 0)) % centerPalette.length];
-        const flower = this.createNumberlandDaisy(centerColor, 0.85 + ((i + c) % 3) * 0.14);
-        flower.position.copy(pos);
-        flower.rotation.y = Math.atan2(localSample.right.x * -side, localSample.right.z * -side);
-        this.group.add(flower);
+        const scale = 0.85 + ((i + c) % 3) * 0.14;
+        const yaw = Math.atan2(localSample.right.x * -side, localSample.right.z * -side);
 
-        this.animatedFlowers.push({
-          mesh: flower,
-          phase: s * 0.13 + side * 1.1 + c * 0.8,
-          baseRotZ: flower.rotation.z,
-        });
+        flowerObj.position.copy(pos);
+        flowerObj.rotation.set(0, yaw, 0);
+        flowerObj.scale.setScalar(scale);
+        flowerObj.updateMatrix();
+
+        // Stem + 2 leaves
+        partObj.position.set(0, 0.67, 0);
+        partObj.rotation.set(0, 0, 0);
+        partObj.scale.set(0.1, 1.35, 0.1);
+        partObj.updateMatrix();
+        stemMatrices.push(m4.multiplyMatrices(flowerObj.matrix, partObj.matrix).clone());
+
+        for (const lSide of [-1, 1]) {
+          partObj.position.set(lSide * 0.24, 0.45 + (lSide > 0 ? 0.12 : 0), 0);
+          partObj.rotation.set(0, 0, lSide * 0.45);
+          partObj.scale.set(0.36, 0.09, 0.18);
+          partObj.updateMatrix();
+          stemMatrices.push(m4.multiplyMatrices(flowerObj.matrix, partObj.matrix).clone());
+        }
+
+        // Tilted flower head
+        headObj.position.set(0, 1.38, 0.06);
+        headObj.rotation.set(0.35, 0, 0);
+        headObj.scale.setScalar(1);
+        headObj.updateMatrix();
+        headWorld.multiplyMatrices(flowerObj.matrix, headObj.matrix);
+
+        const centerColorHex = centerPalette[(i + c + (side > 0 ? 1 : 0)) % centerPalette.length];
+        partObj.position.set(0, 0, 0);
+        partObj.rotation.set(0, 0, 0);
+        partObj.scale.set(0.27, 0.27, 0.15);
+        partObj.updateMatrix();
+        centerMatrices.push(m4.multiplyMatrices(headWorld, partObj.matrix).clone());
+        centerColors.push(new THREE.Color(centerColorHex));
+
+        const petalCount = 7;
+        for (let p = 0; p < petalCount; p++) {
+          const angle = (p / petalCount) * Math.PI * 2;
+          partObj.position.set(Math.cos(angle) * 0.4, Math.sin(angle) * 0.4, -0.04);
+          partObj.rotation.set(0, 0, angle - Math.PI / 2);
+          partObj.scale.set(0.18, 0.31, 0.09);
+          partObj.updateMatrix();
+          petalMatrices.push(m4.multiplyMatrices(headWorld, partObj.matrix).clone());
+        }
       }
     }
-  }
 
-  private getDaisyResources() {
-    if (!this.daisyResources) {
-      this.daisyResources = {
-        stemMat: new THREE.MeshStandardMaterial({
-          color: '#43A047',
-          roughness: 0.65,
-          metalness: 0.0,
-          envMapIntensity: 0.45,
-        }),
-        petalMat: new THREE.MeshStandardMaterial({
-          color: '#FFFFFF',
-          roughness: 0.55,
-          metalness: 0.0,
-          envMapIntensity: 0.45,
-        }),
-        centerMats: new Map(),
-        stemGeom: new THREE.CylinderGeometry(0.085, 0.12, 1.35, 8),
-        leafGeom: new THREE.SphereGeometry(0.24, 8, 6),
-        buttonGeom: new THREE.SphereGeometry(0.27, 10, 8),
-        petalGeom: new THREE.SphereGeometry(0.22, 8, 6),
-      };
-    }
-    return this.daisyResources;
-  }
+    const stemGeom = new THREE.CylinderGeometry(0.85, 1.15, 1.0, 8);
+    const stemMat = new THREE.MeshStandardMaterial({
+      color: '#43A047',
+      roughness: 0.65,
+      metalness: 0.0,
+      envMapIntensity: 0.45,
+    });
+    this.applyWindSwayMaterial(stemMat, 0.09);
+    this.createInstancedBatch(stemGeom, stemMat, stemMatrices, null, false, false);
 
-  private createNumberlandDaisy(centerHex: string, scale = 1): THREE.Group {
-    const g = new THREE.Group();
-    const res = this.getDaisyResources();
+    const sphereGeom = new THREE.SphereGeometry(1.0, 8, 6);
+    const centerMat = new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      roughness: 0.55,
+      metalness: 0.0,
+      envMapIntensity: 0.45,
+    });
+    this.applyWindSwayMaterial(centerMat, 0.14);
+    this.createInstancedBatch(sphereGeom, centerMat, centerMatrices, centerColors, false, false);
 
-    let centerMat = res.centerMats.get(centerHex);
-    if (!centerMat) {
-      centerMat = new THREE.MeshStandardMaterial({
-        color: centerHex,
-        roughness: 0.55,
-        metalness: 0.0,
-        envMapIntensity: 0.45,
-        emissive: centerHex,
-        emissiveIntensity: 0.08,
-      });
-      res.centerMats.set(centerHex, centerMat);
-    }
-
-    // Tapered green stem + two cheerful leaves (shadow casting off for mobile 60fps)
-    const stem = new THREE.Mesh(res.stemGeom, res.stemMat);
-    stem.position.y = 0.67;
-    stem.castShadow = false;
-    g.add(stem);
-
-    for (const side of [-1, 1]) {
-      const leaf = new THREE.Mesh(res.leafGeom, res.stemMat);
-      leaf.scale.set(1.5, 0.35, 0.75);
-      leaf.position.set(side * 0.24, 0.45 + (side > 0 ? 0.12 : 0), 0);
-      leaf.rotation.z = side * 0.45;
-      leaf.castShadow = false;
-      g.add(leaf);
-    }
-
-    // Flower head tilted slightly toward the road
-    const head = new THREE.Group();
-    head.position.set(0, 1.38, 0.06);
-    head.rotation.x = 0.35;
-
-    const button = new THREE.Mesh(res.buttonGeom, centerMat);
-    button.scale.set(1, 1, 0.55);
-    button.castShadow = false;
-    head.add(button);
-
-    const petalCount = 7;
-    for (let i = 0; i < petalCount; i++) {
-      const angle = (i / petalCount) * Math.PI * 2;
-      const petal = new THREE.Mesh(res.petalGeom, res.petalMat);
-      petal.scale.set(0.82, 1.42, 0.42);
-      petal.position.set(Math.cos(angle) * 0.4, Math.sin(angle) * 0.4, -0.04);
-      petal.rotation.z = angle - Math.PI / 2;
-      petal.castShadow = false;
-      head.add(petal);
-    }
-
-    g.add(head);
-    g.scale.setScalar(scale);
-    return g;
+    const petalMat = new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      roughness: 0.55,
+      metalness: 0.0,
+      envMapIntensity: 0.45,
+    });
+    this.applyWindSwayMaterial(petalMat, 0.14);
+    this.createInstancedBatch(sphereGeom, petalMat, petalMatrices, null, false, false);
   }
 
   private buildScenicPicketFences(riverS: number): void {
@@ -1143,21 +1589,19 @@ export class RallyTrack {
       }
       if (s < 35 || s + spanLen > this.length - 60) continue;
 
-      // Pick the outer side of the primary track curve at this section
       const dxdS = Math.cos(s * 0.0075) * 34 * 0.0075;
       const side: -1 | 1 = dxdS >= 0 ? -1 : 1;
       fenceSections.push({ startS: s, endS: s + spanLen, side });
     }
 
     const postStep = 2.6;
-    const picketGeo = new THREE.BoxGeometry(0.32, 1.32, 0.14);
-    const picketCapGeo = new THREE.ConeGeometry(0.22, 0.32, 4);
-    const postGeo = new THREE.BoxGeometry(0.42, 1.56, 0.42);
-    const finialGeo = new THREE.SphereGeometry(0.24, 8, 6);
-    const railUnitGeo = new THREE.BoxGeometry(0.14, 0.18, 1);
+    const whiteBoxMatrices: THREE.Matrix4[] = [];
+    const tipMatrices: THREE.Matrix4[] = [];
+    const finialMatrices: THREE.Matrix4[] = [];
+
+    const dummy = new THREE.Object3D();
 
     for (const sec of fenceSections) {
-      const fenceGroup = new THREE.Group();
       const latDist = this.roadHalfWidth + 3.0;
       const pts: THREE.Vector3[] = [];
 
@@ -1171,29 +1615,29 @@ export class RallyTrack {
         const isAnchorPost = Math.round((s - sec.startS) / postStep) % 3 === 0;
 
         if (isAnchorPost) {
-          const post = new THREE.Mesh(postGeo, whitePaint);
-          post.position.set(pos.x, pos.y + 0.78, pos.z);
-          post.rotation.y = yaw;
-          post.castShadow = false;
-          post.receiveShadow = true;
-          fenceGroup.add(post);
+          dummy.position.set(pos.x, pos.y + 0.78, pos.z);
+          dummy.rotation.set(0, yaw, 0);
+          dummy.scale.set(0.42, 1.56, 0.42);
+          dummy.updateMatrix();
+          whiteBoxMatrices.push(dummy.matrix.clone());
 
-          const finial = new THREE.Mesh(finialGeo, capGold);
-          finial.position.set(pos.x, pos.y + 1.66, pos.z);
-          finial.castShadow = false;
-          fenceGroup.add(finial);
+          dummy.position.set(pos.x, pos.y + 1.66, pos.z);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.setScalar(0.24);
+          dummy.updateMatrix();
+          finialMatrices.push(dummy.matrix.clone());
         } else {
-          const picket = new THREE.Mesh(picketGeo, whitePaint);
-          picket.position.set(pos.x, pos.y + 0.66, pos.z);
-          picket.rotation.y = yaw + Math.PI / 2;
-          picket.castShadow = false;
-          fenceGroup.add(picket);
+          dummy.position.set(pos.x, pos.y + 0.66, pos.z);
+          dummy.rotation.set(0, yaw + Math.PI / 2, 0);
+          dummy.scale.set(0.32, 1.32, 0.14);
+          dummy.updateMatrix();
+          whiteBoxMatrices.push(dummy.matrix.clone());
 
-          const tip = new THREE.Mesh(picketCapGeo, whitePaint);
-          tip.position.set(pos.x, pos.y + 1.48, pos.z);
-          tip.rotation.y = yaw + Math.PI / 4;
-          tip.castShadow = false;
-          fenceGroup.add(tip);
+          dummy.position.set(pos.x, pos.y + 1.48, pos.z);
+          dummy.rotation.set(0, yaw + Math.PI / 4, 0);
+          dummy.scale.set(0.22, 0.32, 0.22);
+          dummy.updateMatrix();
+          tipMatrices.push(dummy.matrix.clone());
         }
       }
 
@@ -1212,19 +1656,24 @@ export class RallyTrack {
         const pitch = -Math.atan2(dy, Math.sqrt(dx * dx + dz * dz));
 
         for (const railY of [0.46, 1.02]) {
-          const rail = new THREE.Mesh(railUnitGeo, whitePaint);
-          rail.scale.z = segLen + 0.08;
-          rail.position.set(midX, midY + railY, midZ);
-          rail.rotation.order = 'YXZ';
-          rail.rotation.y = yaw;
-          rail.rotation.x = pitch;
-          rail.castShadow = false;
-          fenceGroup.add(rail);
+          dummy.rotation.order = 'YXZ';
+          dummy.position.set(midX, midY + railY, midZ);
+          dummy.rotation.set(pitch, yaw, 0);
+          dummy.scale.set(0.14, 0.18, segLen + 0.08);
+          dummy.updateMatrix();
+          whiteBoxMatrices.push(dummy.matrix.clone());
         }
+        dummy.rotation.order = 'XYZ';
       }
-
-      this.group.add(fenceGroup);
     }
+
+    const unitBox = new THREE.BoxGeometry(1, 1, 1);
+    const tipCone = new THREE.ConeGeometry(1, 1, 4);
+    const finialSphere = new THREE.SphereGeometry(1, 8, 6);
+
+    this.createInstancedBatch(unitBox, whitePaint, whiteBoxMatrices, null, false, true);
+    this.createInstancedBatch(tipCone, whitePaint, tipMatrices, null, false, false);
+    this.createInstancedBatch(finialSphere, capGold, finialMatrices, null, false, false);
   }
 
   private buildRiverAndBoardwalkBridge(s: number): void {
@@ -1232,29 +1681,98 @@ export class RallyTrack {
     const bridgeGroup = new THREE.Group();
     this.orientToTrack(bridgeGroup, sample);
 
-    // 1. Sparkling Blue Animated River Ribbon crossing smoothly beneath the road
-    const waterTex = createWaterTexture();
-    waterTex.wrapS = THREE.RepeatWrapping;
-    waterTex.wrapT = THREE.RepeatWrapping;
-    waterTex.repeat.set(9, 2);
-    this.riverTexture = waterTex;
+    // 1. Animated Stylized Shader River Water (caustics, shoreline & bridge-piling foam, Fresnel sky glint)
+    const waterShaderMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uDeepColor: { value: new THREE.Color('#0288D1') },
+        uShallowColor: { value: new THREE.Color('#26C6DA') },
+        uFoamColor: { value: new THREE.Color('#E8FBFF') },
+        uTime: { value: 0 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
+        uniform float uTime;
+        void main() {
+          vUv = uv;
+          vec3 pos = position;
+          float wave = sin(uv.x * 38.0 + uTime * 2.2) * 0.045 + cos(uv.y * 14.0 - uTime * 1.7) * 0.035;
+          pos.z += wave;
+          vec4 wp = modelMatrix * vec4(pos, 1.0);
+          vWorldPos = wp.xyz;
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uDeepColor;
+        uniform vec3 uShallowColor;
+        uniform vec3 uFoamColor;
+        uniform float uTime;
+        varying vec2 vUv;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
 
-    const waterMat = new THREE.MeshPhysicalMaterial({
-      map: waterTex,
-      roughness: 0.14,
-      metalness: 0.08,
-      clearcoat: 0.9,
-      clearcoatRoughness: 0.08,
-      emissive: '#0288D1',
-      emissiveIntensity: 0.14,
+        float hash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+        }
+        float noise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash(i + vec2(0.0, 0.0)), hash(i + vec2(1.0, 0.0)), u.x),
+            mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+
+        void main() {
+          vec2 flowA = vec2(vUv.x * 16.0 - uTime * 0.55, vUv.y * 4.5 + sin(vUv.x * 10.0 + uTime) * 0.12);
+          vec2 flowB = vec2(vUv.x * 12.0 - uTime * 0.34, vUv.y * 6.0 - uTime * 0.18);
+          float nA = noise(flowA);
+          float nB = noise(flowB);
+          float caustic = smoothstep(0.56, 0.86, nA * 0.58 + nB * 0.52);
+
+          // Shallow bank gradient along vUv.y (0 and 1 are banks)
+          float bankDist = min(vUv.y, 1.0 - vUv.y);
+          float shallowMix = 1.0 - smoothstep(0.0, 0.36, bankDist);
+          vec3 col = mix(uDeepColor, uShallowColor, clamp(shallowMix * 0.72 + nA * 0.28, 0.0, 1.0));
+          col = mix(col, uFoamColor, caustic * 0.44);
+
+          // Animated shoreline foam bands
+          float shoreWave = sin(vUv.x * 48.0 - uTime * 2.6 + nB * 4.0) * 0.015;
+          float shoreFoam = 1.0 - smoothstep(0.018, 0.075, bankDist + shoreWave);
+          col = mix(col, uFoamColor, shoreFoam * 0.85);
+
+          // Bridge piling foam rings near center span (u in ~0.41..0.59)
+          float centerX = abs(vUv.x - 0.5) * 160.0;
+          float pilingX = abs(centerX - 11.9);
+          float pilingZ = min(abs(abs(vUv.y - 0.5) * 22.0 - 3.2), abs(abs(vUv.y - 0.5) * 22.0 - 9.5));
+          float pilingDist = length(vec2(pilingX, pilingZ));
+          float pilingFoam = (1.0 - smoothstep(0.45, 1.45, pilingDist - sin(uTime * 3.5 + pilingDist * 4.0) * 0.12));
+          col = mix(col, uFoamColor, pilingFoam * 0.78);
+
+          // Sky Fresnel glint
+          vec3 viewDir = normalize(cameraPosition - vWorldPos);
+          float fresnel = pow(1.0 - max(dot(viewDir, normalize(vWorldNormal)), 0.0), 3.0);
+          col += vec3(0.32, 0.62, 0.78) * fresnel * 0.55;
+
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
     });
+    this.waterShaderMat = waterShaderMat;
 
     const riverWidth = 22;
     const riverSpan = 160;
-    const riverMesh = new THREE.Mesh(new THREE.PlaneGeometry(riverSpan, riverWidth), waterMat);
+    const riverMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(riverSpan, riverWidth, 48, 12),
+      waterShaderMat
+    );
     riverMesh.rotation.x = -Math.PI / 2;
     riverMesh.position.set(0, -1.65, 0);
-    riverMesh.receiveShadow = true;
     bridgeGroup.add(riverMesh);
 
     // Sandy pebble riverbanks framing both edges of the stream
@@ -1265,6 +1783,103 @@ export class RallyTrack {
       bank.receiveShadow = true;
       bridgeGroup.add(bank);
     }
+
+    // Cliffside Waterfall on the left cliffside beside the river bridge
+    const waterfallGroup = new THREE.Group();
+    waterfallGroup.position.set(-(this.roadHalfWidth + 24), -1.6, 0);
+
+    const cliffMat = new THREE.MeshStandardMaterial({
+      color: '#78909C',
+      roughness: 0.84,
+      flatShading: true,
+    });
+    const cliffMain = new THREE.Mesh(new THREE.DodecahedronGeometry(9.5, 1), cliffMat);
+    cliffMain.scale.set(1.15, 1.6, 1.3);
+    cliffMain.position.set(-4.2, 8.5, 0);
+    cliffMain.castShadow = true;
+    cliffMain.receiveShadow = true;
+    waterfallGroup.add(cliffMain);
+
+    const cliffCap = new THREE.Mesh(new THREE.DodecahedronGeometry(6.2, 1), cliffMat);
+    cliffCap.scale.set(1.3, 0.7, 1.25);
+    cliffCap.position.set(-3.5, 16.5, 0.6);
+    waterfallGroup.add(cliffCap);
+
+    // Curved ribbon mesh for cascading waterfall
+    const fallCols = 8;
+    const fallRows = 14;
+    const fallGeom = new THREE.PlaneGeometry(5.6, 17.5, fallCols, fallRows);
+    const fallPos = fallGeom.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < fallPos.count; i++) {
+      const y = fallPos.getY(i); // -8.75..+8.75
+      const t = (8.75 - y) / 17.5; // 0 at top, 1 at plunge pool
+      const curveZ = Math.pow(t, 1.45) * 3.8;
+      fallPos.setZ(i, curveZ);
+    }
+    fallGeom.computeVertexNormals();
+
+    const waterfallShaderMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uWaterColor: { value: new THREE.Color('#29B6F6') },
+        uFoamColor: { value: new THREE.Color('#E8FBFF') },
+      },
+      transparent: true,
+      side: THREE.DoubleSide,
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
+        uniform vec3 uWaterColor;
+        uniform vec3 uFoamColor;
+        varying vec2 vUv;
+        void main() {
+          float streakA = sin(vUv.x * 26.0) * 0.5 + 0.5;
+          float streakB = sin(vUv.x * 42.0 + 1.4) * 0.5 + 0.5;
+          float scroll = sin((vUv.y * 12.0 + uTime * 3.8) + streakA * 1.6) * 0.5 + 0.5;
+          float foam = smoothstep(0.42, 0.88, streakA * 0.48 + streakB * 0.32 + scroll * 0.5);
+          // Extra crest & plunge pool foam
+          foam = max(foam, smoothstep(0.82, 1.0, vUv.y));
+          foam = max(foam, 1.0 - smoothstep(0.0, 0.22, vUv.y));
+          vec3 col = mix(uWaterColor, uFoamColor, foam);
+          gl_FragColor = vec4(col, 0.92);
+        }
+      `,
+    });
+    this.waterfallShaderMat = waterfallShaderMat;
+
+    const fallRibbon = new THREE.Mesh(fallGeom, waterfallShaderMat);
+    fallRibbon.position.set(1.2, 8.6, 0);
+    fallRibbon.rotation.y = Math.PI / 2;
+    waterfallGroup.add(fallRibbon);
+
+    // 2 pulsing mist cloud spheres at the plunge pool
+    const mistMat = new THREE.MeshStandardMaterial({
+      color: '#F4FCFF',
+      emissive: '#B2EBF2',
+      emissiveIntensity: 0.25,
+      transparent: true,
+      opacity: 0.72,
+      roughness: 0.9,
+    });
+    const mistGeom = new THREE.SphereGeometry(2.1, 12, 10);
+    for (let m = 0; m < 2; m++) {
+      const mist = new THREE.Mesh(mistGeom, mistMat);
+      mist.position.set(4.5, 0.45, m === 0 ? -1.4 : 1.5);
+      mist.scale.set(1.35, 0.75, 1.35);
+      waterfallGroup.add(mist);
+      this.waterfallMistSpheres.push({
+        mesh: mist,
+        baseScale: m === 0 ? 1.15 : 0.95,
+        phase: m * 1.9,
+      });
+    }
+    bridgeGroup.add(waterfallGroup);
 
     // 2. Wooden Boardwalk Bridge Deck Edge Beams, Railings & Festive Red/White Flags
     const woodMat = new THREE.MeshStandardMaterial({ color: '#A96B31', roughness: 0.62 });
@@ -1370,175 +1985,6 @@ export class RallyTrack {
     }
 
     this.group.add(bridgeGroup);
-  }
-
-  private getTreeSphereGeometry(radius: number): THREE.SphereGeometry {
-    let geom = this.treeSphereCache.get(radius);
-    if (!geom) {
-      geom = new THREE.SphereGeometry(radius, 10, 8);
-      this.treeSphereCache.set(radius, geom);
-    }
-    return geom;
-  }
-
-  private getPineResources() {
-    if (!this.pineResources) {
-      this.pineResources = {
-        trunkMat: new THREE.MeshStandardMaterial({
-          color: '#7D5239',
-          roughness: 0.72,
-          metalness: 0.0,
-          envMapIntensity: 0.45,
-        }),
-        lowerTrunkGeom: new THREE.CylinderGeometry(0.38, 0.62, 1.5, 10),
-        upperTrunkGeom: new THREE.CylinderGeometry(0.24, 0.39, 1.4, 10),
-        deepGreen: new THREE.MeshStandardMaterial({
-          color: '#2E8B3E',
-          roughness: 0.66,
-          metalness: 0.0,
-          envMapIntensity: 0.45,
-        }),
-        sunnyGreen: new THREE.MeshStandardMaterial({
-          color: '#48B849',
-          roughness: 0.60,
-          metalness: 0.0,
-          envMapIntensity: 0.45,
-        }),
-        highlightGreen: new THREE.MeshStandardMaterial({
-          color: '#6FD956',
-          roughness: 0.56,
-          metalness: 0.0,
-          envMapIntensity: 0.45,
-        }),
-      };
-    }
-    return this.pineResources;
-  }
-
-  private createPineTree(scale: number): THREE.Group {
-    const tree = new THREE.Group();
-    const res = this.getPineResources();
-
-    // Curved tapered wooden trunk (lower + upper gently tilted segments)
-    const lowerTrunk = new THREE.Mesh(res.lowerTrunkGeom, res.trunkMat);
-    lowerTrunk.position.set(0, 0.75, 0);
-    lowerTrunk.rotation.z = 0.06;
-    lowerTrunk.castShadow = true;
-    tree.add(lowerTrunk);
-
-    const upperTrunk = new THREE.Mesh(res.upperTrunkGeom, res.trunkMat);
-    upperTrunk.position.set(-0.08, 2.0, 0.04);
-    upperTrunk.rotation.z = -0.07;
-    upperTrunk.castShadow = true;
-    tree.add(upperTrunk);
-
-    // Multi-puff sculpted Pixar foliage in 3 sunny greens (shared geometries & bright MeshStandardMaterial)
-    const puffs: Array<{ x: number; y: number; z: number; r: number; sx?: number; sy?: number; mat: THREE.Material }> = [
-      { x: 0, y: 3.1, z: 0, r: 1.75, sx: 1.12, sy: 0.88, mat: res.deepGreen },
-      { x: -1.15, y: 2.9, z: 0.55, r: 1.25, sy: 0.92, mat: res.sunnyGreen },
-      { x: 1.15, y: 2.95, z: -0.45, r: 1.28, sy: 0.92, mat: res.deepGreen },
-      { x: 0.35, y: 3.15, z: 1.1, r: 1.18, sy: 0.9, mat: res.sunnyGreen },
-      { x: -0.35, y: 3.2, z: -1.05, r: 1.15, sy: 0.9, mat: res.sunnyGreen },
-      { x: -0.55, y: 4.35, z: 0.35, r: 1.22, sy: 0.95, mat: res.sunnyGreen },
-      { x: 0.62, y: 4.4, z: -0.25, r: 1.18, sy: 0.95, mat: res.highlightGreen },
-      { x: 0, y: 5.35, z: 0.05, r: 1.05, sy: 1.04, mat: res.highlightGreen },
-    ];
-
-    for (const p of puffs) {
-      const puff = new THREE.Mesh(this.getTreeSphereGeometry(p.r), p.mat);
-      puff.position.set(p.x, p.y, p.z);
-      puff.scale.set(p.sx ?? 1, p.sy ?? 1, p.sx ?? 1);
-      puff.castShadow = true;
-      puff.receiveShadow = true;
-      tree.add(puff);
-    }
-
-    tree.scale.setScalar(scale);
-    return tree;
-  }
-
-  private getLollipopResources() {
-    if (!this.lollipopResources) {
-      this.lollipopResources = {
-        trunkMat: new THREE.MeshStandardMaterial({
-          color: '#8D5B42',
-          roughness: 0.70,
-          metalness: 0.0,
-          envMapIntensity: 0.45,
-        }),
-        baseTrunkGeom: new THREE.CylinderGeometry(0.36, 0.56, 2.0, 10),
-        upperTrunkGeom: new THREE.CylinderGeometry(0.24, 0.37, 2.0, 10),
-        canopyMats: new Map(),
-      };
-    }
-    return this.lollipopResources;
-  }
-
-  private createLollipopTree(colorHex: string): THREE.Group {
-    const tree = new THREE.Group();
-    const res = this.getLollipopResources();
-
-    // Curved tapered wooden trunk
-    const baseTrunk = new THREE.Mesh(res.baseTrunkGeom, res.trunkMat);
-    baseTrunk.position.set(0, 1.0, 0);
-    baseTrunk.rotation.z = -0.07;
-    baseTrunk.castShadow = true;
-    tree.add(baseTrunk);
-
-    const upperTrunk = new THREE.Mesh(res.upperTrunkGeom, res.trunkMat);
-    upperTrunk.position.set(0.11, 2.85, 0);
-    upperTrunk.rotation.z = 0.08;
-    upperTrunk.castShadow = true;
-    tree.add(upperTrunk);
-
-    // Build & cache 3 harmonious sunny shades blended from the cheerful canopy color & sunny green
-    let mats = res.canopyMats.get(colorHex);
-    if (!mats) {
-      const baseCol = new THREE.Color(colorHex);
-      const brightCol = baseCol.clone().lerp(new THREE.Color('#FFF59D'), 0.28);
-      const deepCol = baseCol.clone().lerp(new THREE.Color('#2E7D32'), 0.24);
-
-      mats = {
-        main: new THREE.MeshStandardMaterial({
-          color: baseCol,
-          roughness: 0.58,
-          metalness: 0.0,
-          envMapIntensity: 0.45,
-        }),
-        highlight: new THREE.MeshStandardMaterial({
-          color: brightCol,
-          roughness: 0.55,
-          metalness: 0.0,
-          envMapIntensity: 0.45,
-        }),
-        shade: new THREE.MeshStandardMaterial({
-          color: deepCol,
-          roughness: 0.64,
-          metalness: 0.0,
-          envMapIntensity: 0.45,
-        }),
-      };
-      res.canopyMats.set(colorHex, mats);
-    }
-
-    // Sculpted multi-puff cluster canopy
-    const puffs: Array<{ x: number; y: number; z: number; r: number; mat: THREE.Material }> = [
-      { x: 0.05, y: 4.55, z: 0, r: 1.65, mat: mats.main },
-      { x: -1.15, y: 4.25, z: 0.45, r: 1.15, mat: mats.shade },
-      { x: 1.2, y: 4.3, z: -0.35, r: 1.18, mat: mats.main },
-      { x: 0.2, y: 4.35, z: 1.1, r: 1.08, mat: mats.highlight },
-      { x: -0.25, y: 4.3, z: -1.05, r: 1.05, mat: mats.shade },
-      { x: 0.15, y: 5.7, z: 0.15, r: 1.12, mat: mats.highlight },
-    ];
-    for (const p of puffs) {
-      const sphere = new THREE.Mesh(this.getTreeSphereGeometry(p.r), p.mat);
-      sphere.position.set(p.x, p.y, p.z);
-      sphere.castShadow = true;
-      sphere.receiveShadow = true;
-      tree.add(sphere);
-    }
-
-    return tree;
   }
 
   private getWindmillResources() {
@@ -1794,9 +2240,53 @@ export class RallyTrack {
         mesh,
         s,
         laneX,
+        baseY: worldPos.y,
         collected: false,
         color,
       });
+    }
+  }
+
+  private spawnRhythmCountClusters(gatePositions: number[]): void {
+    const laneChoices = [-0.52, 0.0, 0.52];
+    let clusterCounter = 0;
+
+    for (let g = 0; g < gatePositions.length - 1; g++) {
+      const sA = gatePositions[g] + 10;
+      const sB = gatePositions[g + 1] - 10;
+      const span = sB - sA;
+      if (span < 14) continue;
+
+      const clusterSize = Math.min(5, Math.max(3, Math.floor(span / 5.5) + 1));
+      const actualSpan = (clusterSize - 1) * 5.5;
+      const startS = (sA + sB - actualSpan) * 0.5;
+      const laneX = laneChoices[g % laneChoices.length];
+      const clusterId = ++clusterCounter;
+      const clusterColor = BLOB_COLORS[g % BLOB_COLORS.length];
+
+      for (let k = 0; k < clusterSize; k++) {
+        const s = startS + k * 5.5;
+        const color = k === clusterSize - 1 ? '#FFD54F' : clusterColor;
+        const mesh = this.createNumberblobMesh(color, 0.96);
+        const worldPos = this.getWorldPosition(s, laneX, 0.25);
+        mesh.position.copy(worldPos);
+        const sample = this.sampleAt(s);
+        mesh.lookAt(worldPos.clone().sub(sample.tangent));
+
+        this.group.add(mesh);
+        this.blobPickups.push({
+          id: `blob-${this.blobPickups.length + 1}`,
+          mesh,
+          s,
+          laneX,
+          baseY: worldPos.y,
+          collected: false,
+          color,
+          clusterId,
+          clusterIndex: k + 1,
+          clusterSize,
+        });
+      }
     }
   }
 
@@ -1912,6 +2402,8 @@ export class RallyTrack {
       this.orientToTrack(gateMesh, sample);
       this.group.add(gateMesh);
       this.featureMeshes.set(id, gateMesh);
+      this.addContactShadow(sample, -(this.roadHalfWidth - 0.6), 1.3);
+      this.addContactShadow(sample, this.roadHalfWidth - 0.6, 1.3);
     }
 
     // 2. Playful Jump Ramps nestled cleanly between Counting Gates
@@ -1946,11 +2438,37 @@ export class RallyTrack {
       ramp.position.addScaledVector(sample.right, laneX * this.roadHalfWidth);
       this.group.add(ramp);
       this.featureMeshes.set(id, ramp);
+      this.addContactShadow(sample, laneX * this.roadHalfWidth, 3.1);
     }
 
-    // 3. Cheerful bouncing Numberblobs in curved steering ribbons scaled to track length
-    const blobCount = this.length >= 2400 ? 64 : this.length >= 1500 ? 46 : 28;
-    this.spawnBlobLine(blobCount, 55, this.length - 70, 0.55, 0.4);
+    // 2b. Wave B: Subitizing Fork Choice Gates (around 30%, 62%, 84%)
+    const cruiseForks: Array<{ frac: number; dots: number; distractor: number; leftCorrect: boolean }> = [
+      { frac: 0.30, dots: Math.min(maxCountTarget, 3), distractor: 2, leftCorrect: true },
+      { frac: 0.62, dots: Math.min(maxCountTarget, 4), distractor: 5, leftCorrect: false },
+      { frac: 0.84, dots: Math.min(maxCountTarget, 5), distractor: 3, leftCorrect: true },
+    ];
+    cruiseForks.forEach((fk, idx) => {
+      const feature: TrackFeature = {
+        id: `fork-choice-cruise-${idx + 1}`,
+        type: 'fork-choice',
+        z: this.length * fk.frac,
+        laneX: 0,
+        value: fk.dots,
+        label: `${fk.dots}`,
+        triggered: false,
+        forkKind: 'subitize',
+        forkPrompt: `FIND ${fk.dots}!`,
+        forkTarget: fk.dots,
+        forkVisualCount: fk.dots,
+        forkLeftValue: fk.leftCorrect ? fk.dots : fk.distractor,
+        forkRightValue: fk.leftCorrect ? fk.distractor : fk.dots,
+      };
+      this.features.push(feature);
+      this.buildForkChoiceGate(feature);
+    });
+
+    // 3. Cheerful bouncing Numberblobs in Rhythm-Count Clusters (3–5 blobs spaced 5.5m apart)
+    this.spawnRhythmCountClusters(gatePositions);
   }
 
   private createCountingGateMesh(num: NumberblockId): THREE.Group {
@@ -2292,6 +2810,9 @@ export class RallyTrack {
         gateMesh.position.addScaledVector(sample.right, gSpec.laneX * this.roadHalfWidth);
         this.group.add(gateMesh);
         this.featureMeshes.set(id, gateMesh);
+        const halfW = gSpec.wide ? 3.5 : 2.8;
+        this.addContactShadow(sample, gSpec.laneX * this.roadHalfWidth - halfW, 1.0);
+        this.addContactShadow(sample, gSpec.laneX * this.roadHalfWidth + halfW, 1.0);
       }
     }
 
@@ -2321,7 +2842,65 @@ export class RallyTrack {
       rampMesh.position.addScaledVector(sample.right, laneX * this.roadHalfWidth);
       this.group.add(rampMesh);
       this.featureMeshes.set(id, rampMesh);
+      this.addContactShadow(sample, laneX * this.roadHalfWidth, 3.1);
     }
+
+    // 3b. Wave B: Factor Fork Choice Gates (around 30%, 62%, 84%)
+    const factorForks: Array<{
+      frac: number;
+      prompt: string;
+      target: number;
+      leftVal: number;
+      rightVal: number;
+      leftOp: '×' | '÷';
+      rightOp: '×' | '÷';
+    }> = [
+      { frac: 0.30, prompt: 'SUPER 12!', target: 12, leftVal: 2, rightVal: 3, leftOp: '×', rightOp: '×' },
+      { frac: 0.62, prompt: 'MAKE 10!', target: 10, leftVal: 2, rightVal: 5, leftOp: '÷', rightOp: '×' },
+      { frac: 0.84, prompt: 'SUPER 12!', target: 12, leftVal: 4, rightVal: 2, leftOp: '×', rightOp: '÷' },
+    ];
+    factorForks.forEach((ff, idx) => {
+      const feature: TrackFeature = {
+        id: `fork-choice-times-${idx + 1}`,
+        type: 'fork-choice',
+        z: this.length * ff.frac,
+        laneX: 0,
+        value: ff.target,
+        label: ff.prompt,
+        triggered: false,
+        forkKind: 'factor',
+        forkPrompt: ff.prompt,
+        forkTarget: ff.target,
+        forkLeftValue: ff.leftVal,
+        forkRightValue: ff.rightVal,
+        forkLeftOp: ff.leftOp,
+        forkRightOp: ff.rightOp,
+      };
+      this.features.push(feature);
+      this.buildForkChoiceGate(feature);
+    });
+
+    // 3c. Wave B: Array Morph Holographic Floor Pads (2x6, 4x3, 3x4)
+    const arrayPads: Array<{ frac: number; laneX: number; cols: number; rows: number }> = [
+      { frac: 0.24, laneX: 0.0, cols: 2, rows: 6 },
+      { frac: 0.55, laneX: -0.35, cols: 4, rows: 3 },
+      { frac: 0.73, laneX: 0.35, cols: 3, rows: 4 },
+    ];
+    arrayPads.forEach((ap, idx) => {
+      const feature: TrackFeature = {
+        id: `array-morph-${idx + 1}`,
+        type: 'array-morph',
+        z: this.length * ap.frac,
+        laneX: ap.laneX,
+        value: ap.cols * ap.rows,
+        label: `${ap.cols} × ${ap.rows}`,
+        triggered: false,
+        arrayCols: ap.cols,
+        arrayRows: ap.rows,
+      };
+      this.features.push(feature);
+      this.buildArrayMorphPad(feature);
+    });
 
     // 4. Plenty of collectible Numberblobs weaving through the choice lanes
     const blobCount = isLong ? 68 : isMedium ? 48 : 30;
@@ -2705,6 +3284,7 @@ export class RallyTrack {
       rockMesh.position.addScaledVector(sample.right, rk.laneX * this.roadHalfWidth);
       this.group.add(rockMesh);
       this.featureMeshes.set(id, rockMesh);
+      this.addContactShadow(sample, rk.laneX * this.roadHalfWidth, 2.2);
     });
 
     // Wooden Jump Ramps (including Double-Dipper bypass ramps)
@@ -2753,6 +3333,7 @@ export class RallyTrack {
       rampMesh.position.addScaledVector(sample.right, rp.laneX * this.roadHalfWidth);
       this.group.add(rampMesh);
       this.featureMeshes.set(id, rampMesh);
+      this.addContactShadow(sample, rp.laneX * this.roadHalfWidth, 3.1);
     });
 
     // Combine Boost Gates (+1, +2, +3) scaled by race length
@@ -2802,6 +3383,35 @@ export class RallyTrack {
       gateMesh.position.addScaledVector(sample.right, mg.laneX * this.roadHalfWidth);
       this.group.add(gateMesh);
       this.featureMeshes.set(id, gateMesh);
+      this.addContactShadow(sample, mg.laneX * this.roadHalfWidth - 3.2, 1.0);
+      this.addContactShadow(sample, mg.laneX * this.roadHalfWidth + 3.2, 1.0);
+    });
+
+    // Wave B: Number Bond Fork Choice Gates (around 30%, 62%, 84% — avoiding double-dipper center)
+    const bondForks: Array<{ frac: number; leftVal: number; rightVal: number }> = [
+      { frac: 0.30, leftVal: 4, rightVal: 2 },
+      { frac: 0.66, leftVal: 3, rightVal: 5 },
+      { frac: 0.81, leftVal: 1, rightVal: 4 },
+    ];
+    bondForks.forEach((bf, idx) => {
+      const feature: TrackFeature = {
+        id: `fork-choice-rally-${idx + 1}`,
+        type: 'fork-choice',
+        z: this.length * bf.frac,
+        laneX: 0,
+        value: 10,
+        label: 'MAKE 10!',
+        triggered: false,
+        forkKind: 'bond',
+        forkPrompt: 'MAKE 10!',
+        forkTarget: 10,
+        forkLeftValue: bf.leftVal,
+        forkRightValue: bf.rightVal,
+        forkLeftOp: '+',
+        forkRightOp: '+',
+      };
+      this.features.push(feature);
+      this.buildForkChoiceGate(feature);
     });
 
     // Iconic Double-Dipper Twin Dip Gates (-3)
@@ -2823,6 +3433,8 @@ export class RallyTrack {
       this.orientToTrack(dipArch, sample);
       this.group.add(dipArch);
       this.featureMeshes.set(id, dipArch);
+      this.addContactShadow(sample, -(this.roadHalfWidth + 0.5), 1.3);
+      this.addContactShadow(sample, this.roadHalfWidth + 0.5, 1.3);
     });
 
     // Mud Puddle splash zone (~0.85 * length) surrounded by cheering mini-Ones
@@ -2845,6 +3457,304 @@ export class RallyTrack {
     // Collectible Numberblobs in racing lines scaled by race length
     const blobCount = isLong ? 64 : isMedium ? 46 : 28;
     this.spawnBlobLine(blobCount, 60, this.length - 75, 0.68, 0.9);
+  }
+
+  public buildForkChoiceGate(feature: TrackFeature): void {
+    // 1. Overhead Prompt Banner Arch 40m ahead of feature.z
+    const promptS = Math.max(24, feature.z - 40);
+    const promptSample = this.sampleAt(promptS);
+    const promptGroup = new THREE.Group();
+    this.orientToTrack(promptGroup, promptSample);
+
+    const span = this.roadHalfWidth + 0.7;
+    const accentHex =
+      feature.forkKind === 'subitize'
+        ? '#FF7043'
+        : feature.forkKind === 'bond'
+          ? '#00C853'
+          : '#7C4DFF';
+
+    const postMat = new THREE.MeshStandardMaterial({ color: accentHex, roughness: 0.3 });
+    const goldMat = new THREE.MeshStandardMaterial({
+      color: '#FFD54F',
+      emissive: '#FFB300',
+      emissiveIntensity: 0.35,
+      roughness: 0.25,
+      metalness: 0.3,
+    });
+
+    for (const side of [-1, 1]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.54, 7.8, 12), postMat);
+      post.position.set(side * span, 3.9, 0);
+      post.castShadow = true;
+      promptGroup.add(post);
+
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.65, 10, 8), goldMat);
+      cap.position.set(side * span, 8.0, 0);
+      promptGroup.add(cap);
+      this.addContactShadow(promptSample, side * span, 1.1);
+    }
+
+    const bannerCanvas = document.createElement('canvas');
+    bannerCanvas.width = 640;
+    bannerCanvas.height = 192;
+    const bCtx = bannerCanvas.getContext('2d');
+    if (bCtx) {
+      bCtx.fillStyle = '#1E293B';
+      bCtx.fillRect(0, 0, 640, 192);
+      bCtx.strokeStyle = '#FFD54F';
+      bCtx.lineWidth = 14;
+      bCtx.strokeRect(10, 10, 620, 172);
+
+      if (feature.forkKind === 'subitize' && feature.forkVisualCount) {
+        const dotCount = feature.forkVisualCount;
+        const dotColors = ['#FF5252', '#FFB300', '#4CAF50', '#29B6F6', '#AB47BC'];
+        const spacing = 74;
+        const startX = 320 - ((dotCount - 1) * spacing) * 0.5;
+        for (let d = 0; d < dotCount; d++) {
+          bCtx.fillStyle = dotColors[d % dotColors.length];
+          bCtx.beginPath();
+          bCtx.arc(startX + d * spacing, 118, 26, 0, Math.PI * 2);
+          bCtx.fill();
+          bCtx.lineWidth = 5;
+          bCtx.strokeStyle = '#FFFFFF';
+          bCtx.stroke();
+        }
+        bCtx.fillStyle = '#FFF59D';
+        bCtx.font = '900 38px "Fredoka", sans-serif';
+        bCtx.textAlign = 'center';
+        bCtx.textBaseline = 'middle';
+        bCtx.fillText(feature.forkPrompt ?? 'HOW MANY?', 320, 48);
+      } else {
+        bCtx.fillStyle = '#FFFFFF';
+        bCtx.font = '900 64px "Fredoka", sans-serif';
+        bCtx.textAlign = 'center';
+        bCtx.textBaseline = 'middle';
+        bCtx.fillText(feature.forkPrompt ?? 'CHOOSE!', 320, 96);
+      }
+    }
+    const bannerTex = new THREE.CanvasTexture(bannerCanvas);
+    bannerTex.colorSpace = THREE.SRGBColorSpace;
+    const bannerMat = new THREE.MeshBasicMaterial({ map: bannerTex, side: THREE.FrontSide });
+    const bannerGeom = new THREE.PlaneGeometry(11.0, 3.3);
+
+    const frontSign = new THREE.Mesh(bannerGeom, bannerMat);
+    frontSign.rotation.y = Math.PI;
+    frontSign.position.set(0, 8.6, -0.05);
+    promptGroup.add(frontSign);
+
+    const backSign = new THREE.Mesh(bannerGeom, bannerMat);
+    backSign.position.set(0, 8.6, 0.05);
+    promptGroup.add(backSign);
+    this.group.add(promptGroup);
+
+    // 2. Two wide glowing choice portals at feature.z (laneX = -0.48 and +0.48) with NO center pillar at x = 0!
+    const gateSample = this.sampleAt(feature.z);
+    const gateRoot = new THREE.Group();
+    this.orientToTrack(gateRoot, gateSample);
+
+    const leftVal = feature.forkLeftValue ?? 2;
+    const rightVal = feature.forkRightValue ?? 3;
+    const leftText = feature.forkLeftOp ? `${feature.forkLeftOp}${leftVal}` : `${leftVal}`;
+    const rightText = feature.forkRightOp ? `${feature.forkRightOp}${rightVal}` : `${rightVal}`;
+
+    const portals: Array<{ laneNorm: number; label: string; color: string; glow: string }> = [
+      { laneNorm: -0.48, label: leftText, color: '#29B6F6', glow: '#00E5FF' },
+      { laneNorm: 0.48, label: rightText, color: '#FF7043', glow: '#FFCA28' },
+    ];
+
+    const halfPortalW = 3.6; // Leaves a wide clear gap around x = 0 with zero center blocking pillar
+    for (const p of portals) {
+      const pGroup = new THREE.Group();
+      pGroup.position.set(p.laneNorm * this.roadHalfWidth, 0, 0);
+
+      const frameMat = new THREE.MeshStandardMaterial({
+        color: p.color,
+        emissive: p.glow,
+        emissiveIntensity: 0.4,
+        roughness: 0.22,
+      });
+      const neonMat = new THREE.MeshStandardMaterial({
+        color: '#FFFFFF',
+        emissive: p.glow,
+        emissiveIntensity: 1.9,
+        roughness: 0.14,
+      });
+
+      // Outer post only on the outer shoulder side + light inner guide post away from x=0
+      for (const side of [-1, 1]) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.36, 5.2, 12), frameMat);
+        post.position.set(side * halfPortalW, 2.6, 0);
+        post.castShadow = true;
+        pGroup.add(post);
+
+        const cap = new THREE.Mesh(new THREE.SphereGeometry(0.42, 10, 8), neonMat);
+        cap.position.set(side * halfPortalW, 5.3, 0);
+        pGroup.add(cap);
+        this.addContactShadow(gateSample, p.laneNorm * this.roadHalfWidth + side * halfPortalW, 0.8);
+      }
+
+      const arch = new THREE.Mesh(
+        new THREE.TorusGeometry(halfPortalW, 0.24, 10, 28, Math.PI),
+        neonMat
+      );
+      arch.position.y = 5.2;
+      arch.scale.y = 0.65;
+      pGroup.add(arch);
+
+      const curtainMat = new THREE.MeshBasicMaterial({
+        color: p.glow,
+        transparent: true,
+        opacity: 0.12,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const curtain = new THREE.Mesh(
+        new THREE.CircleGeometry(halfPortalW - 0.25, 22, 0, Math.PI),
+        curtainMat
+      );
+      curtain.position.y = 5.15;
+      curtain.scale.y = 0.63;
+      pGroup.add(curtain);
+
+      // Choice medallion badge
+      const cCanvas = document.createElement('canvas');
+      cCanvas.width = 256;
+      cCanvas.height = 256;
+      const cCtx = cCanvas.getContext('2d');
+      if (cCtx) {
+        cCtx.fillStyle = '#FFFFFF';
+        cCtx.beginPath();
+        cCtx.arc(128, 128, 118, 0, Math.PI * 2);
+        cCtx.fill();
+        cCtx.fillStyle = p.color;
+        cCtx.beginPath();
+        cCtx.arc(128, 128, 98, 0, Math.PI * 2);
+        cCtx.fill();
+        cCtx.fillStyle = '#FFFFFF';
+        cCtx.font = '900 112px "Fredoka", sans-serif';
+        cCtx.textAlign = 'center';
+        cCtx.textBaseline = 'middle';
+        cCtx.fillText(p.label, 128, 134);
+      }
+      const cTex = new THREE.CanvasTexture(cCanvas);
+      cTex.colorSpace = THREE.SRGBColorSpace;
+      const cMat = new THREE.MeshBasicMaterial({
+        map: cTex,
+        transparent: true,
+        side: THREE.FrontSide,
+      });
+      const badgeGroup = new THREE.Group();
+      const badgeY = 5.2 + halfPortalW * 0.65;
+      badgeGroup.position.set(0, badgeY, 0);
+      const cGeom = new THREE.CircleGeometry(1.45, 24);
+      const frontB = new THREE.Mesh(cGeom, cMat);
+      frontB.rotation.y = Math.PI;
+      frontB.position.z = -0.04;
+      const backB = new THREE.Mesh(cGeom, cMat);
+      backB.position.z = 0.04;
+      badgeGroup.add(frontB, backB);
+      pGroup.add(badgeGroup);
+
+      this.animatedBadges.push({
+        mesh: badgeGroup,
+        baseY: badgeY,
+        phase: feature.z * 0.05 + p.laneNorm,
+        spin: true,
+      });
+
+      gateRoot.add(pGroup);
+    }
+
+    this.group.add(gateRoot);
+    this.featureMeshes.set(feature.id, gateRoot);
+  }
+
+  public buildArrayMorphPad(feature: TrackFeature): void {
+    const cols = feature.arrayCols ?? 3;
+    const rows = feature.arrayRows ?? 4;
+    const sample = this.sampleAt(feature.z);
+    const padGroup = new THREE.Group();
+    this.orientToTrack(padGroup, sample);
+    padGroup.position.addScaledVector(sample.right, feature.laneX * this.roadHalfWidth);
+    padGroup.position.addScaledVector(sample.up, 0.06);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 512;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, 512, 512);
+      const grad = ctx.createRadialGradient(256, 256, 30, 256, 256, 246);
+      grad.addColorStop(0, 'rgba(0, 229, 255, 0.45)');
+      grad.addColorStop(0.7, 'rgba(255, 213, 79, 0.32)');
+      grad.addColorStop(1, 'rgba(0, 229, 255, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.roundRect(16, 16, 480, 480, 64);
+      ctx.fill();
+
+      ctx.strokeStyle = '#FFD54F';
+      ctx.lineWidth = 18;
+      ctx.beginPath();
+      ctx.roundRect(24, 24, 464, 464, 56);
+      ctx.stroke();
+
+      // Mini array grid preview dots
+      const cellS = 28;
+      const gap = 8;
+      const gridW = cols * cellS + (cols - 1) * gap;
+      const gridH = rows * cellS + (rows - 1) * gap;
+      const gx0 = 256 - gridW * 0.5;
+      const gy0 = 158 - gridH * 0.5;
+      ctx.fillStyle = '#84FFFF';
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          ctx.beginPath();
+          ctx.roundRect(gx0 + c * (cellS + gap), gy0 + r * (cellS + gap), cellS, cellS, 6);
+          ctx.fill();
+        }
+      }
+
+      const label = `${cols} × ${rows}`;
+      ctx.font = '900 124px "Fredoka", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.strokeStyle = '#0F172A';
+      ctx.lineWidth = 22;
+      ctx.strokeText(label, 256, 365);
+      ctx.fillStyle = '#FFF59D';
+      ctx.fillText(label, 256, 365);
+    }
+
+    const padTex = new THREE.CanvasTexture(canvas);
+    padTex.colorSpace = THREE.SRGBColorSpace;
+    const padMat = new THREE.MeshStandardMaterial({
+      map: padTex,
+      emissive: '#00E5FF',
+      emissiveMap: padTex,
+      emissiveIntensity: 1.65,
+      transparent: true,
+      roughness: 0.25,
+      depthWrite: false,
+    });
+    const padMesh = new THREE.Mesh(new THREE.PlaneGeometry(6.2, 6.2), padMat);
+    padMesh.rotation.set(-Math.PI / 2, 0, Math.PI);
+    padGroup.add(padMesh);
+
+    const rimMat = new THREE.MeshStandardMaterial({
+      color: '#FFF59D',
+      emissive: '#FFD600',
+      emissiveIntensity: 1.85,
+      roughness: 0.18,
+    });
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(3.25, 0.12, 8, 32), rimMat);
+    rim.rotation.x = Math.PI / 2;
+    rim.position.y = 0.04;
+    padGroup.add(rim);
+
+    this.group.add(padGroup);
+    this.featureMeshes.set(feature.id, padGroup);
   }
 
   private createZoneBannerArch(title: string, accentHex: string): THREE.Group {
@@ -3232,6 +4142,9 @@ export class RallyTrack {
   public update(dt: number, time: number): void {
     if (this.disposed) return;
 
+    // Update vertex-wind sway shader uniform (flowers & tree canopies)
+    this.windUniform.value = time;
+
     // Rotate windmill blades
     for (const blades of this.windmills) {
       blades.rotation.z -= dt * 1.6;
@@ -3241,15 +4154,14 @@ export class RallyTrack {
     this.finishTrophy.rotation.y += dt * 1.4;
     this.finishTrophy.position.y = 2.05 + Math.sin(time * 2.6) * 0.22;
 
-    // Bounce uncollected Numberblobs
+    // Bounce uncollected Numberblobs using cached baseY (zero sampleAt calls per frame!)
     for (let i = 0; i < this.blobPickups.length; i++) {
       const b = this.blobPickups[i];
       if (b.collected) {
         if (b.mesh.visible) b.mesh.visible = false;
         continue;
       }
-      const bounce = Math.abs(Math.sin(time * 4.2 + i * 0.65)) * 0.48;
-      b.mesh.position.y = this.sampleAt(b.s).position.y + 0.22 + bounce;
+      b.mesh.position.y = b.baseY + Math.sin(time * 4.2 + i * 0.65) * 0.22;
       b.mesh.rotation.y += dt * 1.3;
     }
 
@@ -3268,15 +4180,16 @@ export class RallyTrack {
       }
     }
 
-    // Gentle sunny breeze sway on roadside daisies
-    for (const fl of this.animatedFlowers) {
-      fl.mesh.rotation.z = fl.baseRotZ + Math.sin(time * 2.4 + fl.phase) * 0.08;
+    // Animate stylized river water shader, cliffside waterfall shader, and plunge pool mist
+    if (this.waterShaderMat) {
+      this.waterShaderMat.uniforms.uTime.value = time;
     }
-
-    // Subtle animated river UV scroll
-    if (this.riverTexture) {
-      this.riverTexture.offset.x = (time * 0.22) % 1;
-      this.riverTexture.offset.y = Math.sin(time * 0.65) * 0.04;
+    if (this.waterfallShaderMat) {
+      this.waterfallShaderMat.uniforms.uTime.value = time;
+    }
+    for (const m of this.waterfallMistSpheres) {
+      const pulse = m.baseScale + Math.sin(time * 2.8 + m.phase) * 0.16;
+      m.mesh.scale.set(pulse * 1.35, pulse * 0.75, pulse * 1.35);
     }
   }
 
@@ -3284,12 +4197,12 @@ export class RallyTrack {
     if (this.disposed) return;
     this.disposed = true;
 
-    const geometries = new Set<THREE.BufferGeometry>();
-    const materials = new Set<THREE.Material>();
-    const textures = new Set<THREE.Texture>();
+    const geometries = new Set<THREE.BufferGeometry>(this.extraDisposableGeometries);
+    const materials = new Set<THREE.Material>(this.extraDisposableMaterials);
+    const textures = new Set<THREE.Texture>(this.extraDisposableTextures);
 
     this.group.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.InstancedMesh) {
         geometries.add(obj.geometry);
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (const m of mats) {
@@ -3298,38 +4211,6 @@ export class RallyTrack {
       }
     });
 
-    for (const geom of this.treeSphereCache.values()) {
-      geometries.add(geom);
-    }
-    if (this.pineResources) {
-      geometries.add(this.pineResources.lowerTrunkGeom);
-      geometries.add(this.pineResources.upperTrunkGeom);
-      materials.add(this.pineResources.trunkMat);
-      materials.add(this.pineResources.deepGreen);
-      materials.add(this.pineResources.sunnyGreen);
-      materials.add(this.pineResources.highlightGreen);
-    }
-    if (this.lollipopResources) {
-      geometries.add(this.lollipopResources.baseTrunkGeom);
-      geometries.add(this.lollipopResources.upperTrunkGeom);
-      materials.add(this.lollipopResources.trunkMat);
-      for (const triplet of this.lollipopResources.canopyMats.values()) {
-        materials.add(triplet.main);
-        materials.add(triplet.highlight);
-        materials.add(triplet.shade);
-      }
-    }
-    if (this.daisyResources) {
-      geometries.add(this.daisyResources.stemGeom);
-      geometries.add(this.daisyResources.leafGeom);
-      geometries.add(this.daisyResources.buttonGeom);
-      geometries.add(this.daisyResources.petalGeom);
-      materials.add(this.daisyResources.stemMat);
-      materials.add(this.daisyResources.petalMat);
-      for (const m of this.daisyResources.centerMats.values()) {
-        materials.add(m);
-      }
-    }
     if (this.buntingResources) {
       geometries.add(this.buntingResources.poleGeom);
       geometries.add(this.buntingResources.capGeom);
@@ -3352,6 +4233,17 @@ export class RallyTrack {
       materials.add(this.windmillResources.whiteMat);
       materials.add(this.windmillResources.darkTrimMat);
     }
+    if (this.waterShaderMat) {
+      materials.add(this.waterShaderMat);
+    }
+    if (this.waterfallShaderMat) {
+      materials.add(this.waterfallShaderMat);
+    }
+    if (this.startLightMats) {
+      materials.add(this.startLightMats.red);
+      materials.add(this.startLightMats.amber);
+      materials.add(this.startLightMats.green);
+    }
 
     for (const geom of geometries) {
       geom.dispose();
@@ -3360,10 +4252,12 @@ export class RallyTrack {
       const anyMat = mat as unknown as {
         map?: THREE.Texture | null;
         bumpMap?: THREE.Texture | null;
+        roughnessMap?: THREE.Texture | null;
         emissiveMap?: THREE.Texture | null;
       };
       if (anyMat.map) textures.add(anyMat.map);
       if (anyMat.bumpMap) textures.add(anyMat.bumpMap);
+      if (anyMat.roughnessMap) textures.add(anyMat.roughnessMap);
       if (anyMat.emissiveMap) textures.add(anyMat.emissiveMap);
       mat.dispose();
     }
@@ -3371,18 +4265,20 @@ export class RallyTrack {
       tex.dispose();
     }
 
-    this.treeSphereCache.clear();
-    this.pineResources = null;
-    this.lollipopResources = null;
-    this.daisyResources = null;
     this.buntingResources = null;
     this.windmillResources = null;
+    this.waterShaderMat = null;
+    this.waterfallShaderMat = null;
+    this.waterfallMistSpheres = [];
+    this.startLightMats = null;
+    this.contactShadowSpecs = [];
+    this.extraDisposableGeometries = [];
+    this.extraDisposableMaterials = [];
+    this.extraDisposableTextures = [];
     this.featureMeshes.clear();
     this.blobPickups = [];
     this.windmills = [];
     this.animatedBadges = [];
     this.spectators = [];
-    this.animatedFlowers = [];
-    this.riverTexture = null;
   }
 }

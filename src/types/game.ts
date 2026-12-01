@@ -82,6 +82,13 @@ export interface NumberblockSpec {
   baseSpeed: number;
 }
 
+export type CountArchBehavior = 'keep' | 'step-up' | 'transform';
+
+export interface NumberblockLayoutOverride {
+  cols: number;
+  rows: number;
+}
+
 export interface ParentSettings {
   musicEnabled: boolean;
   sfxEnabled: boolean;
@@ -94,6 +101,7 @@ export interface ParentSettings {
   raceLength: RaceLengthSetting;
   dramaticSlowMo: boolean;
   numberMagnet: boolean;
+  countArchBehavior: CountArchBehavior;
 }
 
 export interface MathEventPayload {
@@ -134,9 +142,11 @@ export interface StickerSpec {
 export interface PitStopQuestion {
   prompt: string;
   voicePrompt: string;
-  visualType: 'count-blocks' | 'count-wheels' | 'equation' | 'tap-count';
+  visualType: 'count-blocks' | 'count-wheels' | 'equation' | 'tap-count' | 'ten-frame';
   tapItemKind?: 'blocks' | 'wheels';
   visualCount: number;
+  filledCount?: number;
+  targetTotal?: number;
   leftNum?: number;
   operator?: MathOperator;
   rightNum?: number;
@@ -191,6 +201,8 @@ export type TrackFeatureType =
   | 'merge-gate'
   | 'multiply-gate'
   | 'divide-gate'
+  | 'fork-choice'
+  | 'array-morph'
   | 'ramp'
   | 'mud-puddle'
   | 'blob-cluster'
@@ -204,4 +216,15 @@ export interface TrackFeature {
   value?: number; // number for gate, subtract/add/multiply/divide operand
   label?: string;
   triggered: boolean;
+  forkKind?: 'subitize' | 'bond' | 'factor';
+  forkPrompt?: string;
+  forkTarget?: number;
+  forkVisualCount?: number;
+  forkLeftValue?: number;
+  forkRightValue?: number;
+  forkLeftOp?: MathOperator;
+  forkRightOp?: MathOperator;
+  forkPromptShown?: boolean;
+  arrayCols?: number;
+  arrayRows?: number;
 }
