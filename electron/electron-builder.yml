@@ -40,7 +40,7 @@ linux:
     - target: AppImage
       arch:
         - x64
-    - target: deb
+    - target: tar.gz
       arch:
         - x64
   category: Education

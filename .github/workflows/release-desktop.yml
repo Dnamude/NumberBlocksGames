@@ -59,7 +59,7 @@ jobs:
             release-artifacts/*.zip
             release-artifacts/*.exe
             release-artifacts/*.AppImage
-            release-artifacts/*.deb
+            release-artifacts/*.tar.gz
           if-no-files-found: error
 
   publish-release:
@@ -106,4 +106,4 @@ jobs:
             - **macOS (Apple Silicon `arm64` & Intel `x64`)**: Download the `.dmg` (or `.zip`) matching your Mac.
               - *Note on unsigned build*: Because this community release is ad-hoc signed without an Apple Developer ID, on first launch **Right-Click (or Control-Click) the app in Applications → Open → Open** (or allow in *System Settings → Privacy & Security*).
             - **Windows (`x64`)**: Download the `.exe` installer (NSIS) for a Start Menu shortcut, or the portable `.exe` to run directly without installing.
-            - **Linux (`x64`)**: Download the `.AppImage` (`chmod +x` and run) or the `.deb` package (`sudo apt install ./Numberblock*.deb`).
+            - **Linux (`x64`)**: Download the `.AppImage` (`chmod +x` and run) or extract the `.tar.gz` archive.
