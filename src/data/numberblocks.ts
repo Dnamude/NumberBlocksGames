@@ -1,9 +1,11 @@
 import {
   CarSpeedSetting,
+  CourseLayoutSetting,
   NumberblockId,
   NumberblockSpec,
   ParentSettings,
   RaceLengthSetting,
+  RacerAbilitySpec,
 } from '../types/game';
 
 const RAINBOW_COLORS = [
@@ -642,6 +644,209 @@ export const EPISODE_COMMENTARY_LINES = [
   'Only ONE can lift the golden trophy!',
 ];
 
+export interface CourseLayoutMeta {
+  id: CourseLayoutSetting;
+  name: string;
+  shortLabel: string;
+  subtitle: string;
+  tagline: string;
+  minimapTitle: string;
+  roadHalfWidth: number;
+}
+
+export const COURSE_LAYOUT_SPECS: Record<CourseLayoutSetting, CourseLayoutMeta> = {
+  classic: {
+    id: 'classic',
+    name: 'Mount Numberland',
+    shortLabel: 'Classic',
+    subtitle: 'Mount Numberland Pedal-Car Adventure',
+    tagline: 'Gentle Valley',
+    minimapTitle: 'MT. NUMBERLAND',
+    roadHalfWidth: 11.0,
+  },
+  'grand-prix': {
+    id: 'grand-prix',
+    name: 'Switchback GP',
+    shortLabel: 'Grand Prix',
+    subtitle: 'Switchback Grand Prix Championship',
+    tagline: 'Passing Curves',
+    minimapTitle: 'SWITCHBACK GP',
+    roadHalfWidth: 12.6,
+  },
+  coaster: {
+    id: 'coaster',
+    name: 'Sky Coaster Hills',
+    shortLabel: 'Coaster',
+    subtitle: 'Sky Coaster Hills Roller-Rally',
+    tagline: 'Big Drops',
+    minimapTitle: 'SKY COASTER',
+    roadHalfWidth: 11.4,
+  },
+};
+
+export const RACER_ABILITIES: Record<NumberblockId, RacerAbilitySpec> = {
+  1: {
+    id: 1,
+    kind: 'slipstream',
+    name: 'Pocket Slipstream',
+    shortTag: 'DRAFT',
+    description: 'Draft behind rivals for a zooming slipstream burst!',
+    badgeColor: '#E53935',
+  },
+  2: {
+    id: 2,
+    kind: 'air-ace',
+    name: 'Dancing-Shoes Hop',
+    shortTag: 'HOP+',
+    description: 'Higher jumps + turbo burst when landing ramps!',
+    badgeColor: '#FB8C00',
+  },
+  3: {
+    id: 3,
+    kind: 'boost-charge',
+    name: "Juggler's Sparkle",
+    shortTag: 'TURBO+',
+    description: '+50% faster Turbo meter from Numberblobs & gates!',
+    badgeColor: '#F9A825',
+  },
+  4: {
+    id: 4,
+    kind: 'terrain-armor',
+    name: '4×4 All-Terrain Grip',
+    shortTag: '4×4',
+    description: 'Mud-puddle immune + extra grippy corner handling!',
+    badgeColor: '#43A047',
+  },
+  5: {
+    id: 5,
+    kind: 'blob-surge',
+    name: 'High-Five Star Surge',
+    shortTag: '5★',
+    description: 'Every 4 Numberblobs triggers an automatic Star Turbo!',
+    badgeColor: '#29B6F6',
+  },
+  6: {
+    id: 6,
+    kind: 'lucky-dice',
+    name: 'Lucky Dice Roll',
+    shortTag: 'DICE',
+    description: 'Rolls lucky 1–6 dice every 12s for surprise boosts!',
+    badgeColor: '#7E57C2',
+  },
+  7: {
+    id: 7,
+    kind: 'rainbow-shield',
+    name: 'Lucky Rainbow Shield',
+    shortTag: 'SHIELD',
+    description: 'Shimmering rainbow shield blocks 1 boulder split!',
+    badgeColor: '#AB47BC',
+  },
+  8: {
+    id: 8,
+    kind: 'apex-master',
+    name: 'Octoblock Grip',
+    shortTag: 'APEX',
+    description: 'Crisper cornering + 35% faster Drift Mini-Turbo charge!',
+    badgeColor: '#EC407A',
+  },
+  9: {
+    id: 9,
+    kind: 'sneeze-jet',
+    name: 'Ah-CHOO Jet!',
+    shortTag: 'JET',
+    description: 'Comic sneeze launches a safe rocket burst every 14s!',
+    badgeColor: '#607D8B',
+  },
+  10: {
+    id: 10,
+    kind: 'rocket-start',
+    name: 'Rocket Blast-Off!',
+    shortTag: 'ROCKET',
+    description: 'Fires an instant 2.6s Rocket Turbo right at GO!',
+    badgeColor: '#D32F2F',
+  },
+  11: {
+    id: 11,
+    kind: 'overtake-sprint',
+    name: 'Striker Overtake',
+    shortTag: 'PASS+',
+    description: 'Extra sprint burst every time you pass a rival car!',
+    badgeColor: '#FF7043',
+  },
+  12: {
+    id: 12,
+    kind: 'apex-master',
+    name: 'Super Rectangle Apex',
+    shortTag: 'APEX+',
+    description: 'Super balanced cornering + 45% faster Drift charge!',
+    badgeColor: '#FB8C00',
+  },
+  13: {
+    id: 13,
+    kind: 'air-ace',
+    name: 'Lucky Juggle Jump',
+    shortTag: 'AIR+',
+    description: 'Higher hops + bonus boost charge when hopping rocks!',
+    badgeColor: '#26A69A',
+  },
+  14: {
+    id: 14,
+    kind: 'air-ace',
+    name: 'Extreme Skate Air',
+    shortTag: 'SKATE',
+    description: 'Mega ramp launches + 2.4s landing turbo surge!',
+    badgeColor: '#5C6BC0',
+  },
+  15: {
+    id: 15,
+    kind: 'blob-surge',
+    name: 'Step-Squad Surge',
+    shortTag: 'STEP',
+    description: 'Double blob charge + automatic turbo every 4 blobs!',
+    badgeColor: '#43A047',
+  },
+  16: {
+    id: 16,
+    kind: 'terrain-armor',
+    name: 'Big Square Smash!',
+    shortTag: 'SMASH',
+    description: 'Mud-immune + smashes −1 boulders cleanly on contact!',
+    badgeColor: '#8D6E63',
+  },
+  17: {
+    id: 17,
+    kind: 'rainbow-shield',
+    name: 'Rainbow Paint Shield',
+    shortTag: 'SHIELD+',
+    description: 'Blocks 1 hazard hit + splashes a rainbow paint boost!',
+    badgeColor: '#42A5F5',
+  },
+  18: {
+    id: 18,
+    kind: 'rocket-start',
+    name: 'Ray-Rider Nitro',
+    shortTag: 'NITRO',
+    description: 'Rocket Blast-Off start + 15% longer turbo boosts!',
+    badgeColor: '#E91E63',
+  },
+  19: {
+    id: 19,
+    kind: 'apex-master',
+    name: 'Crazy-Shape Agility',
+    shortTag: 'AGILE',
+    description: 'Ultra-nimble slalom steering & instant bump recovery!',
+    badgeColor: '#78909C',
+  },
+  20: {
+    id: 20,
+    kind: 'blob-surge',
+    name: 'Two-Tens Tango Surge',
+    shortTag: 'TANGO',
+    description: 'Every 5 blobs fires a mega 2.2s Dance Turbo!',
+    badgeColor: '#FFA000',
+  },
+};
+
 export const DEFAULT_PARENT_SETTINGS: ParentSettings = {
   musicEnabled: true,
   sfxEnabled: true,
@@ -658,6 +863,8 @@ export const DEFAULT_PARENT_SETTINGS: ParentSettings = {
   raceMathOps: 'add-sub',
   splitObstacles: true,
   roamingOnesCount: 3,
+  courseLayout: 'grand-prix',
+  racerAbilities: true,
   atmosphereTheme: 'morning',
   desktopQuality: 'ultra',
   showTouchControlsOnDesktop: false,

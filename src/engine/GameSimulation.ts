@@ -7,6 +7,7 @@ import {
   NUMBERBLOCK_SPECS,
   NUMBER_WORDS,
   RACE_LENGTH_PRESETS,
+  RACER_ABILITIES,
 } from '../data/numberblocks';
 import { StickerStore } from '../data/stickers';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -44,6 +45,7 @@ interface AiRacer {
   s: number;
   laneX: number; // world lateral offset from road center
   targetLaneX: number;
+  homeLane: number;
   yOffset: number;
   vy: number;
   speedFactor: number;
@@ -96,6 +98,13 @@ interface DramaActorFlight {
 const GARAGE_ORIGIN = new THREE.Vector3(0, 240, -180);
 const COUNTDOWN_STEP_SECONDS = 0.75;
 const CLASSIC_TEN_IDS: NumberblockId[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+const F1_GRID_SLOTS: ReadonlyArray<{ s: number; laneX: number }> = Array.from(
+  { length: 10 },
+  (_, idx) => ({
+    s: 59 - idx * 5.0,
+    laneX: idx % 2 === 0 ? -4.2 : 4.2,
+  })
+);
 
 function clampNumberblockId(val: number): NumberblockId {
   return Math.max(1, Math.min(20, Math.round(val))) as NumberblockId;
@@ -180,6 +189,16 @@ export class GameSimulation {
   private dustEmitTimer = 0;
   private boostTrailTimer = 0;
 
+  // Per-race 20 Numberblock Car Ability state
+  private abilityCooldownTimer = 0;
+  private abilityFlashTimer = 0;
+  private shieldReady = false;
+  private shieldRechargeTimer = 0;
+  private abilityBlobCounter = 0;
+  private abilityStatusText = '';
+  private mudSlowTimer = 0;
+  private prevRacePosition = 10;
+
   // Neon's Choreographed Bullet-Time Math Drama Director
   private activeDrama: ActiveDramaSequence | null = null;
   private dramaSideSign: 1 | -1 = 1;
@@ -251,6 +270,7 @@ export class GameSimulation {
   private readonly tempForward = new THREE.Vector3();
   private readonly tempLookTarget = new THREE.Vector3();
   private readonly tempPodiumPos = new THREE.Vector3();
+  private readonly tempCamTangent = new THREE.Vector3();
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -277,6 +297,7 @@ export class GameSimulation {
       countArchBehavior: this.settings.countArchBehavior,
       raceMathOps: this.settings.raceMathOps,
       splitObstacles: this.settings.splitObstacles,
+      courseLayout: this.settings.courseLayout,
     });
     this.sceneManager.scene.add(this.track.group);
 
@@ -416,6 +437,7 @@ export class GameSimulation {
     this.track.group.visible = false;
     if (this.ultraWorld) this.ultraWorld.group.visible = false;
     this.playerKart.group.visible = false;
+    this.resetAbilityState(false);
     this.setAiRacersVisible(false);
     this.setTitleKartsVisible(false);
     this.garageGroup.visible = true;
@@ -658,11 +680,7 @@ export class GameSimulation {
           return false;
         });
         if (matched) {
-          matched.collected = true;
-          matched.mesh.visible = false;
-          this.blobsCollected++;
-          this.boostCharge = Math.min(1, this.boostCharge + 0.22);
-          this.sound.playBlobPickup();
+          this.handleBlobCollected(matched);
           this.particles.emitTapPop(blobHits[0].point, matched.color);
           return;
         }
@@ -720,8 +738,9 @@ export class GameSimulation {
     // Reset player race state
     this.startingNumber = this.selectedRacer;
     this.currentNumber = this.selectedRacer;
-    this.playerS = 14;
-    this.playerLane = 0;
+    this.playerS = 14.0;
+    this.playerLane =
+      this.mode === 'rally-math' || this.mode === 'times-share' ? 4.2 : 0;
     this.playerY = 0;
     this.playerVy = 0;
     this.playerSpeed = 0;
@@ -776,6 +795,7 @@ export class GameSimulation {
     this.placeKartOnTrack(this.playerKart, this.playerS, this.playerLane, 0, 0);
 
     this.spawnAiRacers();
+    this.resetAbilityState(true);
 
     this.countdownElapsed = 0;
     this.countdownStage = -1;
@@ -911,7 +931,7 @@ export class GameSimulation {
   private syncDesktopMinimapTrack(): void {
     if (!this.desktopHud) return;
     const pts: Array<{ x: number; z: number }> = [];
-    const steps = 64;
+    const steps = 128;
     for (let i = 0; i <= steps; i++) {
       const s = (i / steps) * this.track.length;
       const sample = this.track.sampleAt(s);
@@ -949,10 +969,30 @@ export class GameSimulation {
     const prevArch = this.settings.countArchBehavior;
     const prevOps = this.settings.raceMathOps;
     const prevSplitObstacles = this.settings.splitObstacles;
+    const prevCourse = this.settings.courseLayout;
+    const prevAbilities = this.settings.racerAbilities;
 
     this.settings = { ...settings };
     this.sound.updateSettings(this.settings);
     this.ui.updateSettings(this.settings);
+
+    if (!settings.racerAbilities) {
+      this.shieldReady = false;
+      this.shieldRechargeTimer = 0;
+      this.abilityFlashTimer = 0;
+      this.abilityStatusText = '';
+      this.playerKart.setShieldActive(false, 0);
+    } else if (!prevAbilities && (this.screen === 'playing' || this.screen === 'countdown')) {
+      if (this.currentNumber === 7 || this.currentNumber === 17) {
+        this.shieldReady = true;
+        this.shieldRechargeTimer = 0;
+        this.playerKart.setShieldActive(true, this.elapsedTime);
+      } else if (this.currentNumber === 6) {
+        this.abilityCooldownTimer = 12.0;
+      } else if (this.currentNumber === 9) {
+        this.abilityCooldownTimer = 14.0;
+      }
+    }
 
     if (prevTheme !== settings.atmosphereTheme) {
       this.sceneManager.setAtmosphereTheme(settings.atmosphereTheme);
@@ -971,7 +1011,8 @@ export class GameSimulation {
         prevTarget !== settings.maxCountTarget ||
         prevArch !== settings.countArchBehavior ||
         prevOps !== settings.raceMathOps ||
-        prevSplitObstacles !== settings.splitObstacles)
+        prevSplitObstacles !== settings.splitObstacles ||
+        prevCourse !== settings.courseLayout)
     ) {
       this.rebuildTrack(this.mode, this.settings.maxCountTarget);
       this.positionTitleKartsOnTrack();
@@ -996,6 +1037,7 @@ export class GameSimulation {
       if (this.mode === 'rally-math' && prevSplitObstacles !== settings.splitObstacles) {
         this.track.setFeatureTypeVisible('rock', settings.splitObstacles);
       }
+      this.syncHudImmediate();
     }
   }
 
@@ -1161,7 +1203,7 @@ export class GameSimulation {
           boostDuration: 2.8,
         }
       );
-      this.boostTimer = Math.max(this.boostTimer, 2.8);
+      this.grantBoost(2.8);
       this.boostCharge = 0;
       this.sound.playBoost();
       this.setCommentary(`${prev} + ${missing} = ${rebuildTarget}! Super Rebuild Boost!`);
@@ -1169,7 +1211,7 @@ export class GameSimulation {
       return;
     }
 
-    this.boostTimer = Math.max(this.boostTimer, 2.5);
+    this.grantBoost(2.5);
     this.boostCharge = 0;
     this.sound.playBoost();
     this.setCommentary('Pit-Stop Boost! Zoom zoom!');
@@ -1276,6 +1318,7 @@ export class GameSimulation {
     if (this.ultraWorld) this.ultraWorld.group.visible = true;
     this.garageGroup.visible = false;
     this.playerKart.group.visible = false;
+    this.resetAbilityState(false);
     this.disposeAiRacers();
     this.setupTitleLineup();
   }
@@ -1293,6 +1336,7 @@ export class GameSimulation {
       countArchBehavior: this.settings.countArchBehavior,
       raceMathOps: this.settings.raceMathOps,
       splitObstacles: this.settings.splitObstacles,
+      courseLayout: this.settings.courseLayout,
     });
     this.sceneManager.scene.add(this.track.group);
 
@@ -1318,14 +1362,12 @@ export class GameSimulation {
   }
 
   private positionTitleKartsOnTrack(): void {
-    // 2 staggered rows of 5 karts right behind/at the start gantry (s = 10 & s = 15)
+    const maxLane = this.track.roadHalfWidth - 2.1;
     for (let i = 0; i < this.titleKarts.length; i++) {
       const kart = this.titleKarts[i];
-      const row = Math.floor(i / 5);
-      const col = i % 5;
-      const s = 15.5 - row * 4.8;
-      const laneX = (col - 2) * 3.8 + (row === 1 ? 0.6 : -0.6);
-      this.placeKartOnTrack(kart, s, laneX, 0, 0);
+      const slot = F1_GRID_SLOTS[i % F1_GRID_SLOTS.length];
+      const laneX = THREE.MathUtils.clamp(slot.laneX, -maxLane, maxLane);
+      this.placeKartOnTrack(kart, slot.s, laneX, 0, 0);
     }
   }
 
@@ -1374,6 +1416,7 @@ export class GameSimulation {
           s: startS,
           laneX,
           targetLaneX: laneX,
+          homeLane: laneX,
           yOffset: 0,
           vy: 0,
           speedFactor: 0.72 + (i % 2) * 0.06,
@@ -1409,23 +1452,20 @@ export class GameSimulation {
     }
     const packIds = filteredRoster.slice(0, 9);
 
-    // Explicit flanking Mario Kart grid slots: center corridor (|laneX| < 4.0) stays 100% clear from s = 10..46!
-    const packGridSlots: Array<{ s: number; laneX: number }> = [
-      { s: 12.5, laneX: -4.6 },
-      { s: 12.5, laneX: 4.6 },
-      { s: 16.8, laneX: -7.6 },
-      { s: 16.8, laneX: 7.6 },
-      { s: 21.2, laneX: -5.2 },
-      { s: 21.2, laneX: 5.2 },
-    ];
-
+    // Authentic 10-car Formula 1 staggered grid: rivals occupy P1..P9 ahead of player at P10 (s = 14)
     packIds.forEach((id, idx) => {
       const kart = new RallyKartRig(id);
       this.sceneManager.scene.add(kart.group);
 
-      const slot = packGridSlots[idx % packGridSlots.length];
-      const startS = slot.s + Math.floor(idx / packGridSlots.length) * 6;
+      const slot = F1_GRID_SLOTS[idx];
+      const startS = slot.s;
       const laneX = THREE.MathUtils.clamp(slot.laneX, -maxLane, maxLane);
+      const speedFactor =
+        idx <= 2
+          ? 1.07 - idx * 0.015
+          : idx <= 5
+            ? 1.01 - (idx - 3) * 0.015
+            : 0.95 - (idx - 6) * 0.015;
 
       const racer: AiRacer = {
         id,
@@ -1433,14 +1473,15 @@ export class GameSimulation {
         s: startS,
         laneX,
         targetLaneX: laneX,
+        homeLane: laneX,
         yOffset: 0,
         vy: 0,
-        speedFactor: 0.96 + (idx % 4) * 0.03,
+        speedFactor,
         currentSpeed: 0,
         phase: idx * 1.17,
-        laneTimer: 2.2 + (idx % 3) * 0.7,
+        laneTimer: 4.5 + (idx % 3) * 0.7,
         boostTimer: 0,
-        bumpCooldown: 2.4, // Clean 2.4s race launch grace off the starting grid!
+        bumpCooldown: 2.6, // Clean 2.6s race launch grace off the F1 starting grid!
         isFriendlyHelper: false,
         countsInStandings: true,
       };
@@ -1449,12 +1490,12 @@ export class GameSimulation {
       this.aiRacers.push(racer);
     });
 
-    // Spawn extra friendly roaming Numberblock 1 karts (excluded from 1st/10 standings!)
-    const roamingLanes = [-4.8, 4.8, -3.2, 3.2, -6.0, 6.0, -4.0, 4.0];
+    // Spawn extra friendly roaming Numberblock 1 karts past Turn 1 (excluded from 1st/10 standings!)
+    const roamingLanes = [-6.4, 6.4, -5.6, 5.6, -7.2, 7.2, -4.8, 4.8];
     for (let i = 0; i < roamingCount; i++) {
       const kart = new RallyKartRig(1);
       this.sceneManager.scene.add(kart.group);
-      const startS = Math.min(this.track.length - 62, 55 + i * 48);
+      const startS = Math.min(this.track.length - 62, 95 + i * 52);
       const laneX = THREE.MathUtils.clamp(
         roamingLanes[i % roamingLanes.length],
         -maxLane,
@@ -1466,12 +1507,13 @@ export class GameSimulation {
         s: startS,
         laneX,
         targetLaneX: laneX,
+        homeLane: laneX,
         yOffset: 0,
         vy: 0,
         speedFactor: 0.84 + (i % 3) * 0.04,
         currentSpeed: 0,
         phase: i * 1.53,
-        laneTimer: 1.8 + (i % 3) * 0.5,
+        laneTimer: 2.4 + (i % 3) * 0.5,
         boostTimer: 0,
         bumpCooldown: 1.2,
         isFriendlyHelper: true,
@@ -1680,13 +1722,13 @@ export class GameSimulation {
       kart.update(dt, this.elapsedTime + i * 0.35, 2.2, 0, false, 'idle', 0);
     }
 
-    const gantrySample = this.track.sampleAt(12);
-    const orbitAngle = Math.sin(this.elapsedTime * 0.22) * 0.65 + 0.35;
+    const gantrySample = this.track.sampleAt(60);
+    const orbitAngle = Math.sin(this.elapsedTime * 0.22) * 0.36 + 0.16;
     const portraitFactor = this.sceneManager.getPortraitFactor();
     const isCompactViewport = portraitFactor > 0.2;
-    const titleRadius = isCompactViewport ? 21.5 + portraitFactor * 3.0 : 19.5;
-    const titleHeight = isCompactViewport ? 10.2 + portraitFactor * 2.4 : 8.8;
-    const titleLookAtY = isCompactViewport ? 1.8 - portraitFactor * 0.45 : 2.6;
+    const titleRadius = isCompactViewport ? 25.0 + portraitFactor * 1.8 : 25.5;
+    const titleHeight = isCompactViewport ? 8.2 + portraitFactor * 1.0 : 7.5;
+    const titleLookAtY = isCompactViewport ? 1.9 - portraitFactor * 0.25 : 2.2;
 
     this.sceneManager.setCameraOrbit(
       gantrySample.position,
@@ -1781,7 +1823,21 @@ export class GameSimulation {
           this.desktopHud?.setVisible(true);
           this.applyNightLightsToAllKarts();
           this.countdownHideTimer = COUNTDOWN_STEP_SECONDS;
-          this.boostTimer = 0.85;
+          if (
+            this.settings.racerAbilities &&
+            (this.currentNumber === 10 || this.currentNumber === 18)
+          ) {
+            this.boostTimer = this.currentNumber === 10 ? 2.6 : 2.2;
+            this.abilityFlashTimer = 1.8;
+            this.abilityStatusText = 'ROCKET BLAST-OFF!';
+            this.sound.playBoost();
+            this.particles.emitDramaShockwave(
+              this.playerKart.group.position,
+              NUMBERBLOCK_SPECS[this.currentNumber].primaryColor
+            );
+          } else {
+            this.boostTimer = 0.85;
+          }
           // Give starting-grid AI smooth launch parity so the pack peels off cleanly together!
           const speedPreset = CAR_SPEED_PRESETS[this.settings.carSpeed];
           const launchBase =
@@ -1789,7 +1845,16 @@ export class GameSimulation {
           for (const ai of this.aiRacers) {
             ai.currentSpeed = Math.max(ai.currentSpeed, launchBase * 0.88);
           }
-          if (this.mode === 'count-cruise' && this.settings.countArchBehavior === 'keep') {
+          if (
+            this.settings.racerAbilities &&
+            (this.currentNumber === 10 || this.currentNumber === 18)
+          ) {
+            this.setCommentary(
+              this.currentNumber === 10
+                ? 'Ten! Rocket Blast-Off!'
+                : 'Eighteen! Ray-Rider Rocket Blast-Off!'
+            );
+          } else if (this.mode === 'count-cruise' && this.settings.countArchBehavior === 'keep') {
             this.setCommentary('Count through the arches — bump +1 friends to grow!');
           } else if (this.mode === 'rebuild-rally') {
             this.setCommentary('Dodge rocks! Rebuild lost blocks at the arches!');
@@ -1800,19 +1865,34 @@ export class GameSimulation {
       }
     }
 
+    this.playerKart.setShieldActive(
+      this.settings.racerAbilities && this.shieldReady,
+      this.elapsedTime
+    );
     this.playerKart.update(dt, this.elapsedTime, 1.2, 0, false, 'idle', 0);
     for (const ai of this.aiRacers) {
       ai.kart.update(dt, this.elapsedTime + ai.phase, 1.2, 0, false, 'idle', 0);
     }
 
     const sample = this.track.sampleAt(this.playerS);
-    const sweepProgress = Math.min(1, this.countdownElapsed / (COUNTDOWN_STEP_SECONDS * 3));
-    this.sceneManager.setCameraCinematicStart(
-      this.playerKart.group.position,
-      sample.tangent,
-      sweepProgress,
-      dt
-    );
+    if (this.mode === 'rally-math' || this.mode === 'times-share') {
+      // Authentic Formula 1 rear grid view looking straight down all 9 staggered rivals & the 3-lamp start gantry!
+      this.sceneManager.setCameraFollow(
+        this.playerKart.group.position,
+        sample.tangent,
+        dt,
+        0.12,
+        false
+      );
+    } else {
+      const sweepProgress = Math.min(1, this.countdownElapsed / (COUNTDOWN_STEP_SECONDS * 3));
+      this.sceneManager.setCameraCinematicStart(
+        this.playerKart.group.position,
+        sample.tangent,
+        sweepProgress,
+        dt
+      );
+    }
     this.sceneManager.updateEnvironment(dt, this.elapsedTime, this.playerKart.group.position);
     this.ultraWorld?.update(dt, this.elapsedTime, this.sceneManager.camera.position);
   }
@@ -1867,6 +1947,61 @@ export class GameSimulation {
     if (this.bumpAnimTimer > 0) this.bumpAnimTimer = Math.max(0, this.bumpAnimTimer - simDt);
     if (this.bumpSlowTimer > 0) this.bumpSlowTimer = Math.max(0, this.bumpSlowTimer - simDt);
     if (this.sneezeAnimTimer > 0) this.sneezeAnimTimer = Math.max(0, this.sneezeAnimTimer - simDt);
+    if (this.mudSlowTimer > 0) this.mudSlowTimer = Math.max(0, this.mudSlowTimer - simDt);
+    if (this.abilityFlashTimer > 0) {
+      this.abilityFlashTimer = Math.max(0, this.abilityFlashTimer - simDt);
+    }
+
+    // Active 20-Car Ability Timers (Rainbow Shield recharge, Lucky Dice Roll, Ah-CHOO Jet)
+    if (this.settings.racerAbilities && !this.activeDrama) {
+      if (this.currentNumber === 7 || this.currentNumber === 17) {
+        if (!this.shieldReady) {
+          this.shieldRechargeTimer -= simDt;
+          if (this.shieldRechargeTimer <= 0) {
+            this.shieldReady = true;
+            this.shieldRechargeTimer = 0;
+            this.abilityFlashTimer = 1.4;
+            this.abilityStatusText = 'SHIELD READY!';
+          }
+        }
+      } else if (this.currentNumber === 6) {
+        this.abilityCooldownTimer -= simDt;
+        if (this.abilityCooldownTimer <= 0) {
+          this.abilityCooldownTimer = 12.0;
+          const roll = Math.floor(Math.random() * 6) + 1;
+          if (roll >= 4) {
+            this.grantBoost(1.8);
+            this.sound.playBoost();
+            this.setCommentary(`Lucky Roll ${roll}! Dice Turbo!`);
+          } else {
+            this.boostCharge = Math.min(1, this.boostCharge + 0.35);
+            this.sound.playBlobPickup();
+            this.setCommentary(`Lucky Roll ${roll}! Bonus Turbo Charge!`);
+          }
+          this.abilityFlashTimer = 1.8;
+          this.abilityStatusText = 'LUCKY ROLL!';
+          this.particles.emitMathMagic(this.playerKart.group.position, '#7E57C2', 18);
+        }
+      } else if (this.currentNumber === 9) {
+        this.abilityCooldownTimer -= simDt;
+        if (this.abilityCooldownTimer <= 0) {
+          this.abilityCooldownTimer = 14.0;
+          this.sound.playSneeze();
+          this.sneezeAnimTimer = 0.7;
+          this.particles.emitDust(this.playerKart.group.position, 10);
+          this.particles.emitMathMagic(this.playerKart.group.position, '#ECEFF1', 14);
+          this.grantBoost(1.9);
+          this.sound.playBoost();
+          this.abilityFlashTimer = 1.8;
+          this.abilityStatusText = 'AH-CHOO JET!';
+          this.setCommentary('Ah-CHOO! Safe Sneeze Jet Turbo!');
+        }
+      }
+    }
+    this.playerKart.setShieldActive(
+      this.settings.racerAbilities && this.shieldReady,
+      this.elapsedTime
+    );
 
     // Combine keyboard, touch & Gamepad input
     const left = this.keyboardInput.left || this.touchInput.left;
@@ -1894,9 +2029,38 @@ export class GameSimulation {
     const spec = NUMBERBLOCK_SPECS[this.currentNumber];
     const baseCruise =
       this.mode === 'count-cruise' ? speedPreset.cruiseSpeed : speedPreset.rallySpeed;
-    let targetSpeed = baseCruise * spec.baseSpeed;
+    const speedStat = this.settings.racerAbilities ? spec.baseSpeed : 1.05;
+    let targetSpeed = baseCruise * speedStat;
+
+    // 1's Pocket Slipstream drafting bonus when tucked cleanly behind a rival
+    if (this.settings.racerAbilities && this.currentNumber === 1) {
+      let isDrafting = false;
+      for (const ai of this.aiRacers) {
+        const ds = ai.s - this.playerS;
+        if (ds > 0 && ds < 24 && Math.abs(ai.laneX - this.playerLane) < 3.6) {
+          isDrafting = true;
+          break;
+        }
+      }
+      if (isDrafting) {
+        targetSpeed *= 1.22;
+        this.abilityStatusText = 'SLIPSTREAM!';
+        this.abilityFlashTimer = Math.max(this.abilityFlashTimer, 0.25);
+      }
+    }
+
+    // 11's straightaway pace bonus
+    if (
+      this.settings.racerAbilities &&
+      this.currentNumber === 11 &&
+      Math.abs(manualSteer) < 0.25
+    ) {
+      targetSpeed *= 1.05;
+    }
+
     if (this.boostTimer > 0) targetSpeed += speedPreset.boostBonus;
     if (this.bumpSlowTimer > 0) targetSpeed -= baseCruise * 0.24;
+    if (this.mudSlowTimer > 0) targetSpeed *= 0.82;
     targetSpeed = Math.max(9.0, targetSpeed);
 
     const accelAlpha = 1 - Math.exp(-5.5 * simDt);
@@ -1917,7 +2081,16 @@ export class GameSimulation {
       !this.activeDrama &&
       !this.settings.autoSteerAssist;
 
-    const steerRate = (12.5 + baseCruise * 0.14) * (isActivelyDrifting ? 1.18 : 1.0);
+    let steerRate = (12.5 + baseCruise * 0.14) * (isActivelyDrifting ? 1.18 : 1.0);
+    if (this.settings.racerAbilities) {
+      if (this.currentNumber === 8 || this.currentNumber === 12) {
+        steerRate *= 1.22;
+      } else if (this.currentNumber === 19) {
+        steerRate *= 1.28;
+      } else if (this.currentNumber === 4) {
+        steerRate *= 1.08;
+      }
+    }
     if (Math.abs(manualSteer) > 0.05) {
       lateralDelta = manualSteer * steerRate * simDt;
       this.playerLane = THREE.MathUtils.clamp(
@@ -1956,7 +2129,14 @@ export class GameSimulation {
 
     // Mario Kart Drift Mini-Turbo charging (Blue -> Orange -> Purple Ultra-Turbo!)
     if (isActivelyDrifting) {
-      this.driftCharge = Math.min(1, this.driftCharge + simDt / 2.1);
+      const driftChargeMult = this.settings.racerAbilities
+        ? this.currentNumber === 12
+          ? 1.45
+          : this.currentNumber === 8 || this.currentNumber === 19
+            ? 1.35
+            : 1.0
+        : 1.0;
+      this.driftCharge = Math.min(1, this.driftCharge + (simDt / 2.1) * driftChargeMult);
       const nextTier: 0 | 1 | 2 | 3 =
         this.driftCharge >= 0.92 ? 3 : this.driftCharge >= 0.60 ? 2 : this.driftCharge >= 0.26 ? 1 : 0;
       if (nextTier > this.driftTier) {
@@ -1980,7 +2160,7 @@ export class GameSimulation {
     } else if (this.driftCharge > 0) {
       if (this.driftTier >= 1 && !this.activeDrama) {
         const boostDur = this.driftTier === 3 ? 2.6 : this.driftTier === 2 ? 1.85 : 1.15;
-        this.boostTimer = Math.max(this.boostTimer, boostDur);
+        this.grantBoost(boostDur);
         this.sound.playBoost();
         this.gamepad.rumble(0.45 + this.driftTier * 0.12, 0.35, 160);
         if (this.driftTier === 3) {
@@ -2016,6 +2196,19 @@ export class GameSimulation {
         if (this.launchedFromRamp) {
           this.sceneManager.triggerCameraShake(0.24, 0.25);
           this.gamepad.rumble(0.55, 0.35, 150);
+          if (
+            this.settings.racerAbilities &&
+            (this.currentNumber === 2 ||
+              this.currentNumber === 13 ||
+              this.currentNumber === 14)
+          ) {
+            const landTurbo = this.currentNumber === 14 ? 2.4 : 1.3;
+            this.grantBoost(landTurbo);
+            this.sound.playBoost();
+            this.abilityFlashTimer = 1.6;
+            this.abilityStatusText =
+              this.currentNumber === 14 ? 'SKATE LANDING TURBO!' : 'AIR LANDING TURBO!';
+          }
         }
       }
       this.playerY = 0;
@@ -2090,6 +2283,24 @@ export class GameSimulation {
       this.evaluateAiBumpAddition();
     }
 
+    // 11's Striker Overtake Sprint whenever race position improves
+    const currentRacePos = this.computeRacePosition();
+    if (
+      this.settings.racerAbilities &&
+      this.currentNumber === 11 &&
+      !this.activeDrama &&
+      (this.mode === 'rally-math' || this.mode === 'times-share') &&
+      currentRacePos < this.prevRacePosition
+    ) {
+      this.grantBoost(1.4);
+      this.sound.playBoost();
+      this.abilityFlashTimer = 1.7;
+      this.abilityStatusText = 'STRIKER PASS!';
+      this.setCommentary('Eleven! Striker Pass Sprint!');
+      this.particles.emitMathMagic(this.playerKart.group.position, '#FF7043', 18);
+    }
+    this.prevRacePosition = currentRacePos;
+
     // Periodic ambient commentary refresh
     this.commentaryTimer += dt;
     if (this.commentaryTimer > 11.5 && !this.activeDrama) {
@@ -2141,12 +2352,18 @@ export class GameSimulation {
         this.activeDrama.sideSign
       );
     } else {
+      const lookAheadSample = this.track.sampleAt(this.playerS + 14);
+      this.tempCamTangent
+        .copy(sample.tangent)
+        .lerp(lookAheadSample.tangent, 0.35)
+        .normalize();
       this.sceneManager.setCameraFollow(
         this.playerKart.group.position,
-        sample.tangent,
+        this.tempCamTangent,
         dt,
         speedRatio,
-        isAirborne
+        isAirborne,
+        sample.up
       );
     }
     this.sceneManager.updateEnvironment(dt, this.elapsedTime, this.playerKart.group.position);
@@ -2354,8 +2571,40 @@ export class GameSimulation {
     blob.collected = true;
     blob.mesh.visible = false;
     this.blobsCollected++;
-    this.boostCharge = Math.min(1, this.boostCharge + 0.22);
+    const chargeGain = this.settings.racerAbilities
+      ? this.currentNumber === 3
+        ? 0.33
+        : this.currentNumber === 15
+          ? 0.36
+          : 0.22
+      : 0.22;
+    this.boostCharge = Math.min(1, this.boostCharge + chargeGain);
     this.particles.emitMathMagic(blob.mesh.position, blob.color, 12);
+
+    // 5 / 15 / 20 Blob Surge automatic turbo burst
+    if (
+      this.settings.racerAbilities &&
+      (this.currentNumber === 5 || this.currentNumber === 15 || this.currentNumber === 20)
+    ) {
+      this.abilityBlobCounter++;
+      const threshold = this.currentNumber === 20 ? 5 : 4;
+      if (this.abilityBlobCounter >= threshold) {
+        this.abilityBlobCounter = 0;
+        const surgeDur =
+          this.currentNumber === 20 ? 2.2 : this.currentNumber === 15 ? 1.8 : 1.7;
+        this.grantBoost(surgeDur);
+        this.sound.playBoost();
+        this.particles.emitConfetti(blob.mesh.position, 24);
+        this.abilityFlashTimer = 1.6;
+        this.abilityStatusText =
+          this.currentNumber === 20
+            ? 'TANGO SURGE!'
+            : this.currentNumber === 15
+              ? 'STEP SQUAD SURGE!'
+              : 'STAR SURGE!';
+        this.setCommentary(`${NUMBER_WORDS[this.currentNumber]}! ${this.abilityStatusText}`);
+      }
+    }
 
     // Rhythm-Count Blob Clusters in Count & Cruise: chime & count "1... 2... 3!" sequentially!
     if (this.mode === 'count-cruise' && blob.clusterId !== undefined && blob.clusterSize) {
@@ -2369,7 +2618,7 @@ export class GameSimulation {
       this.sound.speakNumber(step, this.currentNumber);
       if (this.activeBlobClusterCount >= blob.clusterSize) {
         this.bonusStars++;
-        this.boostTimer = Math.max(this.boostTimer, 1.2);
+        this.grantBoost(1.2);
         this.particles.emitConfetti(blob.mesh.position, 24);
         this.ui.showCountPopup(step, `${step} Blobs! Great counting!`, blob.color);
       }
@@ -2443,7 +2692,7 @@ export class GameSimulation {
               this.usedRampThisRace = true;
               this.launchedFromRamp = true;
               this.playerVy = 17.5;
-              this.boostTimer = Math.max(this.boostTimer, 2.0);
+              this.grantBoost(2.0);
               this.sound.playRampLaunch();
               this.sound.playBoost();
               this.particles.emitMathMagic(playerWorldPos, '#FFD54F', 24);
@@ -2474,7 +2723,7 @@ export class GameSimulation {
 
             this.countProgress = Math.max(this.countProgress, val);
             this.highestCount = Math.max(this.highestCount, val);
-            this.boostTimer = Math.max(this.boostTimer, 1.35);
+            this.grantBoost(1.35);
 
             if (shouldTransform) {
               this.applyPlayerNumberChange(val);
@@ -2508,7 +2757,7 @@ export class GameSimulation {
             } else {
               this.perfectRebuildArches++;
               this.bonusStars = Math.min(3, this.bonusStars + 1);
-              this.boostTimer = Math.max(this.boostTimer, 2.4);
+              this.grantBoost(2.4);
               this.sound.playBoost();
               this.sound.playCombineMagic();
               this.particles.emitConfetti(playerWorldPos, 36);
@@ -2543,7 +2792,15 @@ export class GameSimulation {
               feature.triggered = true;
               if (this.playerY >= 1.35) {
                 // Jumped cleanly over rock!
-                this.boostCharge = Math.min(1, this.boostCharge + 0.35);
+                const hopBase =
+                  this.settings.racerAbilities && this.currentNumber === 3 ? 0.525 : 0.35;
+                const hopExtra =
+                  this.settings.racerAbilities && this.currentNumber === 13 ? 0.35 : 0;
+                this.boostCharge = Math.min(1, this.boostCharge + hopBase + hopExtra);
+                if (hopExtra > 0) {
+                  this.abilityFlashTimer = 1.4;
+                  this.abilityStatusText = 'LUCKY JUGGLE HOP!';
+                }
                 this.particles.emitMathMagic(playerWorldPos, '#FFD54F', 16);
                 this.setCommentary('Super jump! Way to go!');
                 this.sound.playClip(
@@ -2556,12 +2813,57 @@ export class GameSimulation {
                 // Immediately shatter rock away so player doesn't drive through a ghost rock!
                 this.track.hideFeature(feature.id);
 
+                // 7 / 17 Rainbow Shield absorbs 1 boulder hit cleanly!
+                if (
+                  this.settings.racerAbilities &&
+                  (this.currentNumber === 7 || this.currentNumber === 17) &&
+                  this.shieldReady
+                ) {
+                  this.shieldReady = false;
+                  this.shieldRechargeTimer = this.currentNumber === 17 ? 18 : 22;
+                  this.playerKart.setShieldActive(false, this.elapsedTime);
+                  this.particles.emitDramaShockwave(playerWorldPos, '#AB47BC');
+                  this.particles.emitConfetti(playerWorldPos, 24);
+                  this.sound.playCombineMagic();
+                  this.sceneManager.triggerCameraShake(0.20, 0.22);
+                  this.abilityFlashTimer = 1.8;
+                  if (this.currentNumber === 17) {
+                    this.grantBoost(1.4);
+                    this.sound.playBoost();
+                    this.abilityStatusText = 'RAINBOW PAINT BOOST!';
+                    this.setCommentary('Seventeen! Rainbow Shield blocked + Paint Boost!');
+                  } else {
+                    this.abilityStatusText = 'SHIELD BLOCKED!';
+                    this.setCommentary('Seven! Rainbow Shield blocked the boulder!');
+                  }
+                  break;
+                }
+
                 const drop = feature.value ?? 1;
+
+                // 16 Big Square Smash: crushes -1 boulders cleanly on contact!
+                if (
+                  this.settings.racerAbilities &&
+                  this.currentNumber === 16 &&
+                  drop === 1
+                ) {
+                  this.particles.emitConfetti(playerWorldPos, 28);
+                  this.particles.emitDramaShockwave(playerWorldPos, '#7E57C2');
+                  this.sound.playCombineMagic();
+                  this.sceneManager.triggerCameraShake(0.22, 0.22);
+                  this.abilityFlashTimer = 1.6;
+                  this.abilityStatusText = 'BIG SQUARE SMASH!';
+                  this.setCommentary('BIG SQUARE SMASH! Sixteen crushed the boulder!');
+                  break;
+                }
+
                 const prev = this.currentNumber;
+                const slowDur =
+                  this.settings.racerAbilities && this.currentNumber === 19 ? 0.225 : 0.45;
                 this.sceneManager.triggerCameraShake(0.32, 0.30);
                 if (prev === 1) {
                   this.bumpAnimTimer = 0.65;
-                  this.bumpSlowTimer = 0.45;
+                  this.bumpSlowTimer = slowDur;
                   this.particles.emitPoppedBlocks(playerWorldPos, 2, '#90A4AE');
                   this.sound.playBumpSubtract();
                   this.setCommentary('Keep pedalling, One!');
@@ -2572,7 +2874,7 @@ export class GameSimulation {
                   const oldColor = NUMBERBLOCK_SPECS[prev].primaryColor;
 
                   this.bumpAnimTimer = 0.75;
-                  this.bumpSlowTimer = 0.45;
+                  this.bumpSlowTimer = slowDur;
                   this.equationsSolved++;
                   this.particles.emitPoppedBlocks(
                     playerWorldPos,
@@ -2638,9 +2940,31 @@ export class GameSimulation {
             this.passedDoubleDipperThisRace = true;
             const onSideBypassRamp = Math.abs(this.playerLane) > 5.0;
             if (this.playerY >= 1.4 || onSideBypassRamp) {
-              this.boostTimer = Math.max(this.boostTimer, 1.8);
+              this.grantBoost(1.8);
               this.particles.emitMathMagic(playerWorldPos, '#FF7043', 20);
               this.setCommentary('Awesome! Cleared the Double-Dipper!');
+            } else if (
+              this.settings.racerAbilities &&
+              (this.currentNumber === 7 || this.currentNumber === 17) &&
+              this.shieldReady
+            ) {
+              this.shieldReady = false;
+              this.shieldRechargeTimer = this.currentNumber === 17 ? 18 : 22;
+              this.playerKart.setShieldActive(false, this.elapsedTime);
+              this.particles.emitDramaShockwave(playerWorldPos, '#AB47BC');
+              this.particles.emitConfetti(playerWorldPos, 24);
+              this.sound.playCombineMagic();
+              this.sceneManager.triggerCameraShake(0.20, 0.22);
+              this.abilityFlashTimer = 1.8;
+              if (this.currentNumber === 17) {
+                this.grantBoost(1.4);
+                this.sound.playBoost();
+                this.abilityStatusText = 'RAINBOW PAINT BOOST!';
+                this.setCommentary('Seventeen! Rainbow Shield + Paint Boost over Double-Dipper!');
+              } else {
+                this.abilityStatusText = 'SHIELD BLOCKED!';
+                this.setCommentary('Seven! Rainbow Shield protected you in the Double-Dipper!');
+              }
             } else if (this.currentNumber > 1) {
               const prev = this.currentNumber;
               const splitAmt = prev >= 5 ? 3 : 2;
@@ -2710,7 +3034,7 @@ export class GameSimulation {
                 );
                 this.setCommentary(`${prev} + ${actualAdded} = ${nextVal}!`);
               } else {
-                this.boostTimer = Math.max(this.boostTimer, 2.4);
+                this.grantBoost(2.4);
                 this.sound.playCombineMagic();
                 this.particles.emitConfetti(playerWorldPos, 28);
                 this.sound.speakCharacter(
@@ -2766,7 +3090,7 @@ export class GameSimulation {
                 this.setCommentary(`${prev} × ${mult} = ${nextVal}!`);
               } else {
                 // Already huge (e.g. >10): joyful turbo wave & hint to try a ÷ Share Gate!
-                this.boostTimer = Math.max(this.boostTimer, 2.2);
+                this.grantBoost(2.2);
                 this.sound.playBoost();
                 this.particles.emitDramaShockwave(playerWorldPos, '#FFD54F');
                 this.setCommentary(`Giant ${NUMBER_WORDS[prev]}! Try a ÷ Share Gate next!`);
@@ -2784,7 +3108,7 @@ export class GameSimulation {
               feature.triggered = true;
               const prev = this.currentNumber;
               if (prev === 1) {
-                this.boostTimer = Math.max(this.boostTimer, 1.4);
+                this.grantBoost(1.4);
                 this.sound.playJump();
                 this.setCommentary('One is ready to MULTIPLY! Look for a × gate!');
               } else {
@@ -2863,14 +3187,14 @@ export class GameSimulation {
               this.sound.speakNumber(chosenId, chosenId);
               if (isMatch) {
                 this.bonusStars++;
-                this.boostTimer = Math.max(this.boostTimer, 2.2);
+                this.grantBoost(2.2);
                 this.sound.playCombineMagic();
                 this.particles.emitConfetti(playerWorldPos, 36);
                 this.particles.emitDramaShockwave(playerWorldPos, spec.primaryColor);
                 this.ui.showCountPopup(chosenId, `Spot on! ${chosenId} dots!`, spec.primaryColor);
                 this.setCommentary(`Spot on! ${NUMBER_WORDS[chosenId]} dots!`);
               } else {
-                this.boostTimer = Math.max(this.boostTimer, 1.2);
+                this.grantBoost(1.2);
                 this.sound.playBlobPickup();
                 this.particles.emitMathMagic(playerWorldPos, spec.primaryColor, 18);
                 this.ui.showCountPopup(chosenId, `Ooh, ${chosenId}! Keep counting!`, spec.primaryColor);
@@ -2905,7 +3229,7 @@ export class GameSimulation {
                 );
                 this.setCommentary(`${prev} + ${actualAdd} = ${nextVal}!`);
               } else {
-                this.boostTimer = Math.max(this.boostTimer, 1.8);
+                this.grantBoost(1.8);
                 this.sound.playBoost();
                 this.particles.emitConfetti(playerWorldPos, 24);
               }
@@ -2937,7 +3261,7 @@ export class GameSimulation {
                     { poppedCount: 0, poppedColor: NUMBERBLOCK_SPECS[nextVal].primaryColor, isSubtraction: false, grantBoost: true }
                   );
                 } else {
-                  this.boostTimer = Math.max(this.boostTimer, 2.0);
+                  this.grantBoost(2.0);
                   this.sound.playBoost();
                 }
               } else if (prev > 1) {
@@ -3001,7 +3325,7 @@ export class GameSimulation {
                   picked = options[this.arrayMorphToggleIndex];
                 }
                 this.playerKart.setDriverLayout(picked);
-                this.boostTimer = Math.max(this.boostTimer, 2.1);
+                this.grantBoost(2.1);
                 this.bonusStars++;
                 this.sound.playCombineMagic();
                 this.sound.speakCharacter(
@@ -3019,7 +3343,7 @@ export class GameSimulation {
                 );
                 this.setCommentary(`Super Rectangle! ${picked.cols} × ${picked.rows} = ${cur}!`);
               } else {
-                this.boostTimer = Math.max(this.boostTimer, 1.8);
+                this.grantBoost(1.8);
                 this.sound.playBoost();
                 this.particles.emitMathMagic(playerWorldPos, spec.primaryColor, 20);
                 this.setCommentary(`${NUMBER_WORDS[cur]} zooms over the Array Pad!`);
@@ -3034,7 +3358,19 @@ export class GameSimulation {
             feature.triggered = true;
             this.particles.emitMudSplash(playerWorldPos, 22);
             this.sound.playMudSplash();
-            this.setCommentary('Splash! Look at all those Ones — finish line ahead!');
+            if (
+              this.settings.racerAbilities &&
+              (this.currentNumber === 4 || this.currentNumber === 16)
+            ) {
+              this.grantBoost(1.4);
+              this.sound.playBoost();
+              this.abilityFlashTimer = 1.6;
+              this.abilityStatusText = '4×4 MUD IMMUNE!';
+              this.setCommentary('4×4 Mud Immune! Powering right through!');
+            } else {
+              this.mudSlowTimer = 1.1;
+              this.setCommentary('Splash! Look at all those Ones — finish line ahead!');
+            }
             this.sound.playClip(
               'mud_splash',
               'Splash! Almost at the finish line!',
@@ -3119,6 +3455,7 @@ export class GameSimulation {
             helperOne.s = Math.min(this.track.length - 60, this.playerS + 22);
             helperOne.laneX = THREE.MathUtils.clamp(this.playerLane * 0.6, -4.5, 4.5);
             helperOne.targetLaneX = helperOne.laneX;
+            helperOne.homeLane = helperOne.laneX;
             helperOne.bumpCooldown = 0;
             helperOne.isFriendlyHelper = true;
           }
@@ -3141,8 +3478,8 @@ export class GameSimulation {
       0,
       1
     );
-    const bumpDs = THREE.MathUtils.lerp(2.45, 3.55, magnetFactor);
-    const bumpLane = THREE.MathUtils.lerp(1.75, 2.75, magnetFactor);
+    const cruiseBumpDs = THREE.MathUtils.lerp(2.45, 3.55, magnetFactor);
+    const cruiseBumpLane = THREE.MathUtils.lerp(1.75, 2.75, magnetFactor);
 
     const playerWorldPos = this.track.getWorldPosition(
       this.playerS,
@@ -3152,6 +3489,10 @@ export class GameSimulation {
 
     for (const ai of this.aiRacers) {
       if (ai.bumpCooldown > 0) continue;
+      // Tight physical contact for competitive rivals & race-mode cars; magnet expansion strictly for count-cruise helpers
+      const useCruiseMagnet = ai.isFriendlyHelper && this.mode === 'count-cruise';
+      const bumpDs = useCruiseMagnet ? cruiseBumpDs : 2.20;
+      const bumpLane = useCruiseMagnet ? cruiseBumpLane : 1.60;
       if (
         Math.abs(ai.s - this.playerS) >= bumpDs ||
         Math.abs(ai.laneX - this.playerLane) >= bumpLane
@@ -3248,6 +3589,7 @@ export class GameSimulation {
           ai.s = Math.min(this.track.length - 55, this.playerS + 85 + Math.random() * 45);
           ai.laneX = THREE.MathUtils.clamp((Math.random() - 0.5) * roadHalf * 1.2, -roadHalf + 2.4, roadHalf - 2.4);
           ai.targetLaneX = ai.laneX;
+          ai.homeLane = ai.laneX;
         } else {
           // Gently reposition the bumped competitive AI racer ahead reborn as a helpful small Numberblock (2..5)
           const nextSmallId = ((Math.floor(Math.random() * 4) + 2) as NumberblockId);
@@ -3257,6 +3599,7 @@ export class GameSimulation {
           ai.s = Math.min(this.track.length - 55, this.playerS + 85 + Math.random() * 45);
           ai.laneX = THREE.MathUtils.clamp((Math.random() - 0.5) * roadHalf * 1.2, -roadHalf + 2.4, roadHalf - 2.4);
           ai.targetLaneX = ai.laneX;
+          ai.homeLane = ai.laneX;
         }
         return;
       } else if (A < maxCap) {
@@ -3384,7 +3727,7 @@ export class GameSimulation {
       let rubber = 0;
 
       if (this.mode === 'count-cruise' || ai.isFriendlyHelper) {
-        if (magnetFactor === 0) {
+        if (magnetFactor === 0 || this.mode !== 'count-cruise') {
           // Natural cruising speed; only recycle far ahead if fallen far behind
           if (deltaS < -35 && this.playerS < this.track.length - 85) {
             ai.s = Math.min(this.track.length - 30, this.playerS + 110 + Math.random() * 40);
@@ -3394,17 +3737,18 @@ export class GameSimulation {
               maxLane
             );
             ai.targetLaneX = ai.laneX;
+            ai.homeLane = ai.laneX;
             deltaS = ai.s - this.playerS;
           }
         } else {
-          const maxAhead = this.mode === 'count-cruise' ? 65 : 55;
-          const minBehind = this.mode === 'count-cruise' ? -12 : -10;
+          const maxAhead = 65;
+          const minBehind = -12;
           if (deltaS > maxAhead) rubber = -playerBaseCruise * 0.34 * magnetFactor;
           else if (deltaS < minBehind) rubber = playerBaseCruise * 0.44 * magnetFactor;
         }
       } else {
-        if (deltaS > 36) rubber = -playerBaseCruise * 0.18;
-        else if (deltaS < -24) rubber = playerBaseCruise * 0.24;
+        if (deltaS > 95) rubber = -playerBaseCruise * 0.14;
+        else if (deltaS < -55) rubber = playerBaseCruise * 0.18;
       }
 
       const baseAiSpeed = playerBaseCruise * ai.speedFactor;
@@ -3419,24 +3763,73 @@ export class GameSimulation {
       );
       ai.s = Math.min(this.track.length - 12, ai.s + ai.currentSpeed * dt);
 
-      // Periodic smooth lane weaving + optional scaled Number Magnet attraction for friendly helpers
-      ai.laneTimer -= dt;
-      if (ai.laneTimer <= 0) {
-        ai.laneTimer = 1.6 + ((ai.id * 0.37) % 1.4);
-        ai.targetLaneX = Math.sin(this.elapsedTime * 0.7 + ai.phase) * (maxLane * 0.72);
+      let desiredLane = ai.homeLane;
+
+      if (ai.countsInStandings) {
+        // Competitive F1 racing-line: calm straight lane updated slowly every 4.5s + curve apex blend
+        ai.laneTimer -= dt;
+        if (ai.laneTimer <= 0) {
+          ai.laneTimer = 4.5 + ((ai.id * 0.37) % 1.4);
+          ai.homeLane = Math.sin(this.elapsedTime * 0.35 + ai.phase) * (maxLane * 0.55);
+        }
+        const ddxAhead = this.track.getCurvatureAt(ai.s + 14);
+        const apexLane = THREE.MathUtils.clamp(-ddxAhead * 3600, -maxLane * 0.72, maxLane * 0.72);
+        const curveWeight = Math.min(1, Math.abs(ddxAhead) * 420);
+        desiredLane = THREE.MathUtils.lerp(ai.homeLane, apexLane, curveWeight);
+
+        // Active Player Avoidance: pass cleanly around the player instead of ramming into them!
+        if (
+          -10.0 <= deltaS &&
+          deltaS <= 22.0 &&
+          Math.abs(ai.laneX - this.playerLane) < 4.1
+        ) {
+          const rightRoom = maxLane - this.playerLane;
+          const leftRoom = this.playerLane - -maxLane;
+          desiredLane =
+            rightRoom >= leftRoom
+              ? Math.min(maxLane, this.playerLane + 4.4)
+              : Math.max(-maxLane, this.playerLane - 4.4);
+        }
+      } else {
+        // Friendly roaming 1s: NEVER home onto the player in Race modes! Only gentle drift in Count & Cruise when magnet >= 0.4
+        if (
+          this.mode === 'count-cruise' &&
+          magnetFactor >= 0.4 &&
+          ai.bumpCooldown <= 0 &&
+          deltaS > 3 &&
+          deltaS < THREE.MathUtils.lerp(10, 28, magnetFactor)
+        ) {
+          desiredLane = THREE.MathUtils.lerp(
+            ai.homeLane,
+            THREE.MathUtils.clamp(this.playerLane, -maxLane, maxLane),
+            magnetFactor * 0.65
+          );
+        }
       }
-      if (
-        magnetFactor > 0 &&
-        ai.isFriendlyHelper &&
-        ai.bumpCooldown <= 0 &&
-        deltaS > 3 &&
-        deltaS < THREE.MathUtils.lerp(10, 28, magnetFactor)
-      ) {
-        ai.targetLaneX = THREE.MathUtils.lerp(
-          ai.targetLaneX,
-          THREE.MathUtils.clamp(this.playerLane, -maxLane, maxLane),
-          magnetFactor
-        );
+
+      // AI-to-AI Separation & Pack Spread
+      for (const other of this.aiRacers) {
+        if (other === ai) continue;
+        const aheadDs = other.s - ai.s;
+        if (0 <= aheadDs && aheadDs < 12.0 && Math.abs(desiredLane - other.laneX) < 3.4) {
+          const rightOpen = maxLane - other.laneX;
+          const leftOpen = other.laneX - -maxLane;
+          desiredLane =
+            rightOpen >= leftOpen
+              ? Math.min(maxLane, other.laneX + 3.8)
+              : Math.max(-maxLane, other.laneX - 3.8);
+        }
+        if (Math.abs(aheadDs) < 3.2 && Math.abs(ai.laneX - other.laneX) < 2.2) {
+          const pushDir =
+            ai.laneX !== other.laneX
+              ? ai.laneX > other.laneX
+                ? 1
+                : -1
+              : ai.phase >= other.phase
+                ? 1
+                : -1;
+          ai.laneX = THREE.MathUtils.clamp(ai.laneX + pushDir * 4.5 * dt, -maxLane, maxLane);
+        }
       }
 
       for (const f of this.track.features) {
@@ -3445,7 +3838,7 @@ export class GameSimulation {
           if (ds > 0 && ds < 22) {
             const rockLane = f.laneX * roadHalf;
             if (Math.abs(ai.laneX - rockLane) < 3.2) {
-              ai.targetLaneX = rockLane >= 0 ? -5.0 : 5.0;
+              desiredLane = rockLane >= 0 ? -5.0 : 5.0;
             }
           }
         } else if (f.type === 'ramp') {
@@ -3457,8 +3850,9 @@ export class GameSimulation {
         }
       }
 
+      ai.targetLaneX = THREE.MathUtils.clamp(desiredLane, -maxLane, maxLane);
       const prevLane = ai.laneX;
-      ai.laneX = THREE.MathUtils.lerp(ai.laneX, ai.targetLaneX, 1 - Math.exp(-2.6 * dt));
+      ai.laneX = THREE.MathUtils.lerp(ai.laneX, ai.targetLaneX, 1 - Math.exp(-3.2 * dt));
       ai.laneX = THREE.MathUtils.clamp(ai.laneX, -maxLane, maxLane);
 
       if (ai.yOffset > 0 || ai.vy > 0) {
@@ -3752,6 +4146,7 @@ export class GameSimulation {
     this.ui.hideForkBanner();
     this.screen = 'podium';
     this.paused = false;
+    this.playerKart.setShieldActive(false, 0);
     this.ui.hideCountdown();
     this.ui.setSpeedLines(false);
 
@@ -3932,6 +4327,39 @@ export class GameSimulation {
   private syncHudImmediate(): void {
     const totalRacers =
       this.aiRacers.filter((ai) => ai.countsInStandings).length + 1;
+    let abilityName: string | undefined;
+    let abilityStatus: string | undefined;
+    let abilityColor: string | undefined;
+    let abilityTriggered: boolean | undefined;
+    let shieldActive: boolean | undefined;
+
+    if (this.settings.racerAbilities) {
+      const ability = RACER_ABILITIES[this.currentNumber];
+      abilityName = ability.name;
+      abilityColor = ability.badgeColor;
+      abilityTriggered = this.abilityFlashTimer > 0;
+      shieldActive = this.shieldReady;
+
+      if (this.abilityFlashTimer > 0 && this.abilityStatusText) {
+        abilityStatus = this.abilityStatusText;
+      } else if (ability.kind === 'rainbow-shield') {
+        abilityStatus = this.shieldReady
+          ? 'SHIELD READY'
+          : `RECHARGE ${Math.max(1, Math.ceil(this.shieldRechargeTimer))}s`;
+      } else if (ability.kind === 'blob-surge') {
+        const target = this.currentNumber === 20 ? 5 : 4;
+        abilityStatus = `${this.abilityBlobCounter}/${target} BLOBS`;
+      } else if (ability.kind === 'lucky-dice') {
+        abilityStatus = `ROLL ${Math.max(1, Math.ceil(this.abilityCooldownTimer))}s`;
+      } else if (ability.kind === 'sneeze-jet') {
+        abilityStatus = `JET ${Math.max(1, Math.ceil(this.abilityCooldownTimer))}s`;
+      } else if (ability.kind === 'slipstream') {
+        abilityStatus = 'DRAFT RIVAL';
+      } else {
+        abilityStatus = ability.shortTag;
+      }
+    }
+
     const hud: HudState = {
       mode: this.mode,
       currentNumber: this.currentNumber,
@@ -3956,6 +4384,12 @@ export class GameSimulation {
       isPhotoMode: this.isPhotoMode,
       activeGamepad: this.activeGamepad,
       atmosphereTheme: this.settings.atmosphereTheme,
+      courseLayout: this.settings.courseLayout,
+      abilityName,
+      abilityStatus,
+      abilityColor,
+      abilityTriggered,
+      shieldActive,
     };
     this.ui.updateHud(hud);
 
@@ -3983,6 +4417,40 @@ export class GameSimulation {
     }
   }
 
+  private grantBoost(duration: number): void {
+    const mult =
+      this.settings.racerAbilities && this.currentNumber === 18 ? 1.15 : 1.0;
+    this.boostTimer = Math.max(this.boostTimer, duration * mult);
+  }
+
+  private resetAbilityState(forActiveRace: boolean): void {
+    this.abilityFlashTimer = 0;
+    this.abilityBlobCounter = 0;
+    this.abilityStatusText = '';
+    this.mudSlowTimer = 0;
+    this.shieldRechargeTimer = 0;
+    this.abilityCooldownTimer = 0;
+    this.shieldReady = false;
+
+    if (forActiveRace && this.settings.racerAbilities) {
+      if (this.currentNumber === 7 || this.currentNumber === 17) {
+        this.shieldReady = true;
+      } else if (this.currentNumber === 6) {
+        this.abilityCooldownTimer = 12.0;
+      } else if (this.currentNumber === 9) {
+        this.abilityCooldownTimer = 14.0;
+      }
+      this.prevRacePosition = this.computeRacePosition();
+    } else {
+      this.prevRacePosition = 10;
+    }
+
+    this.playerKart.setShieldActive(
+      forActiveRace && this.settings.racerAbilities && this.shieldReady,
+      this.elapsedTime
+    );
+  }
+
   private applyPlayerNumberChange(nextVal: NumberblockId): void {
     this.currentNumber = nextVal;
     this.highestCount = Math.max(this.highestCount, nextVal);
@@ -3991,6 +4459,30 @@ export class GameSimulation {
     if (nextVal === 12) this.reachedTwelveThisRace = true;
     if (nextVal === 20) this.reachedTwentyThisRace = true;
     this.playerKart.setDriver(nextVal);
+
+    this.abilityBlobCounter = 0;
+    this.abilityStatusText = '';
+    this.abilityFlashTimer = 0;
+    this.shieldRechargeTimer = 0;
+
+    if (this.settings.racerAbilities) {
+      if (nextVal === 7 || nextVal === 17) {
+        this.shieldReady = true;
+        this.abilityCooldownTimer = 0;
+        this.abilityFlashTimer = 1.4;
+        this.abilityStatusText = 'SHIELD READY!';
+      } else {
+        this.shieldReady = false;
+        this.abilityCooldownTimer = nextVal === 6 ? 12.0 : nextVal === 9 ? 14.0 : 0;
+      }
+    } else {
+      this.shieldReady = false;
+      this.abilityCooldownTimer = 0;
+    }
+    this.playerKart.setShieldActive(
+      this.settings.racerAbilities && this.shieldReady,
+      this.elapsedTime
+    );
   }
 
   /**
@@ -4021,7 +4513,7 @@ export class GameSimulation {
       this.playerKart.triggerTransformFlash(event.color);
       this.slowMoTimer = 0.65;
       if (opts.grantBoost) {
-        this.boostTimer = Math.max(this.boostTimer, boostDur);
+        this.grantBoost(boostDur);
       }
       if (opts.isSubtraction) {
         this.launchSplitFlights(event, targetId, side, 1.05, sample);
@@ -4328,7 +4820,7 @@ export class GameSimulation {
       const boostDur = drama.boostDuration;
       this.cancelDramaSequence();
       if (shouldBoost) {
-        this.boostTimer = Math.max(this.boostTimer, boostDur);
+        this.grantBoost(boostDur);
         this.sound.playBoost();
       }
       return dt;
@@ -4360,7 +4852,12 @@ export class GameSimulation {
 
     const isGrounded = this.playerY <= 0.001 && this.playerVy <= 0.01;
     if (canHop && isGrounded) {
-      this.playerVy = 13.8;
+      const isAirAce =
+        this.settings.racerAbilities &&
+        (this.currentNumber === 2 ||
+          this.currentNumber === 13 ||
+          this.currentNumber === 14);
+      this.playerVy = isAirAce ? 16.4 : 13.8;
       this.sound.playJump();
       this.playerKart.triggerHappyHop();
       const dustPos = this.track.getWorldPosition(
@@ -4374,7 +4871,7 @@ export class GameSimulation {
     if (this.boostCharge >= 0.85) {
       const spec = NUMBERBLOCK_SPECS[this.currentNumber];
       this.boostCharge = 0;
-      this.boostTimer = Math.max(this.boostTimer, 2.2);
+      this.grantBoost(2.2);
       this.sound.playBoost();
       const magicPos = this.track.getWorldPosition(
         this.playerS,

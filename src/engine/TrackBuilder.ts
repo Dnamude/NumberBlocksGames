@@ -1,8 +1,9 @@
 import * as THREE from 'three';
-import { NUMBERBLOCK_SPECS } from '../data/numberblocks';
+import { COURSE_LAYOUT_SPECS, NUMBERBLOCK_SPECS } from '../data/numberblocks';
 import {
   CountArchBehavior,
   CountTargetSetting,
+  CourseLayoutSetting,
   GameMode,
   NumberblockId,
   RaceMathOpsSetting,
@@ -14,6 +15,7 @@ export interface TrackBuildOptions {
   countArchBehavior?: CountArchBehavior;
   raceMathOps?: RaceMathOpsSetting;
   splitObstacles?: boolean;
+  courseLayout?: CourseLayoutSetting;
 }
 import {
   createAsphaltBumpTexture,
@@ -93,6 +95,7 @@ interface StartLightMats {
 export class RallyTrack {
   public group: THREE.Group;
   public length: number;
+  public readonly courseLayout: CourseLayoutSetting;
   public roadHalfWidth = 11;
   public features: TrackFeature[] = [];
   public featureMeshes: Map<string, THREE.Object3D> = new Map();
@@ -140,6 +143,12 @@ export class RallyTrack {
   private centerXTable: Float32Array;
   private centerYTable: Float32Array;
   private readonly clearanceResult = { edgeClearance: 0, centerDist: 0, roadY: 0 };
+  private readonly scratchPrev = new THREE.Vector3();
+  private readonly scratchNext = new THREE.Vector3();
+  private readonly scratchFlatRight = new THREE.Vector3();
+  private readonly scratchCurvMinus = new THREE.Vector3();
+  private readonly scratchCurvMid = new THREE.Vector3();
+  private readonly scratchCurvPlus = new THREE.Vector3();
 
   constructor(
     mode: GameMode,
@@ -149,6 +158,8 @@ export class RallyTrack {
   ) {
     this.length = trackLength;
     this.options = options;
+    this.courseLayout = options.courseLayout ?? 'grand-prix';
+    this.roadHalfWidth = COURSE_LAYOUT_SPECS[this.courseLayout].roadHalfWidth;
     this.group = new THREE.Group();
     this.finishTrophy = new THREE.Group();
 
@@ -167,7 +178,7 @@ export class RallyTrack {
     }
 
     this.buildTerrainAndRoad();
-    this.buildStartGantry(12);
+    this.buildStartGantry(66);
     this.buildFinishArea(this.length - 44);
     this.buildScenicProps();
 
@@ -190,8 +201,8 @@ export class RallyTrack {
     wz: number
   ): { edgeClearance: number; centerDist: number; roadY: number } {
     const approxS = Math.round(wz);
-    const startS = Math.max(this.centerMinS, approxS - 45);
-    const endS = Math.min(this.centerMaxS, approxS + 45);
+    const startS = Math.max(this.centerMinS, approxS - 72);
+    const endS = Math.min(this.centerMaxS, approxS + 72);
     let minDistSq = Infinity;
     let bestY = 0;
 
@@ -287,10 +298,29 @@ export class RallyTrack {
   }
 
   private computeTrackPoint(s: number, out: THREE.Vector3): number {
-    const x =
-      Math.sin(s * 0.0075) * 34 +
-      Math.sin(s * 0.017) * 14 +
-      Math.sin(s * 0.0032) * 18;
+    const sRel = Math.max(0, s - 64);
+    const entryBlend = THREE.MathUtils.smoothstep(s, 64, 145);
+    const exitBlend = 1 - THREE.MathUtils.smoothstep(s, this.length - 125, this.length - 48);
+    const curveMask = entryBlend * exitBlend;
+
+    let waveX: number;
+    if (this.courseLayout === 'grand-prix') {
+      waveX =
+        Math.sin(sRel * 0.0105) * 54 +
+        Math.sin(sRel * 0.021) * 20 +
+        Math.sin(sRel * 0.0048) * 24;
+    } else if (this.courseLayout === 'coaster') {
+      waveX =
+        Math.sin(sRel * 0.009) * 44 +
+        Math.sin(sRel * 0.0185) * 18 +
+        Math.sin(sRel * 0.004) * 20;
+    } else {
+      waveX =
+        Math.sin(sRel * 0.0075) * 34 +
+        Math.sin(sRel * 0.017) * 14 +
+        Math.sin(sRel * 0.0032) * 18;
+    }
+    const x = waveX * curveMask;
     let dipHeight = 0;
 
     const dipStart = this.length * 0.5;
@@ -303,13 +333,39 @@ export class RallyTrack {
       dipHeight = -6.2 * 0.5 * (1 - Math.cos(4 * Math.PI * t));
     }
 
+    let coasterY = 0;
+    if (this.courseLayout === 'coaster') {
+      const riverS = this.length * 0.3;
+      const riverClear = THREE.MathUtils.smoothstep(Math.abs(s - riverS), 28, 62);
+      const dipMid = (dipStart + dipEnd) * 0.5;
+      const dipHalf = (dipEnd - dipStart) * 0.5;
+      const dipClear = THREE.MathUtils.smoothstep(
+        Math.abs(s - dipMid),
+        dipHalf + 8,
+        dipHalf + 42
+      );
+      const coasterMask = entryBlend * exitBlend * riverClear * dipClear;
+      coasterY = (Math.sin(sRel * 0.014) * 7.2 + Math.sin(sRel * 0.027) * 3.2) * coasterMask;
+    }
+
     const startY = Math.max(40, this.length * 0.046);
     const endY = 4;
     const progress = THREE.MathUtils.clamp(s / Math.max(1, this.length), -0.05, 1.05);
-    const y = THREE.MathUtils.lerp(startY, endY, progress) + dipHeight;
+    const y = THREE.MathUtils.lerp(startY, endY, progress) + dipHeight + coasterY;
     const z = s;
     out.set(x, y, z);
     return dipHeight;
+  }
+
+  public getCurvatureAt(s: number): number {
+    const eps = 0.6;
+    this.computeTrackPoint(s - eps, this.scratchCurvMinus);
+    this.computeTrackPoint(s, this.scratchCurvMid);
+    this.computeTrackPoint(s + eps, this.scratchCurvPlus);
+    return (
+      (this.scratchCurvPlus.x - 2 * this.scratchCurvMid.x + this.scratchCurvMinus.x) /
+      (eps * eps)
+    );
   }
 
   public sampleAt(s: number): TrackSample {
@@ -317,25 +373,31 @@ export class RallyTrack {
     const position = new THREE.Vector3();
     const dipHeight = this.computeTrackPoint(clampedS, position);
 
-    const prev = new THREE.Vector3();
-    const next = new THREE.Vector3();
-    this.computeTrackPoint(clampedS - 0.5, prev);
-    this.computeTrackPoint(clampedS + 0.5, next);
+    this.computeTrackPoint(clampedS - 0.5, this.scratchPrev);
+    this.computeTrackPoint(clampedS + 0.5, this.scratchNext);
 
-    const tangent = next.sub(prev).normalize();
+    const tangent = new THREE.Vector3().subVectors(this.scratchNext, this.scratchPrev).normalize();
     // Right-handed: tangent (+Z) x up (+Y) = -X (screen-right from chase cam)
-    const flatRight = new THREE.Vector3().crossVectors(tangent, WORLD_UP).normalize();
+    this.scratchFlatRight.crossVectors(tangent, WORLD_UP).normalize();
 
-    // Analytical 2nd derivative ddx of x(s) for smooth ±6.0° Mario Kart corner banking
-    const ddx =
-      -Math.sin(clampedS * 0.0075) * (34 * 0.0075 * 0.0075) -
-      Math.sin(clampedS * 0.017) * (14 * 0.017 * 0.017) -
-      Math.sin(clampedS * 0.0032) * (18 * 0.0032 * 0.0032);
-    const bank = THREE.MathUtils.clamp(ddx * 16.0, -Math.PI / 30, Math.PI / 30);
+    const ddx = this.getCurvatureAt(clampedS);
+    const bankGain =
+      this.courseLayout === 'grand-prix'
+        ? 24.0
+        : this.courseLayout === 'coaster'
+          ? 20.0
+          : 16.0;
+    const maxBank =
+      this.courseLayout === 'grand-prix'
+        ? Math.PI / 17.1
+        : this.courseLayout === 'coaster'
+          ? Math.PI / 22.5
+          : Math.PI / 30;
+    const bank = THREE.MathUtils.clamp(ddx * bankGain, -maxBank, maxBank);
 
     // When turning left (ddx > 0), bank upward on +right
-    const rightBanked = flatRight
-      .clone()
+    const rightBanked = new THREE.Vector3()
+      .copy(this.scratchFlatRight)
       .multiplyScalar(Math.cos(bank))
       .addScaledVector(WORLD_UP, Math.sin(bank))
       .normalize();
@@ -584,7 +646,15 @@ export class RallyTrack {
     step: number
   ): THREE.BufferGeometry {
     // Continuous valley skirt out to ±240m so terrain blends seamlessly into distant mountains
-    const latOffsets = [12.1, 18, 28, 48, 85, 145, 240];
+    const latOffsets = [
+      this.roadHalfWidth + 1.15,
+      this.roadHalfWidth + 7.0,
+      this.roadHalfWidth + 17.0,
+      48,
+      85,
+      145,
+      240,
+    ];
     const cols = latOffsets.length;
     const rows = samples.length;
 
@@ -839,46 +909,17 @@ export class RallyTrack {
     startStrip.rotation.x = -Math.PI / 2;
     startStrip.position.set(0, 0.04, 0);
     startStrip.receiveShadow = true;
+    startStrip.userData.skipAO = true;
     gantry.add(startStrip);
 
-    // Painted crisp white L-shaped starting-grid box brackets along s = 12..22
-    const gridMat = new THREE.MeshBasicMaterial({
-      color: '#FFFFFF',
-      transparent: true,
-      opacity: 0.92,
-      depthWrite: false,
-    });
-    const longBarGeom = new THREE.PlaneGeometry(0.28, 1.55);
-    const shortBarGeom = new THREE.PlaneGeometry(1.15, 0.28);
-    const gridRows = [13.5, 17.5, 21.5];
-    const gridLanes = [-0.55, 0.0, 0.55];
-    for (const gs of gridRows) {
-      const gSmp = this.sampleAt(gs);
-      for (const gl of gridLanes) {
-        const boxGroup = new THREE.Group();
-        this.orientToTrack(boxGroup, gSmp);
-        boxGroup.position.addScaledVector(gSmp.right, gl * this.roadHalfWidth);
-        boxGroup.position.addScaledVector(gSmp.up, 0.045);
-
-        for (const side of [-1, 1]) {
-          const frontCornerX = new THREE.Mesh(shortBarGeom, gridMat);
-          frontCornerX.rotation.x = -Math.PI / 2;
-          frontCornerX.position.set(side * 1.12, 0, 1.0);
-          boxGroup.add(frontCornerX);
-
-          const frontCornerZ = new THREE.Mesh(longBarGeom, gridMat);
-          frontCornerZ.rotation.x = -Math.PI / 2;
-          frontCornerZ.position.set(side * 1.56, 0, 0.36);
-          boxGroup.add(frontCornerZ);
-        }
-        this.group.add(boxGroup);
-      }
-    }
+    // Painted staggered F1 P1..P10 starting grid brackets (s = 59..14)
+    this.buildF1StartGrid();
 
     // Colorful pennant triangles under banner (skip center around traffic light pod)
     const pennantColors = ['#FF4B4B', '#FF9800', '#FFEB3B', '#4CAF50', '#29B6F6', '#AB47BC'];
     const pennantGeom = new THREE.ConeGeometry(0.55, 1.15, 3);
-    for (let i = -8; i <= 8; i++) {
+    const maxPennantIdx = Math.floor((span - 1.2) / 1.35);
+    for (let i = -maxPennantIdx; i <= maxPennantIdx; i++) {
       if (Math.abs(i) <= 2) continue;
       const mat = new THREE.MeshStandardMaterial({
         color: pennantColors[Math.abs(i) % pennantColors.length],
@@ -897,6 +938,78 @@ export class RallyTrack {
     gantry.add(booth);
 
     this.group.add(gantry);
+  }
+
+  private buildF1StartGrid(): void {
+    const gridMat = new THREE.MeshBasicMaterial({
+      color: '#FFFFFF',
+      transparent: true,
+      opacity: 0.94,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const sideBarGeom = new THREE.PlaneGeometry(0.28, 2.2);
+    const frontBarGeom = new THREE.PlaneGeometry(3.2, 0.28);
+    const numDecalGeom = new THREE.PlaneGeometry(1.75, 1.75);
+
+    for (let slot = 0; slot < 10; slot++) {
+      const gridS = 59 - slot * 5.0; // 59, 54, 49, 44, 39, 34, 29, 24, 19, 14
+      const laneX = slot % 2 === 0 ? -4.2 : 4.2;
+      const gSmp = this.sampleAt(gridS);
+
+      const boxGroup = new THREE.Group();
+      this.orientToTrack(boxGroup, gSmp);
+      boxGroup.position.addScaledVector(gSmp.right, laneX);
+      boxGroup.position.addScaledVector(gSmp.up, 0.045);
+
+      // F1 U-bracket: front horizontal bar + left/right side arms
+      const frontBar = new THREE.Mesh(frontBarGeom, gridMat);
+      frontBar.rotation.x = -Math.PI / 2;
+      frontBar.position.set(0, 0, 1.45);
+      frontBar.userData.skipAO = true;
+      boxGroup.add(frontBar);
+
+      for (const side of [-1, 1]) {
+        const sideBar = new THREE.Mesh(sideBarGeom, gridMat);
+        sideBar.rotation.x = -Math.PI / 2;
+        sideBar.position.set(side * 1.46, 0, 0.49);
+        sideBar.userData.skipAO = true;
+        boxGroup.add(sideBar);
+      }
+
+      // Crisp P1..P10 painted slot label
+      const canvas = document.createElement('canvas');
+      canvas.width = 192;
+      canvas.height = 192;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.clearRect(0, 0, 192, 192);
+        ctx.font = '900 84px "Fredoka", "Nunito", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = slot === 0 ? 'rgba(255, 213, 79, 0.92)' : 'rgba(255, 255, 255, 0.85)';
+        ctx.fillText(`P${slot + 1}`, 96, 98);
+      }
+      const numTex = new THREE.CanvasTexture(canvas);
+      numTex.colorSpace = THREE.SRGBColorSpace;
+      const numMat = new THREE.MeshBasicMaterial({
+        map: numTex,
+        transparent: true,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      });
+      const numDecal = new THREE.Mesh(numDecalGeom, numMat);
+      numDecal.rotation.set(-Math.PI / 2, 0, Math.PI);
+      numDecal.position.set(0, 0.004, 0.12);
+      numDecal.userData.skipAO = true;
+      boxGroup.add(numDecal);
+
+      this.group.add(boxGroup);
+    }
   }
 
   private createCommentaryBooth(): THREE.Group {
@@ -1051,6 +1164,7 @@ export class RallyTrack {
     strip.rotation.x = -Math.PI / 2;
     strip.position.set(0, 0.05, 0);
     strip.receiveShadow = true;
+    strip.userData.skipAO = true;
     finishGroup.add(strip);
 
     // Cheering Crowd Bleachers on both sides
@@ -1314,6 +1428,9 @@ export class RallyTrack {
 
     // 3. Batched InstancedMesh White Picket Fences curving gracefully along scenic outer bends
     this.buildScenicPicketFences(riverS);
+
+    // 3b. High-visibility Yellow/Black Chevron Turn Sign Boards on outside of bold curves
+    this.buildCornerChevrons(riverS);
 
     // 4. Animated Stylized Shader Water River, Cliffside Waterfall & Wooden Boardwalk Bridge
     this.buildRiverAndBoardwalkBridge(riverS);
@@ -1707,8 +1824,7 @@ export class RallyTrack {
       }
       if (s < 35 || s + spanLen > this.length - 60) continue;
 
-      const dxdS = Math.cos(s * 0.0075) * 34 * 0.0075;
-      const side: -1 | 1 = dxdS >= 0 ? -1 : 1;
+      const side: -1 | 1 = this.sampleAt(s).tangent.x >= 0 ? -1 : 1;
       fenceSections.push({ startS: s, endS: s + spanLen, side });
     }
 
@@ -1797,6 +1913,119 @@ export class RallyTrack {
     this.createInstancedBatch(finialSphere, capGold, finialMatrices, null, false, false);
   }
 
+  private buildCornerChevrons(riverS = this.length * 0.3): void {
+    const postMatrices: THREE.Matrix4[] = [];
+    const backMatrices: THREE.Matrix4[] = [];
+    const faceMatrices: THREE.Matrix4[] = [];
+
+    const signAnchor = new THREE.Object3D();
+    const partObj = new THREE.Object3D();
+    const m4 = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const lookBack = new THREE.Vector3();
+
+    const maxS = this.length - 95;
+    for (let s = 88; s <= maxS; s += 18) {
+      if (Math.abs(s - riverS) < 24) continue;
+      const ddx = this.getCurvatureAt(s);
+      if (Math.abs(ddx) <= 0.0028) continue;
+
+      // ddx > 0 curves toward +X (driver's left), so outside edge is +right (+1)
+      const outerSide: -1 | 1 = ddx > 0 ? 1 : -1;
+      const sample = this.sampleAt(s);
+      pos.copy(sample.position).addScaledVector(sample.right, outerSide * (this.roadHalfWidth + 2.4));
+
+      if (this.getRoadClearanceXZ(pos.x, pos.z).edgeClearance < 1.8) continue;
+
+      signAnchor.position.copy(pos);
+      signAnchor.up.copy(sample.up);
+      lookBack.copy(pos).sub(sample.tangent);
+      signAnchor.lookAt(lookBack);
+      signAnchor.updateMatrix();
+
+      // Metal post
+      partObj.position.set(0, 1.35, -0.06);
+      partObj.rotation.set(0, 0, 0);
+      partObj.scale.set(1, 1, 1);
+      partObj.updateMatrix();
+      postMatrices.push(m4.multiplyMatrices(signAnchor.matrix, partObj.matrix).clone());
+
+      // Dark backing board
+      partObj.position.set(0, 2.35, -0.02);
+      partObj.rotation.set(0, 0, 0);
+      partObj.scale.set(1, 1, 1);
+      partObj.updateMatrix();
+      backMatrices.push(m4.multiplyMatrices(signAnchor.matrix, partObj.matrix).clone());
+
+      // Yellow/Black chevron face (texture arrows point LEFT; rotate Z PI to point RIGHT)
+      partObj.position.set(0, 2.35, 0.055);
+      partObj.rotation.set(0, 0, outerSide === 1 ? 0 : Math.PI);
+      partObj.scale.set(1, 1, 1);
+      partObj.updateMatrix();
+      faceMatrices.push(m4.multiplyMatrices(signAnchor.matrix, partObj.matrix).clone());
+
+      this.addWorldContactShadow(pos, 0.75);
+    }
+
+    if (faceMatrices.length === 0) return;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 192;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#FACC15';
+      ctx.fillRect(0, 0, 256, 192);
+      ctx.strokeStyle = '#111827';
+      ctx.lineWidth = 14;
+      ctx.strokeRect(7, 7, 242, 178);
+
+      // Two bold left-pointing black chevrons
+      ctx.fillStyle = '#111827';
+      for (const offsetX of [108, 194]) {
+        ctx.beginPath();
+        ctx.moveTo(offsetX, 30);
+        ctx.lineTo(offsetX - 42, 30);
+        ctx.lineTo(offsetX - 88, 96);
+        ctx.lineTo(offsetX - 42, 162);
+        ctx.lineTo(offsetX, 162);
+        ctx.lineTo(offsetX - 46, 96);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+    const chevronTex = new THREE.CanvasTexture(canvas);
+    chevronTex.colorSpace = THREE.SRGBColorSpace;
+    chevronTex.anisotropy = 4;
+    chevronTex.needsUpdate = true;
+
+    const postGeom = new THREE.CylinderGeometry(0.11, 0.14, 2.7, 8);
+    const postMat = new THREE.MeshStandardMaterial({
+      color: '#475569',
+      roughness: 0.45,
+      metalness: 0.55,
+    });
+    this.createInstancedBatch(postGeom, postMat, postMatrices, null, true, false);
+
+    const backGeom = new THREE.BoxGeometry(2.3, 1.72, 0.1);
+    const backMat = new THREE.MeshStandardMaterial({
+      color: '#1E293B',
+      roughness: 0.5,
+      metalness: 0.25,
+    });
+    this.createInstancedBatch(backGeom, backMat, backMatrices, null, true, false);
+
+    const faceGeom = new THREE.PlaneGeometry(2.14, 1.56);
+    const faceMat = new THREE.MeshStandardMaterial({
+      map: chevronTex,
+      emissive: '#FACC15',
+      emissiveMap: chevronTex,
+      emissiveIntensity: 0.28,
+      roughness: 0.35,
+    });
+    this.createInstancedBatch(faceGeom, faceMat, faceMatrices, null, false, false);
+  }
+
   private buildRiverAndBoardwalkBridge(s: number): void {
     const sample = this.sampleAt(s);
     const bridgeGroup = new THREE.Group();
@@ -1809,6 +2038,7 @@ export class RallyTrack {
         uShallowColor: { value: new THREE.Color('#26C6DA') },
         uFoamColor: { value: new THREE.Color('#E8FBFF') },
         uTime: { value: 0 },
+        uPilingOffset: { value: this.roadHalfWidth + 0.9 },
       },
       vertexShader: /* glsl */ `
         varying vec2 vUv;
@@ -1831,6 +2061,7 @@ export class RallyTrack {
         uniform vec3 uShallowColor;
         uniform vec3 uFoamColor;
         uniform float uTime;
+        uniform float uPilingOffset;
         varying vec2 vUv;
         varying vec3 vWorldPos;
         varying vec3 vWorldNormal;
@@ -1869,7 +2100,7 @@ export class RallyTrack {
 
           // Bridge piling foam rings near center span (u in ~0.41..0.59)
           float centerX = abs(vUv.x - 0.5) * 160.0;
-          float pilingX = abs(centerX - 11.9);
+          float pilingX = abs(centerX - uPilingOffset);
           float pilingZ = min(abs(abs(vUv.y - 0.5) * 22.0 - 3.2), abs(abs(vUv.y - 0.5) * 22.0 - 9.5));
           float pilingDist = length(vec2(pilingX, pilingZ));
           float pilingFoam = (1.0 - smoothstep(0.45, 1.45, pilingDist - sin(uTime * 3.5 + pilingDist * 4.0) * 0.12));
@@ -2489,14 +2720,14 @@ export class RallyTrack {
     maxCountTarget: CountTargetSetting,
     archBehavior: CountArchBehavior = 'keep'
   ): void {
-    let startS = 90;
+    let startS = 108;
     let endS = Math.max(startS + 100, this.length - 100);
     const intervals = Math.max(1, maxCountTarget - 1);
     const minSpacing = maxCountTarget >= 20 ? 48 : 60;
 
     // Enforce comfortable minimum spacing seamlessly across track length
     if ((endS - startS) / intervals < minSpacing) {
-      startS = Math.max(48, startS - 35);
+      startS = Math.max(96, startS - 12);
       endS = Math.min(this.length - 62, Math.max(startS + minSpacing * intervals, this.length - 68));
     }
 
@@ -2721,6 +2952,7 @@ export class RallyTrack {
     decal.rotation.set(-Math.PI / 2, 0, Math.PI);
     decal.position.set(0, 0.05, 0);
     decal.receiveShadow = true;
+    decal.userData.skipAO = true;
     g.add(decal);
 
     return g;
@@ -3331,6 +3563,7 @@ export class RallyTrack {
     decal.rotation.set(-Math.PI / 2, 0, Math.PI);
     decal.position.set(0, 0.05, 0);
     decal.receiveShadow = true;
+    decal.userData.skipAO = true;
     g.add(decal);
 
     return g;
@@ -3675,9 +3908,9 @@ export class RallyTrack {
     const isLong = this.length >= 2400;
     const isMedium = !isLong && this.length >= 1500;
 
-    // Zone banner introducing Rebuild Rally
+    // Zone banner introducing Rebuild Rally (always cleanly past s=66 Start Gantry)
     const introArch = this.createZoneBannerArch('DODGE & REBUILD!', '#F59E0B');
-    this.orientToTrack(introArch, this.sampleAt(this.length * 0.065));
+    this.orientToTrack(introArch, this.sampleAt(Math.max(this.length * 0.085, 94)));
     this.group.add(introArch);
 
     // 1. Golden-Amber & Emerald Rebuild Arches spanning the full road
@@ -4279,6 +4512,7 @@ export class RallyTrack {
     });
     const padMesh = new THREE.Mesh(new THREE.PlaneGeometry(6.2, 6.2), padMat);
     padMesh.rotation.set(-Math.PI / 2, 0, Math.PI);
+    padMesh.userData.skipAO = true;
     padGroup.add(padMesh);
 
     const rimMat = new THREE.MeshStandardMaterial({

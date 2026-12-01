@@ -329,6 +329,8 @@ export class RallyKartRig {
   private readonly headlightConeMaterials: THREE.MeshBasicMaterial[] = [];
   private readonly underglowRing: THREE.Mesh;
   private readonly underglowMaterial: THREE.MeshStandardMaterial;
+  private readonly shieldMesh: THREE.Mesh;
+  private readonly shieldMaterial: THREE.MeshPhysicalMaterial;
   private heroSpotLight: THREE.SpotLight | null = null;
   private heroSpotTarget: THREE.Object3D | null = null;
   private nightLightIntensity = 0;
@@ -409,6 +411,31 @@ export class RallyKartRig {
     this.underglowRing.visible = false;
     this.underglowRing.userData.skipAO = true;
     this.group.add(this.underglowRing);
+
+    this.shieldMaterial = new THREE.MeshPhysicalMaterial({
+      color: '#FFF5FF',
+      emissive: '#64B5F6',
+      emissiveIntensity: 0.45,
+      roughness: 0.12,
+      metalness: 0.05,
+      iridescence: 1.0,
+      iridescenceIOR: 1.35,
+      transparent: true,
+      opacity: 0.30,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+    this.shieldMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(1.85, 22, 16),
+      this.shieldMaterial
+    );
+    this.shieldMesh.scale.set(1.05, 1.15, 1.25);
+    this.shieldMesh.position.set(0, 1.45, 0);
+    this.shieldMesh.userData.skipAO = true;
+    this.shieldMesh.castShadow = false;
+    this.shieldMesh.receiveShadow = false;
+    this.shieldMesh.visible = false;
+    this.group.add(this.shieldMesh);
 
     this.wheelsGroup = new THREE.Group();
     this.wheelsGroup.name = 'kart-wheels';
@@ -3416,6 +3443,16 @@ export class RallyKartRig {
     this.applyNightLightsState();
   }
 
+  public setShieldActive(active: boolean, time = 0): void {
+    this.shieldMesh.visible = active;
+    if (!active) return;
+    const pulse = 1 + Math.sin(time * 4.2) * 0.035;
+    this.shieldMesh.scale.set(1.05 * pulse, 1.15 * pulse, 1.25 * pulse);
+    const hue = (((time * 0.18) % 1) + 1) % 1;
+    this.shieldMaterial.emissive.setHSL(hue, 0.85, 0.6);
+    this.shieldMaterial.emissiveIntensity = 0.42 + Math.sin(time * 5.0) * 0.12;
+  }
+
   private applyNightLightsState(): void {
     const level = this.nightLightIntensity;
     const active = level > 0.01;
@@ -3740,5 +3777,8 @@ export class RallyKartRig {
 
     this.underglowRing.geometry.dispose();
     this.underglowMaterial.dispose();
+
+    this.shieldMesh.geometry.dispose();
+    this.shieldMaterial.dispose();
   }
 }

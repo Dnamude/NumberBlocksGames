@@ -1,8 +1,10 @@
 import { FamilyVoiceStore } from '../audio/FamilyVoiceStore';
 import {
   ALL_NUMBERBLOCK_IDS,
+  COURSE_LAYOUT_SPECS,
   NUMBERBLOCK_SPECS,
   NUMBER_WORDS,
+  RACER_ABILITIES,
 } from '../data/numberblocks';
 import { STICKER_CATALOG, STICKER_MAP, StickerStore } from '../data/stickers';
 import { FAMILY_VOICE_SLOTS, FamilyVoiceSlot } from '../data/voiceManifest';
@@ -15,6 +17,7 @@ import {
   AtmosphereTheme,
   CarSpeedSetting,
   CountArchBehavior,
+  CourseLayoutSetting,
   DesktopQualityTier,
   GameMode,
   GameScreen,
@@ -473,6 +476,84 @@ function createRebuildWrenchIcon(className?: string): SVGSVGElement {
   return svg;
 }
 
+function createCourseRoadIcon(className?: string): SVGSVGElement {
+  const svg = createSvgIcon('0 0 24 24', [
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M5 20C5 13 10 13 12 9.5C13.6 6.7 13.8 4.8 14 3.5',
+        stroke: 'currentColor',
+        'stroke-width': '2.4',
+        'stroke-linecap': 'round',
+      },
+    },
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M19 20C19 14.5 15.6 13.2 14.8 10.5C14.3 8.8 15.2 5.8 16.2 3.5',
+        stroke: 'currentColor',
+        'stroke-width': '2.4',
+        'stroke-linecap': 'round',
+      },
+    },
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M12 19.5v-2.2M12 14.3l1.2-2.2M14.4 8.5l.6-2',
+        stroke: 'currentColor',
+        'stroke-width': '2',
+        'stroke-linecap': 'round',
+      },
+    },
+  ]);
+  if (className) svg.setAttribute('class', className);
+  return svg;
+}
+
+function createLightningIcon(className?: string): SVGSVGElement {
+  const svg = createSvgIcon('0 0 24 24', [
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M13.5 2.5 5.5 13h5.5l-1.5 8.5 9-11.5H13l.5-7.5Z',
+        fill: 'currentColor',
+        stroke: 'currentColor',
+        'stroke-width': '1.4',
+        'stroke-linejoin': 'round',
+      },
+    },
+  ]);
+  if (className) svg.setAttribute('class', className);
+  return svg;
+}
+
+function createShieldIcon(className?: string): SVGSVGElement {
+  const svg = createSvgIcon('0 0 24 24', [
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M12 2.8 4.8 5.8v5.5c0 4.6 3.1 8.8 7.2 10 4.1-1.2 7.2-5.4 7.2-10V5.8L12 2.8Z',
+        fill: 'currentColor',
+        stroke: 'currentColor',
+        'stroke-width': '1.6',
+        'stroke-linejoin': 'round',
+      },
+    },
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M9 12.2 11.2 14.4 15.4 9.8',
+        stroke: '#ffffff',
+        'stroke-width': '2.2',
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+      },
+    },
+  ]);
+  if (className) svg.setAttribute('class', className);
+  return svg;
+}
+
 function formatOrdinal(n: number): string {
   const mod100 = n % 100;
   if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
@@ -653,6 +734,7 @@ export class UIManager {
   private readonly screens: Record<GameScreen, HTMLElement>;
 
   // Title elements
+  private titleSubtitleEl!: HTMLElement;
   private modeCruiseCard!: HTMLButtonElement;
   private modeMathCard!: HTMLButtonElement;
   private modeTimesCard!: HTMLButtonElement;
@@ -660,6 +742,7 @@ export class UIManager {
   private modeMathDescEl!: HTMLElement;
   private titleRaceOpsWrap!: HTMLElement;
   private titleRaceOpsButtons = new Map<RaceMathOpsSetting, HTMLButtonElement>();
+  private titleCourseButtons = new Map<CourseLayoutSetting, HTMLButtonElement>();
   private titleRacerChipNum!: HTMLElement;
   private titleRacerChipLabel!: HTMLElement;
   private titleStickersCountEl!: HTMLElement;
@@ -669,6 +752,9 @@ export class UIManager {
   private garageNameEl!: HTMLElement;
   private garageWheelPill!: HTMLElement;
   private garageCatchphraseEl!: HTMLElement;
+  private garagePowerRow!: HTMLElement;
+  private garagePowerTagEl!: HTMLElement;
+  private garagePowerDescEl!: HTMLElement;
   private garageRebuildNoteEl!: HTMLElement;
   private garageCountPill!: HTMLElement;
   private garageCountStepEl!: HTMLElement;
@@ -684,6 +770,12 @@ export class UIManager {
   private hudRacerName!: HTMLElement;
   private hudRacerWheels!: HTMLElement;
   private hudRacerWheelsText!: HTMLElement;
+  private hudPowerPill!: HTMLElement;
+  private hudPowerIconWrap!: HTMLElement;
+  private hudPowerIconBolt!: SVGSVGElement;
+  private hudPowerIconShield!: SVGSVGElement;
+  private hudPowerNameEl!: HTMLElement;
+  private hudPowerStatusEl!: HTMLElement;
   private hudRebuildGoalWrap!: HTMLElement;
   private hudRebuildGoalPill!: HTMLElement;
   private hudRebuildStatusPill!: HTMLElement;
@@ -763,6 +855,7 @@ export class UIManager {
   private togglePitStop!: HTMLButtonElement;
   private toggleDramaticSlowMo!: HTMLButtonElement;
   private toggleSplitObstacles!: HTMLButtonElement;
+  private toggleRacerAbilities!: HTMLButtonElement;
   private magnetSlider!: HTMLInputElement;
   private magnetBadgeEl!: HTMLElement;
   private roamingOnesSlider!: HTMLInputElement;
@@ -770,6 +863,7 @@ export class UIManager {
   private toggleDesktopTouchControls: HTMLButtonElement | null = null;
   private segSpeedButtons = new Map<CarSpeedSetting, HTMLButtonElement>();
   private segLengthButtons = new Map<RaceLengthSetting, HTMLButtonElement>();
+  private segCourseButtons = new Map<CourseLayoutSetting, HTMLButtonElement>();
   private segArchButtons = new Map<CountArchBehavior, HTMLButtonElement>();
   private segRaceOpsButtons = new Map<RaceMathOpsSetting, HTMLButtonElement>();
   private segAtmosphereButtons = new Map<AtmosphereTheme, HTMLButtonElement>();
@@ -917,11 +1011,15 @@ export class UIManager {
     }
 
     const rallyRibbon = el('div', 'nb-logo-rally-ribbon', 'RALLY!');
+    const initialCourse: CourseLayoutSetting =
+      this.settings.courseLayout ?? 'grand-prix';
     const subtitle = el(
       'div',
       'nb-logo-subtitle nb-title-sub',
-      'Mount Numberland Pedal-Car Adventure'
+      COURSE_LAYOUT_SPECS[initialCourse]?.subtitle ??
+        'Mount Numberland Pedal-Car Adventure'
     );
+    this.titleSubtitleEl = subtitle;
     logoStack.append(wordRow, rallyRibbon, subtitle);
 
     const gearWrap = el('div', 'nb-title-gear-wrap');
@@ -1039,6 +1137,37 @@ export class UIManager {
     this.listen(playNowBtn, 'click', () => this.handlers.onStartRace());
 
     actions.append(pickRacerBtn, playNowBtn);
+
+    const courseBar = el('div', 'nb-course-bar');
+    courseBar.setAttribute('role', 'group');
+    courseBar.setAttribute('aria-label', 'Course Track');
+    const courseLeadIcon = el('span', 'nb-course-bar-lead');
+    courseLeadIcon.appendChild(createCourseRoadIcon('nb-course-icon'));
+    courseBar.appendChild(courseLeadIcon);
+
+    const courseOptions: Array<{
+      value: CourseLayoutSetting;
+      fullLabel: string;
+      shortLabel: string;
+    }> = [
+      { value: 'classic', fullLabel: 'Mount Numberland', shortLabel: 'Classic' },
+      { value: 'grand-prix', fullLabel: 'Switchback GP', shortLabel: 'Grand Prix' },
+      { value: 'coaster', fullLabel: 'Sky Coaster', shortLabel: 'Coaster' },
+    ];
+    for (const opt of courseOptions) {
+      const btn = el('button', 'nb-course-pill-btn') as HTMLButtonElement;
+      btn.type = 'button';
+      btn.append(
+        el('span', 'nb-course-label-full', opt.fullLabel),
+        el('span', 'nb-course-label-short', opt.shortLabel)
+      );
+      this.listen(btn, 'click', () =>
+        this.patchSetting({ courseLayout: opt.value })
+      );
+      this.titleCourseButtons.set(opt.value, btn);
+      courseBar.appendChild(btn);
+    }
+
     if (IS_DESKTOP_EDITION) {
       const themeBar = el('div', 'nb-theme-bar');
       themeBar.setAttribute('role', 'group');
@@ -1065,9 +1194,11 @@ export class UIManager {
         themeBar.appendChild(btn);
       }
 
-      bottom.append(modeGrid, themeBar, raceOpsWrap, actions);
+      const pillsRow = el('div', 'nb-title-pills-row');
+      pillsRow.append(themeBar, courseBar);
+      bottom.append(modeGrid, pillsRow, raceOpsWrap, actions);
     } else {
-      bottom.append(modeGrid, raceOpsWrap, actions);
+      bottom.append(modeGrid, courseBar, raceOpsWrap, actions);
     }
     screen.append(top, bottom);
 
@@ -1143,7 +1274,11 @@ export class UIManager {
       'nb-garage-catchphrase',
       'Four! Four-wheel drive!'
     );
-    info.append(nameRow, this.garageCatchphraseEl);
+    this.garagePowerRow = el('div', 'nb-garage-power-row');
+    this.garagePowerTagEl = el('span', 'nb-garage-power-tag');
+    this.garagePowerDescEl = el('span', 'nb-garage-power-desc');
+    this.garagePowerRow.append(this.garagePowerTagEl, this.garagePowerDescEl);
+    info.append(nameRow, this.garageCatchphraseEl, this.garagePowerRow);
     banner.append(this.garageNumBadge, info);
 
     const topActions = el('div', 'nb-garage-top-actions');
@@ -1285,8 +1420,9 @@ export class UIManager {
     // Top row
     const top = el('div', 'nb-hud-top');
 
-    // Top-Left: Live Racer Badge + Numberblobs
-    const left = el('div', 'nb-hud-left');
+    // Top-Left: Live Racer Badge + Numberblobs + In-Race Power Pill
+    const left = el('div', 'nb-hud-left nb-hud-left-stack');
+    const leftTopRow = el('div', 'nb-hud-left-row');
     const racerBadge = el('div', 'nb-card nb-racer-badge');
     this.hudMiniGrid = el('div', 'nb-mini-grid');
     const racerMeta = el('div', 'nb-racer-badge-meta');
@@ -1311,7 +1447,23 @@ export class UIManager {
     this.hudRebuildStatusPill = el('span', 'nb-rebuild-status-pill is-ready', 'Full Power! ★');
     this.hudRebuildGoalWrap.append(this.hudRebuildGoalPill, this.hudRebuildStatusPill);
 
-    left.append(racerBadge, this.hudRebuildGoalWrap, blobsPill);
+    leftTopRow.append(racerBadge, this.hudRebuildGoalWrap, blobsPill);
+
+    this.hudPowerPill = el('div', 'nb-card nb-hud-power-pill');
+    this.hudPowerIconWrap = el('span', 'nb-hud-power-icon');
+    this.hudPowerIconBolt = createLightningIcon('nb-hud-power-svg is-bolt');
+    this.hudPowerIconShield = createShieldIcon('nb-hud-power-svg is-shield');
+    this.hudPowerIconShield.style.display = 'none';
+    this.hudPowerIconWrap.append(this.hudPowerIconBolt, this.hudPowerIconShield);
+    this.hudPowerNameEl = el('span', 'nb-hud-power-name', '');
+    this.hudPowerStatusEl = el('span', 'nb-hud-power-status', '');
+    this.hudPowerPill.append(
+      this.hudPowerIconWrap,
+      this.hudPowerNameEl,
+      this.hudPowerStatusEl
+    );
+
+    left.append(leftTopRow, this.hudPowerPill);
 
     // Top-Center: Count Track / Rally Progress + Commentary Pill
     const center = el('div', 'nb-hud-center');
@@ -2026,6 +2178,17 @@ export class UIManager {
       () => this.patchSetting({ splitObstacles: !this.settings.splitObstacles })
     );
 
+    // Car Powers & Abilities toggle
+    this.toggleRacerAbilities = this.addToggleRow(
+      drawer,
+      'Car Powers & Abilities',
+      'Each Numberblock gets a unique power! Turn off for equal-speed racing',
+      () =>
+        this.patchSetting({
+          racerAbilities: !(this.settings.racerAbilities !== false),
+        })
+    );
+
     // Roaming 1s on Road Slider (0–8, step 1)
     const roamingRow = el('div', 'nb-setting-row nb-setting-row--stacked');
     const roamingHead = el('div', 'nb-setting-slider-head');
@@ -2054,6 +2217,35 @@ export class UIManager {
     });
     roamingRow.append(roamingHead, this.roamingOnesSlider);
     drawer.appendChild(roamingRow);
+
+    // Course Track: Classic | Grand Prix | Coaster
+    const courseRow = el('div', 'nb-setting-row nb-setting-row--stacked');
+    const courseLabels = el('div', 'nb-setting-label-wrap');
+    courseLabels.append(
+      el('span', 'nb-setting-label', 'Course Track'),
+      el(
+        'span',
+        'nb-setting-hint',
+        'Mount Numberland, Switchback GP, or Sky Coaster Hills'
+      )
+    );
+    const courseSegGroup = el('div', 'nb-segment-group nb-segment-group--3');
+    const courseSettingOptions: Array<{ value: CourseLayoutSetting; label: string }> = [
+      { value: 'classic', label: 'Classic' },
+      { value: 'grand-prix', label: 'Grand Prix' },
+      { value: 'coaster', label: 'Coaster' },
+    ];
+    for (const opt of courseSettingOptions) {
+      const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
+      btn.type = 'button';
+      this.listen(btn, 'click', () =>
+        this.patchSetting({ courseLayout: opt.value })
+      );
+      this.segCourseButtons.set(opt.value, btn);
+      courseSegGroup.appendChild(btn);
+    }
+    courseRow.append(courseLabels, courseSegGroup);
+    drawer.appendChild(courseRow);
 
     // Atmosphere Theme: Morning | Sunset | Starlight (available on both Web & Desktop!)
     const atmosphereRow = el('div', 'nb-setting-row nb-setting-row--stacked');
@@ -2588,6 +2780,7 @@ export class UIManager {
     this.garageNameEl.textContent = spec.name;
     this.garageWheelPill.textContent = spec.carStyleName;
     this.garageCatchphraseEl.textContent = spec.catchphrase;
+    this.updateGaragePowerCard();
 
     // Auto-switch garage tab so the selected racer is always visible
     const targetTab = id > 10 ? '11-20' : '1-10';
@@ -2597,6 +2790,32 @@ export class UIManager {
 
     for (const [tileId, tile] of this.racerTiles.entries()) {
       tile.classList.toggle('is-selected', tileId === id);
+    }
+  }
+
+  private updateGaragePowerCard(): void {
+    if (!this.garagePowerRow) return;
+    const abilitiesOn = this.settings.racerAbilities !== false;
+    if (abilitiesOn) {
+      const ability = RACER_ABILITIES[clampNumberblockId(this.selectedRacer)];
+      this.garagePowerRow.classList.remove('is-off');
+      this.garagePowerTagEl.textContent = `${ability.shortTag} • ${ability.name}`;
+      this.garagePowerTagEl.style.background = ability.badgeColor;
+      this.garagePowerTagEl.style.color = getReadableBadgeTextColor(
+        ability.badgeColor
+      );
+      this.garagePowerTagEl.style.borderColor = '#ffffff';
+      this.garagePowerDescEl.textContent = ability.description;
+      this.garagePowerDescEl.hidden = false;
+    } else {
+      this.garagePowerRow.classList.add('is-off');
+      this.garagePowerTagEl.textContent =
+        'Equal-Speed Racing • Turn on Car Powers in Settings';
+      this.garagePowerTagEl.style.background = '';
+      this.garagePowerTagEl.style.color = '';
+      this.garagePowerTagEl.style.borderColor = '';
+      this.garagePowerDescEl.textContent = '';
+      this.garagePowerDescEl.hidden = true;
     }
   }
 
@@ -2632,6 +2851,38 @@ export class UIManager {
     this.hudRacerName.textContent = spec.name;
     this.hudRacerWheelsText.textContent = String(hud.currentNumber);
     this.hudBlobsValue.textContent = String(hud.blobsCollected);
+
+    const abilitiesEnabled = this.settings.racerAbilities !== false;
+    const abilityName = hud.abilityName?.trim() ?? '';
+    if (!abilitiesEnabled || !abilityName) {
+      this.hudPowerPill.classList.remove('is-visible', 'is-triggered', 'has-shield');
+    } else {
+      const shieldActive = Boolean(hud.shieldActive);
+      const triggered = Boolean(hud.abilityTriggered);
+      this.hudPowerPill.classList.add('is-visible');
+      this.hudPowerPill.classList.toggle('is-triggered', triggered);
+      this.hudPowerPill.classList.toggle('has-shield', shieldActive);
+
+      this.hudPowerIconBolt.style.display = shieldActive ? 'none' : 'block';
+      this.hudPowerIconShield.style.display = shieldActive ? 'block' : 'none';
+
+      const accent =
+        hud.abilityColor && hud.abilityColor.trim().toLowerCase() !== '#ffffff'
+          ? hud.abilityColor
+          : '#29B6F6';
+      this.hudPowerIconWrap.style.backgroundColor = accent;
+      this.hudPowerIconWrap.style.color = getReadableBadgeTextColor(accent);
+
+      this.hudPowerNameEl.textContent = abilityName;
+      const statusText = hud.abilityStatus?.trim() ?? '';
+      if (statusText) {
+        this.hudPowerStatusEl.textContent = statusText;
+        this.hudPowerStatusEl.hidden = false;
+      } else {
+        this.hudPowerStatusEl.textContent = '';
+        this.hudPowerStatusEl.hidden = true;
+      }
+    }
 
     const isCruiseWithArches =
       hud.mode === 'count-cruise' && this.settings.countArchBehavior !== 'off';
@@ -3690,6 +3941,10 @@ export class UIManager {
       this.toggleSplitObstacles,
       settings.splitObstacles !== false
     );
+    this.setToggleState(
+      this.toggleRacerAbilities,
+      settings.racerAbilities !== false
+    );
 
     const magnetStrength = Math.max(
       0,
@@ -3735,6 +3990,24 @@ export class UIManager {
     for (const [lenVal, btn] of this.segLengthButtons.entries()) {
       btn.classList.toggle('is-active', settings.raceLength === lenVal);
     }
+    const courseLayout: CourseLayoutSetting =
+      settings.courseLayout ?? 'grand-prix';
+    for (const [layoutVal, btn] of this.segCourseButtons.entries()) {
+      const isAct = courseLayout === layoutVal;
+      btn.classList.toggle('is-active', isAct);
+      btn.setAttribute('aria-pressed', String(isAct));
+    }
+    for (const [layoutVal, btn] of this.titleCourseButtons.entries()) {
+      const isAct = courseLayout === layoutVal;
+      btn.classList.toggle('is-active', isAct);
+      btn.setAttribute('aria-pressed', String(isAct));
+    }
+    if (this.titleSubtitleEl) {
+      this.titleSubtitleEl.textContent =
+        COURSE_LAYOUT_SPECS[courseLayout]?.subtitle ??
+        COURSE_LAYOUT_SPECS['grand-prix'].subtitle;
+    }
+
     const archBehavior: CountArchBehavior = settings.countArchBehavior ?? 'keep';
     for (const [archVal, btn] of this.segArchButtons.entries()) {
       btn.classList.toggle('is-active', archBehavior === archVal);
@@ -3775,6 +4048,8 @@ export class UIManager {
       btn.classList.toggle('is-active', isAct);
       btn.setAttribute('aria-pressed', String(isAct));
     }
+
+    this.updateGaragePowerCard();
 
     const qualityTier: DesktopQualityTier = settings.desktopQuality ?? 'ultra';
     for (const [qVal, btn] of this.segQualityButtons.entries()) {
@@ -3905,9 +4180,11 @@ export class UIManager {
     this.voiceSlotControls.clear();
     this.segSpeedButtons.clear();
     this.segLengthButtons.clear();
+    this.segCourseButtons.clear();
     this.segArchButtons.clear();
     this.segRaceOpsButtons.clear();
     this.titleRaceOpsButtons.clear();
+    this.titleCourseButtons.clear();
     this.segAtmosphereButtons.clear();
     this.titleThemeButtons.clear();
     this.segQualityButtons.clear();

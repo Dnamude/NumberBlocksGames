@@ -1,5 +1,6 @@
+import { COURSE_LAYOUT_SPECS } from '../data/numberblocks';
 import { IS_DESKTOP_EDITION } from '../platform/capabilities';
-import { AtmosphereTheme, HudState } from '../types/game';
+import { AtmosphereTheme, CourseLayoutSetting, HudState } from '../types/game';
 
 export interface DesktopHudHandlers {
   onTogglePhotoMode: () => void;
@@ -198,6 +199,7 @@ export class DesktopHud {
 
   private container: HTMLElement | null = null;
   private minimapCard: HTMLElement | null = null;
+  private minimapTitleEl: HTMLElement | null = null;
   private minimapCanvas: HTMLCanvasElement | null = null;
   private minimapCtx: CanvasRenderingContext2D | null = null;
 
@@ -230,6 +232,7 @@ export class DesktopHud {
   private isVisible = false;
   private isPhotoMode = false;
   private currentTheme: AtmosphereTheme = 'morning';
+  private currentCourseLayout: CourseLayoutSetting | null = null;
   private lastGamepadPrompt: boolean | null = null;
   private disposed = false;
   private readonly cleanups: Array<() => void> = [];
@@ -255,6 +258,7 @@ export class DesktopHud {
     const minimapCard = el('div', 'nb-minimap-card');
     const minimapHead = el('div', 'nb-minimap-head');
     const minimapTitle = el('span', 'nb-minimap-title', 'COURSE MAP');
+    this.minimapTitleEl = minimapTitle;
     minimapHead.appendChild(minimapTitle);
 
     const canvas = document.createElement('canvas');
@@ -618,6 +622,14 @@ export class DesktopHud {
         : 'A/D Steer • SPACE Hop • SHIFT Drift • P Photo';
     }
 
+    if (hud.courseLayout && hud.courseLayout !== this.currentCourseLayout) {
+      this.currentCourseLayout = hud.courseLayout;
+      if (this.minimapTitleEl) {
+        this.minimapTitleEl.textContent =
+          COURSE_LAYOUT_SPECS[hud.courseLayout].minimapTitle;
+      }
+    }
+
     if (hud.atmosphereTheme && hud.atmosphereTheme !== this.currentTheme) {
       this.setActiveTheme(hud.atmosphereTheme);
     }
@@ -710,8 +722,10 @@ export class DesktopHud {
     this.container?.remove();
     this.container = null;
     this.minimapCard = null;
+    this.minimapTitleEl = null;
     this.minimapCanvas = null;
     this.minimapCtx = null;
+    this.currentCourseLayout = null;
     this.speedoCard = null;
     this.speedoArcFill = null;
     this.speedoValueEl = null;

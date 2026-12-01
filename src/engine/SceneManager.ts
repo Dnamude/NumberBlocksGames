@@ -68,6 +68,9 @@ export class SceneManager {
   private readonly currentLookAt = new THREE.Vector3();
   private readonly tempVecA = new THREE.Vector3();
   private readonly tempVecB = new THREE.Vector3();
+  private readonly worldUp = new THREE.Vector3(0, 1, 0);
+  private readonly desiredCamUp = new THREE.Vector3(0, 1, 0);
+  private readonly currentCamUp = new THREE.Vector3(0, 1, 0);
   private cameraInitialized = false;
   private disposed = false;
 
@@ -1140,16 +1143,17 @@ export class SceneManager {
 
   public setCameraFollow(
     targetPos: THREE.Vector3,
-    targetForward: THREE.Vector3,
+    tangent: THREE.Vector3,
     dt: number,
     speedRatio: number,
-    isAirborne: boolean
+    isAirborne: boolean,
+    bankUp?: THREE.Vector3
   ): void {
     if (this.disposed) return;
 
     const clampedSpeed = Math.max(0, Math.min(1.3, speedRatio));
     const portraitFactor = this.getPortraitFactor();
-    const fwd = this.tempVecA.copy(targetForward);
+    const fwd = this.tempVecA.copy(tangent);
     if (fwd.lengthSq() < 0.0001) {
       fwd.set(0, 0, 1);
     } else {
@@ -1172,16 +1176,25 @@ export class SceneManager {
       .addScaledVector(fwd, lookAhead);
     this.desiredLookAt.y += (isAirborne ? 1.85 : 1.35) + portraitFactor * 0.25;
 
+    if (bankUp) {
+      this.desiredCamUp.copy(this.worldUp).lerp(bankUp, 0.32).normalize();
+    } else {
+      this.desiredCamUp.copy(this.worldUp);
+    }
+
     const posAlpha = 1 - Math.exp(-Math.min(dt, 0.1) * 9.5);
     const lookAlpha = 1 - Math.exp(-Math.min(dt, 0.1) * 12.0);
+    const upAlpha = 1 - Math.exp(-Math.min(dt, 0.1) * 7.5);
 
     if (!this.cameraInitialized) {
       this.camera.position.copy(this.desiredCamPos);
       this.currentLookAt.copy(this.desiredLookAt);
+      this.currentCamUp.copy(this.desiredCamUp);
       this.cameraInitialized = true;
     } else {
       this.camera.position.lerp(this.desiredCamPos, posAlpha);
       this.currentLookAt.lerp(this.desiredLookAt, lookAlpha);
+      this.currentCamUp.lerp(this.desiredCamUp, upAlpha).normalize();
     }
 
     // Apply subtle damped sinusoidal camera shake for tactile ramp landings, bumps & boosts
@@ -1214,6 +1227,7 @@ export class SceneManager {
       }
     }
 
+    this.camera.up.copy(this.currentCamUp);
     this.camera.lookAt(this.currentLookAt);
 
     // Dynamic Mario-Kart FOV kick scaled for wide road visibility on portrait & foldables
@@ -1295,6 +1309,8 @@ export class SceneManager {
       this.currentLookAt.lerp(this.desiredLookAt, blend);
     }
 
+    this.camera.up.set(0, 1, 0);
+    this.currentCamUp.set(0, 1, 0);
     this.camera.lookAt(this.currentLookAt);
 
     // Subtle cinematic FOV pull-back into the race chase FOV
@@ -1328,6 +1344,8 @@ export class SceneManager {
     this.camera.position.set(x, y, z);
     this.tempVecB.set(center.x, center.y + lookAtY, center.z);
     this.currentLookAt.copy(this.tempVecB);
+    this.camera.up.set(0, 1, 0);
+    this.currentCamUp.set(0, 1, 0);
     this.camera.lookAt(this.tempVecB);
     this.cameraInitialized = false;
 
@@ -1403,6 +1421,8 @@ export class SceneManager {
     const lookAlpha = 1 - Math.exp(-safeDt * 14);
     this.camera.position.lerp(this.desiredCamPos, posAlpha);
     this.currentLookAt.lerp(this.desiredLookAt, lookAlpha);
+    this.camera.up.set(0, 1, 0);
+    this.currentCamUp.set(0, 1, 0);
     this.camera.lookAt(this.currentLookAt);
 
     // Telephoto cinema FOV zoom-in during peak transformation

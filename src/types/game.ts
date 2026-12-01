@@ -84,8 +84,31 @@ export interface NumberblockSpec {
 
 export type CountArchBehavior = 'off' | 'keep' | 'step-up' | 'transform';
 export type RaceMathOpsSetting = 'add-sub' | 'all-ops';
+export type CourseLayoutSetting = 'classic' | 'grand-prix' | 'coaster';
 export type AtmosphereTheme = 'morning' | 'sunset' | 'starlight';
 export type DesktopQualityTier = 'ultra' | 'high' | 'balanced';
+
+export type RacerAbilityKind =
+  | 'slipstream'
+  | 'air-ace'
+  | 'boost-charge'
+  | 'terrain-armor'
+  | 'blob-surge'
+  | 'lucky-dice'
+  | 'rainbow-shield'
+  | 'apex-master'
+  | 'sneeze-jet'
+  | 'rocket-start'
+  | 'overtake-sprint';
+
+export interface RacerAbilitySpec {
+  id: NumberblockId;
+  kind: RacerAbilityKind;
+  name: string;
+  shortTag: string;
+  description: string;
+  badgeColor: string;
+}
 
 export interface NumberblockLayoutOverride {
   cols: number;
@@ -110,6 +133,8 @@ export interface ParentSettings {
   splitObstacles: boolean;
   /** Number of friendly roaming Numberblock 1 buddies on the road (0..8) */
   roamingOnesCount: number;
+  courseLayout: CourseLayoutSetting;
+  racerAbilities: boolean;
   atmosphereTheme: AtmosphereTheme;
   desktopQuality: DesktopQualityTier;
   showTouchControlsOnDesktop: boolean;
@@ -194,6 +219,12 @@ export interface HudState {
   isPhotoMode?: boolean;
   activeGamepad?: boolean;
   atmosphereTheme?: AtmosphereTheme;
+  courseLayout?: CourseLayoutSetting;
+  abilityName?: string;
+  abilityStatus?: string;
+  abilityColor?: string;
+  abilityTriggered?: boolean;
+  shieldActive?: boolean;
 }
 
 export interface PodiumResult {

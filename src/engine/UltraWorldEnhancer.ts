@@ -519,19 +519,22 @@ export class UltraWorldEnhancer {
 
   private computeHillYAt(s: number, absLat: number, sideSign: -1 | 1): number {
     const sVal = s + 28;
-    // Matches TrackBuilder.buildHillsideGeometry latOffsets [12.1, 18, 28, 48]
+    // Matches TrackBuilder.buildHillsideGeometry latOffsets [roadHalfWidth + 1.15, roadHalfWidth + 7.0, roadHalfWidth + 17.0, 48]
+    const lat0 = this.track.roadHalfWidth + 1.15;
+    const lat1 = this.track.roadHalfWidth + 7.0;
+    const lat2 = this.track.roadHalfWidth + 17.0;
     const y0 = -0.08;
     const y1 = -0.22 + Math.sin(sVal * 0.04 + sideSign) * 0.32;
     const y2 = 1.2 + Math.sin(sVal * 0.032 + sideSign * 1.4) * 1.35;
     const y3 = 4.6 + Math.sin(sVal * 0.024 + sideSign * 2.1) * 2.6;
 
-    if (absLat <= 18) {
-      return THREE.MathUtils.lerp(y0, y1, THREE.MathUtils.clamp((absLat - 12.1) / (18 - 12.1), 0, 1));
+    if (absLat <= lat1) {
+      return THREE.MathUtils.lerp(y0, y1, THREE.MathUtils.clamp((absLat - lat0) / (lat1 - lat0), 0, 1));
     }
-    if (absLat <= 28) {
-      return THREE.MathUtils.lerp(y1, y2, THREE.MathUtils.clamp((absLat - 18) / (28 - 18), 0, 1));
+    if (absLat <= lat2) {
+      return THREE.MathUtils.lerp(y1, y2, THREE.MathUtils.clamp((absLat - lat1) / (lat2 - lat1), 0, 1));
     }
-    return THREE.MathUtils.lerp(y2, y3, THREE.MathUtils.clamp((absLat - 28) / (48 - 28), 0, 1));
+    return THREE.MathUtils.lerp(y2, y3, THREE.MathUtils.clamp((absLat - lat2) / (48 - lat2), 0, 1));
   }
 
   private buildGrassBladeGeometry(): THREE.BufferGeometry {
@@ -634,7 +637,9 @@ export class UltraWorldEnhancer {
       const s = slice.s + (rand() - 0.5) * 2.0;
       const sample = slice.sample;
       const side: -1 | 1 = rand() > 0.5 ? 1 : -1;
-      const absLat = 12.6 + Math.pow(rand(), 1.15) * (30.0 - 12.6);
+      const minLat = this.track.roadHalfWidth + 1.6;
+      const maxLat = this.track.roadHalfWidth + 19.0;
+      const absLat = minLat + Math.pow(rand(), 1.15) * (maxLat - minLat);
 
       pos.copy(sample.position).addScaledVector(sample.right, side * absLat);
       if (this.track.getRoadClearanceXZ(pos.x, pos.z).edgeClearance < 1.8) {

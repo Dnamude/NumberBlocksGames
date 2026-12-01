@@ -52,6 +52,16 @@ function loadSavedSettings(): ParentSettings {
         rawParsed.raceMathOps === 'add-sub' || rawParsed.raceMathOps === 'all-ops'
           ? rawParsed.raceMathOps
           : DEFAULT_PARENT_SETTINGS.raceMathOps,
+      courseLayout:
+        rawParsed.courseLayout === 'classic' ||
+        rawParsed.courseLayout === 'grand-prix' ||
+        rawParsed.courseLayout === 'coaster'
+          ? rawParsed.courseLayout
+          : DEFAULT_PARENT_SETTINGS.courseLayout,
+      racerAbilities:
+        typeof rawParsed.racerAbilities === 'boolean'
+          ? rawParsed.racerAbilities
+          : DEFAULT_PARENT_SETTINGS.racerAbilities,
       countArchBehavior:
         rawParsed.countArchBehavior === 'off' ||
         rawParsed.countArchBehavior === 'keep' ||
