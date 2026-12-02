@@ -274,17 +274,18 @@ func _refresh_biome_and_weather() -> void:
 		sun_light.light_energy = _base_sun_energy * 0.85
 		env.volumetric_fog_density = _base_vol_density * 1.45
 		env.fog_density = exp_fog_density * 1.4
-		env.ssr_max_steps = 64
+		env.ssr_max_steps = 40
 	else:
 		sun_light.light_energy = _base_sun_energy
 		env.volumetric_fog_density = _base_vol_density
 		env.fog_density = exp_fog_density
-		env.ssr_max_steps = 48
+		env.ssr_max_steps = 28
 
 	env.fog_light_color = fog_col
 	env.volumetric_fog_albedo = vol_albedo
 	env.volumetric_fog_emission = vol_emission
 	env.volumetric_fog_emission_energy = vol_emission_energy
+	apply_quality_tier(_current_quality, _is_split_screen)
 
 func apply_quality_tier(quality: String, is_split_screen: bool) -> void:
 	_ensure_nodes()
@@ -294,6 +295,7 @@ func apply_quality_tier(quality: String, is_split_screen: bool) -> void:
 	var effective := quality
 	if is_split_screen:
 		effective = "balanced"
+	var is_wet := _current_weather == "sunshower" or _current_weather == "rain"
 
 	match effective:
 		"balanced":
@@ -302,29 +304,38 @@ func apply_quality_tier(quality: String, is_split_screen: bool) -> void:
 			env.ssil_enabled = false
 			env.ssao_enabled = false
 			env.volumetric_fog_enabled = false
+			sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 			sun_light.directional_shadow_max_distance = 135.0
 		"high":
+			# Default smooth 60/120 FPS profile for Apple Silicon & laptops:
+			# Crisp HDRI IBL + AgX + SSAO + 3-split shadows, zero MoltenVK SDFGI/SSR stutter!
+			env.sdfgi_enabled = false
+			env.ssr_enabled = false
+			env.ssil_enabled = false
+			env.ssao_enabled = true
+			env.ssao_radius = 1.15
+			env.ssao_intensity = 0.95
+			env.volumetric_fog_enabled = (_current_course == "coaster")
+			sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+			sun_light.directional_shadow_max_distance = 165.0
+		_:
+			# ultra (high-end GPUs): smooth 3-cascade SDFGI + wet-only SSR (zero dry-road streaks!)
 			env.sdfgi_enabled = true
-			env.ssr_enabled = true
+			env.sdfgi_cascades = 3
+			env.sdfgi_min_cell_size = 0.65
+			env.ssr_enabled = is_wet
 			env.ssil_enabled = false
 			env.ssao_enabled = true
 			env.volumetric_fog_enabled = true
-			sun_light.directional_shadow_max_distance = 180.0
-		_:
-			# ultra
-			env.sdfgi_enabled = true
-			env.ssr_enabled = true
-			env.ssil_enabled = true
-			env.ssao_enabled = true
-			env.volumetric_fog_enabled = true
-			sun_light.directional_shadow_max_distance = 220.0
+			sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+			sun_light.directional_shadow_max_distance = 200.0
 
-func set_dof_drama(enabled: bool, focus_dist: float = 8.0, blur_amount: float = 0.08) -> void:
+func set_dof_drama(enabled: bool, focus_dist: float = 18.0, blur_amount: float = 0.035) -> void:
 	_ensure_nodes()
 	camera_attrs.dof_blur_far_enabled = enabled
-	camera_attrs.dof_blur_far_distance = maxf(2.0, focus_dist + 4.0)
-	camera_attrs.dof_blur_far_transition = maxf(3.0, focus_dist * 0.85)
-	camera_attrs.dof_blur_amount = clampf(blur_amount, 0.01, 0.35)
+	camera_attrs.dof_blur_far_distance = maxf(26.0, focus_dist + 12.0)
+	camera_attrs.dof_blur_far_transition = 10.0
+	camera_attrs.dof_blur_amount = clampf(blur_amount, 0.01, 0.045)
 
 func set_bloom_boost(active: bool) -> void:
 	_ensure_nodes()

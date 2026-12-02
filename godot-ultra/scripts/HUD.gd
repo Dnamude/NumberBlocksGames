@@ -1,10 +1,11 @@
 class_name HUD
 extends CanvasLayer
 
-## Stylized AAA toy-card UI for Numberblock Rally! Native Ultra:
-## Title Screen, Settings Modal, 3D Garage Overlay, Countdown, Race HUD
-## (with Active Power Pill, Speedometer, 2D Vector Minimap, Math Drama Banner),
-## Rebuild Pit-Stop Quiz Modal, Photo Mode Toolbar, and Podium Celebration.
+## Pixar / Toy-Box UI for Numberblock Rally! Native Ultra — matching the crisp
+## glossy bright aesthetic of the Online Web Edition with bundled Fredoka & Nunito
+## rounded typography, colorful NUMBERBLOCK letter-block logo, floating white mode
+## cards, right-side white Settings drawer, sunny Garage dock, clean Race HUD, and
+## animated colored-tile Math Drama equation card.
 
 signal play_pressed()
 signal garage_pressed()
@@ -60,7 +61,7 @@ class MinimapWidget:
 		queue_redraw()
 
 	func _to_map(world_xz: Vector2) -> Vector2:
-		var pad: float = 14.0
+		var pad: float = 12.0
 		var w: float = maxf(20.0, size.x - pad * 2.0)
 		var h: float = maxf(20.0, size.y - pad * 2.0)
 		var span_x: float = maxf(40.0, _bounds_max.x - _bounds_min.x)
@@ -70,72 +71,114 @@ class MinimapWidget:
 		return Vector2(pad + nx * w, pad + ny * h)
 
 	func _draw() -> void:
-		draw_rect(Rect2(Vector2.ZERO, size), Color(0.06, 0.10, 0.18, 0.72), true)
 		if track_pts.size() >= 2:
 			var poly := PackedVector2Array()
 			for p in track_pts:
 				poly.append(_to_map(p))
-			draw_polyline(poly, Color("#1E293B"), 9.0, true)
-			draw_polyline(poly, Color("#94A3B8"), 4.5, true)
-			draw_circle(poly[0], 5.0, Color("#FFFFFF"))
-			draw_circle(poly[poly.size() - 1], 6.0, Color("#FFD54F"))
+			draw_polyline(poly, Color("#CBD5E1"), 9.0, true)
+			draw_polyline(poly, Color("#475569"), 5.0, true)
+			draw_circle(poly[0], 4.5, Color("#22C55E"))
+			draw_circle(poly[poly.size() - 1], 5.5, Color("#F59E0B"))
 		for rp in rival_positions:
-			draw_circle(_to_map(rp), 4.2, Color("#F8FAFC"))
+			draw_circle(_to_map(rp), 4.2, Color("#64748B"))
+			draw_circle(_to_map(rp), 2.8, Color("#FFFFFF"))
 		if has_p2:
-			draw_circle(_to_map(player2_pos), 7.5, Color("#FFFFFF"))
+			draw_circle(_to_map(player2_pos), 7.5, Color("#0F172A"))
 			draw_circle(_to_map(player2_pos), 5.5, player2_color)
-		draw_circle(_to_map(player_pos), 8.0, Color("#FFFFFF"))
+		draw_circle(_to_map(player_pos), 8.2, Color("#0F172A"))
 		draw_circle(_to_map(player_pos), 6.0, player_color)
 
 
 var selected_mode: String = "rally-math"
 var selected_racer: int = 4
 
+# Fonts
+var _font_display: Font
+var _font_display_med: Font
+var _font_body_bold: Font
+var _font_body: Font
+var _ui_theme: Theme
+
+# Screens / Overlays
 var _root: Control
 var _title_screen: Control
 var _garage_screen: Control
 var _race_hud: Control
-var _settings_modal: Control
+var _settings_drawer: Control
+var _stickers_modal: Control
 var _pitstop_modal: Control
 var _podium_screen: Control
 var _pause_modal: Control
 var _photo_bar: Control
+
+# Countdown tile
+var _countdown_card: PanelContainer
 var _countdown_lbl: Label
 
-# Dynamic UI refs
-var _mode_buttons: Dictionary = {}
-var _atmo_buttons: Dictionary = {}
-var _course_buttons: Dictionary = {}
-var _split_btn: Button
-var _title_racer_btn: Button
+# Title screen dynamic refs
+var _title_stickers_lbl: Label
+var _title_course_sub_lbl: Label
+var _title_split_btn: Button
+var _title_atmo_btn: Button
+var _title_racer_badge_panel: PanelContainer
+var _title_racer_badge_lbl: Label
+var _title_racer_text_lbl: Label
+var _mode_cards: Dictionary = {} # id -> {panel, check_badge, accent}
+var _course_pills: Dictionary = {} # id -> Button
 
+# Stickers modal ref
+var _stickers_grid: GridContainer
+var _stickers_count_lbl: Label
+
+# Settings drawer segmented refreshers
+var _settings_refreshers: Array[Callable] = []
+
+# Garage screen refs
 var _garage_drag_pad: Control
+var _garage_page: int = 0 # 0 = 1..10, 1 = 11..20
+var _garage_tab_1_10: Button
+var _garage_tab_11_20: Button
+var _garage_dock_row: HBoxContainer
 var _garage_racer_btns: Dictionary = {}
+var _garage_badge_panel: PanelContainer
+var _garage_badge_lbl: Label
 var _garage_card_title: Label
-var _garage_card_style: Label
-var _garage_card_power: Label
+var _garage_card_wheels_lbl: Label
 var _garage_card_quote: Label
+var _garage_ability_pill_panel: PanelContainer
+var _garage_ability_pill_lbl: Label
+var _garage_card_power_desc: Label
 var _garage_array_btn: Button
+var _garage_tour_panel: PanelContainer
 var _garage_tour_lbl: Label
 
-var _hud_p1_badge: Label
+# Race HUD refs
+var _hud_p1_tile: PanelContainer
+var _hud_p1_tile_lbl: Label
+var _hud_p1_name: Label
 var _hud_p1_wheels: Label
-var _hud_p2_badge: Label
-var _hud_place_lbl: Label
+var _hud_p2_pill: PanelContainer
+var _hud_p2_lbl: Label
 var _hud_stars_lbl: Label
-var _hud_commentary_lbl: Label
+var _hud_place_lbl: Label
 var _hud_progress_bar: ProgressBar
+var _hud_commentary_panel: PanelContainer
+var _hud_commentary_lbl: Label
 var _hud_speed_lbl: Label
 var _hud_power_btn: Button
 var _hud_power_bar: ProgressBar
+var _hud_drift_pill: PanelContainer
 var _hud_drift_lbl: Label
 var _minimap: MinimapWidget
 
+# Animated colored-tile Math Drama Banner
 var _drama_banner: PanelContainer
-var _drama_eq_lbl: Label
+var _drama_tiles_hb: HBoxContainer
 var _drama_sub_lbl: Label
 var _drama_timer: float = 0.0
+var _drama_pop_t: float = 0.0
 
+# Pit-stop / Podium / Photo refs
 var _pit_prompt_lbl: Label
 var _pit_eq_lbl: Label
 var _pit_choice_btns: Array[Button] = []
@@ -152,6 +195,7 @@ var _dragging_garage: bool = false
 func _ready() -> void:
 	layer = 10
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	_init_fonts_and_theme()
 	_build_ui()
 	sync_from_settings()
 	show_screen("title")
@@ -160,9 +204,88 @@ func _ready() -> void:
 func _process(dt: float) -> void:
 	if _drama_timer > 0.0:
 		_drama_timer -= dt
+		if _drama_pop_t > 0.0:
+			_drama_pop_t = maxf(0.0, _drama_pop_t - dt)
+			var u: float = 1.0 - (_drama_pop_t / 0.34)
+			var sc: float = 1.0 + sin(u * PI) * 0.14
+			if is_instance_valid(_drama_banner):
+				_drama_banner.pivot_offset = _drama_banner.size * 0.5
+				_drama_banner.scale = Vector2.ONE * sc
+		elif is_instance_valid(_drama_banner):
+			_drama_banner.scale = Vector2.ONE
 		if _drama_timer <= 0.0 and is_instance_valid(_drama_banner):
 			_drama_banner.visible = false
 
+
+func _init_fonts_and_theme() -> void:
+	var fredoka_base: Font = null
+	var nunito_base: Font = null
+	if ResourceLoader.exists("res://fonts/Fredoka-Variable.ttf"):
+		fredoka_base = load("res://fonts/Fredoka-Variable.ttf") as Font
+	if ResourceLoader.exists("res://fonts/Nunito-Variable.ttf"):
+		nunito_base = load("res://fonts/Nunito-Variable.ttf") as Font
+
+	const TAG_WGHT: int = 0x77676874 # OpenType 'wght' axis tag
+	if fredoka_base != null:
+		var fd := FontVariation.new()
+		fd.base_font = fredoka_base
+		fd.variation_opentype = {TAG_WGHT: 700}
+		_font_display = fd
+
+		var fdm := FontVariation.new()
+		fdm.base_font = fredoka_base
+		fdm.variation_opentype = {TAG_WGHT: 600}
+		_font_display_med = fdm
+	else:
+		_font_display = ThemeDB.fallback_font
+		_font_display_med = ThemeDB.fallback_font
+
+	if nunito_base != null:
+		var nb := FontVariation.new()
+		nb.base_font = nunito_base
+		nb.variation_opentype = {TAG_WGHT: 800}
+		_font_body_bold = nb
+
+		var nr := FontVariation.new()
+		nr.base_font = nunito_base
+		nr.variation_opentype = {TAG_WGHT: 700}
+		_font_body = nr
+	else:
+		_font_body_bold = _font_display
+		_font_body = _font_display_med
+
+	_ui_theme = Theme.new()
+	_ui_theme.default_font = _font_body_bold
+	_ui_theme.default_font_size = 16
+
+	# Crisp sky-blue slider styles for Settings & Photo Mode
+	var sl_bg := StyleBoxFlat.new()
+	sl_bg.bg_color = Color("#E2E8F0")
+	sl_bg.set_corner_radius_all(6)
+	sl_bg.content_margin_top = 4
+	sl_bg.content_margin_bottom = 4
+	_ui_theme.set_stylebox("slider", "HSlider", sl_bg)
+
+	var sl_fill := StyleBoxFlat.new()
+	sl_fill.bg_color = Color("#0284C7")
+	sl_fill.set_corner_radius_all(6)
+	_ui_theme.set_stylebox("grabber_area", "HSlider", sl_fill)
+	_ui_theme.set_stylebox("grabber_area_highlight", "HSlider", sl_fill)
+
+	# Crisp progress bar default style
+	var pb_bg := StyleBoxFlat.new()
+	pb_bg.bg_color = Color("#E2E8F0")
+	pb_bg.set_corner_radius_all(8)
+	var pb_fill := StyleBoxFlat.new()
+	pb_fill.bg_color = Color("#22C55E")
+	pb_fill.set_corner_radius_all(8)
+	_ui_theme.set_stylebox("background", "ProgressBar", pb_bg)
+	_ui_theme.set_stylebox("fill", "ProgressBar", pb_fill)
+
+
+# ---------------------------------------------------------------------------
+# Public Screen & HUD Update API
+# ---------------------------------------------------------------------------
 
 func show_screen(screen_name: String) -> void:
 	_title_screen.visible = (screen_name == "title")
@@ -172,25 +295,100 @@ func show_screen(screen_name: String) -> void:
 	_pitstop_modal.visible = (screen_name == "pitstop")
 	_photo_bar.visible = (screen_name == "photo")
 	_pause_modal.visible = false
+	_stickers_modal.visible = false
 	if screen_name != "countdown":
-		_countdown_lbl.visible = false
+		_countdown_card.visible = false
 	if screen_name == "title":
-		_settings_modal.visible = false
+		_settings_drawer.visible = false
 		sync_from_settings()
 
 
-func show_countdown(text_str: String, color: Color = Color("#FFD54F")) -> void:
-	_countdown_lbl.visible = not text_str.is_empty()
+func open_settings_drawer(visible_flag: bool) -> void:
+	if visible_flag:
+		for fn in _settings_refreshers:
+			fn.call()
+	_settings_drawer.visible = visible_flag
+
+
+func show_countdown(text_str: String, color: Color = Color("#FACC15")) -> void:
+	_countdown_card.visible = not text_str.is_empty()
+	if text_str.is_empty():
+		return
 	_countdown_lbl.text = text_str
-	_countdown_lbl.add_theme_color_override("font_color", color)
+	var dark_txt: bool = color.get_luminance() > 0.65
+	_countdown_lbl.add_theme_color_override("font_color", Color("#1E293B") if dark_txt else Color("#FFFFFF"))
+	_countdown_lbl.add_theme_font_size_override("font_size", 86 if text_str.length() <= 1 else 62)
+	_countdown_card.add_theme_stylebox_override("panel", _make_toy_tile_style(color, Color("#FFFFFF"), 32, 6, 8))
 
 
 func show_drama_banner(eq_text: String, sub_text: String, color: Color) -> void:
-	_drama_eq_lbl.text = eq_text
+	_clear_hbox(_drama_tiles_hb)
+	var pill := _make_pill_label(eq_text, color, Color("#FFFFFF"), 28)
+	_drama_tiles_hb.add_child(pill)
 	_drama_sub_lbl.text = sub_text
-	_drama_banner.add_theme_stylebox_override("panel", _make_card_style(color.darkened(0.55), color, 24, 4))
+	_drama_sub_lbl.visible = not sub_text.is_empty()
+	_drama_banner.add_theme_stylebox_override("panel", _make_white_card_style(color, 26, 4, 6))
 	_drama_banner.visible = true
 	_drama_timer = 2.4
+	_drama_pop_t = 0.34
+
+
+func show_equation_drama(info: Dictionary) -> void:
+	var left_v: int = int(info.get("left", 4))
+	var op_s: String = str(info.get("op", "+"))
+	var right_v: int = int(info.get("right", 1))
+	var res_v: int = int(info.get("result", 5))
+	var resolved: bool = bool(info.get("resolved", true))
+	var is_sub: bool = bool(info.get("is_subtraction", false))
+	var accent: Color = info.get("color", Color("#4ADE80")) as Color
+
+	_clear_hbox(_drama_tiles_hb)
+	_drama_tiles_hb.add_child(_make_nb_mini_tile(left_v, 54, 28))
+
+	var op_col: Color = Color("#EF4444") if is_sub else (Color("#A855F7") if op_s == "×" else Color("#22C55E"))
+	var op_lbl := Label.new()
+	op_lbl.text = " − " if op_s == "-" else (" %s " % op_s)
+	op_lbl.add_theme_font_override("font", _font_display)
+	op_lbl.add_theme_font_size_override("font_size", 36)
+	op_lbl.add_theme_color_override("font_color", op_col)
+	_drama_tiles_hb.add_child(op_lbl)
+
+	_drama_tiles_hb.add_child(_make_nb_mini_tile(right_v, 54, 28))
+
+	var eq_lbl := Label.new()
+	eq_lbl.text = " = "
+	eq_lbl.add_theme_font_override("font", _font_display)
+	eq_lbl.add_theme_font_size_override("font_size", 36)
+	eq_lbl.add_theme_color_override("font_color", Color("#334155"))
+	_drama_tiles_hb.add_child(eq_lbl)
+
+	if resolved:
+		_drama_tiles_hb.add_child(_make_nb_mini_tile(res_v, 60, 32, Color("#F59E0B")))
+	else:
+		var q_tile := PanelContainer.new()
+		q_tile.custom_minimum_size = Vector2(58, 58)
+		q_tile.add_theme_stylebox_override("panel", _make_toy_tile_style(Color("#FEF3C7"), Color("#F59E0B"), 16, 3, 4))
+		var q_lbl := Label.new()
+		q_lbl.text = "?"
+		q_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		q_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		q_lbl.add_theme_font_override("font", _font_display)
+		q_lbl.add_theme_font_size_override("font_size", 32)
+		q_lbl.add_theme_color_override("font_color", Color("#D97706"))
+		q_tile.add_child(q_lbl)
+		_drama_tiles_hb.add_child(q_tile)
+
+	var sub_txt: String = str(info.get("subtitle", ""))
+	if not resolved:
+		sub_txt = "Here comes +%d!" % right_v if op_s == "+" else "Times %d Incoming!" % right_v
+	_drama_sub_lbl.text = sub_txt
+	_drama_sub_lbl.visible = not sub_txt.is_empty()
+
+	var border_col: Color = Color("#F59E0B") if (resolved and not is_sub) else accent
+	_drama_banner.add_theme_stylebox_override("panel", _make_white_card_style(border_col, 26, 4, 6))
+	_drama_banner.visible = true
+	_drama_timer = 2.6 if resolved else 2.2
+	_drama_pop_t = 0.34
 
 
 func set_minimap_track(pts: PackedVector2Array) -> void:
@@ -201,40 +399,50 @@ func set_minimap_track(pts: PackedVector2Array) -> void:
 func update_race_hud(data: Dictionary) -> void:
 	var p1_id: int = int(data.get("p1_id", 4))
 	var spec: Dictionary = _get_spec_safe(p1_id)
-	_hud_p1_badge.text = "#%d %s" % [p1_id, str(spec.get("name", str(p1_id)))]
-	_hud_p1_wheels.text = "%d Wheels  |  %d Blobs" % [p1_id, int(data.get("blobs", 0))]
+	var p_col: Color = _to_color(spec.get("primary_color", Color("#43A047")))
+	_style_nb_badge_panel(_hud_p1_tile, _hud_p1_tile_lbl, p1_id, p_col, 12)
+	_hud_p1_name.text = "%d  %s" % [p1_id, str(spec.get("name", str(p1_id))).to_upper()]
+	_hud_p1_wheels.text = "%d Wheels  •  %d Blobs" % [p1_id, int(data.get("blobs", 0))]
 
 	var is_split: bool = bool(data.get("split_screen", false))
-	_hud_p2_badge.visible = is_split
+	_hud_p2_pill.visible = is_split
 	if is_split:
 		var p2_id: int = int(data.get("p2_id", 2))
-		_hud_p2_badge.text = "P2: #%d (%s)" % [p2_id, _ordinal(int(data.get("p2_place", 2)))]
+		_hud_p2_lbl.text = "P2: #%d (%s)" % [p2_id, _ordinal(int(data.get("p2_place", 2)))]
 
 	var place: int = int(data.get("place", 1))
 	var total: int = int(data.get("total_racers", 10))
 	_hud_place_lbl.text = "%s / %d" % [_ordinal(place), total]
 	_hud_stars_lbl.text = "★ %d" % int(data.get("stars", 0))
-	_hud_commentary_lbl.text = str(data.get("commentary", "Go! Go! Go!"))
+
+	var comm: String = str(data.get("commentary", ""))
+	_hud_commentary_lbl.text = comm
+	_hud_commentary_panel.visible = not comm.is_empty() and not _drama_banner.visible
+
 	_hud_progress_bar.value = clampf(float(data.get("progress", 0.0)) * 100.0, 0.0, 100.0)
 	_hud_speed_lbl.text = "%d km/h" % roundi(float(data.get("speed_kmh", 0.0)))
 
 	var p_charge: float = clampf(float(data.get("power_charge", 0.0)), 0.0, 1.0)
 	_hud_power_bar.value = p_charge * 100.0
+	var ab_name: String = str(spec.get("ability_name", "Turbo Boost"))
 	var ab_tag: String = str(spec.get("ability_tag", "POWER"))
 	if p_charge >= 1.0:
 		_hud_power_btn.text = "⚡ %s READY! [E]" % ab_tag
-		_hud_power_btn.modulate = Color("#FFF59D")
+		_hud_power_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#FEF08A"), Color("#F59E0B"), 18, 3, 4))
+		_hud_power_btn.add_theme_color_override("font_color", Color("#78350F"))
 	else:
-		_hud_power_btn.text = "⚡ %s (%d%%)" % [ab_tag, roundi(p_charge * 100.0)]
-		_hud_power_btn.modulate = Color("#FFFFFF")
+		_hud_power_btn.text = "⚡ %s  •  %s" % [ab_name, ab_tag]
+		_hud_power_btn.add_theme_stylebox_override("normal", _make_white_card_style(Color("#E2E8F0"), 18, 2, 4))
+		_hud_power_btn.add_theme_color_override("font_color", Color("#1E293B"))
 
 	var dtier: int = int(data.get("drift_tier", 0))
 	if dtier > 0:
-		_hud_drift_lbl.visible = true
+		_hud_drift_pill.visible = true
 		_hud_drift_lbl.text = "DRIFT TURBO LV.%d!" % dtier
-		_hud_drift_lbl.add_theme_color_override("font_color", Color("#40C4FF") if dtier == 1 else (Color("#FFAB40") if dtier == 2 else Color("#EA80FC")))
+		var dc: Color = Color("#0284C7") if dtier == 1 else (Color("#EA580C") if dtier == 2 else Color("#9333EA"))
+		_hud_drift_pill.add_theme_stylebox_override("panel", _make_toy_tile_style(dc, Color("#FFFFFF"), 14, 2, 3))
 	else:
-		_hud_drift_lbl.visible = false
+		_hud_drift_pill.visible = false
 
 	if is_instance_valid(_minimap):
 		var p1_xz: Vector2 = data.get("p1_xz", Vector2.ZERO) as Vector2
@@ -244,47 +452,58 @@ func update_race_hud(data: Dictionary) -> void:
 		for r in rivals_raw:
 			if r is Vector2:
 				rivals_typed.append(r as Vector2)
-		_minimap.update_racers(p1_xz, _to_color(spec.get("primary_color", Color("#43A047"))), rivals_typed, p2_xz, is_split)
+		_minimap.update_racers(p1_xz, p_col, rivals_typed, p2_xz, is_split)
 
 
 func update_garage_info(racer_id: int, spec: Dictionary, array_label: String = "") -> void:
 	selected_racer = racer_id
+	var target_page: int = 0 if racer_id <= 10 else 1
+	if target_page != _garage_page:
+		_garage_page = target_page
+		_rebuild_garage_dock_buttons()
+
 	var n_name: String = str(spec.get("name", str(racer_id)))
 	var primary_c: Color = _to_color(spec.get("primary_color", Color("#43A047")))
-	_garage_card_title.text = "#%d  %s" % [racer_id, n_name.to_upper()]
-	_garage_card_title.add_theme_color_override("font_color", primary_c.lightened(0.25))
-	_garage_card_style.text = "%d-Wheel Rally Kart  •  %s" % [racer_id, str(spec.get("chassis_key", "cruiser")).replace("chassis_", "").capitalize()]
-	_garage_card_power.text = "⚡ %s: %s" % [str(spec.get("ability_name", "Turbo")), str(spec.get("ability_desc", ""))]
-	_garage_card_quote.text = "\"%s\"" % str(spec.get("catchphrase", ""))
+	var ab_col: Color = _to_color(spec.get("ability_color", Color("#7E57C2")))
+
+	_style_nb_badge_panel(_garage_badge_panel, _garage_badge_lbl, racer_id, primary_c, 16)
+	_garage_card_title.text = n_name
+	_garage_card_wheels_lbl.text = "%d-Wheel %s" % [racer_id, str(spec.get("chassis_key", "cruiser")).replace("chassis_", "").capitalize()]
+	_garage_card_quote.text = str(spec.get("catchphrase", ""))
+	_garage_ability_pill_lbl.text = "%s • %s" % [str(spec.get("ability_tag", "POWER")), str(spec.get("ability_name", "Turbo"))]
+	_garage_ability_pill_panel.add_theme_stylebox_override("panel", _make_toy_tile_style(ab_col, ab_col.lightened(0.25), 14, 0, 2))
+	_garage_card_power_desc.text = str(spec.get("ability_desc", ""))
+
 	if not array_label.is_empty():
-		_garage_array_btn.text = "Array Shape: %s" % array_label
+		_garage_array_btn.text = "Shape: %s" % array_label
 	else:
-		_garage_array_btn.text = "Array Shape-Shift"
-	for id_key in _garage_racer_btns.keys():
-		var btn: Button = _garage_racer_btns[id_key] as Button
-		if int(id_key) == racer_id:
-			btn.add_theme_stylebox_override("normal", _make_card_style(primary_c, Color("#FFD54F"), 12, 3))
-		else:
-			var sc: Color = _to_color(_get_spec_safe(int(id_key)).get("primary_color", Color("#475569")))
-			btn.add_theme_stylebox_override("normal", _make_card_style(sc.darkened(0.35), Color(1, 1, 1, 0.35), 12, 2))
+		_garage_array_btn.text = "Shape Shift"
+
+	_refresh_garage_selection_styles()
 
 
 func set_garage_tour_status(text_str: String) -> void:
 	_garage_tour_lbl.text = text_str
-	_garage_tour_lbl.visible = not text_str.is_empty()
+	_garage_tour_panel.visible = not text_str.is_empty()
 
 
 func show_pitstop_quiz(prompt: String, eq_text: String, correct_ans: int, choices: Array) -> void:
 	_pit_prompt_lbl.text = prompt
 	_pit_eq_lbl.text = eq_text
 	_pit_correct_answer = correct_ans
+	var btn_cols: Array[Color] = [Color("#0284C7"), Color("#7E57C2"), Color("#FB8C00")]
 	for i in range(_pit_choice_btns.size()):
 		var btn: Button = _pit_choice_btns[i]
 		if i < choices.size():
 			var val: int = int(choices[i])
 			btn.visible = true
-			btn.text = str(val)
+			btn.text = "+%d" % val
 			btn.set_meta("choice_val", val)
+			var c: Color = _to_color(_get_spec_safe(clampi(val, 1, 20)).get("primary_color", btn_cols[i % 3]))
+			if c.get_luminance() > 0.78:
+				c = btn_cols[i % 3]
+			btn.add_theme_stylebox_override("normal", _make_toy_tile_style(c, Color("#FFFFFF"), 20, 3, 6))
+			btn.add_theme_stylebox_override("hover", _make_toy_tile_style(c.lightened(0.12), Color("#FFFFFF"), 20, 3, 6))
 		else:
 			btn.visible = false
 	show_screen("pitstop")
@@ -294,7 +513,7 @@ func show_podium(result: Dictionary) -> void:
 	var place: int = int(result.get("place", 1))
 	var fin_id: int = int(result.get("finisher", 1))
 	var spec: Dictionary = _get_spec_safe(fin_id)
-	_podium_place_lbl.text = "🏆 %s PLACE!  (#%d %s)" % [_ordinal(place).to_upper(), fin_id, str(spec.get("name", ""))]
+	_podium_place_lbl.text = "%s PLACE!  (#%d %s)" % [_ordinal(place).to_upper(), fin_id, str(spec.get("name", ""))]
 	_podium_stats_lbl.text = "★ Stars: %d   •   Blobs: %d   •   Math Solved: %d" % [
 		int(result.get("stars", 0)),
 		int(result.get("blobs", 0)),
@@ -302,9 +521,9 @@ func show_podium(result: Dictionary) -> void:
 	]
 	var unlocked: Array = result.get("new_stickers", [])
 	if unlocked.is_empty():
-		_podium_stickers_lbl.text = "Great racing! Try another Numberblock or course!"
+		_podium_stickers_lbl.text = "Awesome racing! Try another Numberblock or course!"
 	else:
-		_podium_stickers_lbl.text = "🎉 NEW STICKERS: " + ", ".join(unlocked)
+		_podium_stickers_lbl.text = "NEW STICKERS UNLOCKED: " + ", ".join(unlocked)
 	show_screen("podium")
 
 
@@ -324,58 +543,113 @@ func show_photo_toast(msg: String) -> void:
 
 func sync_from_settings() -> void:
 	var gd = get_node_or_null("/root/GameData")
-	if gd == null:
-		return
-	var s: Dictionary = gd.settings
+	var s: Dictionary = gd.settings if gd != null else {}
 	var atmo: String = str(s.get("atmosphere_theme", "morning"))
 	var course: String = str(s.get("course_layout", "grand-prix"))
 	var split: bool = bool(s.get("split_screen", false))
 
-	for k in _mode_buttons.keys():
-		var b: Button = _mode_buttons[k] as Button
-		b.button_pressed = (str(k) == selected_mode)
-		_refresh_toggle_pill(b, str(k) == selected_mode, Color("#0284C7"))
-	for k in _atmo_buttons.keys():
-		var b: Button = _atmo_buttons[k] as Button
-		_refresh_toggle_pill(b, str(k) == atmo, Color("#F59E0B"))
-	for k in _course_buttons.keys():
-		var b: Button = _course_buttons[k] as Button
-		_refresh_toggle_pill(b, str(k) == course, Color("#10B981"))
+	# Update stickers counter on title
+	if is_instance_valid(_title_stickers_lbl):
+		var unlocked_n: int = gd.get_unlocked_stickers().size() if gd != null else 0
+		_title_stickers_lbl.text = "%d/14" % unlocked_n
 
-	if is_instance_valid(_split_btn):
-		_split_btn.text = "👥 2P SPLIT-SCREEN: ON" if split else "👤 1-PLAYER SOLO"
-		_refresh_toggle_pill(_split_btn, split, Color("#8B5CF6"))
-	if is_instance_valid(_title_racer_btn):
+	# Update course subtitle pill
+	if is_instance_valid(_title_course_sub_lbl) and gd != null:
+		var cspec: Dictionary = gd.get_course_spec(course)
+		_title_course_sub_lbl.text = str(cspec.get("subtitle", cspec.get("name", "Switchback Grand Prix")))
+
+	# Update 4 white floating mode cards
+	for k in _mode_cards.keys():
+		var info: Dictionary = _mode_cards[k]
+		var panel: PanelContainer = info["panel"] as PanelContainer
+		var chk: Control = info["check"] as Control
+		var is_sel: bool = (str(k) == selected_mode)
+		if is_sel:
+			panel.add_theme_stylebox_override("panel", _make_selected_mode_card_style())
+		else:
+			panel.add_theme_stylebox_override("panel", _make_white_card_style(Color("#E2E8F0"), 22, 2, 6))
+		chk.visible = is_sel
+
+	# Update dark floating course pill selector
+	for k in _course_pills.keys():
+		var b: Button = _course_pills[k] as Button
+		var is_sel: bool = (str(k) == course)
+		if is_sel:
+			b.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#0284C7"), Color("#38BDF8"), 16, 0, 2))
+			b.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#0369A1"), Color("#38BDF8"), 16, 0, 2))
+			b.add_theme_color_override("font_color", Color("#FFFFFF"))
+		else:
+			var tr := StyleBoxFlat.new()
+			tr.bg_color = Color(1, 1, 1, 0.0)
+			tr.set_corner_radius_all(16)
+			var tr_h := StyleBoxFlat.new()
+			tr_h.bg_color = Color(1, 1, 1, 0.14)
+			tr_h.set_corner_radius_all(16)
+			b.add_theme_stylebox_override("normal", tr)
+			b.add_theme_stylebox_override("hover", tr_h)
+			b.add_theme_color_override("font_color", Color("#E2E8F0"))
+
+	# Top-right compact 1P/2P & Atmosphere pills
+	if is_instance_valid(_title_split_btn):
+		_title_split_btn.text = "2P Split" if split else "1P Solo"
+		if split:
+			_title_split_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#7C3AED"), Color("#FFFFFF"), 18, 2, 4))
+			_title_split_btn.add_theme_color_override("font_color", Color("#FFFFFF"))
+		else:
+			_title_split_btn.add_theme_stylebox_override("normal", _make_white_card_style(Color("#E2E8F0"), 18, 2, 4))
+			_title_split_btn.add_theme_color_override("font_color", Color("#1E293B"))
+
+	if is_instance_valid(_title_atmo_btn):
+		var atmo_lbl: String = "Morning" if atmo == "morning" else ("Sunset" if atmo == "sunset" else "Starlight")
+		_title_atmo_btn.text = atmo_lbl
+
+	# Bottom Racer pill
+	if is_instance_valid(_title_racer_text_lbl):
 		var spec: Dictionary = _get_spec_safe(selected_racer)
-		_title_racer_btn.text = "🏎  RACER: #%d %s" % [selected_racer, str(spec.get("name", ""))]
+		var col: Color = _to_color(spec.get("primary_color", Color("#43A047")))
+		_style_nb_badge_panel(_title_racer_badge_panel, _title_racer_badge_lbl, selected_racer, col, 10)
+		_title_racer_text_lbl.text = "Racer: %s" % str(spec.get("name", str(selected_racer)))
 
+
+# ---------------------------------------------------------------------------
+# UI Builders
+# ---------------------------------------------------------------------------
 
 func _build_ui() -> void:
 	_root = Control.new()
 	_root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.theme = _ui_theme
 	add_child(_root)
 
 	_build_title_screen()
 	_build_garage_screen()
 	_build_race_hud()
-	_build_settings_modal()
+	_build_settings_drawer()
+	_build_stickers_modal()
 	_build_pitstop_modal()
 	_build_podium_screen()
 	_build_pause_modal()
 	_build_photo_bar()
 
+	# Glossy Numberblock Countdown Tile (matches Web version!)
+	_countdown_card = PanelContainer.new()
+	_countdown_card.set_anchors_preset(Control.PRESET_CENTER)
+	_countdown_card.offset_left = -84
+	_countdown_card.offset_right = 84
+	_countdown_card.offset_top = -88
+	_countdown_card.offset_bottom = 88
+	_countdown_card.visible = false
+	_countdown_card.add_theme_stylebox_override("panel", _make_toy_tile_style(Color("#EF4444"), Color("#FFFFFF"), 32, 6, 8))
+	_root.add_child(_countdown_card)
+
 	_countdown_lbl = Label.new()
-	_countdown_lbl.set_anchors_preset(Control.PRESET_CENTER)
 	_countdown_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_countdown_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_countdown_lbl.add_theme_font_size_override("font_size", 118)
-	_countdown_lbl.add_theme_constant_override("outline_size", 18)
-	_countdown_lbl.add_theme_color_override("font_outline_color", Color("#0F172A"))
-	_countdown_lbl.position = Vector2(-280, -90)
-	_countdown_lbl.custom_minimum_size = Vector2(560, 180)
-	_countdown_lbl.visible = false
-	_root.add_child(_countdown_lbl)
+	_countdown_lbl.add_theme_font_override("font", _font_display)
+	_countdown_lbl.add_theme_font_size_override("font_size", 86)
+	_countdown_lbl.add_theme_color_override("font_color", Color("#FFFFFF"))
+	_countdown_card.add_child(_countdown_lbl)
 
 
 func _build_title_screen() -> void:
@@ -384,90 +658,230 @@ func _build_title_screen() -> void:
 	_title_screen.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(_title_screen)
 
-	# Top Title Hero Banner
-	var top_panel := PanelContainer.new()
-	top_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	top_panel.position = Vector2(-390, 22)
-	top_panel.custom_minimum_size = Vector2(780, 110)
-	top_panel.add_theme_stylebox_override("panel", _make_card_style(Color(0.08, 0.14, 0.28, 0.88), Color("#FFD54F"), 28, 4))
-	_title_screen.add_child(top_panel)
+	# --- TOP-LEFT: Golden Stickers Pill (matches Web version!) ---
+	var stickers_panel := PanelContainer.new()
+	stickers_panel.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	stickers_panel.offset_left = 20
+	stickers_panel.offset_top = 18
+	stickers_panel.add_theme_stylebox_override("panel", _make_toy_tile_style(Color("#FACC15"), Color("#FFFFFF"), 20, 3, 5))
+	_title_screen.add_child(stickers_panel)
 
-	var top_vb := VBoxContainer.new()
-	top_vb.alignment = BoxContainer.ALIGNMENT_CENTER
-	top_panel.add_child(top_vb)
+	var st_hb := HBoxContainer.new()
+	st_hb.add_theme_constant_override("separation", 8)
+	stickers_panel.add_child(_pad_hv(st_hb, 14, 8))
 
-	var logo := Label.new()
-	logo.text = "NUMBERBLOCK RALLY!"
-	logo.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	logo.add_theme_font_size_override("font_size", 46)
-	logo.add_theme_color_override("font_color", Color("#FFD54F"))
-	logo.add_theme_constant_override("outline_size", 10)
-	logo.add_theme_color_override("font_outline_color", Color("#0F172A"))
-	top_vb.add_child(logo)
+	var st_title := Label.new()
+	st_title.text = "★ Stickers"
+	st_title.add_theme_font_override("font", _font_display)
+	st_title.add_theme_font_size_override("font_size", 18)
+	st_title.add_theme_color_override("font_color", Color("#1E293B"))
+	st_hb.add_child(st_title)
 
-	var sub := Label.new()
-	sub.text = "NATIVE ULTRA EDITION  •  JOLT 3D PHYSICS & SDFGI"
-	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	sub.add_theme_font_size_override("font_size", 15)
-	sub.add_theme_color_override("font_color", Color("#BAE6FD"))
-	top_vb.add_child(sub)
+	var st_count_pill := PanelContainer.new()
+	st_count_pill.add_theme_stylebox_override("panel", _make_pill_flat(Color("#FFFFFF"), 12))
+	_title_stickers_lbl = Label.new()
+	_title_stickers_lbl.text = "0/14"
+	_title_stickers_lbl.add_theme_font_override("font", _font_display)
+	_title_stickers_lbl.add_theme_font_size_override("font_size", 14)
+	_title_stickers_lbl.add_theme_color_override("font_color", Color("#1E293B"))
+	st_count_pill.add_child(_pad_hv(_title_stickers_lbl, 8, 2))
+	st_hb.add_child(st_count_pill)
 
-	# Bottom Control Dock (leaving center 3D karts preview wide open!)
-	var dock := PanelContainer.new()
-	dock.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	dock.position = Vector2(-560, -370)
-	dock.custom_minimum_size = Vector2(1120, 340)
-	dock.add_theme_stylebox_override("panel", _make_card_style(Color(0.07, 0.11, 0.22, 0.88), Color(1, 1, 1, 0.28), 28, 3))
-	_title_screen.add_child(dock)
+	var st_click := _make_invisible_click_overlay()
+	st_click.pressed.connect(func() -> void: _open_stickers_modal())
+	stickers_panel.add_child(st_click)
 
-	var margin := MarginContainer.new()
-	margin.add_theme_constant_override("margin_left", 20)
-	margin.add_theme_constant_override("margin_right", 20)
-	margin.add_theme_constant_override("margin_top", 16)
-	margin.add_theme_constant_override("margin_bottom", 16)
-	dock.add_child(margin)
+	# --- TOP-RIGHT: Compact White Utility Pills (1P/2P, Atmosphere, Settings Gear) ---
+	var tr_hb := HBoxContainer.new()
+	tr_hb.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	tr_hb.offset_right = -20
+	tr_hb.offset_left = -360
+	tr_hb.offset_top = 18
+	tr_hb.offset_bottom = 68
+	tr_hb.alignment = BoxContainer.ALIGNMENT_END
+	tr_hb.add_theme_constant_override("separation", 10)
+	_title_screen.add_child(tr_hb)
 
-	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 12)
-	margin.add_child(vb)
+	_title_atmo_btn = _make_white_pill_button("Morning", 15, Vector2(104, 48))
+	_title_atmo_btn.pressed.connect(func() -> void:
+		var gd = get_node_or_null("/root/GameData")
+		if gd != null:
+			var order := ["morning", "sunset", "starlight"]
+			var cur: String = str(gd.settings.get("atmosphere_theme", "morning"))
+			gd.settings["atmosphere_theme"] = order[(maxi(0, order.find(cur)) + 1) % order.size()]
+			gd.save_settings()
+		sync_from_settings()
+		settings_changed.emit()
+	)
+	tr_hb.add_child(_title_atmo_btn)
 
-	# Row 1: 4 Mode Cards
+	_title_split_btn = _make_white_pill_button("1P Solo", 15, Vector2(102, 48))
+	_title_split_btn.pressed.connect(func() -> void:
+		var gd = get_node_or_null("/root/GameData")
+		if gd != null:
+			gd.settings["split_screen"] = not bool(gd.settings.get("split_screen", false))
+			gd.save_settings()
+		sync_from_settings()
+		settings_changed.emit()
+	)
+	tr_hb.add_child(_title_split_btn)
+
+	var gear_btn := _make_white_pill_button("⚙", 24, Vector2(52, 48))
+	gear_btn.pressed.connect(func() -> void: open_settings_drawer(true))
+	tr_hb.add_child(gear_btn)
+
+	# --- TOP-CENTER: Iconic Colorful NUMBERBLOCK Letter Tiles + RALLY! Pill + Subtitle ---
+	var logo_vb := VBoxContainer.new()
+	logo_vb.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	logo_vb.offset_left = -360
+	logo_vb.offset_right = 360
+	logo_vb.offset_top = 14
+	logo_vb.offset_bottom = 175
+	logo_vb.alignment = BoxContainer.ALIGNMENT_CENTER
+	logo_vb.add_theme_constant_override("separation", 6)
+	logo_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_title_screen.add_child(logo_vb)
+
+	var letters_hb := HBoxContainer.new()
+	letters_hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	letters_hb.add_theme_constant_override("separation", 5)
+	letters_hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	logo_vb.add_child(letters_hb)
+
+	var word := "NUMBERBLOCK"
+	var tile_cols: Array[Color] = [
+		Color("#E53935"), Color("#FB8C00"), Color("#FACC15"), Color("#43A047"),
+		Color("#29B6F6"), Color("#7E57C2"), Color("#EC407A"), Color("#E53935"),
+		Color("#FB8C00"), Color("#43A047"), Color("#29B6F6"),
+	]
+	for i in range(word.length()):
+		var ch: String = word.substr(i, 1)
+		var tc: Color = tile_cols[i % tile_cols.size()]
+		var tile := PanelContainer.new()
+		tile.custom_minimum_size = Vector2(46, 48)
+		tile.add_theme_stylebox_override("panel", _make_toy_tile_style(tc, Color("#FFFFFF"), 12, 3, 4))
+		tile.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var lbl := Label.new()
+		lbl.text = ch
+		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		lbl.add_theme_font_override("font", _font_display)
+		lbl.add_theme_font_size_override("font_size", 28)
+		lbl.add_theme_color_override("font_color", Color("#1E293B") if tc.get_luminance() > 0.72 else Color("#FFFFFF"))
+		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		tile.add_child(lbl)
+		letters_hb.add_child(tile)
+
+	var rally_wrap := CenterContainer.new()
+	rally_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	logo_vb.add_child(rally_wrap)
+
+	var rally_pill := PanelContainer.new()
+	rally_pill.custom_minimum_size = Vector2(216, 56)
+	rally_pill.add_theme_stylebox_override("panel", _make_toy_tile_style(Color("#FACC15"), Color("#FFFFFF"), 26, 4, 6))
+	rally_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rally_wrap.add_child(rally_pill)
+
+	var rally_lbl := Label.new()
+	rally_lbl.text = "RALLY!"
+	rally_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	rally_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	rally_lbl.add_theme_font_override("font", _font_display)
+	rally_lbl.add_theme_font_size_override("font_size", 36)
+	rally_lbl.add_theme_color_override("font_color", Color("#1E293B"))
+	rally_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rally_pill.add_child(rally_lbl)
+
+	var sub_wrap := CenterContainer.new()
+	sub_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	logo_vb.add_child(sub_wrap)
+
+	var sub_pill := PanelContainer.new()
+	sub_pill.add_theme_stylebox_override("panel", _make_pill_flat(Color(1.0, 1.0, 1.0, 0.94), 16))
+	sub_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sub_wrap.add_child(sub_pill)
+
+	_title_course_sub_lbl = Label.new()
+	_title_course_sub_lbl.text = "Switchback Grand Prix Championship"
+	_title_course_sub_lbl.add_theme_font_override("font", _font_display_med)
+	_title_course_sub_lbl.add_theme_font_size_override("font_size", 14)
+	_title_course_sub_lbl.add_theme_color_override("font_color", Color("#1E3A5F"))
+	sub_pill.add_child(_pad_hv(_title_course_sub_lbl, 18, 4))
+
+	# --- BOTTOM FLOATING STACK (NO dark background slab — clean like Web!) ---
+	var bot_vb := VBoxContainer.new()
+	bot_vb.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	bot_vb.offset_left = 28
+	bot_vb.offset_right = -28
+	bot_vb.offset_top = -290
+	bot_vb.offset_bottom = -18
+	bot_vb.alignment = BoxContainer.ALIGNMENT_END
+	bot_vb.add_theme_constant_override("separation", 12)
+	bot_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_title_screen.add_child(bot_vb)
+
+	# Row 1: 4 Bright White Floating Mode Cards
 	var mode_hb := HBoxContainer.new()
-	mode_hb.add_theme_constant_override("separation", 12)
-	vb.add_child(mode_hb)
+	mode_hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	mode_hb.add_theme_constant_override("separation", 14)
+	mode_hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bot_vb.add_child(mode_hb)
 
 	var modes := [
-		{"id": "count-cruise", "title": "Count & Cruise", "sub": "Count 1 -> 10 or 20!", "col": Color("#29B6F6")},
-		{"id": "rally-math", "title": "Rally Math", "sub": "Combine, Split & Boulders!", "col": Color("#F59E0B")},
-		{"id": "times-share", "title": "Times & Share", "sub": "Multiply × & Divide ÷!", "col": Color("#AB47BC")},
-		{"id": "rebuild-rally", "title": "Rebuild Rally", "sub": "Dodge & Repair at Pit-Stops!", "col": Color("#EC407A")},
+		{
+			"id": "count-cruise", "title": "Count & Cruise", "age": "Ages 2–4",
+			"desc": "Drive through glowing\nnumbers 1 to 10!", "icon": "1·2·3",
+			"icon_col": Color("#F59E0B"), "age_bg": Color("#E0F2FE"), "age_fg": Color("#0369A1"),
+		},
+		{
+			"id": "rally-math", "title": "Rally Math", "age": "Ages 4–6",
+			"desc": "Race all 10 cars with fun +\nand − magic!", "icon": "+/-",
+			"icon_col": Color("#C026D3"), "age_bg": Color("#FCE7F3"), "age_fg": Color("#BE185D"),
+		},
+		{
+			"id": "times-share", "title": "Times & Share", "age": "Ages 5–8",
+			"desc": "Multiply & divide up to 20!", "icon": "×/÷",
+			"icon_col": Color("#9333EA"), "age_bg": Color("#FEF3C7"), "age_fg": Color("#B45309"),
+		},
+		{
+			"id": "rebuild-rally", "title": "Rebuild Rally", "age": "Ages 4–7",
+			"desc": "Dodge split-bumpers &\nrebuild your number!", "icon": "⊞",
+			"icon_col": Color("#16A34A"), "age_bg": Color("#DCFCE7"), "age_fg": Color("#15803D"),
+		},
 	]
 	for m in modes:
-		var mb := _make_styled_button("%s\n%s" % [m.title, m.sub], (m.col as Color).darkened(0.45), m.col as Color, 16)
-		mb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		mb.custom_minimum_size = Vector2(0, 74)
-		var mid: String = str(m.id)
-		mb.pressed.connect(func() -> void:
-			selected_mode = mid
-			sync_from_settings()
-		)
-		mode_hb.add_child(mb)
-		_mode_buttons[mid] = mb
+		var card_info: Dictionary = _build_mode_card(m)
+		var panel: PanelContainer = card_info["panel"] as PanelContainer
+		panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		panel.custom_minimum_size = Vector2(240, 128)
+		mode_hb.add_child(panel)
+		_mode_cards[str(m.id)] = card_info
 
-	# Row 2: Course + Atmosphere + 2P Split-Screen Pills
-	var pills_hb := HBoxContainer.new()
-	pills_hb.add_theme_constant_override("separation", 10)
-	vb.add_child(pills_hb)
+	# Row 2: Sleek Dark Floating Course Selector Pill (exact match to Web!)
+	var course_center := CenterContainer.new()
+	course_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bot_vb.add_child(course_center)
+
+	var course_bar := PanelContainer.new()
+	course_bar.add_theme_stylebox_override("panel", _make_card_style(Color(0.08, 0.13, 0.22, 0.88), Color(1, 1, 1, 0.35), 22, 2))
+	course_center.add_child(course_bar)
+
+	var c_hb := HBoxContainer.new()
+	c_hb.add_theme_constant_override("separation", 6)
+	course_bar.add_child(_pad_hv(c_hb, 8, 5))
 
 	var courses := [
-		{"id": "classic", "lbl": "🏔 Mount Numberland"},
-		{"id": "grand-prix", "lbl": "🏁 Switchback GP"},
-		{"id": "coaster", "lbl": "☁ Sky Coaster"},
+		{"id": "classic", "lbl": "Mount Numberland"},
+		{"id": "grand-prix", "lbl": "Switchback GP"},
+		{"id": "coaster", "lbl": "Sky Coaster"},
 	]
 	for c in courses:
-		var cb := _make_styled_button(str(c.lbl), Color("#1E293B"), Color("#10B981"), 14)
-		cb.custom_minimum_size = Vector2(0, 44)
-		cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var cb := Button.new()
+		cb.text = str(c.lbl)
+		cb.custom_minimum_size = Vector2(154, 34)
+		cb.add_theme_font_override("font", _font_display_med)
+		cb.add_theme_font_size_override("font_size", 15)
+		cb.focus_mode = Control.FOCUS_NONE
 		var cid: String = str(c.id)
 		cb.pressed.connect(func() -> void:
 			var gd = get_node_or_null("/root/GameData")
@@ -477,70 +891,187 @@ func _build_title_screen() -> void:
 			sync_from_settings()
 			settings_changed.emit()
 		)
-		pills_hb.add_child(cb)
-		_course_buttons[cid] = cb
+		c_hb.add_child(cb)
+		_course_pills[cid] = cb
 
-	var atmos := [
-		{"id": "morning", "lbl": "☀ Morning"},
-		{"id": "sunset", "lbl": "🌅 Sunset"},
-		{"id": "starlight", "lbl": "🌙 Starlight"},
-	]
-	for a in atmos:
-		var ab := _make_styled_button(str(a.lbl), Color("#1E293B"), Color("#F59E0B"), 14)
-		ab.custom_minimum_size = Vector2(0, 44)
-		ab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var aid: String = str(a.id)
-		ab.pressed.connect(func() -> void:
-			var gd = get_node_or_null("/root/GameData")
-			if gd != null:
-				gd.settings["atmosphere_theme"] = aid
-				gd.save_settings()
-			sync_from_settings()
-			settings_changed.emit()
-		)
-		pills_hb.add_child(ab)
-		_atmo_buttons[aid] = ab
+	# Row 3: White Racer Pill + Big Glossy Green PLAY NOW! Button
+	var cta_center := CenterContainer.new()
+	cta_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bot_vb.add_child(cta_center)
 
-	_split_btn = _make_styled_button("👤 1-PLAYER SOLO", Color("#1E293B"), Color("#8B5CF6"), 14)
-	_split_btn.custom_minimum_size = Vector2(220, 44)
-	_split_btn.pressed.connect(func() -> void:
-		var gd = get_node_or_null("/root/GameData")
-		if gd != null:
-			gd.settings["split_screen"] = not bool(gd.settings.get("split_screen", false))
-			gd.save_settings()
-		sync_from_settings()
-		settings_changed.emit()
-	)
-	pills_hb.add_child(_split_btn)
-
-	# Row 3: Racer + Settings + Big Green PLAY NOW!
 	var cta_hb := HBoxContainer.new()
-	cta_hb.add_theme_constant_override("separation", 14)
-	vb.add_child(cta_hb)
+	cta_hb.add_theme_constant_override("separation", 16)
+	cta_center.add_child(cta_hb)
 
-	_title_racer_btn = _make_styled_button("🏎  RACER: #4 Four", Color("#1D4ED8"), Color("#93C5FD"), 18)
-	_title_racer_btn.custom_minimum_size = Vector2(290, 68)
-	_title_racer_btn.pressed.connect(func() -> void: garage_pressed.emit())
-	cta_hb.add_child(_title_racer_btn)
+	# Bright White Racer Pill with Colored Numberblock Square Badge
+	var racer_card := PanelContainer.new()
+	racer_card.custom_minimum_size = Vector2(218, 64)
+	racer_card.add_theme_stylebox_override("panel", _make_white_card_style(Color("#E2E8F0"), 24, 2, 6))
+	cta_hb.add_child(racer_card)
 
-	var settings_btn := _make_styled_button("⚙ SETTINGS", Color("#334155"), Color("#94A3B8"), 18)
-	settings_btn.custom_minimum_size = Vector2(200, 68)
-	settings_btn.pressed.connect(func() -> void: _settings_modal.visible = true)
-	cta_hb.add_child(settings_btn)
+	var rc_hb := HBoxContainer.new()
+	rc_hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	rc_hb.add_theme_constant_override("separation", 12)
+	racer_card.add_child(_pad_hv(rc_hb, 16, 8))
 
-	var play_btn := _make_styled_button("▶  PLAY NOW!", Color("#16A34A"), Color("#BBF7D0"), 28)
-	play_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	play_btn.custom_minimum_size = Vector2(0, 68)
+	_title_racer_badge_panel = PanelContainer.new()
+	_title_racer_badge_panel.custom_minimum_size = Vector2(36, 36)
+	_title_racer_badge_lbl = Label.new()
+	_title_racer_badge_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_title_racer_badge_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_title_racer_badge_lbl.add_theme_font_override("font", _font_display)
+	_title_racer_badge_lbl.add_theme_font_size_override("font_size", 20)
+	_title_racer_badge_panel.add_child(_title_racer_badge_lbl)
+	rc_hb.add_child(_title_racer_badge_panel)
+
+	_title_racer_text_lbl = Label.new()
+	_title_racer_text_lbl.text = "Racer: Four"
+	_title_racer_text_lbl.add_theme_font_override("font", _font_display)
+	_title_racer_text_lbl.add_theme_font_size_override("font_size", 20)
+	_title_racer_text_lbl.add_theme_color_override("font_color", Color("#0F172A"))
+	rc_hb.add_child(_title_racer_text_lbl)
+
+	var rc_click := _make_invisible_click_overlay()
+	rc_click.pressed.connect(func() -> void: garage_pressed.emit())
+	racer_card.add_child(rc_click)
+
+	# Big Glossy Green PLAY NOW! Button
+	var play_btn := Button.new()
+	play_btn.text = "PLAY NOW!"
+	play_btn.custom_minimum_size = Vector2(248, 64)
+	play_btn.focus_mode = Control.FOCUS_NONE
+	play_btn.add_theme_font_override("font", _font_display)
+	play_btn.add_theme_font_size_override("font_size", 26)
+	play_btn.add_theme_color_override("font_color", Color("#FFFFFF"))
+	play_btn.add_theme_color_override("font_hover_color", Color("#FFFDE7"))
+	play_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#34C759"), Color("#FFFFFF"), 24, 3, 6))
+	play_btn.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#22C55E"), Color("#FFFFFF"), 24, 3, 6))
+	play_btn.add_theme_stylebox_override("pressed", _make_toy_tile_style(Color("#16A34A"), Color("#FFFFFF"), 24, 3, 3))
 	play_btn.pressed.connect(func() -> void: play_pressed.emit())
 	cta_hb.add_child(play_btn)
 
+
+func _build_mode_card(m: Dictionary) -> Dictionary:
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", _make_white_card_style(Color("#E2E8F0"), 22, 2, 6))
+
+	var root_box := Control.new()
+	root_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	root_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	panel.add_child(root_box)
+
+	var hb := HBoxContainer.new()
+	hb.set_anchors_preset(Control.PRESET_FULL_RECT)
+	hb.offset_left = 14
+	hb.offset_right = -14
+	hb.offset_top = 12
+	hb.offset_bottom = -12
+	hb.add_theme_constant_override("separation", 12)
+	hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root_box.add_child(hb)
+
+	# Colorful Rounded Square Icon Tile
+	var icon_wrap := CenterContainer.new()
+	icon_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hb.add_child(icon_wrap)
+
+	var icon_tile := PanelContainer.new()
+	icon_tile.custom_minimum_size = Vector2(56, 56)
+	icon_tile.add_theme_stylebox_override("panel", _make_toy_tile_style(m.icon_col as Color, Color("#FFFFFF"), 16, 2, 4))
+	icon_tile.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	icon_wrap.add_child(icon_tile)
+
+	var icon_lbl := Label.new()
+	icon_lbl.text = str(m.icon)
+	icon_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	icon_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	icon_lbl.add_theme_font_override("font", _font_display)
+	icon_lbl.add_theme_font_size_override("font_size", 18 if str(m.icon).length() > 3 else 22)
+	icon_lbl.add_theme_color_override("font_color", Color("#FFFFFF"))
+	icon_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	icon_tile.add_child(icon_lbl)
+
+	# Right Text Stack (Title + Age Tag + Description)
+	var tvb := VBoxContainer.new()
+	tvb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tvb.alignment = BoxContainer.ALIGNMENT_CENTER
+	tvb.add_theme_constant_override("separation", 4)
+	tvb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hb.add_child(tvb)
+
+	var title_lbl := Label.new()
+	title_lbl.text = str(m.title)
+	title_lbl.add_theme_font_override("font", _font_display)
+	title_lbl.add_theme_font_size_override("font_size", 19)
+	title_lbl.add_theme_color_override("font_color", Color("#0F172A"))
+	title_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tvb.add_child(title_lbl)
+
+	var age_row := HBoxContainer.new()
+	age_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tvb.add_child(age_row)
+
+	var age_pill := PanelContainer.new()
+	age_pill.add_theme_stylebox_override("panel", _make_pill_flat(m.age_bg as Color, 10))
+	age_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var age_lbl := Label.new()
+	age_lbl.text = str(m.age)
+	age_lbl.add_theme_font_override("font", _font_body_bold)
+	age_lbl.add_theme_font_size_override("font_size", 12)
+	age_lbl.add_theme_color_override("font_color", m.age_fg as Color)
+	age_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	age_pill.add_child(_pad_hv(age_lbl, 8, 2))
+	age_row.add_child(age_pill)
+
+	var desc_lbl := Label.new()
+	desc_lbl.text = str(m.desc)
+	desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	desc_lbl.add_theme_font_override("font", _font_body)
+	desc_lbl.add_theme_font_size_override("font_size", 13)
+	desc_lbl.add_theme_color_override("font_color", Color("#475569"))
+	desc_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tvb.add_child(desc_lbl)
+
+	# Green Circle Selection Checkmark Badge (top-right corner)
+	var chk := PanelContainer.new()
+	chk.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	chk.offset_left = -30
+	chk.offset_right = -6
+	chk.offset_top = 6
+	chk.offset_bottom = 30
+	chk.add_theme_stylebox_override("panel", _make_toy_tile_style(Color("#22C55E"), Color("#FFFFFF"), 12, 2, 0))
+	chk.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var chk_l := Label.new()
+	chk_l.text = "✓"
+	chk_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	chk_l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	chk_l.add_theme_font_override("font", _font_display)
+	chk_l.add_theme_font_size_override("font_size", 14)
+	chk_l.add_theme_color_override("font_color", Color("#FFFFFF"))
+	chk.add_child(chk_l)
+	root_box.add_child(chk)
+
+	var mid: String = str(m.id)
+	var click := _make_invisible_click_overlay()
+	click.pressed.connect(func() -> void:
+		selected_mode = mid
+		sync_from_settings()
+	)
+	root_box.add_child(click)
+
+	return {"panel": panel, "check": chk}
+
+
+# ---------------------------------------------------------------------------
+# 3D Garage Screen (matches Online Garage — bright top info card & bottom dock!)
+# ---------------------------------------------------------------------------
 
 func _build_garage_screen() -> void:
 	_garage_screen = Control.new()
 	_garage_screen.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_root.add_child(_garage_screen)
 
-	# Center orbit drag area
+	# Center orbit drag pad
 	_garage_drag_pad = Control.new()
 	_garage_drag_pad.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_garage_drag_pad.gui_input.connect(func(ev: InputEvent) -> void:
@@ -554,113 +1085,259 @@ func _build_garage_screen() -> void:
 	)
 	_garage_screen.add_child(_garage_drag_pad)
 
-	# Left 1..20 Racer Grid Panel
-	var left_panel := PanelContainer.new()
-	left_panel.position = Vector2(24, 24)
-	left_panel.custom_minimum_size = Vector2(315, 560)
-	left_panel.add_theme_stylebox_override("panel", _make_card_style(Color(0.07, 0.11, 0.22, 0.88), Color("#60A5FA"), 24, 3))
-	_garage_screen.add_child(left_panel)
+	# Top-Left: White Back Pill
+	var back_b := _make_white_pill_button("← Back", 18, Vector2(128, 52))
+	back_b.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	back_b.offset_left = 20
+	back_b.offset_top = 18
+	back_b.pressed.connect(func() -> void: garage_back_pressed.emit())
+	_garage_screen.add_child(back_b)
 
-	var lvb := VBoxContainer.new()
-	lvb.add_theme_constant_override("separation", 10)
-	left_panel.add_child(_pad(lvb, 14))
+	# Top-Center: White Glossy Racer Info Card (matches Web Garage!)
+	var info_card := PanelContainer.new()
+	info_card.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	info_card.offset_left = -300
+	info_card.offset_right = 240
+	info_card.offset_top = 16
+	info_card.add_theme_stylebox_override("panel", _make_white_card_style(Color("#E2E8F0"), 24, 2, 6))
+	_garage_screen.add_child(info_card)
 
-	var g_title := Label.new()
-	g_title.text = "PICK YOUR RACER (1–20)"
-	g_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	g_title.add_theme_font_size_override("font_size", 18)
-	g_title.add_theme_color_override("font_color", Color("#FFD54F"))
-	lvb.add_child(g_title)
+	var ic_hb := HBoxContainer.new()
+	ic_hb.add_theme_constant_override("separation", 14)
+	info_card.add_child(_pad_hv(ic_hb, 18, 12))
 
-	var grid := GridContainer.new()
-	grid.columns = 4
-	grid.add_theme_constant_override("h_separation", 8)
-	grid.add_theme_constant_override("v_separation", 8)
-	lvb.add_child(grid)
+	_garage_badge_panel = PanelContainer.new()
+	_garage_badge_panel.custom_minimum_size = Vector2(56, 56)
+	_garage_badge_panel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_garage_badge_lbl = Label.new()
+	_garage_badge_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_garage_badge_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_garage_badge_lbl.add_theme_font_override("font", _font_display)
+	_garage_badge_lbl.add_theme_font_size_override("font_size", 28)
+	_garage_badge_panel.add_child(_garage_badge_lbl)
+	ic_hb.add_child(_garage_badge_panel)
 
-	for i in range(1, 21):
-		var sc: Color = _to_color(_get_spec_safe(i).get("primary_color", Color("#475569")))
-		var b := _make_styled_button(str(i), sc.darkened(0.35), Color(1, 1, 1, 0.4), 20)
-		b.custom_minimum_size = Vector2(64, 56)
-		var rid: int = i
-		b.pressed.connect(func() -> void: garage_racer_selected.emit(rid))
-		grid.add_child(b)
-		_garage_racer_btns[rid] = b
+	var ic_vb := VBoxContainer.new()
+	ic_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ic_vb.add_theme_constant_override("separation", 4)
+	ic_hb.add_child(ic_vb)
 
-	_garage_tour_lbl = Label.new()
-	_garage_tour_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_garage_tour_lbl.add_theme_font_size_override("font_size", 22)
-	_garage_tour_lbl.add_theme_color_override("font_color", Color("#FFD54F"))
-	_garage_tour_lbl.visible = false
-	lvb.add_child(_garage_tour_lbl)
-
-	# Right Car Power Card + Interactive Tours
-	var right_panel := PanelContainer.new()
-	right_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	right_panel.position = Vector2(-370, 24)
-	right_panel.custom_minimum_size = Vector2(346, 460)
-	right_panel.add_theme_stylebox_override("panel", _make_card_style(Color(0.07, 0.11, 0.22, 0.88), Color("#FFD54F"), 24, 3))
-	_garage_screen.add_child(right_panel)
-
-	var rvb := VBoxContainer.new()
-	rvb.add_theme_constant_override("separation", 12)
-	right_panel.add_child(_pad(rvb, 18))
+	var title_row := HBoxContainer.new()
+	title_row.add_theme_constant_override("separation", 10)
+	ic_vb.add_child(title_row)
 
 	_garage_card_title = Label.new()
-	_garage_card_title.add_theme_font_size_override("font_size", 28)
-	rvb.add_child(_garage_card_title)
+	_garage_card_title.text = "Four"
+	_garage_card_title.add_theme_font_override("font", _font_display)
+	_garage_card_title.add_theme_font_size_override("font_size", 24)
+	_garage_card_title.add_theme_color_override("font_color", Color("#0F172A"))
+	title_row.add_child(_garage_card_title)
 
-	_garage_card_style = Label.new()
-	_garage_card_style.add_theme_font_size_override("font_size", 15)
-	_garage_card_style.add_theme_color_override("font_color", Color("#CBD5E1"))
-	rvb.add_child(_garage_card_style)
-
-	_garage_card_power = Label.new()
-	_garage_card_power.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_garage_card_power.add_theme_font_size_override("font_size", 16)
-	_garage_card_power.add_theme_color_override("font_color", Color("#FDE68A"))
-	rvb.add_child(_garage_card_power)
+	var wheels_pill := PanelContainer.new()
+	wheels_pill.add_theme_stylebox_override("panel", _make_pill_flat(Color("#FEF3C7"), 12))
+	_garage_card_wheels_lbl = Label.new()
+	_garage_card_wheels_lbl.text = "4-Wheel Rally Kart"
+	_garage_card_wheels_lbl.add_theme_font_override("font", _font_body_bold)
+	_garage_card_wheels_lbl.add_theme_font_size_override("font_size", 13)
+	_garage_card_wheels_lbl.add_theme_color_override("font_color", Color("#B45309"))
+	wheels_pill.add_child(_pad_hv(_garage_card_wheels_lbl, 10, 3))
+	title_row.add_child(wheels_pill)
 
 	_garage_card_quote = Label.new()
-	_garage_card_quote.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_garage_card_quote.add_theme_font_override("font", _font_body)
 	_garage_card_quote.add_theme_font_size_override("font_size", 14)
-	_garage_card_quote.add_theme_color_override("font_color", Color("#93C5FD"))
-	rvb.add_child(_garage_card_quote)
+	_garage_card_quote.add_theme_color_override("font_color", Color("#475569"))
+	ic_vb.add_child(_garage_card_quote)
 
-	var cb_btn := _make_styled_button("🧱 Count Blocks!", Color("#0284C7"), Color("#BAE6FD"), 17)
-	cb_btn.custom_minimum_size = Vector2(0, 48)
+	var ab_row := HBoxContainer.new()
+	ic_vb.add_child(ab_row)
+	_garage_ability_pill_panel = PanelContainer.new()
+	_garage_ability_pill_lbl = Label.new()
+	_garage_ability_pill_lbl.add_theme_font_override("font", _font_display_med)
+	_garage_ability_pill_lbl.add_theme_font_size_override("font_size", 13)
+	_garage_ability_pill_lbl.add_theme_color_override("font_color", Color("#FFFFFF"))
+	_garage_ability_pill_panel.add_child(_pad_hv(_garage_ability_pill_lbl, 10, 3))
+	ab_row.add_child(_garage_ability_pill_panel)
+
+	_garage_card_power_desc = Label.new()
+	_garage_card_power_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_garage_card_power_desc.add_theme_font_override("font", _font_body_bold)
+	_garage_card_power_desc.add_theme_font_size_override("font_size", 13)
+	_garage_card_power_desc.add_theme_color_override("font_color", Color("#1E293B"))
+	ic_vb.add_child(_garage_card_power_desc)
+
+	# Top-Right: Interactive Tour Pills (Count Blocks!, Wheels!, Shape Shift!)
+	var tr_vb := VBoxContainer.new()
+	tr_vb.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	tr_vb.offset_right = -20
+	tr_vb.offset_left = -350
+	tr_vb.offset_top = 18
+	tr_vb.add_theme_constant_override("separation", 8)
+	_garage_screen.add_child(tr_vb)
+
+	var tour_hb := HBoxContainer.new()
+	tour_hb.alignment = BoxContainer.ALIGNMENT_END
+	tour_hb.add_theme_constant_override("separation", 10)
+	tr_vb.add_child(tour_hb)
+
+	var cb_btn := Button.new()
+	cb_btn.text = "Count Blocks!"
+	cb_btn.custom_minimum_size = Vector2(150, 50)
+	cb_btn.focus_mode = Control.FOCUS_NONE
+	cb_btn.add_theme_font_override("font", _font_display)
+	cb_btn.add_theme_font_size_override("font_size", 17)
+	cb_btn.add_theme_color_override("font_color", Color("#1E293B"))
+	cb_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#FACC15"), Color("#FFFFFF"), 18, 3, 5))
+	cb_btn.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#FDE047"), Color("#FFFFFF"), 18, 3, 5))
 	cb_btn.pressed.connect(func() -> void: garage_count_blocks_pressed.emit())
-	rvb.add_child(cb_btn)
+	tour_hb.add_child(cb_btn)
 
-	var cw_btn := _make_styled_button("🛞 Count Wheels!", Color("#7C3AED"), Color("#DDD6FE"), 17)
-	cw_btn.custom_minimum_size = Vector2(0, 48)
+	var cw_btn := _make_white_pill_button("Wheels!", 17, Vector2(114, 50))
 	cw_btn.pressed.connect(func() -> void: garage_count_wheels_pressed.emit())
-	rvb.add_child(cw_btn)
+	tour_hb.add_child(cw_btn)
 
-	_garage_array_btn = _make_styled_button("Array Shape-Shift", Color("#EA580C"), Color("#FED7AA"), 17)
-	_garage_array_btn.custom_minimum_size = Vector2(0, 48)
+	var row2_hb := HBoxContainer.new()
+	row2_hb.alignment = BoxContainer.ALIGNMENT_END
+	row2_hb.add_theme_constant_override("separation", 10)
+	tr_vb.add_child(row2_hb)
+
+	_garage_array_btn = _make_white_pill_button("Shape Shift", 15, Vector2(148, 42))
 	_garage_array_btn.pressed.connect(func() -> void: garage_array_shift_pressed.emit())
-	rvb.add_child(_garage_array_btn)
+	row2_hb.add_child(_garage_array_btn)
 
-	# Bottom Back + Race Now bar
-	var bot_hb := HBoxContainer.new()
-	bot_hb.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	bot_hb.position = Vector2(-490, -90)
-	bot_hb.custom_minimum_size = Vector2(466, 66)
-	bot_hb.add_theme_constant_override("separation", 14)
-	_garage_screen.add_child(bot_hb)
+	_garage_tour_panel = PanelContainer.new()
+	_garage_tour_panel.add_theme_stylebox_override("panel", _make_toy_tile_style(Color("#FACC15"), Color("#FFFFFF"), 16, 2, 4))
+	_garage_tour_panel.visible = false
+	_garage_tour_lbl = Label.new()
+	_garage_tour_lbl.add_theme_font_override("font", _font_display)
+	_garage_tour_lbl.add_theme_font_size_override("font_size", 18)
+	_garage_tour_lbl.add_theme_color_override("font_color", Color("#1E293B"))
+	_garage_tour_panel.add_child(_pad_hv(_garage_tour_lbl, 14, 6))
+	row2_hb.add_child(_garage_tour_panel)
 
-	var back_b := _make_styled_button("← TITLE", Color("#334155"), Color("#94A3B8"), 18)
-	back_b.custom_minimum_size = Vector2(160, 64)
-	back_b.pressed.connect(func() -> void: garage_back_pressed.emit())
-	bot_hb.add_child(back_b)
+	# Bottom Garage Dock: [1-10 | 11-20] Tab + White Horizontal Racer Tray + Green RACE! CTA
+	var bot_vb := VBoxContainer.new()
+	bot_vb.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	bot_vb.offset_left = 24
+	bot_vb.offset_right = -24
+	bot_vb.offset_top = -172
+	bot_vb.offset_bottom = -18
+	bot_vb.alignment = BoxContainer.ALIGNMENT_END
+	bot_vb.add_theme_constant_override("separation", 8)
+	bot_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_garage_screen.add_child(bot_vb)
 
-	var race_b := _make_styled_button("▶ RACE NOW!", Color("#16A34A"), Color("#BBF7D0"), 22)
-	race_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	race_b.custom_minimum_size = Vector2(0, 64)
+	# 1–10 / 11–20 Pill Switcher
+	var tab_row := HBoxContainer.new()
+	tab_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bot_vb.add_child(tab_row)
+
+	var tab_panel := PanelContainer.new()
+	tab_panel.add_theme_stylebox_override("panel", _make_white_card_style(Color("#E2E8F0"), 20, 2, 4))
+	tab_row.add_child(tab_panel)
+
+	var tab_hb := HBoxContainer.new()
+	tab_hb.add_theme_constant_override("separation", 4)
+	tab_panel.add_child(_pad_hv(tab_hb, 5, 4))
+
+	_garage_tab_1_10 = Button.new()
+	_garage_tab_1_10.text = "1 – 10"
+	_garage_tab_1_10.custom_minimum_size = Vector2(88, 32)
+	_garage_tab_1_10.focus_mode = Control.FOCUS_NONE
+	_garage_tab_1_10.add_theme_font_override("font", _font_display)
+	_garage_tab_1_10.add_theme_font_size_override("font_size", 15)
+	_garage_tab_1_10.pressed.connect(func() -> void:
+		_garage_page = 0
+		_rebuild_garage_dock_buttons()
+	)
+	tab_hb.add_child(_garage_tab_1_10)
+
+	_garage_tab_11_20 = Button.new()
+	_garage_tab_11_20.text = "11 – 20"
+	_garage_tab_11_20.custom_minimum_size = Vector2(88, 32)
+	_garage_tab_11_20.focus_mode = Control.FOCUS_NONE
+	_garage_tab_11_20.add_theme_font_override("font", _font_display)
+	_garage_tab_11_20.add_theme_font_size_override("font_size", 15)
+	_garage_tab_11_20.pressed.connect(func() -> void:
+		_garage_page = 1
+		_rebuild_garage_dock_buttons()
+	)
+	tab_hb.add_child(_garage_tab_11_20)
+
+	# Bottom Row: White 10-Tile Tray + Big Green RACE! Button
+	var dock_outer := HBoxContainer.new()
+	dock_outer.add_theme_constant_override("separation", 14)
+	bot_vb.add_child(dock_outer)
+
+	var tray := PanelContainer.new()
+	tray.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tray.add_theme_stylebox_override("panel", _make_white_card_style(Color("#E2E8F0"), 24, 2, 6))
+	dock_outer.add_child(tray)
+
+	_garage_dock_row = HBoxContainer.new()
+	_garage_dock_row.add_theme_constant_override("separation", 8)
+	tray.add_child(_pad_hv(_garage_dock_row, 12, 10))
+
+	var race_b := Button.new()
+	race_b.text = "RACE!"
+	race_b.custom_minimum_size = Vector2(180, 92)
+	race_b.focus_mode = Control.FOCUS_NONE
+	race_b.add_theme_font_override("font", _font_display)
+	race_b.add_theme_font_size_override("font_size", 28)
+	race_b.add_theme_color_override("font_color", Color("#FFFFFF"))
+	race_b.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#34C759"), Color("#FFFFFF"), 24, 4, 6))
+	race_b.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#22C55E"), Color("#FFFFFF"), 24, 4, 6))
 	race_b.pressed.connect(func() -> void: play_pressed.emit())
-	bot_hb.add_child(race_b)
+	dock_outer.add_child(race_b)
 
+	_rebuild_garage_dock_buttons()
+
+
+func _rebuild_garage_dock_buttons() -> void:
+	_clear_hbox(_garage_dock_row)
+	_garage_racer_btns.clear()
+
+	var start_id: int = 1 if _garage_page == 0 else 11
+	for id_val in range(start_id, start_id + 10):
+		var spec: Dictionary = _get_spec_safe(id_val)
+		var b := Button.new()
+		b.text = "%d\n%s" % [id_val, str(spec.get("name", str(id_val)))]
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.custom_minimum_size = Vector2(72, 72)
+		b.focus_mode = Control.FOCUS_NONE
+		b.add_theme_font_override("font", _font_display)
+		b.add_theme_font_size_override("font_size", 16)
+		var rid: int = id_val
+		b.pressed.connect(func() -> void: garage_racer_selected.emit(rid))
+		_garage_dock_row.add_child(b)
+		_garage_racer_btns[rid] = b
+
+	_refresh_garage_selection_styles()
+
+
+func _refresh_garage_selection_styles() -> void:
+	if is_instance_valid(_garage_tab_1_10) and is_instance_valid(_garage_tab_11_20):
+		_style_segment_btn(_garage_tab_1_10, _garage_page == 0)
+		_style_segment_btn(_garage_tab_11_20, _garage_page == 1)
+
+	for id_key in _garage_racer_btns.keys():
+		var rid: int = int(id_key)
+		var btn: Button = _garage_racer_btns[id_key] as Button
+		var spec: Dictionary = _get_spec_safe(rid)
+		var sc: Color = _to_color(spec.get("primary_color", Color("#475569")))
+		var is_sel: bool = (rid == selected_racer)
+		var is_light: bool = sc.get_luminance() > 0.72
+		var border_col: Color = Color("#F59E0B") if is_sel else (Color("#E53935") if rid in [10, 11] else Color("#FFFFFF"))
+		var bw: int = 4 if is_sel else 2
+		btn.add_theme_stylebox_override("normal", _make_toy_tile_style(sc, border_col, 16, bw, 4))
+		btn.add_theme_stylebox_override("hover", _make_toy_tile_style(sc.lightened(0.08), Color("#F59E0B"), 16, 3, 4))
+		btn.add_theme_color_override("font_color", Color("#1E293B") if is_light else Color("#FFFFFF"))
+		btn.add_theme_color_override("font_hover_color", Color("#1E293B") if is_light else Color("#FFFFFF"))
+
+
+# ---------------------------------------------------------------------------
+# Race HUD (matches Web bright white floating pills!)
+# ---------------------------------------------------------------------------
 
 func _build_race_hud() -> void:
 	_race_hud = Control.new()
@@ -668,185 +1345,330 @@ func _build_race_hud() -> void:
 	_race_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(_race_hud)
 
-	# Top-Left Player Badge
-	var tl_panel := PanelContainer.new()
-	tl_panel.position = Vector2(18, 16)
-	tl_panel.custom_minimum_size = Vector2(270, 86)
-	tl_panel.add_theme_stylebox_override("panel", _make_card_style(Color(0.07, 0.11, 0.22, 0.84), Color("#38BDF8"), 20, 3))
-	_race_hud.add_child(tl_panel)
+	# Top-Left: Crisp White Player Card + Stars Pill + Power Pill
 	var tl_vb := VBoxContainer.new()
-	tl_panel.add_child(_pad(tl_vb, 10))
-	_hud_p1_badge = Label.new()
-	_hud_p1_badge.add_theme_font_size_override("font_size", 24)
-	_hud_p1_badge.add_theme_color_override("font_color", Color("#FFFFFF"))
-	tl_vb.add_child(_hud_p1_badge)
+	tl_vb.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	tl_vb.offset_left = 18
+	tl_vb.offset_top = 16
+	tl_vb.add_theme_constant_override("separation", 8)
+	tl_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_race_hud.add_child(tl_vb)
+
+	var tl_row := HBoxContainer.new()
+	tl_row.add_theme_constant_override("separation", 10)
+	tl_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tl_vb.add_child(tl_row)
+
+	var p1_card := PanelContainer.new()
+	p1_card.add_theme_stylebox_override("panel", _make_white_card_style(Color("#E2E8F0"), 20, 2, 5))
+	tl_row.add_child(p1_card)
+
+	var p1_hb := HBoxContainer.new()
+	p1_hb.add_theme_constant_override("separation", 10)
+	p1_card.add_child(_pad_hv(p1_hb, 12, 8))
+
+	_hud_p1_tile = PanelContainer.new()
+	_hud_p1_tile.custom_minimum_size = Vector2(44, 44)
+	_hud_p1_tile_lbl = Label.new()
+	_hud_p1_tile_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_hud_p1_tile_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_hud_p1_tile_lbl.add_theme_font_override("font", _font_display)
+	_hud_p1_tile_lbl.add_theme_font_size_override("font_size", 24)
+	_hud_p1_tile.add_child(_hud_p1_tile_lbl)
+	p1_hb.add_child(_hud_p1_tile)
+
+	var p1_txt_vb := VBoxContainer.new()
+	p1_txt_vb.alignment = BoxContainer.ALIGNMENT_CENTER
+	p1_hb.add_child(p1_txt_vb)
+
+	_hud_p1_name = Label.new()
+	_hud_p1_name.text = "4 FOUR"
+	_hud_p1_name.add_theme_font_override("font", _font_display)
+	_hud_p1_name.add_theme_font_size_override("font_size", 20)
+	_hud_p1_name.add_theme_color_override("font_color", Color("#0F172A"))
+	p1_txt_vb.add_child(_hud_p1_name)
+
 	_hud_p1_wheels = Label.new()
-	_hud_p1_wheels.add_theme_font_size_override("font_size", 14)
-	_hud_p1_wheels.add_theme_color_override("font_color", Color("#BAE6FD"))
-	tl_vb.add_child(_hud_p1_wheels)
-	_hud_p2_badge = Label.new()
-	_hud_p2_badge.add_theme_font_size_override("font_size", 14)
-	_hud_p2_badge.add_theme_color_override("font_color", Color("#FDE68A"))
-	_hud_p2_badge.visible = false
-	tl_vb.add_child(_hud_p2_badge)
+	_hud_p1_wheels.text = "4 Wheels  •  0 Blobs"
+	_hud_p1_wheels.add_theme_font_override("font", _font_body_bold)
+	_hud_p1_wheels.add_theme_font_size_override("font_size", 12)
+	_hud_p1_wheels.add_theme_color_override("font_color", Color("#0284C7"))
+	p1_txt_vb.add_child(_hud_p1_wheels)
 
-	# Top-Center Commentary & Progress Bar
-	var tc_panel := PanelContainer.new()
-	tc_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	tc_panel.position = Vector2(-240, 16)
-	tc_panel.custom_minimum_size = Vector2(480, 68)
-	tc_panel.add_theme_stylebox_override("panel", _make_card_style(Color(0.07, 0.11, 0.22, 0.82), Color(1, 1, 1, 0.3), 18, 2))
-	_race_hud.add_child(tc_panel)
-	var tc_vb := VBoxContainer.new()
-	tc_panel.add_child(_pad(tc_vb, 8))
-	_hud_commentary_lbl = Label.new()
-	_hud_commentary_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_hud_commentary_lbl.add_theme_font_size_override("font_size", 17)
-	_hud_commentary_lbl.add_theme_color_override("font_color", Color("#F8FAFC"))
-	tc_vb.add_child(_hud_commentary_lbl)
-	_hud_progress_bar = ProgressBar.new()
-	_hud_progress_bar.show_percentage = false
-	_hud_progress_bar.custom_minimum_size = Vector2(0, 14)
-	tc_vb.add_child(_hud_progress_bar)
+	# Stars Pill right beside P1 badge
+	var star_card := PanelContainer.new()
+	star_card.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	star_card.add_theme_stylebox_override("panel", _make_white_card_style(Color("#E2E8F0"), 20, 2, 5))
+	tl_row.add_child(star_card)
 
-	# Top-Right Place + Stars + Photo/Pause
-	var tr_hb := HBoxContainer.new()
-	tr_hb.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	tr_hb.position = Vector2(-340, 16)
-	tr_hb.custom_minimum_size = Vector2(322, 64)
-	tr_hb.add_theme_constant_override("separation", 8)
-	_race_hud.add_child(tr_hb)
-
-	var place_panel := PanelContainer.new()
-	place_panel.add_theme_stylebox_override("panel", _make_card_style(Color(0.08, 0.13, 0.24, 0.86), Color("#FFD54F"), 18, 3))
-	tr_hb.add_child(place_panel)
-	var pl_hb := HBoxContainer.new()
-	pl_hb.add_theme_constant_override("separation", 12)
-	place_panel.add_child(_pad(pl_hb, 10))
-	_hud_place_lbl = Label.new()
-	_hud_place_lbl.add_theme_font_size_override("font_size", 22)
-	_hud_place_lbl.add_theme_color_override("font_color", Color("#FFD54F"))
-	pl_hb.add_child(_hud_place_lbl)
 	_hud_stars_lbl = Label.new()
-	_hud_stars_lbl.add_theme_font_size_override("font_size", 18)
-	_hud_stars_lbl.add_theme_color_override("font_color", Color("#FDE68A"))
-	pl_hb.add_child(_hud_stars_lbl)
+	_hud_stars_lbl.text = "★ 0"
+	_hud_stars_lbl.add_theme_font_override("font", _font_display)
+	_hud_stars_lbl.add_theme_font_size_override("font_size", 20)
+	_hud_stars_lbl.add_theme_color_override("font_color", Color("#F59E0B"))
+	star_card.add_child(_pad_hv(_hud_stars_lbl, 14, 10))
 
-	var photo_b := _make_styled_button("📷", Color("#334155"), Color("#93C5FD"), 20)
-	photo_b.custom_minimum_size = Vector2(54, 54)
-	photo_b.pressed.connect(func() -> void: photo_mode_toggled.emit(true))
-	tr_hb.add_child(photo_b)
+	# Active Power Pill right underneath P1 badge (matches Web!)
+	var pow_vb := VBoxContainer.new()
+	pow_vb.add_theme_constant_override("separation", 4)
+	tl_vb.add_child(pow_vb)
 
-	var pause_b := _make_styled_button("⏸", Color("#334155"), Color("#94A3B8"), 20)
-	pause_b.custom_minimum_size = Vector2(54, 54)
-	pause_b.pressed.connect(func() -> void: pause_toggled.emit(true))
-	tr_hb.add_child(pause_b)
-
-	# Bottom-Left Active Power Pill + Drift Indicator
-	var bl_vb := VBoxContainer.new()
-	bl_vb.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	bl_vb.position = Vector2(20, -118)
-	bl_vb.custom_minimum_size = Vector2(270, 96)
-	bl_vb.add_theme_constant_override("separation", 6)
-	_race_hud.add_child(bl_vb)
-
-	_hud_drift_lbl = Label.new()
-	_hud_drift_lbl.add_theme_font_size_override("font_size", 17)
-	_hud_drift_lbl.add_theme_constant_override("outline_size", 6)
-	_hud_drift_lbl.add_theme_color_override("font_outline_color", Color("#0F172A"))
-	_hud_drift_lbl.visible = false
-	bl_vb.add_child(_hud_drift_lbl)
-
-	_hud_power_btn = _make_styled_button("⚡ POWER", Color("#1D4ED8"), Color("#FDE047"), 16)
-	_hud_power_btn.custom_minimum_size = Vector2(260, 48)
+	_hud_power_btn = Button.new()
+	_hud_power_btn.text = "⚡ Power"
+	_hud_power_btn.custom_minimum_size = Vector2(246, 38)
+	_hud_power_btn.focus_mode = Control.FOCUS_NONE
+	_hud_power_btn.add_theme_font_override("font", _font_display_med)
+	_hud_power_btn.add_theme_font_size_override("font_size", 14)
+	_hud_power_btn.add_theme_color_override("font_color", Color("#1E293B"))
+	_hud_power_btn.add_theme_stylebox_override("normal", _make_white_card_style(Color("#E2E8F0"), 18, 2, 4))
 	_hud_power_btn.pressed.connect(func() -> void: active_power_clicked.emit())
-	bl_vb.add_child(_hud_power_btn)
+	pow_vb.add_child(_hud_power_btn)
 
 	_hud_power_bar = ProgressBar.new()
 	_hud_power_bar.show_percentage = false
-	_hud_power_bar.custom_minimum_size = Vector2(260, 12)
-	bl_vb.add_child(_hud_power_bar)
+	_hud_power_bar.custom_minimum_size = Vector2(246, 8)
+	pow_vb.add_child(_hud_power_bar)
 
-	# Bottom-Right Speedometer + Live 2D Vector Minimap
+	_hud_p2_pill = PanelContainer.new()
+	_hud_p2_pill.add_theme_stylebox_override("panel", _make_white_card_style(Color("#38BDF8"), 14, 2, 3))
+	_hud_p2_pill.visible = false
+	_hud_p2_lbl = Label.new()
+	_hud_p2_lbl.add_theme_font_override("font", _font_display)
+	_hud_p2_lbl.add_theme_font_size_override("font_size", 14)
+	_hud_p2_lbl.add_theme_color_override("font_color", Color("#0369A1"))
+	_hud_p2_pill.add_child(_pad_hv(_hud_p2_lbl, 10, 4))
+	tl_vb.add_child(_hud_p2_pill)
+
+	# Top-Center: White Progress Track Pill with Golden Place Pill (matches Web!)
+	var tc_vb := VBoxContainer.new()
+	tc_vb.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	tc_vb.offset_left = -250
+	tc_vb.offset_right = 250
+	tc_vb.offset_top = 16
+	tc_vb.add_theme_constant_override("separation", 6)
+	tc_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_race_hud.add_child(tc_vb)
+
+	var prog_card := PanelContainer.new()
+	prog_card.add_theme_stylebox_override("panel", _make_white_card_style(Color("#E2E8F0"), 24, 2, 5))
+	tc_vb.add_child(prog_card)
+
+	var pr_hb := HBoxContainer.new()
+	pr_hb.add_theme_constant_override("separation", 12)
+	prog_card.add_child(_pad_hv(pr_hb, 12, 8))
+
+	var place_pill := PanelContainer.new()
+	place_pill.add_theme_stylebox_override("panel", _make_toy_tile_style(Color("#FACC15"), Color("#F59E0B"), 16, 2, 3))
+	_hud_place_lbl = Label.new()
+	_hud_place_lbl.text = "10th / 10"
+	_hud_place_lbl.add_theme_font_override("font", _font_display)
+	_hud_place_lbl.add_theme_font_size_override("font_size", 16)
+	_hud_place_lbl.add_theme_color_override("font_color", Color("#1E293B"))
+	place_pill.add_child(_pad_hv(_hud_place_lbl, 12, 3))
+	pr_hb.add_child(place_pill)
+
+	_hud_progress_bar = ProgressBar.new()
+	_hud_progress_bar.show_percentage = false
+	_hud_progress_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_hud_progress_bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_hud_progress_bar.custom_minimum_size = Vector2(0, 14)
+	pr_hb.add_child(_hud_progress_bar)
+
+	var flag_lbl := Label.new()
+	flag_lbl.text = "⚑"
+	flag_lbl.add_theme_font_override("font", _font_display)
+	flag_lbl.add_theme_font_size_override("font_size", 20)
+	flag_lbl.add_theme_color_override("font_color", Color("#1E293B"))
+	pr_hb.add_child(flag_lbl)
+
+	# Subtle floating white commentary pill
+	var comm_center := CenterContainer.new()
+	comm_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tc_vb.add_child(comm_center)
+	_hud_commentary_panel = PanelContainer.new()
+	_hud_commentary_panel.add_theme_stylebox_override("panel", _make_pill_flat(Color(1, 1, 1, 0.90), 14))
+	_hud_commentary_lbl = Label.new()
+	_hud_commentary_lbl.text = "Go! Go! Go!"
+	_hud_commentary_lbl.add_theme_font_override("font", _font_body_bold)
+	_hud_commentary_lbl.add_theme_font_size_override("font_size", 14)
+	_hud_commentary_lbl.add_theme_color_override("font_color", Color("#1E293B"))
+	_hud_commentary_panel.add_child(_pad_hv(_hud_commentary_lbl, 14, 4))
+	comm_center.add_child(_hud_commentary_panel)
+
+	# Top-Right: Crisp White Square Action Buttons (Photo, Home, Settings/Pause)
+	var tr_hb := HBoxContainer.new()
+	tr_hb.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	tr_hb.offset_right = -18
+	tr_hb.offset_left = -200
+	tr_hb.offset_top = 16
+	tr_hb.alignment = BoxContainer.ALIGNMENT_END
+	tr_hb.add_theme_constant_override("separation", 8)
+	_race_hud.add_child(tr_hb)
+
+	var photo_b := _make_white_pill_button("📷", 20, Vector2(50, 50))
+	photo_b.pressed.connect(func() -> void: photo_mode_toggled.emit(true))
+	tr_hb.add_child(photo_b)
+
+	var home_b := _make_white_pill_button("🏠", 20, Vector2(50, 50))
+	home_b.pressed.connect(func() -> void: quit_to_title_pressed.emit())
+	tr_hb.add_child(home_b)
+
+	var pause_b := _make_white_pill_button("⚙", 22, Vector2(50, 50))
+	pause_b.pressed.connect(func() -> void: pause_toggled.emit(true))
+	tr_hb.add_child(pause_b)
+
+	# Bottom-Left: Drift Turbo Indicator
+	_hud_drift_pill = PanelContainer.new()
+	_hud_drift_pill.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	_hud_drift_pill.offset_left = 20
+	_hud_drift_pill.offset_bottom = -20
+	_hud_drift_pill.offset_top = -62
+	_hud_drift_pill.visible = false
+	_hud_drift_lbl = Label.new()
+	_hud_drift_lbl.add_theme_font_override("font", _font_display)
+	_hud_drift_lbl.add_theme_font_size_override("font_size", 18)
+	_hud_drift_lbl.add_theme_color_override("font_color", Color("#FFFFFF"))
+	_hud_drift_pill.add_child(_pad_hv(_hud_drift_lbl, 16, 6))
+	_race_hud.add_child(_hud_drift_pill)
+
+	# Bottom-Center: Controls Hint Pill (matches Web!)
+	var hint_panel := PanelContainer.new()
+	hint_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	hint_panel.offset_left = -165
+	hint_panel.offset_right = 165
+	hint_panel.offset_bottom = -16
+	hint_panel.offset_top = -48
+	hint_panel.add_theme_stylebox_override("panel", _make_pill_flat(Color(1, 1, 1, 0.88), 16))
+	hint_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_race_hud.add_child(hint_panel)
+	var hint_lbl := Label.new()
+	hint_lbl.text = "← → Steer  •  SPACE Jump  •  SHIFT Drift  •  E Power"
+	hint_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hint_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	hint_lbl.add_theme_font_override("font", _font_body_bold)
+	hint_lbl.add_theme_font_size_override("font_size", 12)
+	hint_lbl.add_theme_color_override("font_color", Color("#334155"))
+	hint_panel.add_child(_pad_hv(hint_lbl, 12, 4))
+
+	# Bottom-Right: White Speed Pill + Crisp Vector Minimap Card
 	var br_hb := HBoxContainer.new()
 	br_hb.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	br_hb.position = Vector2(-320, -196)
-	br_hb.custom_minimum_size = Vector2(300, 178)
+	br_hb.offset_right = -18
+	br_hb.offset_left = -290
+	br_hb.offset_bottom = -18
+	br_hb.offset_top = -186
+	br_hb.alignment = BoxContainer.ALIGNMENT_END
 	br_hb.add_theme_constant_override("separation", 10)
 	_race_hud.add_child(br_hb)
 
 	var spd_panel := PanelContainer.new()
 	spd_panel.size_flags_vertical = Control.SIZE_SHRINK_END
-	spd_panel.add_theme_stylebox_override("panel", _make_card_style(Color(0.07, 0.11, 0.22, 0.85), Color("#38BDF8"), 18, 2))
+	spd_panel.add_theme_stylebox_override("panel", _make_white_card_style(Color("#E2E8F0"), 18, 2, 4))
 	br_hb.add_child(spd_panel)
 	_hud_speed_lbl = Label.new()
 	_hud_speed_lbl.text = "0 km/h"
-	_hud_speed_lbl.add_theme_font_size_override("font_size", 20)
-	_hud_speed_lbl.add_theme_color_override("font_color", Color("#F8FAFC"))
-	spd_panel.add_child(_pad(_hud_speed_lbl, 10))
+	_hud_speed_lbl.add_theme_font_override("font", _font_display)
+	_hud_speed_lbl.add_theme_font_size_override("font_size", 18)
+	_hud_speed_lbl.add_theme_color_override("font_color", Color("#0F172A"))
+	spd_panel.add_child(_pad_hv(_hud_speed_lbl, 14, 8))
 
 	var mm_panel := PanelContainer.new()
-	mm_panel.custom_minimum_size = Vector2(150, 174)
-	mm_panel.add_theme_stylebox_override("panel", _make_card_style(Color(0.06, 0.10, 0.18, 0.88), Color("#94A3B8"), 16, 2))
+	mm_panel.custom_minimum_size = Vector2(138, 162)
+	mm_panel.add_theme_stylebox_override("panel", _make_white_card_style(Color("#E2E8F0"), 20, 2, 5))
 	br_hb.add_child(mm_panel)
 	_minimap = MinimapWidget.new()
-	_minimap.custom_minimum_size = Vector2(142, 166)
-	mm_panel.add_child(_pad(_minimap, 4))
+	_minimap.custom_minimum_size = Vector2(126, 150)
+	mm_panel.add_child(_pad_hv(_minimap, 6, 6))
 
-	# Math Drama Equation Banner
+	# Animated Colored-Tile Math Drama Equation Card (Top-Center below progress bar)
+	var drama_center := CenterContainer.new()
+	drama_center.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	drama_center.offset_left = -280
+	drama_center.offset_right = 280
+	drama_center.offset_top = 80
+	drama_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_race_hud.add_child(drama_center)
+
 	_drama_banner = PanelContainer.new()
-	_drama_banner.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_drama_banner.position = Vector2(-240, 104)
-	_drama_banner.custom_minimum_size = Vector2(480, 102)
+	_drama_banner.add_theme_stylebox_override("panel", _make_white_card_style(Color("#F59E0B"), 26, 4, 6))
 	_drama_banner.visible = false
-	_race_hud.add_child(_drama_banner)
+	_drama_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	drama_center.add_child(_drama_banner)
+
 	var dvb := VBoxContainer.new()
-	_drama_banner.add_child(_pad(dvb, 12))
-	_drama_eq_lbl = Label.new()
-	_drama_eq_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_drama_eq_lbl.add_theme_font_size_override("font_size", 38)
-	_drama_eq_lbl.add_theme_color_override("font_color", Color("#FFFFFF"))
-	_drama_eq_lbl.add_theme_constant_override("outline_size", 8)
-	_drama_eq_lbl.add_theme_color_override("font_outline_color", Color("#0F172A"))
-	dvb.add_child(_drama_eq_lbl)
+	dvb.alignment = BoxContainer.ALIGNMENT_CENTER
+	dvb.add_theme_constant_override("separation", 6)
+	_drama_banner.add_child(_pad_hv(dvb, 22, 12))
+
+	_drama_tiles_hb = HBoxContainer.new()
+	_drama_tiles_hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	_drama_tiles_hb.add_theme_constant_override("separation", 6)
+	dvb.add_child(_drama_tiles_hb)
+
 	_drama_sub_lbl = Label.new()
 	_drama_sub_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_drama_sub_lbl.add_theme_font_override("font", _font_display_med)
 	_drama_sub_lbl.add_theme_font_size_override("font_size", 16)
-	_drama_sub_lbl.add_theme_color_override("font_color", Color("#FDE68A"))
+	_drama_sub_lbl.add_theme_color_override("font_color", Color("#475569"))
 	dvb.add_child(_drama_sub_lbl)
 
 
-func _build_settings_modal() -> void:
-	_settings_modal = Control.new()
-	_settings_modal.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_settings_modal.visible = false
-	_root.add_child(_settings_modal)
+# ---------------------------------------------------------------------------
+# Right-Side White Slide-Over Settings Drawer (matches Web Settings!)
+# ---------------------------------------------------------------------------
 
-	var dim := ColorRect.new()
+func _build_settings_drawer() -> void:
+	_settings_drawer = Control.new()
+	_settings_drawer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_settings_drawer.visible = false
+	_root.add_child(_settings_drawer)
+
+	# Click-outside dim backdrop
+	var dim := Button.new()
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
-	dim.color = Color(0.02, 0.04, 0.09, 0.72)
-	_settings_modal.add_child(dim)
+	dim.flat = true
+	dim.focus_mode = Control.FOCUS_NONE
+	var dim_sb := StyleBoxFlat.new()
+	dim_sb.bg_color = Color(0.05, 0.11, 0.20, 0.44)
+	dim.add_theme_stylebox_override("normal", dim_sb)
+	dim.add_theme_stylebox_override("hover", dim_sb)
+	dim.add_theme_stylebox_override("pressed", dim_sb)
+	dim.pressed.connect(func() -> void: _close_settings_and_save())
+	_settings_drawer.add_child(dim)
 
-	var card := PanelContainer.new()
-	card.set_anchors_preset(Control.PRESET_CENTER)
-	card.position = Vector2(-360, -310)
-	card.custom_minimum_size = Vector2(720, 620)
-	card.add_theme_stylebox_override("panel", _make_card_style(Color("#0F172A"), Color("#38BDF8"), 26, 4))
-	_settings_modal.add_child(card)
+	# Crisp White Slide-Over Drawer on Right
+	var drawer := PanelContainer.new()
+	drawer.set_anchors_preset(Control.PRESET_RIGHT_WIDE)
+	drawer.offset_left = -456
+	drawer.offset_right = -14
+	drawer.offset_top = 14
+	drawer.offset_bottom = -14
+	drawer.add_theme_stylebox_override("panel", _make_white_card_style(Color("#E2E8F0"), 28, 2, 0))
+	_settings_drawer.add_child(drawer)
 
 	var outer_vb := VBoxContainer.new()
 	outer_vb.add_theme_constant_override("separation", 12)
-	card.add_child(_pad(outer_vb, 20))
+	drawer.add_child(_pad_hv(outer_vb, 20, 18))
+
+	# Drawer Header
+	var hdr_hb := HBoxContainer.new()
+	outer_vb.add_child(hdr_hb)
 
 	var hdr := Label.new()
-	hdr.text = "PARENT & RALLY SETTINGS"
-	hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hdr.text = "Rally Settings"
+	hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr.add_theme_font_override("font", _font_display)
 	hdr.add_theme_font_size_override("font_size", 26)
-	hdr.add_theme_color_override("font_color", Color("#FFD54F"))
-	outer_vb.add_child(hdr)
+	hdr.add_theme_color_override("font_color", Color("#0F172A"))
+	hdr_hb.add_child(hdr)
+
+	var x_btn := _make_white_pill_button("✕", 18, Vector2(40, 40))
+	x_btn.pressed.connect(func() -> void: _close_settings_and_save())
+	hdr_hb.add_child(x_btn)
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	outer_vb.add_child(scroll)
 
 	var list := VBoxContainer.new()
@@ -854,34 +1676,323 @@ func _build_settings_modal() -> void:
 	list.add_theme_constant_override("separation", 10)
 	scroll.add_child(list)
 
-	_add_setting_cycle(list, "Car Speed", "car_speed", ["slow", "normal", "fast"], ["Slow", "Normal", "Fast"])
-	_add_setting_cycle(list, "Race Length", "race_length", ["short", "medium", "long"], ["Short", "Medium", "Long"])
-	_add_setting_slider(list, "Number Magnetism", "number_magnet_strength", 0.0, 100.0, 5.0, "%")
-	_add_setting_cycle(list, "Race Math Ops", "race_math_ops", ["add-sub", "all-ops"], ["+ & −", "+ − × ÷"])
-	_add_setting_cycle(list, "Counting Arches", "count_arch_behavior", ["off", "keep", "step-up", "transform"], ["Off", "Keep", "Step-Up", "Transform"])
-	_add_setting_toggle(list, "Split-Bumpers & Rocks", "split_obstacles")
-	_add_setting_slider(list, "Roaming 1s Buddies", "roaming_ones_count", 0.0, 8.0, 1.0, "")
-	_add_setting_toggle(list, "Car Powers", "racer_abilities")
-	_add_setting_toggle(list, "Dramatic Slow-Mo", "dramatic_slow_mo")
-	_add_setting_toggle(list, "Auto-Steer Assist", "auto_steer_assist")
-	_add_setting_cycle(list, "Weather", "weather", ["clear", "sunshower"], ["Clear Sun", "Sunshower Wet Road"])
-	_add_setting_cycle(list, "Graphics Quality", "quality_tier", ["ultra", "high", "balanced"], ["Ultra", "High", "Balanced"])
-	_add_setting_toggle(list, "Music", "music_enabled")
-	_add_setting_toggle(list, "Sound Effects (SFX)", "sfx_enabled")
-	_add_setting_toggle(list, "Character Voices", "voice_enabled")
+	_add_setting_segmented(list, "Car Speed", "Pick a comfortable racing pace", "car_speed", ["slow", "normal", "fast"], ["Slow", "Normal", "Fast"])
+	_add_setting_segmented(list, "Race Length", "Short sprints or epic mountain rallies", "race_length", ["short", "medium", "long"], ["Short", "Medium", "Long"])
+	_add_setting_slider(list, "Number Magnetism", "How strongly glowing numbers pull toward you", "number_magnet_strength", 0.0, 100.0, 5.0, "%")
+	_add_setting_segmented(list, "Race Math Operations", "Choose addition/subtraction or all four ops", "race_math_ops", ["add-sub", "all-ops"], ["+ & − Only", "+ − × ÷ All"])
+	_add_setting_segmented(list, "Counting Arches", "How Count & Cruise arches change your racer", "count_arch_behavior", ["off", "keep", "step-up", "transform"], ["Off", "Keep", "Step-Up", "Transform"])
+	_add_setting_toggle_seg(list, "Split-Bumpers & Rocks", "Obstacles that pop off blocks on collision", "split_obstacles")
+	_add_setting_slider(list, "Roaming 1s on Road", "How many friendly roaming Numberblock 1s drive", "roaming_ones_count", 0.0, 8.0, 1.0, "")
+	_add_setting_toggle_seg(list, "Car Abilities & Powers", "Unique passive & active powers for each racer", "racer_abilities")
+	_add_setting_toggle_seg(list, "Dramatic Slow-Mo", "Cinematic slow-motion block fly-on & fly-off", "dramatic_slow_mo")
+	_add_setting_toggle_seg(list, "Auto-Steer Assist", "Gentle toddler-friendly lane centering", "auto_steer_assist")
+	_add_setting_segmented(list, "Course Track", "Mount Numberland, Switchback GP, or Sky Coaster", "course_layout", ["classic", "grand-prix", "coaster"], ["Classic", "Grand Prix", "Coaster"])
+	_add_setting_segmented(list, "Atmosphere Theme", "Morning sun, golden Sunset, or Starlight GP", "atmosphere_theme", ["morning", "sunset", "starlight"], ["Morning", "Sunset", "Starlight"])
+	_add_setting_segmented(list, "Track Weather", "Clear sunshine or wet sunshower road spray", "weather", ["clear", "sunshower"], ["Clear Sky", "Sunshower Wet"])
+	_add_setting_toggle_seg(list, "2-Player Split-Screen", "Local 2P side-by-side racing (WASD + Arrows)", "split_screen")
+	_add_setting_segmented(list, "Graphics Quality", "High runs silky 60+ FPS; Ultra enables SDFGI", "quality_tier", ["balanced", "high", "ultra"], ["Balanced", "High (Smooth)", "Ultra"])
+	_add_setting_toggle_seg(list, "Music", "Cheerful rally music", "music_enabled")
+	_add_setting_toggle_seg(list, "Sound Effects", "Engine, boosts, pops & confetti SFX", "sfx_enabled")
+	_add_setting_toggle_seg(list, "Character Voices", "Numberblock counting & catchphrases", "voice_enabled")
 
-	var close_b := _make_styled_button("SAVE & CLOSE", Color("#16A34A"), Color("#BBF7D0"), 20)
-	close_b.custom_minimum_size = Vector2(0, 54)
-	close_b.pressed.connect(func() -> void:
+	var done_b := Button.new()
+	done_b.text = "Done"
+	done_b.custom_minimum_size = Vector2(0, 50)
+	done_b.focus_mode = Control.FOCUS_NONE
+	done_b.add_theme_font_override("font", _font_display)
+	done_b.add_theme_font_size_override("font_size", 20)
+	done_b.add_theme_color_override("font_color", Color("#FFFFFF"))
+	done_b.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#34C759"), Color("#FFFFFF"), 18, 2, 5))
+	done_b.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#22C55E"), Color("#FFFFFF"), 18, 2, 5))
+	done_b.pressed.connect(func() -> void: _close_settings_and_save())
+	outer_vb.add_child(done_b)
+
+
+func _close_settings_and_save() -> void:
+	var gd = get_node_or_null("/root/GameData")
+	if gd != null:
+		gd.save_settings()
+	_settings_drawer.visible = false
+	sync_from_settings()
+	settings_changed.emit()
+
+
+func _add_setting_card_shell(parent: VBoxContainer, title: String, desc: String) -> VBoxContainer:
+	var card := PanelContainer.new()
+	card.add_theme_stylebox_override("panel", _make_setting_section_style())
+	parent.add_child(card)
+
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 6)
+	card.add_child(_pad_hv(vb, 14, 10))
+
+	var t_lbl := Label.new()
+	t_lbl.text = title
+	t_lbl.add_theme_font_override("font", _font_display_med)
+	t_lbl.add_theme_font_size_override("font_size", 16)
+	t_lbl.add_theme_color_override("font_color", Color("#0F172A"))
+	vb.add_child(t_lbl)
+
+	if not desc.is_empty():
+		var d_lbl := Label.new()
+		d_lbl.text = desc
+		d_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		d_lbl.add_theme_font_override("font", _font_body)
+		d_lbl.add_theme_font_size_override("font_size", 12)
+		d_lbl.add_theme_color_override("font_color", Color("#64748B"))
+		vb.add_child(d_lbl)
+
+	return vb
+
+
+func _add_setting_segmented(parent: VBoxContainer, title: String, desc: String, key: String, vals: Array, labels: Array) -> void:
+	var vb := _add_setting_card_shell(parent, title, desc)
+	var track := PanelContainer.new()
+	track.add_theme_stylebox_override("panel", _make_pill_flat(Color("#EEF4FB"), 14))
+	vb.add_child(track)
+
+	var hb := HBoxContainer.new()
+	hb.add_theme_constant_override("separation", 4)
+	track.add_child(_pad_hv(hb, 4, 4))
+
+	var btns: Array[Button] = []
+	for i in range(vals.size()):
+		var b := Button.new()
+		b.text = str(labels[i])
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.custom_minimum_size = Vector2(0, 34)
+		b.focus_mode = Control.FOCUS_NONE
+		b.add_theme_font_override("font", _font_body_bold)
+		b.add_theme_font_size_override("font_size", 13)
+		var v_pick: Variant = vals[i]
+		b.pressed.connect(func() -> void:
+			var gd = get_node_or_null("/root/GameData")
+			if gd != null:
+				gd.settings[key] = v_pick
+			for bi in range(btns.size()):
+				_style_segment_btn(btns[bi], str(vals[bi]) == str(v_pick))
+			sync_from_settings()
+			settings_changed.emit()
+		)
+		hb.add_child(b)
+		btns.append(b)
+
+	var refresher := func() -> void:
+		var gd = get_node_or_null("/root/GameData")
+		var cur_s: String = str(gd.settings.get(key, vals[0])) if gd != null else str(vals[0])
+		for bi in range(btns.size()):
+			_style_segment_btn(btns[bi], str(vals[bi]) == cur_s)
+	refresher.call()
+	_settings_refreshers.append(refresher)
+
+
+func _add_setting_toggle_seg(parent: VBoxContainer, title: String, desc: String, key: String) -> void:
+	var vb := _add_setting_card_shell(parent, title, desc)
+	var track := PanelContainer.new()
+	track.add_theme_stylebox_override("panel", _make_pill_flat(Color("#EEF4FB"), 14))
+	vb.add_child(track)
+
+	var hb := HBoxContainer.new()
+	hb.add_theme_constant_override("separation", 4)
+	track.add_child(_pad_hv(hb, 4, 4))
+
+	var b_off := Button.new()
+	b_off.text = "Off"
+	b_off.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b_off.custom_minimum_size = Vector2(0, 34)
+	b_off.focus_mode = Control.FOCUS_NONE
+	b_off.add_theme_font_override("font", _font_body_bold)
+	b_off.add_theme_font_size_override("font_size", 13)
+
+	var b_on := Button.new()
+	b_on.text = "On"
+	b_on.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b_on.custom_minimum_size = Vector2(0, 34)
+	b_on.focus_mode = Control.FOCUS_NONE
+	b_on.add_theme_font_override("font", _font_body_bold)
+	b_on.add_theme_font_size_override("font_size", 13)
+
+	hb.add_child(b_off)
+	hb.add_child(b_on)
+
+	var apply_val := func(nv: bool) -> void:
 		var gd = get_node_or_null("/root/GameData")
 		if gd != null:
-			gd.save_settings()
-		_settings_modal.visible = false
+			gd.settings[key] = nv
+		_style_segment_btn(b_off, not nv)
+		_style_segment_btn(b_on, nv)
 		sync_from_settings()
 		settings_changed.emit()
-	)
-	outer_vb.add_child(close_b)
 
+	b_off.pressed.connect(func() -> void: apply_val.call(false))
+	b_on.pressed.connect(func() -> void: apply_val.call(true))
+
+	var refresher := func() -> void:
+		var gd = get_node_or_null("/root/GameData")
+		var cur: bool = bool(gd.settings.get(key, true)) if gd != null else true
+		_style_segment_btn(b_off, not cur)
+		_style_segment_btn(b_on, cur)
+	refresher.call()
+	_settings_refreshers.append(refresher)
+
+
+func _add_setting_slider(parent: VBoxContainer, title: String, desc: String, key: String, min_v: float, max_v: float, step_v: float, suffix: String) -> void:
+	var card := PanelContainer.new()
+	card.add_theme_stylebox_override("panel", _make_setting_section_style())
+	parent.add_child(card)
+
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 6)
+	card.add_child(_pad_hv(vb, 14, 10))
+
+	var top_hb := HBoxContainer.new()
+	vb.add_child(top_hb)
+
+	var t_lbl := Label.new()
+	t_lbl.text = title
+	t_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	t_lbl.add_theme_font_override("font", _font_display_med)
+	t_lbl.add_theme_font_size_override("font_size", 16)
+	t_lbl.add_theme_color_override("font_color", Color("#0F172A"))
+	top_hb.add_child(t_lbl)
+
+	var val_pill := PanelContainer.new()
+	val_pill.add_theme_stylebox_override("panel", _make_pill_flat(Color("#FEF3C7"), 10))
+	var val_lbl := Label.new()
+	val_lbl.add_theme_font_override("font", _font_display)
+	val_lbl.add_theme_font_size_override("font_size", 14)
+	val_lbl.add_theme_color_override("font_color", Color("#B45309"))
+	val_pill.add_child(_pad_hv(val_lbl, 10, 2))
+	top_hb.add_child(val_pill)
+
+	if not desc.is_empty():
+		var d_lbl := Label.new()
+		d_lbl.text = desc
+		d_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		d_lbl.add_theme_font_override("font", _font_body)
+		d_lbl.add_theme_font_size_override("font_size", 12)
+		d_lbl.add_theme_color_override("font_color", Color("#64748B"))
+		vb.add_child(d_lbl)
+
+	var gd = get_node_or_null("/root/GameData")
+	var cur: float = float(gd.settings.get(key, min_v)) if gd != null else min_v
+	val_lbl.text = "%d%s" % [roundi(cur), suffix]
+
+	var sl := HSlider.new()
+	sl.min_value = min_v
+	sl.max_value = max_v
+	sl.step = step_v
+	sl.value = cur
+	sl.custom_minimum_size = Vector2(0, 26)
+	sl.value_changed.connect(func(nv: float) -> void:
+		val_lbl.text = "%d%s" % [roundi(nv), suffix]
+		var g = get_node_or_null("/root/GameData")
+		if g != null:
+			g.settings[key] = int(round(nv)) if step_v >= 1.0 else nv
+	)
+	vb.add_child(sl)
+
+	var refresher := func() -> void:
+		var g = get_node_or_null("/root/GameData")
+		var cv: float = float(g.settings.get(key, min_v)) if g != null else min_v
+		sl.set_value_no_signal(cv)
+		val_lbl.text = "%d%s" % [roundi(cv), suffix]
+	_settings_refreshers.append(refresher)
+
+
+# ---------------------------------------------------------------------------
+# Stickers Collection Modal
+# ---------------------------------------------------------------------------
+
+func _build_stickers_modal() -> void:
+	_stickers_modal = Control.new()
+	_stickers_modal.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_stickers_modal.visible = false
+	_root.add_child(_stickers_modal)
+
+	var dim := ColorRect.new()
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.color = Color(0.05, 0.10, 0.20, 0.50)
+	_stickers_modal.add_child(dim)
+
+	var card := PanelContainer.new()
+	card.set_anchors_preset(Control.PRESET_CENTER)
+	card.offset_left = -360
+	card.offset_right = 360
+	card.offset_top = -270
+	card.offset_bottom = 270
+	card.add_theme_stylebox_override("panel", _make_white_card_style(Color("#FACC15"), 28, 4, 6))
+	_stickers_modal.add_child(card)
+
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 12)
+	card.add_child(_pad_hv(vb, 22, 18))
+
+	var top_hb := HBoxContainer.new()
+	vb.add_child(top_hb)
+	_stickers_count_lbl = Label.new()
+	_stickers_count_lbl.text = "★ Sticker Book (0 / 14)"
+	_stickers_count_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_stickers_count_lbl.add_theme_font_override("font", _font_display)
+	_stickers_count_lbl.add_theme_font_size_override("font_size", 24)
+	_stickers_count_lbl.add_theme_color_override("font_color", Color("#0F172A"))
+	top_hb.add_child(_stickers_count_lbl)
+
+	var close_b := _make_white_pill_button("✕", 18, Vector2(40, 40))
+	close_b.pressed.connect(func() -> void: _stickers_modal.visible = false)
+	top_hb.add_child(close_b)
+
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vb.add_child(scroll)
+
+	_stickers_grid = GridContainer.new()
+	_stickers_grid.columns = 2
+	_stickers_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_stickers_grid.add_theme_constant_override("h_separation", 10)
+	_stickers_grid.add_theme_constant_override("v_separation", 10)
+	scroll.add_child(_stickers_grid)
+
+
+func _open_stickers_modal() -> void:
+	for c in _stickers_grid.get_children():
+		c.queue_free()
+	var gd = get_node_or_null("/root/GameData")
+	var unlocked_map: Dictionary = gd.stickers if gd != null else {}
+	var unlocked_cnt: int = 0
+	var catalog: Array = gd.STICKER_CATALOG if gd != null else []
+	for item in catalog:
+		var sid: String = str(item.get("id", ""))
+		var got: bool = bool(unlocked_map.get(sid, false))
+		if got:
+			unlocked_cnt += 1
+		var tile := PanelContainer.new()
+		tile.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var col: Color = _to_color(item.get("color", "#43A047"))
+		tile.add_theme_stylebox_override("panel", _make_white_card_style(col if got else Color("#E2E8F0"), 16, 3 if got else 2, 3))
+		var tvb := VBoxContainer.new()
+		tile.add_child(_pad_hv(tvb, 12, 8))
+		var t_lbl := Label.new()
+		t_lbl.text = ("★ " if got else "☆ ") + str(item.get("title", sid))
+		t_lbl.add_theme_font_override("font", _font_display_med)
+		t_lbl.add_theme_font_size_override("font_size", 16)
+		t_lbl.add_theme_color_override("font_color", Color("#0F172A") if got else Color("#94A3B8"))
+		tvb.add_child(t_lbl)
+		var d_lbl := Label.new()
+		d_lbl.text = str(item.get("desc", ""))
+		d_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		d_lbl.add_theme_font_override("font", _font_body)
+		d_lbl.add_theme_font_size_override("font_size", 12)
+		d_lbl.add_theme_color_override("font_color", Color("#475569") if got else Color("#94A3B8"))
+		tvb.add_child(d_lbl)
+		_stickers_grid.add_child(tile)
+	_stickers_count_lbl.text = "★ Sticker Book (%d / %d)" % [unlocked_cnt, maxi(14, catalog.size())]
+	_stickers_modal.visible = true
+
+
+# ---------------------------------------------------------------------------
+# Pit-Stop Quiz, Podium, Pause, & Photo Modals (Bright Toy-Box Style!)
+# ---------------------------------------------------------------------------
 
 func _build_pitstop_modal() -> void:
 	_pitstop_modal = Control.new()
@@ -891,33 +2002,37 @@ func _build_pitstop_modal() -> void:
 
 	var dim := ColorRect.new()
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
-	dim.color = Color(0.03, 0.06, 0.14, 0.72)
+	dim.color = Color(0.05, 0.10, 0.20, 0.54)
 	_pitstop_modal.add_child(dim)
 
 	var card := PanelContainer.new()
 	card.set_anchors_preset(Control.PRESET_CENTER)
-	card.position = Vector2(-280, -190)
-	card.custom_minimum_size = Vector2(560, 380)
-	card.add_theme_stylebox_override("panel", _make_card_style(Color("#1E1B4B"), Color("#F59E0B"), 28, 4))
+	card.offset_left = -280
+	card.offset_right = 280
+	card.offset_top = -185
+	card.offset_bottom = 185
+	card.add_theme_stylebox_override("panel", _make_white_card_style(Color("#F59E0B"), 28, 4, 8))
 	_pitstop_modal.add_child(card)
 
 	var vb := VBoxContainer.new()
 	vb.alignment = BoxContainer.ALIGNMENT_CENTER
-	vb.add_theme_constant_override("separation", 18)
-	card.add_child(_pad(vb, 24))
+	vb.add_theme_constant_override("separation", 16)
+	card.add_child(_pad_hv(vb, 24, 20))
 
 	_pit_prompt_lbl = Label.new()
 	_pit_prompt_lbl.text = "REBUILD ARCH PIT-STOP!"
 	_pit_prompt_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_pit_prompt_lbl.add_theme_font_size_override("font_size", 24)
-	_pit_prompt_lbl.add_theme_color_override("font_color", Color("#FDE68A"))
+	_pit_prompt_lbl.add_theme_font_override("font", _font_display)
+	_pit_prompt_lbl.add_theme_font_size_override("font_size", 22)
+	_pit_prompt_lbl.add_theme_color_override("font_color", Color("#D97706"))
 	vb.add_child(_pit_prompt_lbl)
 
 	_pit_eq_lbl = Label.new()
 	_pit_eq_lbl.text = "6 + ? = 10"
 	_pit_eq_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_pit_eq_lbl.add_theme_font_override("font", _font_display)
 	_pit_eq_lbl.add_theme_font_size_override("font_size", 52)
-	_pit_eq_lbl.add_theme_color_override("font_color", Color("#FFFFFF"))
+	_pit_eq_lbl.add_theme_color_override("font_color", Color("#0F172A"))
 	vb.add_child(_pit_eq_lbl)
 
 	var hb := HBoxContainer.new()
@@ -925,9 +2040,15 @@ func _build_pitstop_modal() -> void:
 	vb.add_child(hb)
 
 	for i in range(3):
-		var cb := _make_styled_button("?", Color("#0284C7"), Color("#BAE6FD"), 34)
+		var cb := Button.new()
+		cb.text = "?"
 		cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		cb.custom_minimum_size = Vector2(0, 92)
+		cb.custom_minimum_size = Vector2(0, 88)
+		cb.focus_mode = Control.FOCUS_NONE
+		cb.add_theme_font_override("font", _font_display)
+		cb.add_theme_font_size_override("font_size", 34)
+		cb.add_theme_color_override("font_color", Color("#FFFFFF"))
+		cb.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#0284C7"), Color("#FFFFFF"), 20, 3, 6))
 		var btn_ref: Button = cb
 		cb.pressed.connect(func() -> void:
 			var val: int = int(btn_ref.get_meta("choice_val", 0))
@@ -944,49 +2065,60 @@ func _build_podium_screen() -> void:
 	_root.add_child(_podium_screen)
 
 	var card := PanelContainer.new()
-	card.set_anchors_preset(Control.PRESET_CENTER)
-	card.position = Vector2(-340, -210)
-	card.custom_minimum_size = Vector2(680, 420)
-	card.add_theme_stylebox_override("panel", _make_card_style(Color(0.08, 0.13, 0.28, 0.92), Color("#FFD54F"), 28, 4))
+	card.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	card.offset_left = -330
+	card.offset_right = 330
+	card.offset_top = -350
+	card.offset_bottom = -28
+	card.add_theme_stylebox_override("panel", _make_white_card_style(Color("#FACC15"), 28, 4, 8))
 	_podium_screen.add_child(card)
 
 	var vb := VBoxContainer.new()
 	vb.alignment = BoxContainer.ALIGNMENT_CENTER
-	vb.add_theme_constant_override("separation", 18)
-	card.add_child(_pad(vb, 26))
+	vb.add_theme_constant_override("separation", 14)
+	card.add_child(_pad_hv(vb, 26, 22))
 
 	_podium_place_lbl = Label.new()
 	_podium_place_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_podium_place_lbl.add_theme_font_override("font", _font_display)
 	_podium_place_lbl.add_theme_font_size_override("font_size", 34)
-	_podium_place_lbl.add_theme_color_override("font_color", Color("#FFD54F"))
+	_podium_place_lbl.add_theme_color_override("font_color", Color("#D97706"))
 	vb.add_child(_podium_place_lbl)
 
 	_podium_stats_lbl = Label.new()
 	_podium_stats_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_podium_stats_lbl.add_theme_font_size_override("font_size", 20)
-	_podium_stats_lbl.add_theme_color_override("font_color", Color("#E2E8F0"))
+	_podium_stats_lbl.add_theme_font_override("font", _font_body_bold)
+	_podium_stats_lbl.add_theme_font_size_override("font_size", 19)
+	_podium_stats_lbl.add_theme_color_override("font_color", Color("#1E293B"))
 	vb.add_child(_podium_stats_lbl)
 
 	_podium_stickers_lbl = Label.new()
 	_podium_stickers_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_podium_stickers_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_podium_stickers_lbl.add_theme_font_size_override("font_size", 18)
-	_podium_stickers_lbl.add_theme_color_override("font_color", Color("#6EE7B7"))
+	_podium_stickers_lbl.add_theme_font_override("font", _font_display_med)
+	_podium_stickers_lbl.add_theme_font_size_override("font_size", 16)
+	_podium_stickers_lbl.add_theme_color_override("font_color", Color("#16A34A"))
 	vb.add_child(_podium_stickers_lbl)
 
 	var hb := HBoxContainer.new()
-	hb.add_theme_constant_override("separation", 16)
+	hb.add_theme_constant_override("separation", 14)
 	vb.add_child(hb)
 
-	var title_b := _make_styled_button("🏠 TITLE", Color("#334155"), Color("#94A3B8"), 20)
+	var title_b := _make_white_pill_button("Title", 20, Vector2(0, 60))
 	title_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title_b.custom_minimum_size = Vector2(0, 64)
 	title_b.pressed.connect(func() -> void: quit_to_title_pressed.emit())
 	hb.add_child(title_b)
 
-	var again_b := _make_styled_button("▶ RACE AGAIN!", Color("#16A34A"), Color("#BBF7D0"), 22)
+	var again_b := Button.new()
+	again_b.text = "RACE AGAIN!"
 	again_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	again_b.custom_minimum_size = Vector2(0, 64)
+	again_b.custom_minimum_size = Vector2(0, 60)
+	again_b.focus_mode = Control.FOCUS_NONE
+	again_b.add_theme_font_override("font", _font_display)
+	again_b.add_theme_font_size_override("font_size", 22)
+	again_b.add_theme_color_override("font_color", Color("#FFFFFF"))
+	again_b.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#34C759"), Color("#FFFFFF"), 20, 3, 6))
+	again_b.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#22C55E"), Color("#FFFFFF"), 20, 3, 6))
 	again_b.pressed.connect(func() -> void: race_again_pressed.emit())
 	hb.add_child(again_b)
 
@@ -999,40 +2131,54 @@ func _build_pause_modal() -> void:
 
 	var dim := ColorRect.new()
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
-	dim.color = Color(0.02, 0.04, 0.09, 0.68)
+	dim.color = Color(0.05, 0.10, 0.20, 0.50)
 	_pause_modal.add_child(dim)
 
 	var card := PanelContainer.new()
 	card.set_anchors_preset(Control.PRESET_CENTER)
-	card.position = Vector2(-210, -150)
-	card.custom_minimum_size = Vector2(420, 300)
-	card.add_theme_stylebox_override("panel", _make_card_style(Color("#0F172A"), Color("#38BDF8"), 26, 3))
+	card.offset_left = -210
+	card.offset_right = 210
+	card.offset_top = -155
+	card.offset_bottom = 155
+	card.add_theme_stylebox_override("panel", _make_white_card_style(Color("#E2E8F0"), 28, 2, 8))
 	_pause_modal.add_child(card)
 
 	var vb := VBoxContainer.new()
 	vb.alignment = BoxContainer.ALIGNMENT_CENTER
-	vb.add_theme_constant_override("separation", 14)
-	card.add_child(_pad(vb, 24))
+	vb.add_theme_constant_override("separation", 12)
+	card.add_child(_pad_hv(vb, 24, 20))
 
 	var lbl := Label.new()
 	lbl.text = "PAUSED"
 	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	lbl.add_theme_font_size_override("font_size", 32)
-	lbl.add_theme_color_override("font_color", Color("#FFD54F"))
+	lbl.add_theme_font_override("font", _font_display)
+	lbl.add_theme_font_size_override("font_size", 30)
+	lbl.add_theme_color_override("font_color", Color("#0F172A"))
 	vb.add_child(lbl)
 
-	var res_b := _make_styled_button("▶ RESUME", Color("#16A34A"), Color("#BBF7D0"), 20)
-	res_b.custom_minimum_size = Vector2(0, 56)
+	var res_b := Button.new()
+	res_b.text = "RESUME"
+	res_b.custom_minimum_size = Vector2(0, 52)
+	res_b.focus_mode = Control.FOCUS_NONE
+	res_b.add_theme_font_override("font", _font_display)
+	res_b.add_theme_font_size_override("font_size", 20)
+	res_b.add_theme_color_override("font_color", Color("#FFFFFF"))
+	res_b.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#34C759"), Color("#FFFFFF"), 18, 2, 5))
 	res_b.pressed.connect(func() -> void: pause_toggled.emit(false))
 	vb.add_child(res_b)
 
-	var set_b := _make_styled_button("⚙ SETTINGS", Color("#334155"), Color("#94A3B8"), 18)
-	set_b.custom_minimum_size = Vector2(0, 52)
-	set_b.pressed.connect(func() -> void: _settings_modal.visible = true)
+	var set_b := _make_white_pill_button("Settings", 18, Vector2(0, 48))
+	set_b.pressed.connect(func() -> void: open_settings_drawer(true))
 	vb.add_child(set_b)
 
-	var quit_b := _make_styled_button("🏠 QUIT TO TITLE", Color("#DC2626"), Color("#FCA5A5"), 18)
-	quit_b.custom_minimum_size = Vector2(0, 52)
+	var quit_b := Button.new()
+	quit_b.text = "QUIT TO TITLE"
+	quit_b.custom_minimum_size = Vector2(0, 48)
+	quit_b.focus_mode = Control.FOCUS_NONE
+	quit_b.add_theme_font_override("font", _font_display)
+	quit_b.add_theme_font_size_override("font_size", 17)
+	quit_b.add_theme_color_override("font_color", Color("#FFFFFF"))
+	quit_b.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#EF4444"), Color("#FFFFFF"), 18, 2, 4))
 	quit_b.pressed.connect(func() -> void: quit_to_title_pressed.emit())
 	vb.add_child(quit_b)
 
@@ -1046,178 +2192,250 @@ func _build_photo_bar() -> void:
 
 	var bar := PanelContainer.new()
 	bar.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	bar.position = Vector2(-380, -104)
-	bar.custom_minimum_size = Vector2(760, 84)
-	bar.add_theme_stylebox_override("panel", _make_card_style(Color(0.07, 0.11, 0.22, 0.90), Color("#38BDF8"), 22, 3))
+	bar.offset_left = -380
+	bar.offset_right = 380
+	bar.offset_top = -98
+	bar.offset_bottom = -18
+	bar.add_theme_stylebox_override("panel", _make_white_card_style(Color("#E2E8F0"), 24, 2, 6))
 	_photo_bar.add_child(bar)
 
 	var hb := HBoxContainer.new()
 	hb.add_theme_constant_override("separation", 14)
-	bar.add_child(_pad(hb, 14))
+	bar.add_child(_pad_hv(hb, 18, 12))
 
 	var fov_lbl := Label.new()
 	fov_lbl.text = "FOV"
+	fov_lbl.add_theme_color_override("font_color", Color("#0F172A"))
 	hb.add_child(fov_lbl)
 	var fov_sl := HSlider.new()
 	fov_sl.min_value = 30.0
 	fov_sl.max_value = 78.0
 	fov_sl.value = 54.0
-	fov_sl.custom_minimum_size = Vector2(140, 28)
+	fov_sl.custom_minimum_size = Vector2(130, 28)
 	hb.add_child(fov_sl)
 
 	var bok_lbl := Label.new()
 	bok_lbl.text = "Bokeh"
+	bok_lbl.add_theme_color_override("font_color", Color("#0F172A"))
 	hb.add_child(bok_lbl)
 	var bok_sl := HSlider.new()
 	bok_sl.min_value = 0.0
 	bok_sl.max_value = 0.30
 	bok_sl.step = 0.02
 	bok_sl.value = 0.14
-	bok_sl.custom_minimum_size = Vector2(140, 28)
+	bok_sl.custom_minimum_size = Vector2(130, 28)
 	hb.add_child(bok_sl)
 
 	fov_sl.value_changed.connect(func(_v: float) -> void: photo_params_changed.emit(fov_sl.value, bok_sl.value))
 	bok_sl.value_changed.connect(func(_v: float) -> void: photo_params_changed.emit(fov_sl.value, bok_sl.value))
 
-	var snap_b := _make_styled_button("📸 SAVE PNG", Color("#0284C7"), Color("#BAE6FD"), 16)
-	snap_b.custom_minimum_size = Vector2(140, 48)
+	var snap_b := Button.new()
+	snap_b.text = "Save PNG"
+	snap_b.custom_minimum_size = Vector2(126, 46)
+	snap_b.focus_mode = Control.FOCUS_NONE
+	snap_b.add_theme_font_override("font", _font_display)
+	snap_b.add_theme_color_override("font_color", Color("#FFFFFF"))
+	snap_b.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#0284C7"), Color("#FFFFFF"), 16, 2, 4))
 	snap_b.pressed.connect(func() -> void: photo_capture_pressed.emit())
 	hb.add_child(snap_b)
 
-	var exit_b := _make_styled_button("▶ RESUME", Color("#16A34A"), Color("#BBF7D0"), 16)
-	exit_b.custom_minimum_size = Vector2(130, 48)
+	var exit_b := Button.new()
+	exit_b.text = "Resume"
+	exit_b.custom_minimum_size = Vector2(120, 46)
+	exit_b.focus_mode = Control.FOCUS_NONE
+	exit_b.add_theme_font_override("font", _font_display)
+	exit_b.add_theme_color_override("font_color", Color("#FFFFFF"))
+	exit_b.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#34C759"), Color("#FFFFFF"), 16, 2, 4))
 	exit_b.pressed.connect(func() -> void: photo_mode_toggled.emit(false))
 	hb.add_child(exit_b)
 
 	_photo_toast_lbl = Label.new()
 	_photo_toast_lbl.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_photo_toast_lbl.position = Vector2(-220, 120)
-	_photo_toast_lbl.custom_minimum_size = Vector2(440, 40)
+	_photo_toast_lbl.offset_left = -240
+	_photo_toast_lbl.offset_right = 240
+	_photo_toast_lbl.offset_top = 110
 	_photo_toast_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_photo_toast_lbl.add_theme_font_override("font", _font_display)
 	_photo_toast_lbl.add_theme_font_size_override("font_size", 20)
-	_photo_toast_lbl.add_theme_color_override("font_color", Color("#6EE7B7"))
+	_photo_toast_lbl.add_theme_color_override("font_color", Color("#FFFFFF"))
+	_photo_toast_lbl.add_theme_constant_override("outline_size", 8)
+	_photo_toast_lbl.add_theme_color_override("font_outline_color", Color("#0F172A"))
 	_photo_toast_lbl.visible = false
 	_photo_bar.add_child(_photo_toast_lbl)
 
 
-func _add_setting_toggle(parent: VBoxContainer, title: String, key: String) -> void:
-	var hb := HBoxContainer.new()
-	parent.add_child(hb)
-	var lbl := Label.new()
-	lbl.text = title
-	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	lbl.add_theme_font_size_override("font_size", 17)
-	hb.add_child(lbl)
+# ---------------------------------------------------------------------------
+# Style & Toy-Box Widget Helpers
+# ---------------------------------------------------------------------------
 
-	var gd = get_node_or_null("/root/GameData")
-	var val: bool = bool(gd.settings.get(key, true)) if gd != null else true
-	var btn := _make_styled_button("ON" if val else "OFF", Color("#16A34A") if val else Color("#334155"), Color("#94A3B8"), 15)
-	btn.custom_minimum_size = Vector2(140, 38)
-	btn.pressed.connect(func() -> void:
-		var g = get_node_or_null("/root/GameData")
-		if g != null:
-			var nv: bool = not bool(g.settings.get(key, true))
-			g.settings[key] = nv
-			btn.text = "ON" if nv else "OFF"
-			_refresh_toggle_pill(btn, nv, Color("#16A34A"))
-	)
-	hb.add_child(btn)
+func _make_white_card_style(border_col: Color, radius: int = 22, border_w: int = 2, lip_px: int = 5) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color("#FFFFFF")
+	sb.border_color = border_col
+	sb.border_width_left = border_w
+	sb.border_width_right = border_w
+	sb.border_width_top = border_w
+	sb.border_width_bottom = maxi(border_w, lip_px)
+	sb.set_corner_radius_all(radius)
+	sb.shadow_color = Color(0.06, 0.12, 0.24, 0.18)
+	sb.shadow_size = 10
+	sb.shadow_offset = Vector2(0, 4)
+	return sb
 
 
-func _add_setting_cycle(parent: VBoxContainer, title: String, key: String, vals: Array, labels: Array) -> void:
-	var hb := HBoxContainer.new()
-	parent.add_child(hb)
-	var lbl := Label.new()
-	lbl.text = title
-	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	lbl.add_theme_font_size_override("font_size", 17)
-	hb.add_child(lbl)
-
-	var gd = get_node_or_null("/root/GameData")
-	var cur_val: String = str(gd.settings.get(key, vals[0])) if gd != null else str(vals[0])
-	var idx: int = maxi(0, vals.find(cur_val))
-	var btn := _make_styled_button(str(labels[idx]), Color("#0284C7"), Color("#BAE6FD"), 15)
-	btn.custom_minimum_size = Vector2(210, 38)
-	btn.pressed.connect(func() -> void:
-		var g = get_node_or_null("/root/GameData")
-		if g != null:
-			var cur: String = str(g.settings.get(key, vals[0]))
-			var next_i: int = (maxi(0, vals.find(cur)) + 1) % vals.size()
-			g.settings[key] = vals[next_i]
-			btn.text = str(labels[next_i])
-	)
-	hb.add_child(btn)
+func _make_selected_mode_card_style() -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color("#FFFDF4")
+	sb.border_color = Color("#F59E0B")
+	sb.border_width_left = 4
+	sb.border_width_right = 4
+	sb.border_width_top = 4
+	sb.border_width_bottom = 7
+	sb.set_corner_radius_all(22)
+	sb.shadow_color = Color(0.96, 0.62, 0.04, 0.32)
+	sb.shadow_size = 14
+	sb.shadow_offset = Vector2(0, 5)
+	return sb
 
 
-func _add_setting_slider(parent: VBoxContainer, title: String, key: String, min_v: float, max_v: float, step_v: float, suffix: String) -> void:
-	var hb := HBoxContainer.new()
-	parent.add_child(hb)
-	var lbl := Label.new()
-	lbl.text = title
-	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	lbl.add_theme_font_size_override("font_size", 17)
-	hb.add_child(lbl)
-
-	var gd = get_node_or_null("/root/GameData")
-	var cur: float = float(gd.settings.get(key, min_v)) if gd != null else min_v
-	var val_lbl := Label.new()
-	val_lbl.text = "%d%s" % [roundi(cur), suffix]
-	val_lbl.custom_minimum_size = Vector2(60, 0)
-	val_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-
-	var sl := HSlider.new()
-	sl.min_value = min_v
-	sl.max_value = max_v
-	sl.step = step_v
-	sl.value = cur
-	sl.custom_minimum_size = Vector2(180, 28)
-	sl.value_changed.connect(func(nv: float) -> void:
-		val_lbl.text = "%d%s" % [roundi(nv), suffix]
-		var g = get_node_or_null("/root/GameData")
-		if g != null:
-			g.settings[key] = int(round(nv)) if step_v >= 1.0 else nv
-	)
-	hb.add_child(sl)
-	hb.add_child(val_lbl)
+func _make_toy_tile_style(bg: Color, rim: Color, radius: int = 16, border_w: int = 3, lip_px: int = 5) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = rim
+	sb.border_width_left = border_w
+	sb.border_width_right = border_w
+	sb.border_width_top = border_w
+	sb.border_width_bottom = maxi(border_w, lip_px)
+	sb.set_corner_radius_all(radius)
+	sb.shadow_color = Color(0.06, 0.12, 0.22, 0.22)
+	sb.shadow_size = 8
+	sb.shadow_offset = Vector2(0, 3)
+	return sb
 
 
-func _make_card_style(bg: Color, border: Color, radius: int = 20, border_w: int = 3) -> StyleBoxFlat:
+func _make_card_style(bg: Color, border: Color, radius: int = 20, border_w: int = 2) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = bg
 	sb.border_color = border
 	sb.set_border_width_all(border_w)
 	sb.set_corner_radius_all(radius)
-	sb.shadow_color = Color(0.0, 0.0, 0.0, 0.34)
+	sb.shadow_color = Color(0.0, 0.0, 0.0, 0.24)
 	sb.shadow_size = 8
-	sb.shadow_offset = Vector2(0, 4)
+	sb.shadow_offset = Vector2(0, 3)
 	return sb
 
 
-func _make_styled_button(text_str: String, bg: Color, border: Color, font_sz: int = 16) -> Button:
+func _make_setting_section_style() -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color("#F8FAFC")
+	sb.border_color = Color("#E2E8F0")
+	sb.set_border_width_all(2)
+	sb.set_corner_radius_all(18)
+	return sb
+
+
+func _make_pill_flat(bg: Color, radius: int = 14) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.set_corner_radius_all(radius)
+	return sb
+
+
+func _make_white_pill_button(text_str: String, font_sz: int, min_sz: Vector2) -> Button:
 	var btn := Button.new()
 	btn.text = text_str
+	btn.custom_minimum_size = min_sz
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.add_theme_font_override("font", _font_display_med)
 	btn.add_theme_font_size_override("font_size", font_sz)
-	btn.add_theme_color_override("font_color", Color("#FFFFFF"))
-	btn.add_theme_color_override("font_hover_color", Color("#FFFDE7"))
-	btn.add_theme_stylebox_override("normal", _make_card_style(bg, border, 16, 3))
-	btn.add_theme_stylebox_override("hover", _make_card_style(bg.lightened(0.14), border.lightened(0.15), 16, 3))
-	btn.add_theme_stylebox_override("pressed", _make_card_style(bg.darkened(0.16), border, 16, 3))
+	btn.add_theme_color_override("font_color", Color("#0F172A"))
+	btn.add_theme_color_override("font_hover_color", Color("#0284C7"))
+	btn.add_theme_stylebox_override("normal", _make_white_card_style(Color("#E2E8F0"), 18, 2, 5))
+	btn.add_theme_stylebox_override("hover", _make_white_card_style(Color("#93C5FD"), 18, 2, 5))
+	btn.add_theme_stylebox_override("pressed", _make_white_card_style(Color("#CBD5E1"), 18, 2, 2))
 	return btn
 
 
-func _refresh_toggle_pill(btn: Button, active: bool, active_col: Color) -> void:
-	var bg: Color = active_col.darkened(0.15) if active else Color("#1E293B")
-	var brd: Color = Color("#FFD54F") if active else Color(1, 1, 1, 0.25)
-	btn.add_theme_stylebox_override("normal", _make_card_style(bg, brd, 16, 3 if active else 2))
-	btn.add_theme_stylebox_override("hover", _make_card_style(bg.lightened(0.12), brd, 16, 3))
+func _style_segment_btn(btn: Button, active: bool) -> void:
+	if active:
+		btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#0284C7"), Color("#0284C7"), 11, 0, 2))
+		btn.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#0369A1"), Color("#0369A1"), 11, 0, 2))
+		btn.add_theme_color_override("font_color", Color("#FFFFFF"))
+		btn.add_theme_color_override("font_hover_color", Color("#FFFFFF"))
+	else:
+		var empty := StyleBoxFlat.new()
+		empty.bg_color = Color(0, 0, 0, 0)
+		empty.set_corner_radius_all(11)
+		var hov := StyleBoxFlat.new()
+		hov.bg_color = Color("#DCE8F7")
+		hov.set_corner_radius_all(11)
+		btn.add_theme_stylebox_override("normal", empty)
+		btn.add_theme_stylebox_override("hover", hov)
+		btn.add_theme_color_override("font_color", Color("#334155"))
+		btn.add_theme_color_override("font_hover_color", Color("#0F172A"))
 
 
-func _pad(ctrl: Control, px: int) -> MarginContainer:
+func _make_invisible_click_overlay() -> Button:
+	var b := Button.new()
+	b.set_anchors_preset(Control.PRESET_FULL_RECT)
+	b.flat = true
+	b.focus_mode = Control.FOCUS_NONE
+	var empty := StyleBoxEmpty.new()
+	b.add_theme_stylebox_override("normal", empty)
+	b.add_theme_stylebox_override("hover", empty)
+	b.add_theme_stylebox_override("pressed", empty)
+	b.add_theme_stylebox_override("focus", empty)
+	return b
+
+
+func _make_nb_mini_tile(nb_id: int, sz: int, font_sz: int, override_border: Color = Color(0, 0, 0, 0)) -> PanelContainer:
+	var spec: Dictionary = _get_spec_safe(clampi(nb_id, 1, 20))
+	var col: Color = _to_color(spec.get("primary_color", Color("#43A047")))
+	var tile := PanelContainer.new()
+	tile.custom_minimum_size = Vector2(sz, sz)
+	var lbl := Label.new()
+	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	lbl.add_theme_font_override("font", _font_display)
+	lbl.add_theme_font_size_override("font_size", font_sz)
+	tile.add_child(lbl)
+	_style_nb_badge_panel(tile, lbl, nb_id, col, 14, override_border)
+	return tile
+
+
+func _style_nb_badge_panel(panel: PanelContainer, lbl: Label, nb_id: int, primary_c: Color, radius: int, override_border: Color = Color(0, 0, 0, 0)) -> void:
+	lbl.text = str(nb_id)
+	var is_light: bool = primary_c.get_luminance() > 0.72
+	var brd: Color = override_border if override_border.a > 0.1 else (Color("#E53935") if nb_id in [10, 11] else primary_c.darkened(0.22))
+	panel.add_theme_stylebox_override("panel", _make_toy_tile_style(primary_c, brd, radius, 3, 4))
+	lbl.add_theme_color_override("font_color", Color("#1E293B") if is_light else Color("#FFFFFF"))
+
+
+func _make_pill_label(txt: String, bg: Color, fg: Color, font_sz: int) -> PanelContainer:
+	var p := PanelContainer.new()
+	p.add_theme_stylebox_override("panel", _make_toy_tile_style(bg, Color("#FFFFFF"), 18, 2, 4))
+	var l := Label.new()
+	l.text = txt
+	l.add_theme_font_override("font", _font_display)
+	l.add_theme_font_size_override("font_size", font_sz)
+	l.add_theme_color_override("font_color", fg)
+	p.add_child(_pad_hv(l, 18, 6))
+	return p
+
+
+func _clear_hbox(hb: Container) -> void:
+	for c in hb.get_children():
+		hb.remove_child(c)
+		c.queue_free()
+
+
+func _pad_hv(ctrl: Control, h_px: int, v_px: int) -> MarginContainer:
 	var m := MarginContainer.new()
-	m.add_theme_constant_override("margin_left", px)
-	m.add_theme_constant_override("margin_right", px)
-	m.add_theme_constant_override("margin_top", px)
-	m.add_theme_constant_override("margin_bottom", px)
+	m.add_theme_constant_override("margin_left", h_px)
+	m.add_theme_constant_override("margin_right", h_px)
+	m.add_theme_constant_override("margin_top", v_px)
+	m.add_theme_constant_override("margin_bottom", v_px)
+	m.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	m.add_child(ctrl)
 	return m
 

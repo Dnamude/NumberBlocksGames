@@ -130,13 +130,16 @@ func build_kart(id: int) -> void:
 	set_shield_active(_shield_active)
 
 
-func set_driver(id: int) -> void:
+var _pop_is_recoil: bool = false
+
+
+func set_driver(id: int, is_recoil: bool = false) -> void:
 	var clamped: int = clampi(id, 1, 20)
 	if clamped == numberblock_id:
-		trigger_transform_pop()
+		trigger_transform_pop(is_recoil)
 		return
 	build_kart(clamped)
-	trigger_transform_pop()
+	trigger_transform_pop(is_recoil)
 
 
 func set_array_layout(cols: int, rows: int) -> void:
@@ -144,8 +147,15 @@ func set_array_layout(cols: int, rows: int) -> void:
 		driver.set_array_layout(cols, rows)
 
 
-func trigger_transform_pop() -> void:
-	_pop_timer = 0.42
+func trigger_transform_pop(is_recoil: bool = false) -> void:
+	_pop_is_recoil = is_recoil
+	_pop_timer = 0.52
+
+
+func get_driver_top_local_y() -> float:
+	var base_y: float = _driver_mount.position.y if is_instance_valid(_driver_mount) else 0.6
+	var h: float = driver.total_height if is_instance_valid(driver) else 1.2
+	return base_y + h
 
 
 func set_night_lights(enabled: bool) -> void:
@@ -235,7 +245,9 @@ func update_visuals(
 	is_airborne: bool = false,
 	anim_state: String = "racing"
 ) -> void:
-	_smoothed_steer = lerpf(_smoothed_steer, clampf(steer_norm, -1.0, 1.0), clampf(dt * 12.0, 0.0, 1.0))
+	var damp_fast: float = 1.0 - exp(-14.0 * dt)
+	var damp_med: float = 1.0 - exp(-11.0 * dt)
+	_smoothed_steer = lerpf(_smoothed_steer, clampf(steer_norm, -1.0, 1.0), damp_fast)
 
 	# Spin all wheels proportionally to forward speed
 	for i in range(_wheel_spin_pivots.size()):
@@ -256,8 +268,8 @@ func update_visuals(
 	# Per-wheel suspension compression & chassis pitch/roll
 	var target_pitch: float = float(suspension.get("pitch", 0.0))
 	var target_roll: float = float(suspension.get("roll", -_smoothed_steer * 0.065))
-	_smoothed_pitch = lerpf(_smoothed_pitch, clampf(target_pitch, -0.22, 0.22), clampf(dt * 10.0, 0.0, 1.0))
-	_smoothed_roll = lerpf(_smoothed_roll, clampf(target_roll, -0.24, 0.24), clampf(dt * 10.0, 0.0, 1.0))
+	_smoothed_pitch = lerpf(_smoothed_pitch, clampf(target_pitch, -0.22, 0.22), damp_med)
+	_smoothed_roll = lerpf(_smoothed_roll, clampf(target_roll, -0.24, 0.24), damp_med)
 
 	var compressions: Array = suspension.get("wheel_compressions", [])
 	for i in range(_wheel_pivots.size()):
@@ -273,19 +285,29 @@ func update_visuals(
 				comp = float(compressions[idx])
 		if is_airborne:
 			comp = -0.09
-		wp.position.y = _wheel_rest_y[i] + clampf(comp, -0.14, 0.14)
+		wp.position.y = lerpf(wp.position.y, _wheel_rest_y[i] + clampf(comp, -0.14, 0.14), damp_fast)
 
-	# Transform pop spring animation
-	var pop_scale: float = 1.0
+	# Juicy Pixar squash-and-stretch transform animation!
+	var scale_vec := Vector3.ONE
+	var recoil_pitch: float = 0.0
 	if _pop_timer > 0.0:
 		_pop_timer = maxf(0.0, _pop_timer - dt)
-		var t: float = 1.0 - (_pop_timer / 0.42)
-		pop_scale = 1.0 + sin(t * PI) * 0.16
+		var u: float = 1.0 - (_pop_timer / 0.52)
+		var decay: float = exp(-u * 4.5)
+		if _pop_is_recoil:
+			# Crisp bump squash + pitch-back wobble when a block pops off
+			var sq: float = sin(u * PI * 2.5) * decay * 0.22
+			scale_vec = Vector3(1.0 + sq, 1.0 - sq * 1.15, 1.0 + sq)
+			recoil_pitch = -sin(u * PI * 2.0) * decay * 0.20
+		else:
+			# Joyful stretch-and-pop celebration when a block snaps on!
+			var bounce: float = sin(u * PI * 2.6) * decay * 0.26
+			scale_vec = Vector3(1.0 - bounce * 0.55, 1.0 + bounce * 1.15, 1.0 - bounce * 0.55)
 
 	if is_instance_valid(_chassis_root):
-		_chassis_root.rotation.x = _smoothed_pitch
+		_chassis_root.rotation.x = _smoothed_pitch + recoil_pitch
 		_chassis_root.rotation.z = _smoothed_roll
-		_chassis_root.scale = Vector3.ONE * pop_scale
+		_chassis_root.scale = scale_vec
 
 	if is_instance_valid(driver):
 		driver.set_anim_state(anim_state)

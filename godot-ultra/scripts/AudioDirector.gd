@@ -15,12 +15,11 @@ var _engine_playback: AudioStreamGeneratorPlayback
 var _engine_phase1: float = 0.0
 var _engine_phase2: float = 0.0
 var _screech_phase: float = 0.0
+var _engine_buf: PackedVector2Array = PackedVector2Array()
 
 var _music_player: AudioStreamPlayer
-var _music_gen: AudioStreamGenerator
-var _music_playback: AudioStreamGeneratorPlayback
+var _music_tracks: Dictionary = {}
 var _music_mode: String = "menu"
-var _music_time: float = 0.0
 var _music_duck: float = 1.0
 var _music_target_duck: float = 1.0
 
@@ -40,6 +39,8 @@ func _ready() -> void:
 	_setup_players()
 	_load_voice_manifest()
 	_prebake_sfx()
+	_prebake_music()
+	set_music_mode("menu")
 
 
 func _setup_players() -> void:
@@ -49,29 +50,21 @@ func _setup_players() -> void:
 	add_child(_voice_player)
 	_voice_player.finished.connect(_on_voice_finished)
 
-	# Engine + tire screech generator (22050 Hz low-latency)
+	# Engine + tire screech generator (11025 Hz low-CPU, warm rally tone)
 	_engine_gen = AudioStreamGenerator.new()
-	_engine_gen.mix_rate = 22050.0
-	_engine_gen.buffer_length = 0.08
+	_engine_gen.mix_rate = 11025.0
+	_engine_gen.buffer_length = 0.12
 	_engine_player = AudioStreamPlayer.new()
 	_engine_player.name = "EnginePlayer"
 	_engine_player.stream = _engine_gen
 	_engine_player.volume_db = -14.0
 	add_child(_engine_player)
-	_engine_player.play()
-	_engine_playback = _engine_player.get_stream_playback() as AudioStreamGeneratorPlayback
 
-	# Music generator
-	_music_gen = AudioStreamGenerator.new()
-	_music_gen.mix_rate = 22050.0
-	_music_gen.buffer_length = 0.14
+	# Pre-baked seamless looping music player (0.0% per-frame GDScript CPU!)
 	_music_player = AudioStreamPlayer.new()
 	_music_player.name = "MusicPlayer"
-	_music_player.stream = _music_gen
 	_music_player.volume_db = -12.0
 	add_child(_music_player)
-	_music_player.play()
-	_music_playback = _music_player.get_stream_playback() as AudioStreamGeneratorPlayback
 
 	# SFX polyphonic pool
 	for i in range(6):
@@ -106,9 +99,18 @@ func _load_voice_manifest() -> void:
 
 
 func _process(dt: float) -> void:
-	_music_duck = lerpf(_music_duck, _music_target_duck, clampf(dt * 8.0, 0.0, 1.0))
+	_music_duck = lerpf(_music_duck, _music_target_duck, 1.0 - exp(-9.0 * dt))
+	if is_instance_valid(_music_player):
+		var music_ok: bool = _is_music_enabled() and _music_mode != "silent"
+		if not music_ok:
+			if _music_player.playing:
+				_music_player.stop()
+		else:
+			if not _music_player.playing and _music_tracks.has(_music_mode):
+				_music_player.stream = _music_tracks[_music_mode] as AudioStreamWAV
+				_music_player.play()
+			_music_player.volume_db = linear_to_db(maxf(0.02, 0.25 * _music_duck))
 	_fill_engine_audio()
-	_fill_music_audio()
 
 
 func set_drama_duck(ducked: bool) -> void:
@@ -116,7 +118,17 @@ func set_drama_duck(ducked: bool) -> void:
 
 
 func set_music_mode(mode: String) -> void:
+	if _music_mode == mode and is_instance_valid(_music_player) and _music_player.playing:
+		return
 	_music_mode = mode
+	if not is_instance_valid(_music_player):
+		return
+	if not _is_music_enabled() or mode == "silent":
+		_music_player.stop()
+		return
+	if _music_tracks.has(mode):
+		_music_player.stream = _music_tracks[mode] as AudioStreamWAV
+		_music_player.play()
 
 
 func update_engine(speed_mps: float, boost: bool, airborne: bool, lateral_slip: float, active: bool) -> void:
@@ -154,11 +166,16 @@ func play_voice_sequence(keys: Array[String], interrupt: bool = true) -> void:
 
 
 func play_catchphrase(id: int) -> void:
-	play_voice("char_%d_catchphrase" % clampi(id, 1, 10), true)
+	var cid: int = clampi(id, 1, 20)
+	var k := "char_%d_catchphrase" % cid
+	if _voice_clips.has(k):
+		play_voice(k, true)
+	else:
+		play_number(cid)
 
 
 func play_number(n: int) -> void:
-	var k := "num_%d" % clampi(n, 1, 10)
+	var k := "num_%d" % clampi(n, 1, 20)
 	if _voice_clips.has(k):
 		play_voice(k, true)
 
@@ -217,21 +234,22 @@ func play_sfx(kind: String) -> void:
 
 
 func _fill_engine_audio() -> void:
-	if _engine_playback == null:
-		return
-	var avail: int = _engine_playback.get_frames_available()
-	if avail <= 0:
-		return
 	var sfx_ok: bool = _is_sfx_enabled() and _eng_active
 	if not sfx_ok:
-		var silent_buf := PackedVector2Array()
-		silent_buf.resize(avail)
-		for i in range(avail):
-			silent_buf[i] = Vector2.ZERO
-		_engine_playback.push_buffer(silent_buf)
+		if _engine_player.playing:
+			_engine_player.stop()
+			_engine_playback = null
+		return
+	if not _engine_player.playing:
+		_engine_player.play()
+		_engine_playback = _engine_player.get_stream_playback() as AudioStreamGeneratorPlayback
+	if _engine_playback == null:
+		return
+	var avail: int = mini(_engine_playback.get_frames_available(), 512)
+	if avail <= 0:
 		return
 
-	var sr: float = 22050.0
+	var sr: float = 11025.0
 	var base_freq: float = 48.0 + _eng_speed * 3.1
 	if _eng_boost:
 		base_freq *= 1.32
@@ -240,8 +258,8 @@ func _fill_engine_audio() -> void:
 	var amp: float = clampf(0.06 + (_eng_speed / 35.0) * 0.14, 0.04, 0.22)
 	var screech_amp: float = maxf(0.0, (_eng_slip - 0.18) * 0.22)
 
-	var buf := PackedVector2Array()
-	buf.resize(avail)
+	if _engine_buf.size() != avail:
+		_engine_buf.resize(avail)
 	for i in range(avail):
 		_engine_phase1 = fmod(_engine_phase1 + (base_freq / sr), 1.0)
 		_engine_phase2 = fmod(_engine_phase2 + ((base_freq * 2.01) / sr), 1.0)
@@ -252,52 +270,52 @@ func _fill_engine_audio() -> void:
 			var grit: float = sin(_screech_phase * TAU) * 0.6 + randf_range(-0.4, 0.4)
 			s_val += grit * screech_amp
 		s_val = clampf(s_val, -0.6, 0.6)
-		buf[i] = Vector2(s_val, s_val)
-	_engine_playback.push_buffer(buf)
+		_engine_buf[i] = Vector2(s_val, s_val)
+	_engine_playback.push_buffer(_engine_buf)
 
 
-func _fill_music_audio() -> void:
-	if _music_playback == null:
-		return
-	var avail: int = _music_playback.get_frames_available()
-	if avail <= 0:
-		return
-	if not _is_music_enabled() or _music_mode == "silent":
-		var silent := PackedVector2Array()
-		silent.resize(avail)
-		for i in range(avail):
-			silent[i] = Vector2.ZERO
-		_music_playback.push_buffer(silent)
-		return
+func _prebake_music() -> void:
+	_music_tracks["menu"] = _make_music_loop_wav(104.0, [392.0, 523.25, 659.25, 523.25, 440.0, 523.25, 587.33, 493.88])
+	_music_tracks["race"] = _make_music_loop_wav(128.0, [523.25, 659.25, 783.99, 659.25, 880.0, 783.99, 659.25, 587.33])
+	_music_tracks["podium"] = _make_music_loop_wav(118.0, [523.25, 659.25, 783.99, 1046.5, 880.0, 1046.5, 783.99, 1046.5])
 
-	var sr: float = 22050.0
-	var bpm: float = 128.0 if _music_mode == "race" else (118.0 if _music_mode == "podium" else 104.0)
+
+func _make_music_loop_wav(bpm: float, melody_notes: Array) -> AudioStreamWAV:
+	var sr: int = 16000
 	var beat_sec: float = 60.0 / bpm
-	var melody_notes: Array[float] = [523.25, 659.25, 783.99, 659.25, 880.0, 783.99, 659.25, 587.33]
-	if _music_mode == "podium":
-		melody_notes = [523.25, 659.25, 783.99, 1046.5, 880.0, 1046.5, 783.99, 1046.5]
-	elif _music_mode == "menu":
-		melody_notes = [392.0, 523.25, 659.25, 523.25, 440.0, 523.25, 587.33, 493.88]
-
+	var half_beat: float = beat_sec * 0.5
+	var total_steps: int = 16 # 2 full 8-step bars -> seamless loop!
+	var dur: float = float(total_steps) * half_beat
+	var total_samples: int = int(round(dur * float(sr)))
 	var bass_notes: Array[float] = [130.81, 130.81, 174.61, 196.0]
-	var gain: float = 0.12 * _music_duck
-	var buf := PackedVector2Array()
-	buf.resize(avail)
 
-	for i in range(avail):
-		_music_time += 1.0 / sr
-		var beat_pos: float = _music_time / (beat_sec * 0.5)
+	var data := PackedByteArray()
+	data.resize(total_samples * 2)
+	for i in range(total_samples):
+		var t: float = float(i) / float(sr)
+		var beat_pos: float = t / half_beat
 		var step: int = int(floor(beat_pos))
 		var frac: float = beat_pos - float(step)
-		var mel_f: float = melody_notes[step % melody_notes.size()]
+		var mel_f: float = float(melody_notes[step % melody_notes.size()])
 		var bass_f: float = bass_notes[(step / 4) % bass_notes.size()]
 		var env_m: float = exp(-frac * 5.2)
 		var env_b: float = exp(-fmod(beat_pos, 2.0) * 3.2)
-		var mel_wave: float = sin(_music_time * mel_f * TAU) * 0.65 + sin(_music_time * mel_f * 2.0 * TAU) * 0.2
-		var bass_wave: float = sin(_music_time * bass_f * TAU) * 0.7
-		var sample: float = (mel_wave * env_m * 0.55 + bass_wave * env_b * 0.45) * gain
-		buf[i] = Vector2(sample, sample)
-	_music_playback.push_buffer(buf)
+		var mel_wave: float = sin(t * mel_f * TAU) * 0.65 + sin(t * mel_f * 2.0 * TAU) * 0.2
+		var bass_wave: float = sin(t * bass_f * TAU) * 0.7
+		var s_val: float = clampf((mel_wave * env_m * 0.55 + bass_wave * env_b * 0.45) * 0.38, -0.95, 0.95)
+		var iv: int = clampi(int(s_val * 32767.0), -32768, 32767)
+		data[i * 2] = iv & 0xFF
+		data[i * 2 + 1] = (iv >> 8) & 0xFF
+
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = sr
+	wav.stereo = false
+	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	wav.loop_begin = 0
+	wav.loop_end = total_samples
+	wav.data = data
+	return wav
 
 
 func _prebake_sfx() -> void:

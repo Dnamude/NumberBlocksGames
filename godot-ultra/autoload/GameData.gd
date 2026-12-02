@@ -31,9 +31,26 @@ var settings: Dictionary = {
 	"racer_abilities": true,
 	"atmosphere_theme": "morning",
 	"weather": "clear",
-	"quality_tier": "ultra",
+	"quality_tier": "high",
 	"split_screen": false,
 }
+
+const STICKER_CATALOG := [
+	{"id": "first-rally", "title": "First Rally!", "desc": "Finish your very first Numberblock race!", "color": "#43A047"},
+	{"id": "count-to-five", "title": "High Five!", "desc": "Reach Numberblock 5 in a race!", "color": "#29B6F6"},
+	{"id": "count-to-ten", "title": "Ten Rocket!", "desc": "Count or combine all the way to 10!", "color": "#E53935"},
+	{"id": "four-wheel-drive", "title": "Four-Wheel Drive", "desc": "Race with Four's 4x4 square rally jeep!", "color": "#66BB6A"},
+	{"id": "friend-combiner", "title": "Friend Combiner", "desc": "Combine with a friend using + magic!", "color": "#FB8C00"},
+	{"id": "ramp-jumper", "title": "Super Jump!", "desc": "Launch high off a rally boost ramp!", "color": "#FDD835"},
+	{"id": "blob-collector", "title": "Blob Collector", "desc": "Collect 10 glowing Numberblobs in one race!", "color": "#AB47BC"},
+	{"id": "one-lifts-trophy", "title": "Only One Trophy!", "desc": "Win 1st Place as Numberblock One!", "color": "#EF5350"},
+	{"id": "ten-rocket-star", "title": "Ten Rocket Star", "desc": "Cross the finish line as Ten!", "color": "#D32F2F"},
+	{"id": "super-rectangle-twelve", "title": "Super Rectangle!", "desc": "Reach Numberblock 12 in a rally!", "color": "#FB8C00"},
+	{"id": "twenty-champion", "title": "Twenty Champion!", "desc": "Reach big Twenty in a race!", "color": "#FFA726"},
+	{"id": "rebuild-hero", "title": "Rebuild Hero", "desc": "Repair your Numberblock at a Pit-Stop!", "color": "#EC407A"},
+	{"id": "perfect-dodger", "title": "Perfect Dodger", "desc": "Pass a Rebuild Arch with zero damage!", "color": "#26A69A"},
+	{"id": "split-screen-team", "title": "Co-Op Team Turbo", "desc": "Race together in 2-Player Split-Screen!", "color": "#7E57C2"},
+]
 
 var stickers: Dictionary = {}
 var _specs_cache: Dictionary = {}
@@ -42,6 +59,7 @@ const COURSE_SPECS := {
 	"classic": {
 		"id": "classic",
 		"name": "Mount Numberland",
+		"subtitle": "Mount Numberland Alpine Rally",
 		"short_name": "Classic",
 		"road_half_width": 11.0,
 		"biome": "alpine",
@@ -49,13 +67,15 @@ const COURSE_SPECS := {
 	"grand-prix": {
 		"id": "grand-prix",
 		"name": "Switchback GP",
+		"subtitle": "Switchback Grand Prix Championship",
 		"short_name": "Grand Prix",
 		"road_half_width": 12.6,
 		"biome": "canyon",
 	},
 	"coaster": {
 		"id": "coaster",
-		"name": "Sky Coaster Hills",
+		"name": "Sky Coaster",
+		"subtitle": "Sky Coaster Cloud Circuit",
 		"short_name": "Coaster",
 		"road_half_width": 11.4,
 		"biome": "sky",

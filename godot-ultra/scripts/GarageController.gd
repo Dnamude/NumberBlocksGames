@@ -17,7 +17,7 @@ var _turntable_spin: Node3D
 var _orbit_stars: Array[Node3D] = []
 var _cam_yaw: float = 0.58
 var _cam_pitch: float = 0.28
-var _cam_dist: float = 5.2
+var _cam_dist: float = 6.2
 var _auto_spin: bool = true
 
 var _tour_active: bool = false
@@ -138,9 +138,9 @@ func update_garage(dt: float) -> void:
 	for i in range(_orbit_stars.size()):
 		var st: Node3D = _orbit_stars[i]
 		if is_instance_valid(st):
-			var ang: float = Time.get_ticks_msec() * 0.001 * 0.7 + float(i) * TAU / float(_orbit_stars.size())
-			st.position = Vector3(cos(ang) * 3.1, 2.3 + sin(ang * 2.0) * 0.24, sin(ang) * 3.1)
-			st.rotate_y(dt * 1.4)
+			var ang: float = Time.get_ticks_msec() * 0.001 * 0.45 + float(i) * TAU / float(_orbit_stars.size())
+			st.position = Vector3(cos(ang) * 6.8, 3.0 + sin(ang * 2.0) * 0.35, sin(ang) * 6.8)
+			st.rotate_y(dt * 1.1)
 
 	if is_instance_valid(kart):
 		kart.update_visuals(dt, 0.0, 0.0, {}, false, "celebrate" if _tour_active else "idle")
@@ -175,55 +175,97 @@ func _build_studio() -> void:
 		c.queue_free()
 	_orbit_stars.clear()
 
-	# Studio floor disc
+	# Bright sunny pastel studio floor (matches Online Garage showroom!)
 	var floor_m := CylinderMesh.new()
-	floor_m.top_radius = 12.0
-	floor_m.bottom_radius = 12.0
-	floor_m.height = 0.3
+	floor_m.top_radius = 18.0
+	floor_m.bottom_radius = 18.0
+	floor_m.height = 0.35
 	var floor_mat := StandardMaterial3D.new()
-	floor_mat.albedo_color = Color("#1B263B")
-	floor_mat.roughness = 0.32
-	floor_mat.metallic = 0.25
+	floor_mat.albedo_color = Color("#4B94C8")
+	floor_mat.roughness = 0.55
+	floor_mat.metallic = 0.02
 	var floor_mi := MeshInstance3D.new()
 	floor_mi.mesh = floor_m
 	floor_mi.material_override = floor_mat
-	floor_mi.position = Vector3(0.0, -0.25, 0.0)
+	floor_mi.position = Vector3(0.0, -0.32, 0.0)
 	add_child(floor_mi)
 
-	# Rotating glossy showroom turntable
+	# Outer golden trim ring around turntable pit
+	var outer_ring_m := TorusMesh.new()
+	outer_ring_m.inner_radius = 3.25
+	outer_ring_m.outer_radius = 3.48
+	var outer_ring_mat := StandardMaterial3D.new()
+	outer_ring_mat.albedo_color = Color("#F5B83D")
+	outer_ring_mat.roughness = 0.28
+	outer_ring_mat.metallic = 0.22
+	var outer_ring := MeshInstance3D.new()
+	outer_ring.mesh = outer_ring_m
+	outer_ring.material_override = outer_ring_mat
+	outer_ring.scale = Vector3(1.0, 0.35, 1.0)
+	outer_ring.position = Vector3(0.0, -0.04, 0.0)
+	add_child(outer_ring)
+
+	# Rotating pastel rainbow-pie showroom turntable
 	_turntable_spin = Node3D.new()
 	_turntable_spin.name = "TurntableSpin"
 	add_child(_turntable_spin)
 
 	var ped_m := CylinderMesh.new()
-	ped_m.top_radius = 2.65
-	ped_m.bottom_radius = 2.85
+	ped_m.top_radius = 3.22
+	ped_m.bottom_radius = 3.40
 	ped_m.height = 0.28
 	var ped_mat := StandardMaterial3D.new()
-	ped_mat.albedo_color = Color("#2A3B5C")
-	ped_mat.roughness = 0.16
-	ped_mat.metallic = 0.45
-	ped_mat.clearcoat_enabled = true
-	ped_mat.clearcoat = 0.9
+	ped_mat.albedo_color = Color("#CBDDE9")
+	ped_mat.roughness = 0.30
+	ped_mat.metallic = 0.05
 	var ped_mi := MeshInstance3D.new()
 	ped_mi.mesh = ped_m
 	ped_mi.material_override = ped_mat
 	ped_mi.position = Vector3(0.0, -0.14, 0.0)
 	_turntable_spin.add_child(ped_mi)
 
+	# 7 cheerful pastel color wedges on top of the turntable!
+	var wedge_colors: Array[Color] = [
+		Color("#E57373"), Color("#FFB74D"), Color("#FFF176"),
+		Color("#81C784"), Color("#4FC3F7"), Color("#7986CB"), Color("#BA68C8"),
+	]
+	var wedge_count: int = wedge_colors.size()
+	for wi in range(wedge_count):
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var a0: float = float(wi) * TAU / float(wedge_count)
+		var a1: float = float(wi + 1) * TAU / float(wedge_count)
+		var r_w: float = 3.16
+		var c_pt := Vector3(0.0, 0.015, 0.0)
+		var segs := 6
+		for si in range(segs):
+			var sa0: float = lerpf(a0, a1, float(si) / float(segs))
+			var sa1: float = lerpf(a0, a1, float(si + 1) / float(segs))
+			var p0 := Vector3(cos(sa0) * r_w, 0.015, sin(sa0) * r_w)
+			var p1 := Vector3(cos(sa1) * r_w, 0.015, sin(sa1) * r_w)
+			st.add_vertex(c_pt)
+			st.add_vertex(p1)
+			st.add_vertex(p0)
+		st.generate_normals()
+		var w_mat := StandardMaterial3D.new()
+		w_mat.albedo_color = wedge_colors[wi]
+		w_mat.roughness = 0.42
+		var w_mi := MeshInstance3D.new()
+		w_mi.mesh = st.commit()
+		w_mi.material_override = w_mat
+		_turntable_spin.add_child(w_mi)
+
 	var ring_m := TorusMesh.new()
-	ring_m.inner_radius = 2.62
-	ring_m.outer_radius = 2.74
+	ring_m.inner_radius = 2.10
+	ring_m.outer_radius = 2.20
 	var ring_mat := StandardMaterial3D.new()
-	ring_mat.albedo_color = Color("#FFD54F")
-	ring_mat.emission_enabled = true
-	ring_mat.emission = Color("#FFD54F")
-	ring_mat.emission_energy_multiplier = 1.65
+	ring_mat.albedo_color = Color("#F5B83D")
+	ring_mat.roughness = 0.25
 	var ring_mi := MeshInstance3D.new()
 	ring_mi.mesh = ring_m
 	ring_mi.material_override = ring_mat
 	ring_mi.scale = Vector3(1.0, 0.35, 1.0)
-	ring_mi.position = Vector3(0.0, 0.01, 0.0)
+	ring_mi.position = Vector3(0.0, 0.025, 0.0)
 	_turntable_spin.add_child(ring_mi)
 
 	# Kart on turntable
@@ -232,46 +274,49 @@ func _build_studio() -> void:
 	_turntable_spin.add_child(kart)
 	kart.build_kart(selected_id)
 
-	# Studio 3-point lighting
+	# Balanced studio lighting (works harmoniously with WorldEnvironment sun without washing out!)
 	var key_light := SpotLight3D.new()
-	key_light.position = Vector3(4.2, 5.4, 4.8)
-	key_light.look_at_from_position(key_light.position, Vector3(0, 0.9, 0), Vector3.UP)
-	key_light.light_color = Color("#FFF6E5")
-	key_light.light_energy = 8.5
-	key_light.spot_range = 18.0
-	key_light.spot_angle = 48.0
+	key_light.position = Vector3(4.5, 6.2, 5.4)
+	key_light.look_at_from_position(key_light.position, Vector3(0, 1.0, 0), Vector3.UP)
+	key_light.light_color = Color("#FFF9EB")
+	key_light.light_energy = 2.8
+	key_light.spot_range = 20.0
+	key_light.spot_angle = 52.0
 	key_light.shadow_enabled = true
 	add_child(key_light)
 
 	var rim_light := SpotLight3D.new()
-	rim_light.position = Vector3(-4.5, 4.2, -4.5)
+	rim_light.position = Vector3(-4.8, 4.6, -4.5)
 	rim_light.look_at_from_position(rim_light.position, Vector3(0, 1.0, 0), Vector3.UP)
-	rim_light.light_color = Color("#64B5F6")
-	rim_light.light_energy = 7.0
-	rim_light.spot_range = 18.0
-	rim_light.spot_angle = 52.0
+	rim_light.light_color = Color("#B3E5FC")
+	rim_light.light_energy = 2.2
+	rim_light.spot_range = 20.0
+	rim_light.spot_angle = 56.0
 	add_child(rim_light)
 
 	var fill_omni := OmniLight3D.new()
-	fill_omni.position = Vector3(0.0, 4.5, 0.0)
-	fill_omni.light_color = Color("#E1F5FE")
-	fill_omni.light_energy = 2.6
-	fill_omni.omni_range = 16.0
+	fill_omni.position = Vector3(0.0, 5.2, 2.0)
+	fill_omni.light_color = Color("#FFFFFF")
+	fill_omni.light_energy = 0.9
+	fill_omni.omni_range = 18.0
 	add_child(fill_omni)
 
-	# Orbiting star medallions
-	var star_mat := StandardMaterial3D.new()
-	star_mat.albedo_color = Color("#FFD54F")
-	star_mat.emission_enabled = true
-	star_mat.emission = Color("#FFB300")
-	star_mat.emission_energy_multiplier = 1.6
-	var sm := SphereMesh.new()
-	sm.radius = 0.16
-	sm.height = 0.32
+	# Floating playful pastel Numberblock cubes gently orbiting well behind the turntable!
+	var cube_m := BoxMesh.new()
+	cube_m.size = Vector3(0.60, 0.60, 0.60)
+	var cube_cols: Array[Color] = [
+		Color("#EF5350"), Color("#FFA726"), Color("#FFEE58"),
+		Color("#66BB6A"), Color("#42A5F5"), Color("#AB47BC"),
+	]
 	for i in range(6):
+		var cmat := StandardMaterial3D.new()
+		cmat.albedo_color = cube_cols[i]
+		cmat.roughness = 0.25
+		cmat.clearcoat_enabled = true
+		cmat.clearcoat = 0.65
 		var s_mi := MeshInstance3D.new()
-		s_mi.mesh = sm
-		s_mi.material_override = star_mat
+		s_mi.mesh = cube_m
+		s_mi.material_override = cmat
 		add_child(s_mi)
 		_orbit_stars.append(s_mi)
 

@@ -1,13 +1,19 @@
 class_name DramaDirector
 extends Node
 
-## Choreographs signature Bullet-Time Math Drama (Engine.time_scale = 0.14)
-## with low-angle sweeping hero Camera3D, Depth-of-Field bokeh, 3D leaping /
-## flying Numberblock + loose tire actors inside the camera frame, shockwave
-## ring, confetti GPUParticles3D, and a 2P split-screen non-blocking guard.
+## Choreographs crystal-clear Pixar-style 3D Math & Collision Animations:
+## - ADDITION / COMBINE / PIT-STOP REBUILD: Exact incoming 3D Numberblock + floating "+N" badge
+##   + glowing trail arcs across the open frame and physically snaps ONTO the top of the driver;
+##   ONLY at exact contact (t = 1.0) does a golden fusion flash + confetti morph the racer!
+## - SUBTRACTION / BOULDER HIT: At impact (t = 0.04), the kart immediately recoils to the
+##   remaining smaller Numberblock while the exact detached Numberblock(s) + floating "-N" badge
+##   + loose spinning tire pop OFF the top of the kart in a clear high arc across the frame
+##   with a road bounce!
+## - MULTIPLICATION (×N): (N-1) glowing copies swoop in and fuse together.
+## - DIVISION (÷N): Kart keeps 1 share while (N-1) equal shares leap cheerfully to the side.
 
 signal drama_started(info: Dictionary)
-signal drama_transformed(vehicle: JoltVehicleController, result_id: int)
+signal drama_transformed(vehicle: JoltVehicleController, result_id: int, info: Dictionary)
 signal drama_finished()
 
 var _world_root: Node3D = null
@@ -19,23 +25,36 @@ var _active: bool = false
 var _hijack_camera: bool = false
 var _use_slowmo: bool = true
 var _real_elapsed: float = 0.0
-var _real_duration: float = 1.75
-var _transform_at: float = 0.44
+var _real_duration: float = 1.85
+var _transform_at: float = 0.54
 var _transformed: bool = false
 
 var _target_vehicle: JoltVehicleController = null
-var _result_id: int = 4
+var _left_id: int = 4
+var _right_id: int = 1
+var _result_id: int = 5
+var _op_str: String = "+"
 var _is_sub: bool = false
-var _side_sign: float = 1.0
+var _cam_side: float = 1.0
 var _grant_boost: bool = true
 var _boost_dur: float = 1.8
 var _drama_color: Color = Color("#FFD54F")
+var _current_info: Dictionary = {}
 
-var _actors: Array[Dictionary] = [] # {node, kind, start_off, end_off, arc_h, spin}
+# Each actor: {node, kind, start_off, end_off, arc_h, spin, bounce_road, trail_nodes, trail_timer}
+var _actors: Array[Dictionary] = []
+var _trail_orbs: Array[Dictionary] = [] # {node, age, max_age}
 var _shockwave: MeshInstance3D = null
 var _shockwave_mat: StandardMaterial3D = null
+var _flash_sphere: MeshInstance3D = null
+var _flash_mat: StandardMaterial3D = null
 var _confetti: GPUParticles3D = null
+var _burst_spawned: bool = false
 var _last_usec: int = 0
+
+static var _trail_mesh: SphereMesh = null
+static var _ring_mesh: TorusMesh = null
+static var _flash_mesh: SphereMesh = null
 
 
 func _ready() -> void:
@@ -85,53 +104,68 @@ func trigger_math_drama(payload: Dictionary) -> void:
 		return
 
 	if _active:
+		if not _transformed and is_instance_valid(_target_vehicle):
+			_target_vehicle.set_racer_number(_result_id, _is_sub)
 		_clear_drama_nodes()
 
 	var split_screen: bool = bool(payload.get("split_screen", false))
 	var dramatic_setting: bool = bool(payload.get("dramatic", true))
+	var quick_mode: bool = bool(payload.get("quick", false))
 	var is_sub: bool = bool(payload.get("is_subtraction", false))
-	var left_v: int = int(payload.get("left", veh.racer_id))
-	var op_str: String = str(payload.get("op", "+"))
-	var right_v: int = int(payload.get("right", 1))
+	var left_v: int = clampi(int(payload.get("left", veh.racer_id)), 1, 20)
+	var op_str: String = str(payload.get("op", "-" if is_sub else "+"))
+	var right_v: int = maxi(1, int(payload.get("right", 1)))
 	var res_v: int = clampi(int(payload.get("result", left_v)), 1, 20)
-	var popped_id: int = clampi(int(payload.get("popped_id", maxi(1, right_v))), 1, 20)
-	var color: Color = payload.get("color", Color("#FFD54F")) as Color
+	var popped_id: int = clampi(int(payload.get("popped_id", right_v)), 1, 20)
+	var color: Color = payload.get("color", Color("#FB7185") if is_sub else Color("#4ADE80")) as Color
 
 	_target_vehicle = veh
+	_left_id = left_v
+	_right_id = right_v
 	_result_id = res_v
+	_op_str = op_str
 	_is_sub = is_sub
-	_side_sign = -_side_sign
+	_cam_side = -_cam_side
 	_grant_boost = bool(payload.get("grant_boost", not is_sub))
 	_boost_dur = float(payload.get("boost_duration", 1.8))
 	_drama_color = color
 	_transformed = false
+	_burst_spawned = false
 	_real_elapsed = 0.0
 	_last_usec = Time.get_ticks_usec()
 
-	# 2P Split-Screen Guard: keep Engine.time_scale = 1.0 and don't hijack camera!
-	_use_slowmo = dramatic_setting and (not split_screen)
+	# 2P Split-Screen & Quick mode guard: keep Engine.time_scale = 1.0 and don't hijack camera,
+	# while STILL playing the full 3D flying block on/off animation clearly over the kart!
+	_use_slowmo = dramatic_setting and (not split_screen) and (not quick_mode)
 	_hijack_camera = _use_slowmo and (_hero_cam != null)
-	_real_duration = 1.75 if _use_slowmo else 0.95
-	_transform_at = 0.44 if _use_slowmo else 0.25
+
+	if is_sub:
+		_real_duration = 1.75 if _use_slowmo else 1.10
+		_transform_at = 0.0
+	else:
+		_real_duration = 1.85 if _use_slowmo else 1.05
+		# On addition/combine/multiply, flying block arcs all the way to contact (t = 1.0 at 0.56)
+		# and ONLY transforms at the exact millisecond of snap-in!
+		_transform_at = 0.56
+
 	_active = true
 
 	if _use_slowmo:
-		Engine.time_scale = 0.14
+		Engine.time_scale = 0.18
 		if is_instance_valid(_env_director):
-			_env_director.set_dof_drama(true, 5.2, 0.16)
+			_env_director.set_dof_drama(true, 18.0, 0.035)
 			_env_director.set_bloom_boost(true)
 	else:
 		Engine.time_scale = 1.0
 
 	if is_instance_valid(_audio):
-		_audio.set_drama_duck(true)
+		_audio.set_drama_duck(_use_slowmo)
 		_audio.play_sfx("split" if is_sub else "count")
 		_audio.play_equation_voice(left_v, op_str, right_v, res_v)
 
-	_spawn_drama_actors(popped_id, is_sub, color)
-	_spawn_shockwave_and_confetti(color, is_sub)
+	_spawn_drama_actors(left_v, op_str, right_v, res_v, popped_id, is_sub, color)
 
-	drama_started.emit({
+	_current_info = {
 		"left": left_v,
 		"op": op_str,
 		"right": right_v,
@@ -140,7 +174,24 @@ func trigger_math_drama(payload: Dictionary) -> void:
 		"subtitle": str(payload.get("subtitle", "")),
 		"color": color,
 		"is_subtraction": is_sub,
-	})
+		"resolved": is_sub,
+	}
+
+	# On subtraction/collision, split immediately at impact so the remaining smaller kart
+	# and the popping-off block are instantly distinct from frame 0!
+	if is_sub:
+		_transformed = true
+		_target_vehicle.set_racer_number(_result_id, true)
+		_target_vehicle.trigger_bump_recovery(0.85)
+		_burst_spawned = true
+		_spawn_impact_burst(_drama_color, true)
+
+	# Immediately place hero camera & flying actors on frame 0 so nothing ever flashes at (0,0,0)!
+	if _hijack_camera and is_instance_valid(_hero_cam):
+		_update_hero_camera(0.0)
+	_update_actors(0.0, 0.0)
+
+	drama_started.emit(_current_info)
 
 
 func _process(_delta: float) -> void:
@@ -158,160 +209,337 @@ func _process(_delta: float) -> void:
 	_real_elapsed += real_dt
 	var progress: float = clampf(_real_elapsed / _real_duration, 0.0, 1.0)
 
-	# Bullet-time time_scale envelope
+	# Smooth bullet-time envelope
 	if _use_slowmo:
 		if progress < 0.72:
-			Engine.time_scale = lerpf(Engine.time_scale, 0.14, clampf(real_dt * 18.0, 0.0, 1.0))
+			Engine.time_scale = lerpf(Engine.time_scale, 0.18, 1.0 - exp(-16.0 * real_dt))
 		else:
 			var ramp: float = (progress - 0.72) / 0.28
-			Engine.time_scale = lerpf(0.14, 1.0, ramp * ramp * (3.0 - 2.0 * ramp))
+			Engine.time_scale = lerpf(0.18, 1.0, ramp * ramp * (3.0 - 2.0 * ramp))
 
-	# Midpoint Numberblock transformation!
+	# Exact contact transformation moment for addition/multiply/rebuild!
 	if not _transformed and progress >= _transform_at:
 		_transformed = true
-		_target_vehicle.set_racer_number(_result_id)
+		_target_vehicle.set_racer_number(_result_id, _is_sub)
 		if _grant_boost:
 			_target_vehicle.trigger_boost(_boost_dur, 10.5)
-			_target_vehicle.celebrate_timer = 1.1
+			_target_vehicle.celebrate_timer = 1.25
 		else:
-			_target_vehicle.trigger_bump_recovery(0.75)
-		drama_transformed.emit(_target_vehicle, _result_id)
+			_target_vehicle.trigger_bump_recovery(0.85)
+		if not _burst_spawned:
+			_burst_spawned = true
+			_spawn_impact_burst(_drama_color, _is_sub)
+			if is_instance_valid(_audio) and not _is_sub:
+				_audio.play_sfx("success")
+		_current_info["resolved"] = true
+		drama_transformed.emit(_target_vehicle, _result_id, _current_info)
 
-	# Sweep low-angle hero camera around kart
+	# Hero 3/4 side-angle camera framing BOTH the kart and the full flight arc!
 	if _hijack_camera and is_instance_valid(_hero_cam):
 		_update_hero_camera(progress)
 
-	# Update 3D Numberblock + loose tire flight trajectories in target kart space
 	_update_actors(real_dt, progress)
-	_update_shockwave(progress)
+	_update_trail_orbs(real_dt)
+	_update_impact_fx(progress)
 
 	if progress >= 1.0:
 		_finish_drama()
 
 
+func _get_vehicle_xform() -> Transform3D:
+	if not is_instance_valid(_target_vehicle):
+		return Transform3D.IDENTITY
+	if _target_vehicle.has_method("get_global_transform_interpolated"):
+		return _target_vehicle.get_global_transform_interpolated()
+	return _target_vehicle.global_transform
+
+
 func _update_hero_camera(progress: float) -> void:
-	var basis: Basis = _target_vehicle.global_basis
-	var pos: Vector3 = _target_vehicle.global_position
+	var xf: Transform3D = _get_vehicle_xform()
+	var basis: Basis = xf.basis.orthonormalized()
+	var pos: Vector3 = xf.origin
 	var fwd: Vector3 = basis.z.normalized()
 	var right_v: Vector3 = basis.x.normalized()
-	var up_v: Vector3 = basis.y.normalized()
+	var up_v: Vector3 = Vector3.UP
 
-	var sweep: float = lerpf(-0.22, 0.28, progress)
+	# Camera sits on +_cam_side in crisp front-3/4 view while the flying block arcs cleanly
+	# across -_cam_side in the open mid-screen band (below the top equation banner!).
+	var sweep: float = lerpf(-0.12, 0.16, progress)
 	var cam_offset: Vector3 = (
-		fwd * (4.1 - progress * 0.45)
-		+ right_v * (_side_sign * (3.4 + sin(sweep) * 1.1))
-		+ up_v * (1.42 + sin(progress * PI) * 0.35)
+		fwd * (5.25 - progress * 0.25)
+		+ right_v * (_cam_side * (5.45 + sin(sweep) * 0.45))
+		+ up_v * (2.85 + sin(progress * PI) * 0.20)
 	)
-	var look_target: Vector3 = pos + up_v * 1.15 + fwd * 0.35
+	var look_target: Vector3 = (
+		pos
+		+ up_v * 1.40
+		- right_v * (_cam_side * 1.15)
+		+ fwd * 0.30
+	)
 	_hero_cam.global_position = pos + cam_offset
 	_hero_cam.look_at(look_target, Vector3.UP)
-	_hero_cam.fov = lerpf(56.0, 46.0, sin(progress * PI))
+	_hero_cam.fov = lerpf(55.0, 50.0, sin(progress * PI))
 
 
-func _spawn_drama_actors(popped_id: int, is_sub: bool, color: Color) -> void:
+func _spawn_drama_actors(
+	left_v: int,
+	op_str: String,
+	right_v: int,
+	res_v: int,
+	popped_id: int,
+	is_sub: bool,
+	color: Color
+) -> void:
 	if _world_root == null or not is_instance_valid(_target_vehicle):
 		return
 
-	# 1) Expressive 3D Numberblock actor
-	var nb := NumberblockBuilder.new(popped_id, 0.34 if popped_id < 10 else 0.26)
-	nb.name = "DramaNumberblock"
-	_world_root.add_child(nb)
-	nb.build(popped_id, 0.34 if popped_id < 10 else 0.26)
-	nb.set_anim_state("bump" if is_sub else "celebrate")
+	var top_y: float = 1.45
+	if _target_vehicle.kart_visual != null and _target_vehicle.kart_visual.has_method("get_driver_top_local_y"):
+		top_y = clampf(_target_vehicle.kart_visual.get_driver_top_local_y(), 1.10, 2.25)
 
-	# Keep trajectories cleanly inside the hero camera's viewport frame!
-	var start_off: Vector3
-	var end_off: Vector3
-	if is_sub:
-		start_off = Vector3(0.0, 1.35, 0.15)
-		end_off = Vector3(_side_sign * 2.25, 2.35, 1.55)
-	else:
-		start_off = Vector3(_side_sign * 2.65, 2.15, 1.75)
-		end_off = Vector3(0.0, 1.40, 0.10)
+	var open_side: float = -_cam_side
 
-	_actors.append({
-		"node": nb,
-		"is_nb": true,
-		"start_off": start_off,
-		"end_off": end_off,
-		"arc_h": 1.35,
-		"spin": Vector3(0.0, 3.8 * _side_sign, 0.6 if is_sub else 0.0),
-	})
+	if op_str == "×" and not is_sub:
+		var copies: int = clampi(right_v - 1, 1, 4)
+		for idx in range(copies):
+			var spread: float = float(idx) * 0.85
+			var start_p := Vector3(open_side * (3.4 + spread), 1.35 + float(idx) * 0.22, 0.85 - float(idx) * 0.35)
+			var end_p := Vector3(0.0, top_y * 0.82, -0.10)
+			var badge_txt: String = "×%d" % right_v if idx == 0 else "+%d" % left_v
+			_add_flying_numberblock(left_v, start_p, end_p, 0.85 + float(idx) * 0.15, badge_txt, color, false, false)
+	elif op_str == "÷" and is_sub:
+		var shares: int = clampi(right_v - 1, 1, 4)
+		for idx in range(shares):
+			var start_p := Vector3(open_side * 0.35, top_y * 0.90, 0.15)
+			var end_p := Vector3(open_side * (3.3 + float(idx) * 1.05), 0.32, 0.45 - float(idx) * 0.55)
+			var badge_txt: String = "÷%d" % right_v if idx == 0 else str(res_v)
+			_add_flying_numberblock(res_v, start_p, end_p, 0.95 + float(idx) * 0.15, badge_txt, color, true, true)
+	elif is_sub:
+		# SUBTRACTION / BOULDER SPLIT: Exact lost Numberblock pops right off the top of the kart
+		# and arcs cleanly across the open middle of the frame with a bold red "−N" badge + road bounce!
+		var start_p := Vector3(open_side * 0.35, top_y, 0.25)
+		var end_p := Vector3(open_side * 4.05, 0.32, 0.55)
+		_add_flying_numberblock(popped_id, start_p, end_p, 0.95, "−%d" % popped_id, Color("#EF4444"), true, true)
 
-	# 2) Loose spinning tire on split/sub!
-	if is_sub:
+		# Loose spinning tire popping off the axle on the same open side!
 		var tire := _build_loose_tire_node(color)
 		_world_root.add_child(tire)
 		_actors.append({
 			"node": tire,
 			"is_nb": false,
-			"start_off": Vector3(-_side_sign * 0.5, 0.45, 0.3),
-			"end_off": Vector3(-_side_sign * 2.4, 1.55, 1.85),
-			"arc_h": 1.15,
-			"spin": Vector3(11.0, 5.0, 7.0),
+			"start_off": Vector3(open_side * 0.85, 0.45, 0.65),
+			"end_off": Vector3(open_side * 3.65, 0.32, 1.85),
+			"arc_h": 1.05,
+			"spin": Vector3(11.5, 4.8, 7.2 * open_side),
+			"bounce_road": true,
+			"trail_timer": 0.0,
+			"trail_color": Color("#F97316"),
 		})
+	else:
+		# ADDITION / COMBINE / PIT-STOP REBUILD:
+		# Incoming exact Numberblock flies across the wide-open mid-screen arc straight ONTO the driver top!
+		var start_p := Vector3(open_side * 3.85, 1.35, 0.75)
+		var end_p := Vector3(0.0, top_y, -0.10)
+		_add_flying_numberblock(popped_id, start_p, end_p, 0.90, "+%d" % popped_id, Color("#22C55E"), false, false)
 
 
-func _spawn_shockwave_and_confetti(color: Color, is_sub: bool) -> void:
+func _add_flying_numberblock(
+	nb_id: int,
+	start_off: Vector3,
+	end_off: Vector3,
+	arc_h: float,
+	badge_text: String,
+	badge_color: Color,
+	is_fly_off: bool,
+	bounce_road: bool
+) -> void:
+	var holder := Node3D.new()
+	holder.name = "DramaFlyingHolder_%d" % nb_id
+	_world_root.add_child(holder)
+
+	var bsize: float = 0.46 if nb_id <= 6 else (0.36 if nb_id <= 10 else 0.28)
+	var nb := NumberblockBuilder.new(nb_id, bsize)
+	nb.name = "DramaNumberblock"
+	holder.add_child(nb)
+	nb.build(nb_id, bsize)
+	nb.set_anim_state("bump" if is_fly_off else "celebrate")
+
+	# Big glossy floating operation badge ("+1", "−2", "×2", "÷2") directly above the flying block!
+	var op_lbl := Label3D.new()
+	op_lbl.text = badge_text
+	op_lbl.font_size = 128
+	op_lbl.pixel_size = 0.0074
+	op_lbl.outline_size = 26
+	op_lbl.outline_modulate = Color("#0F172A")
+	op_lbl.modulate = badge_color.lightened(0.20)
+	op_lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	op_lbl.no_depth_test = true
+	op_lbl.position = Vector3(0.0, nb.total_height + bsize * 1.45, 0.0)
+	holder.add_child(op_lbl)
+
+	# Glowing halo ring beneath the flying block so kids instantly track it in motion!
+	if _ring_mesh == null:
+		_ring_mesh = TorusMesh.new()
+		_ring_mesh.inner_radius = 0.48
+		_ring_mesh.outer_radius = 0.64
+	var halo_mat := StandardMaterial3D.new()
+	halo_mat.albedo_color = Color(badge_color.r, badge_color.g, badge_color.b, 0.85)
+	halo_mat.emission_enabled = true
+	halo_mat.emission = badge_color
+	halo_mat.emission_energy_multiplier = 2.6
+	halo_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	halo_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var halo := MeshInstance3D.new()
+	halo.mesh = _ring_mesh
+	halo.material_override = halo_mat
+	halo.scale = Vector3(1.0, 0.35, 1.0)
+	halo.position = Vector3(0.0, 0.06, 0.0)
+	holder.add_child(halo)
+
+	_actors.append({
+		"node": holder,
+		"nb": nb,
+		"is_nb": true,
+		"start_off": start_off,
+		"end_off": end_off,
+		"arc_h": arc_h,
+		"spin": Vector3(0.0, 3.8 * _cam_side, 2.8 * (-_cam_side) if is_fly_off else 0.0),
+		"bounce_road": bounce_road,
+		"trail_timer": 0.0,
+		"trail_color": badge_color,
+	})
+
+
+func _spawn_impact_burst(color: Color, is_sub: bool) -> void:
 	if _world_root == null or not is_instance_valid(_target_vehicle):
 		return
+	var xf: Transform3D = _get_vehicle_xform()
+	var top_y: float = 1.45
+	if _target_vehicle.kart_visual != null and _target_vehicle.kart_visual.has_method("get_driver_top_local_y"):
+		top_y = clampf(_target_vehicle.kart_visual.get_driver_top_local_y(), 1.1, 2.5)
+	var burst_pos: Vector3 = xf * Vector3(0.0, top_y * 0.85, -0.1)
 
+	# 1) Expanding Shockwave Ring (add_child BEFORE setting global_position!)
 	_shockwave_mat = StandardMaterial3D.new()
-	_shockwave_mat.albedo_color = Color(color.r, color.g, color.b, 0.85)
+	_shockwave_mat.albedo_color = Color(color.r, color.g, color.b, 0.90)
 	_shockwave_mat.emission_enabled = true
 	_shockwave_mat.emission = color
-	_shockwave_mat.emission_energy_multiplier = 2.6
+	_shockwave_mat.emission_energy_multiplier = 3.0
 	_shockwave_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_shockwave_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 
 	var ring := TorusMesh.new()
-	ring.inner_radius = 0.85
-	ring.outer_radius = 1.12
+	ring.inner_radius = 0.72
+	ring.outer_radius = 1.02
 	_shockwave = MeshInstance3D.new()
 	_shockwave.mesh = ring
 	_shockwave.material_override = _shockwave_mat
-	_shockwave.global_position = _target_vehicle.global_position + Vector3(0.0, 0.5, 0.0)
 	_world_root.add_child(_shockwave)
+	_shockwave.global_position = xf.origin + Vector3(0.0, 0.65, 0.0)
 
-	if not is_sub:
-		var cmat := StandardMaterial3D.new()
-		cmat.albedo_color = color
-		cmat.emission_enabled = true
-		cmat.emission = color
-		cmat.emission_energy_multiplier = 1.8
-		cmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	# 2) Bright Fusion / Impact Flash Sphere
+	if _flash_mesh == null:
+		_flash_mesh = SphereMesh.new()
+		_flash_mesh.radius = 0.65
+		_flash_mesh.height = 1.30
+	_flash_mat = StandardMaterial3D.new()
+	var flash_col: Color = Color("#FF6B6B") if is_sub else Color("#FFF59D")
+	_flash_mat.albedo_color = Color(flash_col.r, flash_col.g, flash_col.b, 0.88)
+	_flash_mat.emission_enabled = true
+	_flash_mat.emission = flash_col
+	_flash_mat.emission_energy_multiplier = 3.4
+	_flash_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_flash_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_flash_sphere = MeshInstance3D.new()
+	_flash_sphere.mesh = _flash_mesh
+	_flash_sphere.material_override = _flash_mat
+	_world_root.add_child(_flash_sphere)
+	_flash_sphere.global_position = burst_pos
 
-		var quad := BoxMesh.new()
-		quad.size = Vector3(0.18, 0.04, 0.18)
-		quad.material = cmat
+	# 3) Star / Cube Confetti Burst
+	var cmat := StandardMaterial3D.new()
+	cmat.albedo_color = color.lightened(0.2)
+	cmat.emission_enabled = true
+	cmat.emission = color
+	cmat.emission_energy_multiplier = 2.2
+	cmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 
-		var proc := ParticleProcessMaterial.new()
-		proc.direction = Vector3(0.0, 1.0, 0.0)
-		proc.spread = 82.0
-		proc.initial_velocity_min = 5.0
-		proc.initial_velocity_max = 11.0
-		proc.gravity = Vector3(0.0, -7.0, 0.0)
-		proc.angular_velocity_min = -180.0
-		proc.angular_velocity_max = 180.0
+	var quad := BoxMesh.new()
+	quad.size = Vector3(0.20, 0.20, 0.20) if not is_sub else Vector3(0.16, 0.16, 0.16)
+	quad.material = cmat
 
-		_confetti = GPUParticles3D.new()
-		_confetti.amount = 36
-		_confetti.lifetime = 1.1
-		_confetti.one_shot = true
-		_confetti.explosiveness = 0.92
-		_confetti.process_material = proc
-		_confetti.draw_pass_1 = quad
-		_confetti.global_position = _target_vehicle.global_position + Vector3(0.0, 1.4, 0.0)
-		_confetti.emitting = true
-		_world_root.add_child(_confetti)
+	var proc := ParticleProcessMaterial.new()
+	proc.direction = Vector3(0.0, 1.0, 0.0)
+	proc.spread = 88.0
+	proc.initial_velocity_min = 5.5
+	proc.initial_velocity_max = 12.0
+	proc.gravity = Vector3(0.0, -9.5, 0.0)
+	proc.angular_velocity_min = -220.0
+	proc.angular_velocity_max = 220.0
+
+	_confetti = GPUParticles3D.new()
+	_confetti.amount = 34 if not is_sub else 22
+	_confetti.lifetime = 0.95
+	_confetti.one_shot = true
+	_confetti.explosiveness = 0.95
+	_confetti.process_material = proc
+	_confetti.draw_pass_1 = quad
+	_world_root.add_child(_confetti)
+	_confetti.global_position = burst_pos
+	_confetti.emitting = true
+
+
+func _spawn_trail_orb(world_pos: Vector3, col: Color) -> void:
+	if _world_root == null:
+		return
+	if _trail_mesh == null:
+		_trail_mesh = SphereMesh.new()
+		_trail_mesh.radius = 0.16
+		_trail_mesh.height = 0.32
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(col.r, col.g, col.b, 0.85)
+	mat.emission_enabled = true
+	mat.emission = col
+	mat.emission_energy_multiplier = 2.4
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+
+	var mi := MeshInstance3D.new()
+	mi.mesh = _trail_mesh
+	mi.material_override = mat
+	_world_root.add_child(mi)
+	mi.global_position = world_pos
+	_trail_orbs.append({"node": mi, "mat": mat, "age": 0.0, "max_age": 0.45})
+
+
+func _update_trail_orbs(real_dt: float) -> void:
+	var kept: Array[Dictionary] = []
+	for o in _trail_orbs:
+		var node: MeshInstance3D = o.get("node") as MeshInstance3D
+		if not is_instance_valid(node):
+			continue
+		var age: float = float(o.get("age", 0.0)) + real_dt
+		var max_a: float = float(o.get("max_age", 0.45))
+		if age >= max_a:
+			node.queue_free()
+			continue
+		o["age"] = age
+		var u: float = age / max_a
+		node.scale = Vector3.ONE * lerpf(1.15, 0.12, u)
+		var mat: StandardMaterial3D = o.get("mat") as StandardMaterial3D
+		if is_instance_valid(mat):
+			mat.albedo_color.a = (1.0 - u) * 0.85
+		kept.append(o)
+	_trail_orbs = kept
 
 
 func _update_actors(real_dt: float, progress: float) -> void:
 	if not is_instance_valid(_target_vehicle):
 		return
-	var basis: Basis = _target_vehicle.global_basis
-	var origin: Vector3 = _target_vehicle.global_position
-	var xform := Transform3D(basis, origin)
+	var xf: Transform3D = _get_vehicle_xform()
+	var basis: Basis = xf.basis.orthonormalized()
+	var origin: Vector3 = xf.origin
+	var clean_xf := Transform3D(basis, origin)
 
 	for a in _actors:
 		var node: Node3D = a.get("node") as Node3D
@@ -319,32 +547,86 @@ func _update_actors(real_dt: float, progress: float) -> void:
 			continue
 		var s_off: Vector3 = a.get("start_off") as Vector3
 		var e_off: Vector3 = a.get("end_off") as Vector3
-		var arc_h: float = float(a.get("arc_h", 1.2))
-		var t: float = clampf(progress / 0.86, 0.0, 1.0)
-		var local_p: Vector3 = s_off.lerp(e_off, t)
-		local_p.y += sin(t * PI) * arc_h
-		node.global_position = xform * local_p
-		if bool(a.get("is_nb", false)):
-			node.look_at(origin + basis.z * 5.0 + Vector3.UP * 1.2, Vector3.UP)
-			(node as NumberblockBuilder).update_anim(real_dt, 0.5, 0.0)
-			if not _is_sub and progress >= _transform_at:
+		var arc_h: float = float(a.get("arc_h", 1.7))
+		var is_nb: bool = bool(a.get("is_nb", false))
+		var bounce_road: bool = bool(a.get("bounce_road", false))
+
+		var local_p: Vector3
+		if not _is_sub:
+			# FLY-ON: visible across 100% of flight and lands right on driver top at _transform_at!
+			if progress >= _transform_at:
 				node.visible = false
+				continue
+			var t_raw: float = clampf(progress / maxf(0.05, _transform_at), 0.0, 1.0)
+			var t_fly: float = t_raw * t_raw * (3.0 - 2.0 * t_raw)
+			local_p = s_off.lerp(e_off, t_fly)
+			local_p.y += sin(t_fly * PI) * arc_h
+			var sc_pulse: float = 1.15 + sin(t_fly * PI) * 0.18
+			node.scale = Vector3.ONE * sc_pulse
+		else:
+			# FLY-OFF: launches immediately from kart top at progress = 0.0, arcs high across screen!
+			var t_raw: float = clampf(progress / 0.88, 0.0, 1.0)
+			local_p = s_off.lerp(e_off, t_raw)
+			if bounce_road and t_raw > 0.72:
+				var bt: float = (t_raw - 0.72) / 0.28
+				local_p.y = maxf(0.28, e_off.y + sin(bt * PI) * 0.85)
+			else:
+				var arc_u: float = clampf(t_raw / 0.72, 0.0, 1.0) if bounce_road else t_raw
+				local_p.y += sin(arc_u * PI) * arc_h
+			var fade_s: float = 1.15 if progress <= 0.88 else lerpf(1.15, 0.25, (progress - 0.88) / 0.12)
+			node.scale = Vector3.ONE * fade_s
+
+		var world_p: Vector3 = clean_xf * local_p
+		node.global_position = world_p
+
+		if real_dt > 0.0:
+			var t_timer: float = float(a.get("trail_timer", 0.0)) + real_dt
+			if t_timer >= 0.042:
+				t_timer = 0.0
+				_spawn_trail_orb(world_p + Vector3(0.0, 0.35, 0.0), a.get("trail_color", _drama_color) as Color)
+			a["trail_timer"] = t_timer
+
+		if is_nb:
+			var nb_node: NumberblockBuilder = a.get("nb") as NumberblockBuilder
+			if _is_sub:
+				var spin_v: Vector3 = a.get("spin") as Vector3
+				node.rotation += spin_v * real_dt
+			else:
+				var look_p: Vector3 = _hero_cam.global_position if is_instance_valid(_hero_cam) else (origin + basis.z * 6.0)
+				var flat_look := Vector3(look_p.x, world_p.y, look_p.z)
+				if flat_look.distance_squared_to(world_p) > 0.05:
+					node.look_at(flat_look, Vector3.UP)
+					node.rotate_y(PI)
+			if is_instance_valid(nb_node):
+				nb_node.update_anim(real_dt, 0.8, 0.0)
 		else:
 			var spin_v: Vector3 = a.get("spin") as Vector3
 			node.rotation += spin_v * real_dt
 
 
-func _update_shockwave(progress: float) -> void:
-	if not is_instance_valid(_shockwave) or not is_instance_valid(_target_vehicle):
+func _update_impact_fx(progress: float) -> void:
+	if not _burst_spawned or not is_instance_valid(_target_vehicle):
 		return
-	_shockwave.global_position = _target_vehicle.global_position + Vector3(0.0, 0.45, 0.0)
-	var u: float = clampf(progress / 0.55, 0.0, 1.0)
-	var sc: float = lerpf(0.6, 4.6, u)
-	_shockwave.scale = Vector3(sc, 1.0, sc)
-	if is_instance_valid(_shockwave_mat):
-		_shockwave_mat.albedo_color.a = (1.0 - u) * 0.85
-	if u >= 1.0:
-		_shockwave.visible = false
+	var xf: Transform3D = _get_vehicle_xform()
+	var since_burst: float = clampf((progress - _transform_at) / 0.42, 0.0, 1.0)
+
+	if is_instance_valid(_shockwave):
+		_shockwave.global_position = xf.origin + Vector3(0.0, 0.55, 0.0)
+		var sc: float = lerpf(0.65, 5.2, since_burst)
+		_shockwave.scale = Vector3(sc, 1.0, sc)
+		if is_instance_valid(_shockwave_mat):
+			_shockwave_mat.albedo_color.a = (1.0 - since_burst) * 0.88
+		if since_burst >= 1.0:
+			_shockwave.visible = false
+
+	if is_instance_valid(_flash_sphere):
+		var flash_u: float = clampf((progress - _transform_at) / 0.24, 0.0, 1.0)
+		var fsc: float = lerpf(0.5, 2.8, flash_u)
+		_flash_sphere.scale = Vector3.ONE * fsc
+		if is_instance_valid(_flash_mat):
+			_flash_mat.albedo_color.a = (1.0 - flash_u) * 0.86
+		if flash_u >= 1.0:
+			_flash_sphere.visible = false
 
 
 func _finish_drama() -> void:
@@ -366,9 +648,17 @@ func _clear_drama_nodes() -> void:
 		if is_instance_valid(node):
 			node.queue_free()
 	_actors.clear()
+	for o in _trail_orbs:
+		var onode: Node3D = o.get("node") as Node3D
+		if is_instance_valid(onode):
+			onode.queue_free()
+	_trail_orbs.clear()
 	if is_instance_valid(_shockwave):
 		_shockwave.queue_free()
 		_shockwave = null
+	if is_instance_valid(_flash_sphere):
+		_flash_sphere.queue_free()
+		_flash_sphere = null
 	if is_instance_valid(_confetti):
 		_confetti.queue_free()
 		_confetti = null

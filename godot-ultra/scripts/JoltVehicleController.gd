@@ -127,10 +127,31 @@ func setup_racer(p_id: int, p_is_player: bool, p_player_index: int = 0, p_track:
 	ai_speed_factor = randf_range(0.90, 1.04) if not is_friendly_helper else randf_range(0.76, 0.88)
 
 
-func set_racer_number(new_id: int) -> void:
+static var _debris_mesh: BoxMesh = null
+static var _debris_shape: BoxShape3D = null
+static var _debris_pmat: PhysicsMaterial = null
+static var _debris_mats: Dictionary = {}
+
+var _visual_anim_state: String = "idle"
+var _visual_boosting: bool = false
+
+
+func _process(dt: float) -> void:
+	if kart_visual == null:
+		return
+	var safe_dt: float = clampf(dt, 0.0, 0.05)
+	if _grid_locked:
+		kart_visual.update_visuals(safe_dt, 0.0, 0.0, suspension_telemetry, false, "idle")
+		return
+	kart_visual.set_boost_visual(_visual_boosting, safe_dt)
+	kart_visual.set_drift_visual(drift_tier, _was_drifting)
+	kart_visual.update_visuals(safe_dt, current_speed_mps, _prev_steer, suspension_telemetry, is_airborne, _visual_anim_state)
+
+
+func set_racer_number(new_id: int, is_recoil: bool = false) -> void:
 	racer_id = clampi(new_id, 1, 20)
 	if kart_visual != null:
-		kart_visual.set_driver(racer_id)
+		kart_visual.set_driver(racer_id, is_recoil)
 		var spec: Dictionary = _get_spec_safe(racer_id)
 		var kind: String = str(spec.get("ability_kind", ""))
 		shield_active = (kind == "rainbow-shield") and _abilities_enabled()
@@ -152,8 +173,6 @@ func lock_to_grid(s_val: float, lane_x: float, track: Node) -> void:
 	var up_v: Vector3 = (samp.get("up", Vector3.UP) as Vector3).normalized()
 	var right_v: Vector3 = up_v.cross(fwd).normalized()
 	var ortho_up: Vector3 = fwd.cross(right_v).normalized()
-	# Godot Basis columns: X = -right (or right), Y = up, Z = +fwd.
-	# Ensure right-handed orthonormal basis where +Z is fwd and +Y is ortho_up:
 	var x_axis: Vector3 = ortho_up.cross(fwd).normalized()
 	var basis := Basis(x_axis, ortho_up, fwd)
 
@@ -165,13 +184,13 @@ func lock_to_grid(s_val: float, lane_x: float, track: Node) -> void:
 	angular_velocity = Vector3.ZERO
 	current_speed_mps = 0.0
 	freeze = true
+	reset_physics_interpolation()
 
 
 func release_from_grid() -> void:
 	_grid_locked = false
 	freeze = false
 	sleeping = false
-	# Rocket-start ability for 10 & 18!
 	if _abilities_enabled():
 		var kind: String = str(_get_spec_safe(racer_id).get("ability_kind", ""))
 		if kind == "rocket-start":
@@ -182,7 +201,7 @@ func teleport_to_track(s_val: float, lane_x: float, track: Node) -> void:
 	_track_ref = track
 	track_s = s_val
 	track_lane = lane_x
-	var world_pos: Vector3 = _sample_world_pos(track, s_val, lane_x, 0.12)
+	var world_pos: Vector3 = _sample_world_pos(track, s_val, lane_x, 0.14)
 	var samp: Dictionary = _sample_track(track, s_val)
 	var fwd: Vector3 = (samp.get("tangent", Vector3(0, 0, 1)) as Vector3).normalized()
 	var up_v: Vector3 = (samp.get("up", Vector3.UP) as Vector3).normalized()
@@ -191,6 +210,7 @@ func teleport_to_track(s_val: float, lane_x: float, track: Node) -> void:
 	global_transform = Transform3D(Basis(x_axis, ortho_up, fwd), world_pos)
 	linear_velocity = fwd * maxf(6.0, current_speed_mps * 0.6)
 	angular_velocity = Vector3.ZERO
+	reset_physics_interpolation()
 
 
 func trigger_boost(duration: float = 1.6, bonus_mps: float = -1.0) -> void:
@@ -237,8 +257,8 @@ func step_physics(
 	_track_ref = track
 	if _grid_locked:
 		global_transform = Transform3D(_grid_basis, _grid_pos)
-		if kart_visual != null:
-			kart_visual.update_visuals(dt, 0.0, 0.0, suspension_telemetry, false, "idle")
+		_visual_anim_state = "idle"
+		_visual_boosting = false
 		return
 
 	# Tick timers
@@ -261,8 +281,12 @@ func step_physics(
 	if track != null and track.has_method("get_curvature_at"):
 		curvature = float(track.get_curvature_at(track_s))
 
-	# 4-Corner Raycast Suspension (hitting layer 1 static track)
-	_apply_suspension_and_upright(dt, track_pos, track_up)
+	# True banked road surface position at the kart's actual lateral lane!
+	var clamped_lane_for_surf: float = clampf(track_lane, -road_half_w, road_half_w)
+	var surface_pos: Vector3 = track_pos + right_vec * clamped_lane_for_surf
+
+	# 4-Corner Raycast Suspension (hitting layer 1 static track & layer 8 ramps)
+	_apply_suspension_and_upright(dt, surface_pos, track_up)
 
 	# Determine effective input (player vs AI)
 	var eff_steer: float = 0.0
@@ -276,7 +300,6 @@ func step_physics(
 		want_jump = bool(input.get("jump", false))
 		want_drift = bool(input.get("drift", false))
 		want_power = bool(input.get("power", false))
-		# Optional toddler auto-steer assist gently centers on extreme edges
 		if _auto_steer_enabled() and absf(eff_steer) < 0.08:
 			var edge_ratio: float = absf(track_lane) / maxf(2.0, road_half_w)
 			if edge_ratio > 0.52:
@@ -286,7 +309,7 @@ func step_physics(
 		eff_steer = float(ai_cmd.steer)
 		speed_mult = float(ai_cmd.speed_mult)
 
-	_prev_steer = lerpf(_prev_steer, eff_steer, clampf(dt * 12.0, 0.0, 1.0))
+	_prev_steer = lerpf(_prev_steer, eff_steer, 1.0 - exp(-14.0 * dt))
 
 	# Forward & lateral kinematics in Jolt space
 	var fwd_flat: Vector3 = global_basis.z.slide(track_up).normalized()
@@ -358,7 +381,6 @@ func step_physics(
 	var target_speed: float = base_cruise * speed_mult
 	if not is_player:
 		target_speed *= ai_speed_factor
-		# Gentle Mario-Kart rubber-banding so races stay exciting for kids
 		if player_vehicle != null:
 			var gap: float = player_vehicle.track_s - track_s
 			if gap > 24.0:
@@ -376,43 +398,47 @@ func step_physics(
 	if finished:
 		target_speed *= 0.45
 
-	# Apply forward drive force
-	var accel_gain: float = 5200.0 if v_fwd < target_speed else 2400.0
+	# Apply smooth forward drive force
+	var accel_gain: float = 4800.0 if v_fwd < target_speed else 2200.0
 	var fwd_force: float = clampf(target_speed - v_fwd, -14.0, 22.0) * accel_gain * 0.12
 	apply_central_force(fwd_flat * fwd_force)
 
 	# Lateral grip + Steering yaw torque
-	var grip_coeff: float = 5.2 if _was_drifting else 11.5
+	var grip_coeff: float = 5.4 if _was_drifting else 11.8
 	if _abilities_enabled() and racer_id in [4, 8, 12, 19]:
 		grip_coeff *= 1.25
 	apply_central_force(-right_flat * v_lat * mass * grip_coeff)
 
 	var steer_speed: float = float(preset.get("steer_speed", 10.5))
 	var target_yaw_rate: float = -eff_steer * (1.85 if _was_drifting else 1.48) * (steer_speed / 10.5)
-	# Also gently align toward track tangent so the kart naturally tracks curved roads cleanly
 	var fwd_cross_tan: Vector3 = fwd_flat.cross(tangent)
 	var tangent_align: float = fwd_cross_tan.dot(track_up)
-	var heading_assist: float = tangent_align * (1.85 if is_player else 3.2)
+	var heading_assist: float = tangent_align * (1.95 if is_player else 3.2)
 	var desired_ang_y: float = target_yaw_rate + heading_assist
 	var yaw_err: float = desired_ang_y - angular_velocity.dot(track_up)
-	apply_torque(track_up * yaw_err * 950.0)
+	apply_torque(track_up * yaw_err * 920.0)
 
-	# Lateral road boundary guard (toddler-safe invisible cushion walls)
-	var max_lane: float = maxf(2.0, road_half_w - 1.15)
+	# Smooth lateral cushion guard (forces + velocity damping only — NEVER mutating global_position!)
+	var max_lane: float = maxf(2.0, road_half_w - 1.25)
 	if absf(track_lane) > max_lane:
 		var push_in: float = -signf(track_lane)
 		var excess: float = absf(track_lane) - max_lane
-		apply_central_force(right_vec * push_in * (1800.0 + excess * 2800.0))
-		if absf(track_lane) > max_lane + 0.65:
-			global_position += right_vec * push_in * (absf(track_lane) - (max_lane + 0.65))
+		apply_central_force(right_vec * push_in * (2400.0 + excess * 4200.0))
+		var outward_vel: float = linear_velocity.dot(right_vec * -push_in)
+		if outward_vel > 0.0:
+			linear_velocity += right_vec * push_in * outward_vel * clampf(dt * 12.0, 0.0, 0.85)
 
-	# Ground Floor Safeguard: NEVER clip below track surface!
-	var min_y: float = track_pos.y + 0.04
-	if global_position.y < min_y:
-		global_position.y = min_y
-		if linear_velocity.y < 0.0:
-			linear_velocity.y = 0.0
+	# True banked-surface safety cushion (no hard teleportation fighting Jolt!)
+	var height_above_road: float = (global_position - surface_pos).dot(track_up)
+	if height_above_road < -0.15:
+		var rescue_v: float = clampf((-0.05 - height_above_road) * 14.0, 1.5, 9.0)
+		var v_up: float = linear_velocity.dot(track_up)
+		if v_up < rescue_v:
+			linear_velocity += track_up * (rescue_v - v_up)
 		is_grounded = true
+	if height_above_road < -1.8:
+		# Extreme out-of-bounds fallback only (resets interpolation cleanly)
+		teleport_to_track(track_s, clampf(track_lane, -max_lane * 0.7, max_lane * 0.7), track)
 
 	# Overtake sprint ability (11)
 	if is_player and _abilities_enabled() and str(spec.get("ability_kind", "")) == "overtake-sprint":
@@ -420,22 +446,20 @@ func step_physics(
 			trigger_boost(1.2, 8.5)
 		_last_place = race_place
 
-	# Visual update
-	is_airborne = not is_grounded and (global_position.y - track_pos.y) > 0.38
-	if kart_visual != null:
-		var anim: String = "racing"
-		if celebrate_timer > 0.0:
-			anim = "celebrate"
-		elif sneeze_timer > 0.0:
-			anim = "sneeze"
-		elif bump_slow_timer > 0.0:
-			anim = "bump"
-		kart_visual.set_boost_visual(boost_timer > 0.0 or is_slipstreaming, dt)
-		kart_visual.set_drift_visual(drift_tier, _was_drifting)
-		kart_visual.update_visuals(dt, current_speed_mps, _prev_steer, suspension_telemetry, is_airborne, anim)
+	# Visual state snapshot (rendered smoothly at display refresh rate in _process)
+	is_airborne = not is_grounded and height_above_road > 0.42
+	_visual_boosting = (boost_timer > 0.0 or is_slipstreaming)
+	if celebrate_timer > 0.0:
+		_visual_anim_state = "celebrate"
+	elif sneeze_timer > 0.0:
+		_visual_anim_state = "sneeze"
+	elif bump_slow_timer > 0.0:
+		_visual_anim_state = "bump"
+	else:
+		_visual_anim_state = "racing"
 
 
-func _apply_suspension_and_upright(_dt: float, _track_pos: Vector3, track_up: Vector3) -> void:
+func _apply_suspension_and_upright(_dt: float, _surface_pos: Vector3, track_up: Vector3) -> void:
 	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
 	var corners: Array[Vector3] = [
 		Vector3(-0.75, 0.55, 0.88),
@@ -443,10 +467,10 @@ func _apply_suspension_and_upright(_dt: float, _track_pos: Vector3, track_up: Ve
 		Vector3(-0.75, 0.55, -0.88),
 		Vector3(0.75, 0.55, -0.88),
 	]
-	var rest_len: float = 0.82
-	var max_ray: float = 1.18
-	var k_spring: float = 4400.0
-	var d_damper: float = 1150.0
+	var rest_len: float = 0.84
+	var max_ray: float = 1.24
+	var k_spring: float = 4200.0
+	var d_damper: float = 1280.0
 	var down_dir: Vector3 = -global_basis.y
 	var comps: Array[float] = [0.0, 0.0, 0.0, 0.0]
 	var hit_count: int = 0
@@ -462,39 +486,39 @@ func _apply_suspension_and_upright(_dt: float, _track_pos: Vector3, track_up: Ve
 			var dist: float = origin.distance_to(hit_pos)
 			min_clear = minf(min_clear, maxf(0.0, dist - 0.55))
 			var comp: float = maxf(0.0, rest_len - dist)
-			comps[i] = clampf(comp * 0.45, -0.12, 0.14)
+			comps[i] = clampf(comp * 0.42, -0.11, 0.13)
 			var corner_vel: Vector3 = linear_velocity + angular_velocity.cross(origin - global_position)
 			var vel_along_up: float = corner_vel.dot(global_basis.y)
-			var f_mag: float = clampf(comp * k_spring - vel_along_up * d_damper, 0.0, 2600.0)
+			var f_mag: float = clampf(comp * k_spring - vel_along_up * d_damper, 0.0, 2500.0)
 			apply_force(global_basis.y * f_mag, origin - global_position)
 
 	is_grounded = hit_count > 0
 	suspension_telemetry["wheel_compressions"] = comps
 	suspension_telemetry["ground_clearance"] = min_clear
 
-	# PD Upright stabilization toward track_up (blended with world UP)
-	var target_up: Vector3 = track_up.lerp(Vector3.UP, 0.25).normalized()
+	# Smooth quaternion/torque upright stabilization toward banked track_up (NO direct global_basis overwrite!)
+	var target_up: Vector3 = track_up.lerp(Vector3.UP, 0.22).normalized()
 	var rot_axis: Vector3 = global_basis.y.cross(target_up)
 	var dot_up: float = clampf(global_basis.y.dot(target_up), -1.0, 1.0)
 	var tilt_angle: float = acos(dot_up)
 	if rot_axis.length_squared() > 0.00001:
-		var torque_vec: Vector3 = rot_axis.normalized() * tilt_angle * 4800.0 - angular_velocity * 480.0
-		# Strip yaw component from upright torque
+		var ang_yaw: Vector3 = target_up * angular_velocity.dot(target_up)
+		var ang_tilt: Vector3 = angular_velocity - ang_yaw
+		var stiffness: float = 5600.0 if tilt_angle < 0.35 else 8800.0
+		var torque_vec: Vector3 = rot_axis.normalized() * tilt_angle * stiffness - ang_tilt * 620.0
 		torque_vec -= target_up * torque_vec.dot(target_up)
 		apply_torque(torque_vec)
 
-	# Hard ±22 deg pitch/roll clamp for toddler-proof stability
-	var euler: Vector3 = global_basis.get_euler()
-	var max_tilt: float = deg_to_rad(22.0)
-	var clamped_x: float = clampf(euler.x, -max_tilt, max_tilt)
-	var clamped_z: float = clampf(euler.z, -max_tilt, max_tilt)
-	if absf(clamped_x - euler.x) > 0.001 or absf(clamped_z - euler.z) > 0.001:
-		global_basis = Basis.from_euler(Vector3(clamped_x, euler.y, clamped_z))
+	# Smooth tilt angular-velocity cap (prevents rollovers cleanly without Euler gimbal snaps)
+	var yaw_comp: Vector3 = target_up * angular_velocity.dot(target_up)
+	var non_yaw: Vector3 = angular_velocity - yaw_comp
+	if non_yaw.length() > 3.2:
+		angular_velocity = yaw_comp + non_yaw.normalized() * 3.2
 
 	# Telemetry for chassis pitch/roll visual lean
-	var fwd_vel_pitch: float = clampf(-linear_velocity.y * 0.014, -0.16, 0.16)
+	var fwd_vel_pitch: float = clampf(-linear_velocity.y * 0.012, -0.14, 0.14)
 	suspension_telemetry["pitch"] = fwd_vel_pitch
-	suspension_telemetry["roll"] = clampf(-_prev_steer * 0.09, -0.14, 0.14)
+	suspension_telemetry["roll"] = clampf(-_prev_steer * 0.085, -0.13, 0.13)
 
 
 func _update_track_projection(track: Node) -> Dictionary:
@@ -507,7 +531,6 @@ func _update_track_projection(track: Node) -> Dictionary:
 			"width": 22.0,
 			"curvature": 0.0,
 		}
-	# Refine track_s with 2 Newton-like projection iterations
 	for _it in range(2):
 		var s_samp: Dictionary = track.sample_at(track_s)
 		var p: Vector3 = s_samp.get("position", Vector3.ZERO) as Vector3
@@ -537,10 +560,8 @@ func _compute_ai_command(
 		var max_off: float = maxf(2.0, road_half_w - 2.6)
 		ai_home_lane = randf_range(-max_off, max_off)
 
-	# Apex racing line on curves
 	var desired_lane: float = clampf(ai_home_lane - curvature * 4.5, -(road_half_w - 2.4), road_half_w - 2.4)
 
-	# Avoid player unless friendly roaming helper (which stays loosely catchable)
 	if player_vehicle != null and not is_friendly_helper:
 		var ds_p: float = player_vehicle.track_s - track_s
 		var dl_p: float = player_vehicle.track_lane - track_lane
@@ -548,7 +569,6 @@ func _compute_ai_command(
 			var push_side: float = -1.0 if dl_p >= 0.0 else 1.0
 			desired_lane = clampf(player_vehicle.track_lane + push_side * 4.8, -(road_half_w - 2.2), road_half_w - 2.2)
 
-	# AI-to-AI separation
 	for v in all_vehicles:
 		if v == self or not is_instance_valid(v):
 			continue
@@ -560,7 +580,6 @@ func _compute_ai_command(
 		if absf(ds_o) < 4.5 and absf(dl_o) < 2.8:
 			desired_lane += (-1.0 if dl_o >= 0.0 else 1.0) * 2.2
 
-	# Dodge rock / mud obstacles on track
 	if track != null:
 		var feats: Variant = track.get("features")
 		if feats is Array:
@@ -580,7 +599,7 @@ func _compute_ai_command(
 							desired_lane += (-3.4 if f_lane >= 0.0 else 3.4)
 
 	desired_lane = clampf(desired_lane, -(road_half_w - 2.2), road_half_w - 2.2)
-	ai_target_lane = lerpf(ai_target_lane, desired_lane, clampf(dt * 4.0, 0.0, 1.0))
+	ai_target_lane = lerpf(ai_target_lane, desired_lane, 1.0 - exp(-4.5 * dt))
 	var lane_err: float = ai_target_lane - track_lane
 	var steer_cmd: float = clampf(lane_err * 0.28, -0.88, 0.88)
 	return {"steer": steer_cmd, "speed_mult": 1.0}
@@ -654,43 +673,51 @@ func _tick_passive_ability(dt: float) -> void:
 static func spawn_jolt_debris(parent_node: Node3D, origin_pos: Vector3, base_vel: Vector3, color: Color, count: int = 5) -> void:
 	if parent_node == null:
 		return
-	var debris_mat := StandardMaterial3D.new()
-	debris_mat.albedo_color = color
-	debris_mat.roughness = 0.28
-	debris_mat.clearcoat_enabled = true
-	debris_mat.clearcoat = 0.65
+	if _debris_mesh == null:
+		_debris_mesh = BoxMesh.new()
+		_debris_mesh.size = Vector3(0.36, 0.36, 0.36)
+	if _debris_shape == null:
+		_debris_shape = BoxShape3D.new()
+		_debris_shape.size = Vector3(0.36, 0.36, 0.36)
+	if _debris_pmat == null:
+		_debris_pmat = PhysicsMaterial.new()
+		_debris_pmat.bounce = 0.52
+		_debris_pmat.friction = 0.45
 
-	var pmat := PhysicsMaterial.new()
-	pmat.bounce = 0.52
-	pmat.friction = 0.45
-
-	var cube_mesh := BoxMesh.new()
-	cube_mesh.size = Vector3(0.36, 0.36, 0.36)
-	var col_shape := BoxShape3D.new()
-	col_shape.size = Vector3(0.36, 0.36, 0.36)
+	var col_key: String = color.to_html(false)
+	var debris_mat: StandardMaterial3D
+	if _debris_mats.has(col_key):
+		debris_mat = _debris_mats[col_key] as StandardMaterial3D
+	else:
+		debris_mat = StandardMaterial3D.new()
+		debris_mat.albedo_color = color
+		debris_mat.roughness = 0.28
+		debris_mat.clearcoat_enabled = true
+		debris_mat.clearcoat = 0.65
+		_debris_mats[col_key] = debris_mat
 
 	for i in range(count):
 		var rb := RigidBody3D.new()
 		rb.mass = 12.0
 		rb.collision_layer = 4
 		rb.collision_mask = 1 | 4
-		rb.physics_material_override = pmat
+		rb.physics_material_override = _debris_pmat
 		rb.position = origin_pos + Vector3(randf_range(-0.6, 0.6), 0.6 + float(i) * 0.25, randf_range(-0.5, 0.5))
 
 		var mi := MeshInstance3D.new()
-		mi.mesh = cube_mesh
+		mi.mesh = _debris_mesh
 		mi.material_override = debris_mat
 		rb.add_child(mi)
 
 		var cs := CollisionShape3D.new()
-		cs.shape = col_shape
+		cs.shape = _debris_shape
 		rb.add_child(cs)
 
 		parent_node.add_child(rb)
-		rb.linear_velocity = base_vel * 0.5 + Vector3(randf_range(-5.5, 5.5), randf_range(5.0, 9.5), randf_range(-4.0, 4.0))
+		rb.linear_velocity = base_vel * 0.45 + Vector3(randf_range(-5.5, 5.5), randf_range(5.0, 9.5), randf_range(-4.0, 4.0))
 		rb.angular_velocity = Vector3(randf_range(-9.0, 9.0), randf_range(-9.0, 9.0), randf_range(-9.0, 9.0))
 
-		var timer: SceneTreeTimer = rb.get_tree().create_timer(2.4)
+		var timer: SceneTreeTimer = rb.get_tree().create_timer(2.2)
 		timer.timeout.connect(func() -> void:
 			if is_instance_valid(rb):
 				rb.queue_free()

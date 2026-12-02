@@ -116,7 +116,7 @@ func build_track(mode: String, max_count_target: int, length_m: float, options: 
 	_track_root.add_child(_collision_body)
 
 	_build_road_and_biome()
-	_build_start_gantry(66.0)
+	_build_start_gantry(60.0)
 	_build_f1_start_grid()
 	_build_finish_area(track_length - 44.0)
 	_build_scenic_props()
@@ -262,8 +262,8 @@ func get_world_position(s: float, lane_offset: float, y_offset: float = 0.0) -> 
 
 func get_f1_grid_slot(slot_idx: int) -> Dictionary:
 	var idx: int = clampi(slot_idx, 0, 19)
-	var s: float = 59.0 - float(idx) * 5.0
-	var lane_x: float = -4.2 if idx % 2 == 0 else 4.2
+	var s: float = 53.0 - float(idx) * 4.4
+	var lane_x: float = -3.6 if idx % 2 == 0 else 3.6
 	var smp: Dictionary = sample_at(s)
 	var pos: Vector3 = smp["position"] + smp["right"] * lane_x
 	return {
@@ -1340,10 +1340,10 @@ func _build_start_gantry(s: float) -> void:
 	# Checkered Start Line Strip
 	var strip := MeshInstance3D.new()
 	var strip_m := PlaneMesh.new()
-	strip_m.size = Vector2(road_half_width * 1.9, 2.6)
+	strip_m.size = Vector2(road_half_width * 1.92, 2.0)
 	strip.mesh = strip_m
 	strip.material_override = banner_mat
-	strip.position = Vector3(0.0, 0.04, 0.0)
+	strip.position = Vector3(0.0, 0.08, 0.0)
 	gantry.add_child(strip)
 
 	# Major Three's Commentary Booth on right sideline
@@ -2153,7 +2153,7 @@ func _build_rally_math_features() -> void:
 	var mud_s: float = track_length * 0.85
 
 	for za in [
-		{"s": track_length * 0.075, "title": "BOULDER PASS!", "col": "#FF8F00"},
+		{"s": maxf(126.0, track_length * 0.095), "title": "BOULDER PASS!", "col": "#FF8F00"},
 		{"s": dip_start - 14.0, "title": "DOUBLE-DIPPER!", "col": "#FF5722"},
 		{"s": mud_s - 20.0, "title": "MUD PUDDLE!", "col": "#8D6E63"},
 	]:
@@ -2168,14 +2168,14 @@ func _build_rally_math_features() -> void:
 
 	if spawn_rocks:
 		var rocks := [
-			{"f": 0.10, "l": -0.45, "v": 1}, {"f": 0.19, "l": 0.48, "v": 2},
-			{"f": 0.31, "l": -0.35, "v": 1}, {"f": 0.42, "l": 0.42, "v": 2},
+			{"f": 0.145, "l": -0.45, "v": 1}, {"f": 0.22, "l": 0.48, "v": 2},
+			{"f": 0.33, "l": -0.35, "v": 1}, {"f": 0.43, "l": 0.42, "v": 2},
 			{"f": 0.68, "l": -0.46, "v": 3}, {"f": 0.78, "l": 0.38, "v": 2},
 			{"f": 0.91, "l": -0.32, "v": 1},
 		]
 		for idx in range(rocks.size()):
 			var rk: Dictionary = rocks[idx]
-			_spawn_rock("rock-%d" % (idx + 1), track_length * float(rk["f"]), float(rk["l"]), int(rk["v"]))
+			_spawn_rock("rock-%d" % (idx + 1), maxf(142.0, track_length * float(rk["f"])), float(rk["l"]), int(rk["v"]))
 
 	var ramps := [
 		{"s": track_length * 0.22, "l": 0.35},
