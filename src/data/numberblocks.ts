@@ -866,6 +866,7 @@ export const DEFAULT_PARENT_SETTINGS: ParentSettings = {
   courseLayout: 'grand-prix',
   racerAbilities: true,
   atmosphereTheme: 'morning',
+  weather: 'clear',
   desktopQuality: 'ultra',
   showTouchControlsOnDesktop: false,
 };

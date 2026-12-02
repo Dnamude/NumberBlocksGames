@@ -31,6 +31,7 @@ import {
   RaceLengthSetting,
   RaceMathOpsSetting,
   StickerId,
+  WeatherSetting,
 } from '../types/game';
 
 export interface UIHandlers {
@@ -49,6 +50,7 @@ export interface UIHandlers {
   onSettingsChange: (settings: ParentSettings) => void;
   onFamilyVoiceChanged?: () => void;
   onTouchInput: (patch: Partial<InputState>) => void;
+  onTriggerPower?: () => void;
   onPauseToggle: () => void;
 }
 
@@ -770,12 +772,15 @@ export class UIManager {
   private hudRacerName!: HTMLElement;
   private hudRacerWheels!: HTMLElement;
   private hudRacerWheelsText!: HTMLElement;
-  private hudPowerPill!: HTMLElement;
+  private hudPowerPill!: HTMLButtonElement;
+  private hudPowerFill!: HTMLElement;
   private hudPowerIconWrap!: HTMLElement;
   private hudPowerIconBolt!: SVGSVGElement;
   private hudPowerIconShield!: SVGSVGElement;
   private hudPowerNameEl!: HTMLElement;
   private hudPowerStatusEl!: HTMLElement;
+  private hudSlipstreamPill!: HTMLElement;
+  private hudSlipstreamFill!: HTMLElement;
   private hudRebuildGoalWrap!: HTMLElement;
   private hudRebuildGoalPill!: HTMLElement;
   private hudRebuildStatusPill!: HTMLElement;
@@ -867,6 +872,7 @@ export class UIManager {
   private segArchButtons = new Map<CountArchBehavior, HTMLButtonElement>();
   private segRaceOpsButtons = new Map<RaceMathOpsSetting, HTMLButtonElement>();
   private segAtmosphereButtons = new Map<AtmosphereTheme, HTMLButtonElement>();
+  private segWeatherButtons = new Map<WeatherSetting, HTMLButtonElement>();
   private titleThemeButtons = new Map<AtmosphereTheme, HTMLButtonElement>();
   private segQualityButtons = new Map<DesktopQualityTier, HTMLButtonElement>();
   private segCount5!: HTMLButtonElement;
@@ -1449,7 +1455,11 @@ export class UIManager {
 
     leftTopRow.append(racerBadge, this.hudRebuildGoalWrap, blobsPill);
 
-    this.hudPowerPill = el('div', 'nb-card nb-hud-power-pill');
+    this.hudPowerPill = el('button', 'nb-card nb-hud-power-pill') as HTMLButtonElement;
+    this.hudPowerPill.type = 'button';
+    this.hudPowerPill.id = 'hud-power-pill';
+    this.hudPowerPill.setAttribute('aria-label', 'Activate Special Power');
+    this.hudPowerFill = el('span', 'nb-hud-power-fill');
     this.hudPowerIconWrap = el('span', 'nb-hud-power-icon');
     this.hudPowerIconBolt = createLightningIcon('nb-hud-power-svg is-bolt');
     this.hudPowerIconShield = createShieldIcon('nb-hud-power-svg is-shield');
@@ -1458,12 +1468,25 @@ export class UIManager {
     this.hudPowerNameEl = el('span', 'nb-hud-power-name', '');
     this.hudPowerStatusEl = el('span', 'nb-hud-power-status', '');
     this.hudPowerPill.append(
+      this.hudPowerFill,
       this.hudPowerIconWrap,
       this.hudPowerNameEl,
       this.hudPowerStatusEl
     );
+    this.listen(this.hudPowerPill, 'click', (e) => {
+      e.stopPropagation();
+      this.handlers.onTriggerPower?.();
+    });
 
-    left.append(leftTopRow, this.hudPowerPill);
+    this.hudSlipstreamPill = el('div', 'nb-hud-slipstream-pill');
+    this.hudSlipstreamFill = el('span', 'nb-hud-slipstream-fill');
+    const slipLabel = el('span', 'nb-hud-slipstream-text', 'SLIPSTREAM!');
+    this.hudSlipstreamPill.append(this.hudSlipstreamFill, slipLabel);
+
+    const powerRow = el('div', 'nb-hud-power-row');
+    powerRow.append(this.hudPowerPill, this.hudSlipstreamPill);
+
+    left.append(leftTopRow, powerRow);
 
     // Top-Center: Count Track / Rally Progress + Commentary Pill
     const center = el('div', 'nb-hud-center');
@@ -2272,6 +2295,30 @@ export class UIManager {
     atmosphereRow.append(atmosphereLabels, atmosphereSegGroup);
     drawer.appendChild(atmosphereRow);
 
+    // Track Weather: Clear Sky | Sunshower Wet Road
+    const weatherRow = el('div', 'nb-setting-row nb-setting-row--stacked');
+    const weatherLabels = el('div', 'nb-setting-label-wrap');
+    weatherLabels.append(
+      el('span', 'nb-setting-label', 'Track Weather'),
+      el('span', 'nb-setting-hint', 'Clear sunshine or wet sunshower road spray')
+    );
+    const weatherSegGroup = el('div', 'nb-segment-group nb-segment-group--2');
+    const weatherOptions: Array<{ value: WeatherSetting; label: string }> = [
+      { value: 'clear', label: 'Clear Sky' },
+      { value: 'sunshower', label: 'Sunshower Wet Road' },
+    ];
+    for (const opt of weatherOptions) {
+      const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
+      btn.type = 'button';
+      this.listen(btn, 'click', () =>
+        this.patchSetting({ weather: opt.value })
+      );
+      this.segWeatherButtons.set(opt.value, btn);
+      weatherSegGroup.appendChild(btn);
+    }
+    weatherRow.append(weatherLabels, weatherSegGroup);
+    drawer.appendChild(weatherRow);
+
     if (IS_DESKTOP_EDITION) {
       // Graphics Quality: Ultra | High | Balanced
       const qualityRow = el('div', 'nb-setting-row nb-setting-row--stacked');
@@ -2855,13 +2902,28 @@ export class UIManager {
     const abilitiesEnabled = this.settings.racerAbilities !== false;
     const abilityName = hud.abilityName?.trim() ?? '';
     if (!abilitiesEnabled || !abilityName) {
-      this.hudPowerPill.classList.remove('is-visible', 'is-triggered', 'has-shield');
+      this.hudPowerPill.classList.remove(
+        'is-visible',
+        'is-triggered',
+        'has-shield',
+        'is-ready'
+      );
+      this.hudPowerPill.style.setProperty('--power-pct', '0%');
     } else {
       const shieldActive = Boolean(hud.shieldActive);
       const triggered = Boolean(hud.abilityTriggered);
+      const powerCharge = Math.max(0, Math.min(1, hud.activePowerCharge ?? 0));
+      const powerReady = Boolean(hud.activePowerReady);
+
       this.hudPowerPill.classList.add('is-visible');
       this.hudPowerPill.classList.toggle('is-triggered', triggered);
       this.hudPowerPill.classList.toggle('has-shield', shieldActive);
+      this.hudPowerPill.classList.toggle('is-ready', powerReady);
+      this.hudPowerPill.setAttribute('aria-disabled', String(!powerReady));
+      this.hudPowerPill.style.setProperty(
+        '--power-pct',
+        `${(powerCharge * 100).toFixed(1)}%`
+      );
 
       this.hudPowerIconBolt.style.display = shieldActive ? 'none' : 'block';
       this.hudPowerIconShield.style.display = shieldActive ? 'block' : 'none';
@@ -2874,15 +2936,36 @@ export class UIManager {
       this.hudPowerIconWrap.style.color = getReadableBadgeTextColor(accent);
 
       this.hudPowerNameEl.textContent = abilityName;
-      const statusText = hud.abilityStatus?.trim() ?? '';
-      if (statusText) {
-        this.hudPowerStatusEl.textContent = statusText;
+      if (powerReady) {
+        const isCoarsePointer =
+          typeof window !== 'undefined' &&
+          Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+        this.hudPowerStatusEl.textContent = hud.activeGamepad
+          ? 'POWER READY! (LB)'
+          : isCoarsePointer
+            ? 'TAP POWER!'
+            : 'POWER READY! (E)';
         this.hudPowerStatusEl.hidden = false;
       } else {
-        this.hudPowerStatusEl.textContent = '';
-        this.hudPowerStatusEl.hidden = true;
+        const statusText = hud.abilityStatus?.trim() ?? '';
+        if (statusText) {
+          this.hudPowerStatusEl.textContent = statusText;
+          this.hudPowerStatusEl.hidden = false;
+        } else {
+          this.hudPowerStatusEl.textContent = `${Math.round(powerCharge * 100)}%`;
+          this.hudPowerStatusEl.hidden = false;
+        }
       }
     }
+
+    const slipCharge = Math.max(0, Math.min(1, hud.slipstreamCharge ?? 0));
+    const showSlipstream = Boolean(hud.isSlipstreaming) || slipCharge > 0.25;
+    this.hudSlipstreamPill.classList.toggle('is-visible', showSlipstream);
+    this.hudSlipstreamPill.classList.toggle('is-active', Boolean(hud.isSlipstreaming));
+    this.hudSlipstreamPill.style.setProperty(
+      '--slip-pct',
+      `${(slipCharge * 100).toFixed(1)}%`
+    );
 
     const isCruiseWithArches =
       hud.mode === 'count-cruise' && this.settings.countArchBehavior !== 'off';
@@ -4049,6 +4132,11 @@ export class UIManager {
       btn.setAttribute('aria-pressed', String(isAct));
     }
 
+    const activeWeather: WeatherSetting = settings.weather ?? 'clear';
+    for (const [wVal, btn] of this.segWeatherButtons.entries()) {
+      btn.classList.toggle('is-active', activeWeather === wVal);
+    }
+
     this.updateGaragePowerCard();
 
     const qualityTier: DesktopQualityTier = settings.desktopQuality ?? 'ultra';
@@ -4186,6 +4274,7 @@ export class UIManager {
     this.titleRaceOpsButtons.clear();
     this.titleCourseButtons.clear();
     this.segAtmosphereButtons.clear();
+    this.segWeatherButtons.clear();
     this.titleThemeButtons.clear();
     this.segQualityButtons.clear();
     this.recordedBlobs.clear();

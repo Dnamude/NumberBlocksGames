@@ -1,7 +1,13 @@
 import * as THREE from 'three';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import { NUMBERBLOCK_SPECS } from '../data/numberblocks';
-import { AtmosphereTheme, DesktopQualityTier, NumberblockId } from '../types/game';
+import {
+  AtmosphereTheme,
+  CourseLayoutSetting,
+  DesktopQualityTier,
+  NumberblockId,
+  WeatherSetting,
+} from '../types/game';
 import { AssetLibrary } from './AssetLibrary';
 import { RallyTrack } from './TrackBuilder';
 
@@ -73,6 +79,8 @@ export class UltraWorldEnhancer {
 
   private readonly track: RallyTrack;
   private theme: AtmosphereTheme;
+  private courseLayout: CourseLayoutSetting = 'classic';
+  private weather: WeatherSetting = 'clear';
   private qualityTier: DesktopQualityTier = 'ultra';
   private disposed = false;
 
@@ -82,6 +90,7 @@ export class UltraWorldEnhancer {
   private citadelStars: THREE.Object3D[] = [];
   private citadelWindowMats: THREE.MeshStandardMaterial[] = [];
   private citadelStoneMats: THREE.MeshStandardMaterial[] = [];
+  private citadelPeakMat: THREE.MeshStandardMaterial | null = null;
 
   // 2. Crystal Rainbow Tunnel
   private tunnelRainbowMats: THREE.MeshStandardMaterial[] = [];
@@ -89,6 +98,8 @@ export class UltraWorldEnhancer {
 
   // 3. 10,000 Instanced 3D Swaying Grass Blades
   private grassMesh: THREE.InstancedMesh | null = null;
+  private grassClassicColors: THREE.Color[] = [];
+  private grassSavannahColors: THREE.Color[] = [];
   private readonly maxGrassCount = 10000;
   private placedGrassCount = 10000;
   private readonly grassWindUniform = { value: 0 };
@@ -119,7 +130,9 @@ export class UltraWorldEnhancer {
 
   // 7. Ambient Petals / Fireflies + Aerial Finish Fireworks
   private petalMesh: THREE.InstancedMesh | null = null;
+  private petalMat: THREE.MeshStandardMaterial | null = null;
   private fireflyMesh: THREE.InstancedMesh | null = null;
+  private fireflyMat: THREE.MeshStandardMaterial | null = null;
   private readonly maxAmbientCount = 180;
   private ambientStates: AmbientParticleState[] = [];
   private ambientInitialized = false;
@@ -219,6 +232,7 @@ export class UltraWorldEnhancer {
       roughness: 0.88,
       metalness: 0.0,
     });
+    this.citadelPeakMat = peakMat;
     const goldMat = new THREE.MeshStandardMaterial({
       color: '#FFD54F',
       emissive: '#FFAB00',
@@ -653,8 +667,18 @@ export class UltraWorldEnhancer {
       new THREE.Color('#8CE062'),
       new THREE.Color('#47B34B'),
     ];
+    const savannahPalette = [
+      new THREE.Color('#E6B84C'),
+      new THREE.Color('#D9A043'),
+      new THREE.Color('#C8893A'),
+      new THREE.Color('#F0C968'),
+      new THREE.Color('#B87B35'),
+    ];
     const col = new THREE.Color();
+    const savCol = new THREE.Color();
     const pos = new THREE.Vector3();
+    this.grassClassicColors = [];
+    this.grassSavannahColors = [];
 
     // Generate scattered order across the whole track so lowering count for High/Balanced
     // reduces density uniformly everywhere, while strictly enforcing road clearance!
@@ -687,9 +711,14 @@ export class UltraWorldEnhancer {
       this.dummy.updateMatrix();
       inst.setMatrixAt(placed, this.dummy.matrix);
 
-      col.copy(palette[Math.floor(rand() * palette.length)]);
+      const palIdx = Math.floor(rand() * palette.length);
+      col.copy(palette[palIdx]);
+      savCol.copy(savannahPalette[palIdx]);
       const tintJitter = (rand() - 0.5) * 0.08;
       col.offsetHSL(tintJitter * 0.3, 0, tintJitter);
+      savCol.offsetHSL(tintJitter * 0.2, 0, tintJitter);
+      this.grassClassicColors.push(col.clone());
+      this.grassSavannahColors.push(savCol.clone());
       inst.setColorAt(placed, col);
       placed++;
     }
@@ -1191,6 +1220,8 @@ export class UltraWorldEnhancer {
     if (petalInst.instanceColor) petalInst.instanceColor.needsUpdate = true;
     if (fireflyInst.instanceColor) fireflyInst.instanceColor.needsUpdate = true;
 
+    this.petalMat = petalMat;
+    this.fireflyMat = fireflyMat;
     this.petalMesh = petalInst;
     this.fireflyMesh = fireflyInst;
     this.group.add(petalInst, fireflyInst);
@@ -1330,17 +1361,83 @@ export class UltraWorldEnhancer {
   // Theme, Quality, Update & Dispose
   // =========================================================================
 
+  public setCourseBiome(layout: CourseLayoutSetting): void {
+    if (this.disposed) return;
+    this.courseLayout = layout;
+    this.refreshVisualState();
+  }
+
+  public setWeather(weather: WeatherSetting): void {
+    if (this.disposed) return;
+    this.weather = weather;
+    this.refreshVisualState();
+  }
+
   public setTheme(theme: AtmosphereTheme): void {
     if (this.disposed) return;
     this.theme = theme;
+    this.refreshVisualState();
+  }
 
-    const isStarlight = theme === 'starlight';
-    const isSunset = theme === 'sunset';
+  private refreshVisualState(): void {
+    const isStarlight = this.theme === 'starlight';
+    const isSunset = this.theme === 'sunset';
+    const isGP = this.courseLayout === 'grand-prix';
+    const isCoaster = this.courseLayout === 'coaster';
+    const isSunshower = this.weather === 'sunshower';
 
     // Citadel windows: warm subtle glow in morning (0.2), bright cozy beacon in sunset & starlight (1.8)
     const windowIntensity = isStarlight || isSunset ? 1.8 : 0.2;
     for (const mat of this.citadelWindowMats) {
       mat.emissiveIntensity = windowIntensity;
+    }
+
+    // Citadel stone & peak biome tinting
+    if (this.citadelStoneMats.length >= 2) {
+      const stoneMat = this.citadelStoneMats[0];
+      const trimMat = this.citadelStoneMats[1];
+      if (isGP) {
+        stoneMat.color.set('#F5D5B8');
+        trimMat.color.set('#D99B6C');
+        stoneMat.emissive.set('#FF8A50');
+        trimMat.emissive.set('#FF7043');
+        stoneMat.emissiveIntensity = 0.16;
+        trimMat.emissiveIntensity = 0.14;
+      } else if (isCoaster) {
+        stoneMat.color.set('#F8FBFF');
+        trimMat.color.set('#CFE6FF');
+        stoneMat.emissive.set('#90CAF9');
+        trimMat.emissive.set('#64B5F6');
+        stoneMat.emissiveIntensity = 0.08;
+        trimMat.emissiveIntensity = 0.06;
+      } else {
+        stoneMat.color.set('#ECEFF4');
+        trimMat.color.set('#B8C4D4');
+        stoneMat.emissive.set('#000000');
+        trimMat.emissive.set('#000000');
+        stoneMat.emissiveIntensity = 0;
+        trimMat.emissiveIntensity = 0;
+      }
+    }
+    if (this.citadelPeakMat) {
+      this.citadelPeakMat.color.set(
+        isGP ? '#C46A41' : isCoaster ? '#E3F4FF' : '#469C43'
+      );
+    }
+
+    // Grass visibility & biome palette (hidden on Sky Coaster, golden savannah on GP, emerald on Classic)
+    if (this.grassMesh) {
+      this.grassMesh.visible = !isCoaster;
+      if (!isCoaster) {
+        const srcColors = isGP ? this.grassSavannahColors : this.grassClassicColors;
+        const limit = Math.min(srcColors.length, this.placedGrassCount);
+        for (let i = 0; i < limit; i++) {
+          this.grassMesh.setColorAt(i, srcColors[i]);
+        }
+        if (this.grassMesh.instanceColor) {
+          this.grassMesh.instanceColor.needsUpdate = true;
+        }
+      }
     }
 
     // Crystal Rainbow Tunnel HDR neon rails
@@ -1349,28 +1446,48 @@ export class UltraWorldEnhancer {
       mat.emissiveIntensity = tunnelIntensity;
     }
     if (this.tunnelCrystalMat) {
-      this.tunnelCrystalMat.emissiveIntensity = isStarlight ? 0.55 : 0.22;
+      this.tunnelCrystalMat.emissiveIntensity = isStarlight ? 0.55 : isSunshower ? 0.34 : 0.22;
       this.tunnelCrystalMat.opacity = isStarlight ? 0.52 : 0.44;
     }
 
     // Starlight GP Neon Road Curb Glow
     this.curbGlowGroup.visible = isStarlight;
 
-    // Ambient floating particles: petals in morning/sunset, HDR golden fireflies in starlight
+    // Ambient floating particles: petals/sparkles in morning/sunset, HDR golden fireflies in starlight
     if (this.petalMesh) this.petalMesh.visible = !isStarlight;
     if (this.fireflyMesh) this.fireflyMesh.visible = isStarlight;
 
-    // River Reflector tint & opacity
-    if (this.reflectorUniforms) {
-      if (isStarlight) {
-        this.reflectorUniforms.uOpacity.value = 0.52;
-        this.reflectorUniforms.uTint.value.set('#90CAF9');
-      } else if (isSunset) {
-        this.reflectorUniforms.uOpacity.value = 0.44;
-        this.reflectorUniforms.uTint.value.set('#FFE0B2');
+    if (this.petalMat) {
+      if (isSunshower) {
+        this.petalMat.emissive.set('#B2F2FF');
+        this.petalMat.emissiveIntensity = isCoaster ? 1.15 : 0.85;
+        this.petalMat.opacity = 0.94;
+      } else if (isCoaster) {
+        this.petalMat.emissive.set('#BCE6FF');
+        this.petalMat.emissiveIntensity = 0.72;
+        this.petalMat.opacity = 0.92;
       } else {
-        this.reflectorUniforms.uOpacity.value = 0.38;
-        this.reflectorUniforms.uTint.value.set('#B2EBF2');
+        this.petalMat.emissive.set('#FF80AB');
+        this.petalMat.emissiveIntensity = 0.25;
+        this.petalMat.opacity = 0.88;
+      }
+    }
+    if (this.fireflyMat) {
+      this.fireflyMat.emissiveIntensity = isSunshower ? 2.75 : isCoaster ? 2.55 : 2.35;
+    }
+
+    // River Reflector tint & opacity (boosted shimmer on sunshower!)
+    if (this.reflectorUniforms) {
+      const shimmerBonus = isSunshower ? 0.14 : 0.0;
+      if (isStarlight) {
+        this.reflectorUniforms.uOpacity.value = Math.min(0.72, 0.52 + shimmerBonus);
+        this.reflectorUniforms.uTint.value.set(isSunshower ? '#B3E5FC' : '#90CAF9');
+      } else if (isSunset) {
+        this.reflectorUniforms.uOpacity.value = Math.min(0.68, 0.44 + shimmerBonus);
+        this.reflectorUniforms.uTint.value.set(isSunshower ? '#FFF3D6' : '#FFE0B2');
+      } else {
+        this.reflectorUniforms.uOpacity.value = Math.min(0.65, 0.38 + shimmerBonus);
+        this.reflectorUniforms.uTint.value.set(isSunshower ? '#DCF9FF' : '#B2EBF2');
       }
     }
   }
@@ -1433,7 +1550,7 @@ export class UltraWorldEnhancer {
       const shouldShow = inRange && this.qualityTier !== 'balanced';
       this.reflector.visible = shouldShow;
       if (shouldShow && this.reflectorUniforms) {
-        this.reflectorUniforms.uTime.value = time;
+        this.reflectorUniforms.uTime.value = this.weather === 'sunshower' ? time * 1.45 : time;
       }
     }
 
@@ -1446,6 +1563,8 @@ export class UltraWorldEnhancer {
 
   private updateAmbientParticles(dt: number, time: number, cameraPos: THREE.Vector3): void {
     const isStarlight = this.theme === 'starlight';
+    const isCoaster = this.courseLayout === 'coaster';
+    const isSunshower = this.weather === 'sunshower';
     const activeMesh = isStarlight ? this.fireflyMesh : this.petalMesh;
     if (!activeMesh) return;
 
@@ -1456,6 +1575,8 @@ export class UltraWorldEnhancer {
 
     const halfSpan = 43;
     const count = activeMesh.count;
+    const coasterHeightLift = isCoaster ? 3.8 : 0.0;
+    const scaleBoost = (isCoaster ? 1.24 : 1.0) * (isSunshower ? 1.15 : 1.0);
 
     for (let i = 0; i < count; i++) {
       const st = this.ambientStates[i];
@@ -1465,9 +1586,9 @@ export class UltraWorldEnhancer {
         st.offsetY += Math.cos(time * 1.6 + st.phase) * 0.7 * dt;
         st.offsetZ += (st.vz * 0.45 + Math.cos(time * 0.9 + st.phase) * 0.8) * dt;
       } else {
-        // Floating blossom petal drift
+        // Floating blossom petal / sky-sparkle drift
         st.offsetX += (st.vx + Math.sin(time * 1.4 + st.phase) * 1.1) * dt;
-        st.offsetY += st.vy * dt;
+        st.offsetY += st.vy * (isCoaster ? 0.55 : 1.0) * dt;
         st.offsetZ += (st.vz + Math.cos(time * 1.2 + st.phase) * 1.1) * dt;
       }
 
@@ -1478,19 +1599,22 @@ export class UltraWorldEnhancer {
       if (st.offsetY < -5) st.offsetY = 22;
       if (st.offsetY > 24) st.offsetY = -3;
 
-      this.dummy.position.set(worldX, cameraPos.y + st.offsetY, worldZ);
+      this.dummy.position.set(worldX, cameraPos.y + st.offsetY + coasterHeightLift, worldZ);
 
       if (isStarlight) {
         const pulse = 0.55 + 0.65 * (0.5 + 0.5 * Math.sin(time * 4.2 + st.phase * 2.0));
         this.dummy.rotation.set(0, 0, 0);
-        this.dummy.scale.setScalar(st.scale * pulse);
+        this.dummy.scale.setScalar(st.scale * pulse * scaleBoost);
       } else {
+        const mistPulse = isSunshower || isCoaster
+          ? 0.82 + 0.36 * (0.5 + 0.5 * Math.sin(time * 5.0 + st.phase * 2.3))
+          : 1.0;
         this.dummy.rotation.set(
           time * st.rotSpeedX + st.phase,
           time * st.rotSpeedY + st.phase,
           Math.sin(time * 2.0 + st.phase) * 0.6
         );
-        this.dummy.scale.setScalar(st.scale);
+        this.dummy.scale.setScalar(st.scale * scaleBoost * mistPulse);
       }
 
       this.dummy.updateMatrix();
@@ -1638,12 +1762,17 @@ export class UltraWorldEnhancer {
     this.citadelStars = [];
     this.citadelWindowMats = [];
     this.citadelStoneMats = [];
+    this.citadelPeakMat = null;
     this.tunnelRainbowMats = [];
     this.tunnelCrystalMat = null;
     this.grassMesh = null;
+    this.grassClassicColors = [];
+    this.grassSavannahColors = [];
     this.zeppelins = [];
     this.petalMesh = null;
+    this.petalMat = null;
     this.fireflyMesh = null;
+    this.fireflyMat = null;
     this.ambientStates = [];
     this.fireworkSparkMesh = null;
     this.fireworkRocketMesh = null;

@@ -8,7 +8,9 @@ type ParticleKind =
   | 'dust'
   | 'mud'
   | 'block'
-  | 'shockwave';
+  | 'shockwave'
+  | 'spray'
+  | 'slipstream';
 
 interface ParticleSlot {
   kind: ParticleKind;
@@ -45,6 +47,9 @@ export class ParticleSystem {
   private slots: ParticleSlot[] = [];
   private geometries: THREE.BufferGeometry[] = [];
   private disposed = false;
+  private readonly tempFwd = new THREE.Vector3();
+  private readonly tempRight = new THREE.Vector3();
+  private readonly tempUnitZ = new THREE.Vector3(0, 0, 1);
 
   constructor() {
     this.group = new THREE.Group();
@@ -58,6 +63,8 @@ export class ParticleSystem {
     const mudGeom = new THREE.SphereGeometry(0.18, 8, 6);
     const blockGeom = new THREE.BoxGeometry(0.68, 0.68, 0.68);
     const shockwaveGeom = new THREE.TorusGeometry(1.0, 0.085, 14, 48);
+    const sprayGeom = new THREE.SphereGeometry(0.11, 7, 6);
+    const slipstreamGeom = new THREE.BoxGeometry(0.06, 0.045, 1.45);
 
     this.geometries.push(
       confettiGeom,
@@ -67,7 +74,9 @@ export class ParticleSystem {
       dustGeom,
       mudGeom,
       blockGeom,
-      shockwaveGeom
+      shockwaveGeom,
+      sprayGeom,
+      slipstreamGeom
     );
 
     // Pre-allocate pools for zero-GC runtime performance
@@ -159,6 +168,32 @@ export class ParticleSystem {
         metalness: 0.2,
         transparent: true,
         opacity: 1,
+        depthWrite: false,
+      })
+    );
+
+    this.allocatePool('spray', 72, sprayGeom, () =>
+      new THREE.MeshStandardMaterial({
+        color: '#E8FAFF',
+        emissive: '#80DEEA',
+        emissiveIntensity: 0.42,
+        roughness: 0.12,
+        metalness: 0.05,
+        transparent: true,
+        opacity: 0.82,
+        depthWrite: false,
+      })
+    );
+
+    this.allocatePool('slipstream', 48, slipstreamGeom, () =>
+      new THREE.MeshStandardMaterial({
+        color: '#FFFFFF',
+        emissive: '#84FFFF',
+        emissiveIntensity: 1.45,
+        roughness: 0.1,
+        metalness: 0.1,
+        transparent: true,
+        opacity: 0.86,
         depthWrite: false,
       })
     );
@@ -816,6 +851,109 @@ export class ParticleSystem {
     }
   }
 
+  public emitWaterSpray(pos: THREE.Vector3, count = 4): void {
+    if (this.disposed) return;
+    const clamped = Math.max(1, Math.min(count, 16));
+    for (let i = 0; i < clamped; i++) {
+      const slot = this.acquireSlot('spray');
+      if (!slot) break;
+
+      const side = i % 2 === 0 ? -1 : 1;
+      slot.active = true;
+      slot.age = 0;
+      slot.maxAge = 0.32 + Math.random() * 0.18;
+      slot.mesh.position.set(
+        pos.x + (Math.random() - 0.5) * 0.55,
+        pos.y + 0.08 + Math.random() * 0.18,
+        pos.z + (Math.random() - 0.5) * 0.45
+      );
+      slot.mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, 0);
+      slot.velocity.set(
+        side * (0.9 + Math.random() * 2.1),
+        2.1 + Math.random() * 2.6,
+        -2.2 - Math.random() * 2.4
+      );
+      slot.rotVel.set(2, 3, 2);
+      slot.gravity = -11.5;
+      slot.groundY = pos.y - 0.05;
+      slot.bounceFactor = 0.15;
+      slot.startScale = 0.72 + Math.random() * 0.55;
+      slot.endScale = 0.14;
+      slot.fadeOut = true;
+      slot.swirlPhase = 0;
+      slot.swirlSpeed = 0;
+
+      const isFoam = i % 3 === 0;
+      slot.material.color.set(isFoam ? '#FFFFFF' : '#D4F6FF');
+      if (slot.material instanceof THREE.MeshStandardMaterial) {
+        slot.material.emissive.set(isFoam ? '#B2EBF2' : '#4DD0E1');
+      }
+      slot.material.opacity = 0.82;
+      slot.mesh.scale.setScalar(slot.startScale);
+      slot.mesh.visible = true;
+    }
+  }
+
+  public emitSlipstream(pos: THREE.Vector3, tangent: THREE.Vector3, colorHex: string): void {
+    if (this.disposed) return;
+    this.tempFwd.copy(tangent);
+    if (this.tempFwd.lengthSq() < 0.0001) {
+      this.tempFwd.set(0, 0, 1);
+    } else {
+      this.tempFwd.normalize();
+    }
+    this.tempRight.set(-this.tempFwd.z, 0, this.tempFwd.x);
+    if (this.tempRight.lengthSq() < 0.0001) {
+      this.tempRight.set(1, 0, 0);
+    } else {
+      this.tempRight.normalize();
+    }
+
+    for (let i = 0; i < 3; i++) {
+      const slot = this.acquireSlot('slipstream');
+      if (!slot) break;
+
+      const sideOffset = (i === 0 ? -1 : i === 1 ? 1 : (Math.random() - 0.5) * 0.9) * (0.65 + Math.random() * 0.55);
+      const heightOffset = 0.25 + Math.random() * 0.95;
+
+      slot.active = true;
+      slot.age = 0;
+      slot.maxAge = 0.22 + Math.random() * 0.12;
+      slot.mesh.position
+        .copy(pos)
+        .addScaledVector(this.tempRight, sideOffset)
+        .addScaledVector(this.tempFwd, 0.6 + Math.random() * 0.7);
+      slot.mesh.position.y += heightOffset;
+
+      slot.mesh.quaternion.setFromUnitVectors(this.tempUnitZ, this.tempFwd);
+      const whipSpeed = 16 + Math.random() * 8;
+      slot.velocity
+        .copy(this.tempFwd)
+        .multiplyScalar(-whipSpeed)
+        .addScaledVector(this.tempRight, sideOffset * 1.4);
+      slot.velocity.y += (Math.random() - 0.35) * 1.2;
+      slot.rotVel.set(0, 0, 0);
+      slot.gravity = 0;
+      slot.groundY = -999;
+      slot.bounceFactor = 0;
+      slot.startScale = 0.95 + Math.random() * 0.45;
+      slot.endScale = 0.4;
+      slot.fadeOut = true;
+      slot.swirlPhase = 0;
+      slot.swirlSpeed = 0;
+
+      const col = i === 0 ? '#FFFFFF' : i === 1 ? '#84FFFF' : colorHex;
+      slot.material.color.set(col);
+      if (slot.material instanceof THREE.MeshStandardMaterial) {
+        slot.material.emissive.set(i === 2 ? colorHex : '#84FFFF');
+        slot.material.emissiveIntensity = 1.45;
+      }
+      slot.material.opacity = 0.85;
+      slot.mesh.scale.set(slot.startScale, slot.startScale, slot.startScale * 1.35);
+      slot.mesh.visible = true;
+    }
+  }
+
   public update(dt: number): void {
     if (this.disposed) return;
     const step = Math.min(dt, 0.05);
@@ -874,16 +1012,30 @@ export class ParticleSystem {
         }
       }
 
-      slot.mesh.rotation.x += slot.rotVel.x * step;
-      slot.mesh.rotation.y += slot.rotVel.y * step;
-      slot.mesh.rotation.z += slot.rotVel.z * step;
+      if (slot.kind !== 'slipstream') {
+        slot.mesh.rotation.x += slot.rotVel.x * step;
+        slot.mesh.rotation.y += slot.rotVel.y * step;
+        slot.mesh.rotation.z += slot.rotVel.z * step;
+      }
 
       const scale = THREE.MathUtils.lerp(slot.startScale, slot.endScale, t * t);
-      slot.mesh.scale.setScalar(Math.max(0.01, scale));
+      if (slot.kind === 'slipstream') {
+        slot.mesh.scale.set(Math.max(0.01, scale), Math.max(0.01, scale), Math.max(0.05, scale * 1.35));
+      } else {
+        slot.mesh.scale.setScalar(Math.max(0.01, scale));
+      }
 
       if (slot.fadeOut) {
         const alpha = t < 0.65 ? 1 : 1 - (t - 0.65) / 0.35;
-        slot.material.opacity = (slot.kind === 'dust' ? 0.55 : 1) * Math.max(0, alpha);
+        const baseAlpha =
+          slot.kind === 'dust'
+            ? 0.55
+            : slot.kind === 'spray'
+              ? 0.82
+              : slot.kind === 'slipstream'
+                ? 0.85
+                : 1;
+        slot.material.opacity = baseAlpha * Math.max(0, alpha);
       }
     }
   }

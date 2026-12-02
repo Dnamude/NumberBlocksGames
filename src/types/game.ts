@@ -110,6 +110,8 @@ export interface RacerAbilitySpec {
   badgeColor: string;
 }
 
+export type WeatherSetting = 'clear' | 'sunshower';
+
 export interface NumberblockLayoutOverride {
   cols: number;
   rows: number;
@@ -136,6 +138,7 @@ export interface ParentSettings {
   courseLayout: CourseLayoutSetting;
   racerAbilities: boolean;
   atmosphereTheme: AtmosphereTheme;
+  weather: WeatherSetting;
   desktopQuality: DesktopQualityTier;
   showTouchControlsOnDesktop: boolean;
 }
@@ -219,12 +222,17 @@ export interface HudState {
   isPhotoMode?: boolean;
   activeGamepad?: boolean;
   atmosphereTheme?: AtmosphereTheme;
+  weather?: WeatherSetting;
   courseLayout?: CourseLayoutSetting;
   abilityName?: string;
   abilityStatus?: string;
   abilityColor?: string;
   abilityTriggered?: boolean;
   shieldActive?: boolean;
+  activePowerCharge?: number; // 0 to 1
+  activePowerReady?: boolean;
+  slipstreamCharge?: number; // 0 to 1
+  isSlipstreaming?: boolean;
 }
 
 export interface PodiumResult {
@@ -248,6 +256,7 @@ export interface InputState {
   jump: boolean;
   boost: boolean;
   drift?: boolean;
+  power?: boolean;
   steerAnalog: number; // -1 to 1
   dragSteerX?: number | null; // normalized -1..1 target lane from 1-finger drag
 }

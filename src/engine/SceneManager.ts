@@ -9,6 +9,7 @@ import {
   detectSoftwareRenderer,
   IS_DESKTOP_EDITION,
 } from '../platform/capabilities';
+import type { CourseLayoutSetting, WeatherSetting } from '../types/game';
 import { setMaxTextureAnisotropy } from '../utils/textures';
 import { AssetLibrary } from './AssetLibrary';
 import { UltraGraphicsPipeline } from './UltraGraphicsPipeline';
@@ -32,6 +33,24 @@ interface BalloonEntry {
   spinSpeed: number;
 }
 
+interface MountainRingEntry {
+  mesh: THREE.Mesh;
+  segments: number;
+  rows: number;
+  minHeight: number;
+  maxHeight: number;
+  ridgeHeights: Float32Array;
+  material: THREE.MeshStandardMaterial;
+}
+
+interface RainDropEntry {
+  x: number;
+  y: number;
+  z: number;
+  speed: number;
+  scaleY: number;
+}
+
 export class SceneManager {
   public scene: THREE.Scene;
   public camera: THREE.PerspectiveCamera;
@@ -44,10 +63,14 @@ export class SceneManager {
   private sunFlareSprite: THREE.Sprite;
   private rainbowGroup: THREE.Group;
   private mountainsGroup: THREE.Group;
+  private mountainRings: MountainRingEntry[] = [];
   private clouds: CloudEntry[] = [];
   private cloudsGroup: THREE.Group;
   private balloons: BalloonEntry[] = [];
   private balloonsGroup: THREE.Group;
+  private rainMesh: THREE.InstancedMesh | null = null;
+  private rainDrops: RainDropEntry[] = [];
+  private readonly rainDummy = new THREE.Object3D();
   private static readonly activeInstances = new Set<SceneManager>();
 
   private envRT: THREE.WebGLRenderTarget | null = null;
@@ -57,6 +80,8 @@ export class SceneManager {
   private ultraPipeline: UltraGraphicsPipeline | null = null;
   private targetBloomStrength = 0.22;
   private currentTheme: AtmosphereTheme = 'morning';
+  private currentBiome: CourseLayoutSetting = 'classic';
+  private currentWeather: WeatherSetting = 'clear';
   private desktopQuality: DesktopQualityTier = 'ultra';
   private isSoftwareGpu = false;
   private readonly raceFog = new THREE.Fog('#88D4FF', 260, 820);
@@ -129,7 +154,7 @@ export class SceneManager {
     this.scene.add(this.hemiLight);
 
     const shadowRes = IS_DESKTOP_EDITION && !this.isSoftwareGpu ? 4096 : 2048;
-    const shadowHalf = IS_DESKTOP_EDITION ? 58 : 45;
+    const shadowHalf = IS_DESKTOP_EDITION ? 44 : 34;
     this.sunLight = new THREE.DirectionalLight('#FFF3CC', 2.25);
     this.sunLight.position.copy(this.sunOffset);
     this.sunLight.castShadow = true;
@@ -182,6 +207,9 @@ export class SceneManager {
     this.balloonsGroup = new THREE.Group();
     this.createHotAirBalloons();
     this.scene.add(this.balloonsGroup);
+
+    // Lightweight 320-streak sunshower rain system (visible only when weather === 'sunshower')
+    this.createRainStreaks();
 
     // Post-processing: full Desktop Ultra multi-pass pipeline on Desktop, lean HDR Bloom on Web/Mobile
     if (IS_DESKTOP_EDITION) {
@@ -272,8 +300,30 @@ export class SceneManager {
     return this.renderer.domElement.toDataURL('image/png');
   }
 
+  public setCourseBiome(layout: CourseLayoutSetting): void {
+    if (this.disposed) return;
+    this.currentBiome = layout;
+    this.applyAtmosphereVisuals();
+  }
+
+  public setWeather(weather: WeatherSetting): void {
+    if (this.disposed) return;
+    this.currentWeather = weather;
+    if (this.rainMesh) {
+      this.rainMesh.visible = weather === 'sunshower';
+    }
+    this.applyAtmosphereVisuals();
+  }
+
   public setAtmosphereTheme(theme: AtmosphereTheme): void {
     this.currentTheme = theme;
+    this.applyAtmosphereVisuals();
+  }
+
+  private applyAtmosphereVisuals(): void {
+    const theme = this.currentTheme;
+    const biome = this.currentBiome;
+    const isSunshower = this.currentWeather === 'sunshower';
     const skyMat = this.skyDome.material as THREE.ShaderMaterial;
     const u = skyMat.uniforms;
 
@@ -364,6 +414,114 @@ export class SceneManager {
         u.cloudColor.value.set('#FFFFFF');
         u.sunDir.value.copy(this.sunOffset).normalize();
         if (u.uStarlightMix) u.uStarlightMix.value = 0.0;
+      }
+    }
+
+    // Apply Course Biome palette & mountain/cloud-bank rings
+    if (biome === 'grand-prix') {
+      // Switchback GP: Warm terracotta Red-Rock Canyon palette + golden desert haze
+      if (this.mountainRings[0]) {
+        this.recolorMountainRing(this.mountainRings[0], '#9C4A28', '#C46A41', '#E89B63', false);
+      }
+      if (this.mountainRings[1]) {
+        this.recolorMountainRing(this.mountainRings[1], '#C46A41', '#E89B63', '#FDE68A', false);
+      }
+
+      if (theme === 'morning') {
+        this.raceFog.color.set('#F5CA8C');
+        this.raceFog.near = 235;
+        this.raceFog.far = 780;
+        this.hemiLight.groundColor.set('#A85B32');
+        this.sunLight.color.set('#FFE9B8');
+        if (u) {
+          u.horizonColor.value.set('#FFE4A8');
+          u.groundColor.value.set('#C97A4B');
+          u.midColor.value.set('#56BEEF');
+        }
+      } else if (theme === 'sunset') {
+        this.raceFog.color.lerp(new THREE.Color('#FFBE76'), 0.45);
+        this.hemiLight.groundColor.set('#8F4526');
+        if (u) {
+          u.horizonColor.value.lerp(new THREE.Color('#FFD180'), 0.45);
+          u.groundColor.value.set('#A8522E');
+        }
+      } else {
+        this.raceFog.color.lerp(new THREE.Color('#3D274D'), 0.35);
+        this.hemiLight.groundColor.set('#4A2820');
+      }
+    } else if (biome === 'coaster') {
+      // Sky Coaster: Billowing sunlit cloud-bank horizon rings + brightened sky horizon tint
+      if (this.mountainRings[0]) {
+        this.recolorMountainRing(
+          this.mountainRings[0],
+          theme === 'starlight' ? '#586FA8' : '#CFE9FF',
+          theme === 'starlight' ? '#7E95CC' : '#E3F4FF',
+          theme === 'starlight' ? '#B9CCF2' : '#FFFFFF',
+          true
+        );
+      }
+      if (this.mountainRings[1]) {
+        this.recolorMountainRing(
+          this.mountainRings[1],
+          theme === 'starlight' ? '#7289C2' : '#E3F4FF',
+          theme === 'starlight' ? '#95ACDE' : '#F2F9FF',
+          theme === 'starlight' ? '#D6E4FF' : '#FFFFFF',
+          true
+        );
+      }
+
+      if (theme === 'morning') {
+        this.raceFog.color.set('#CBEBFF');
+        this.raceFog.near = 280;
+        this.raceFog.far = 860;
+        this.hemiLight.groundColor.set('#A3D8FF');
+        if (u) {
+          u.midColor.value.set('#5BC8FF');
+          u.horizonColor.value.set('#E6F7FF');
+          u.groundColor.value.set('#BDE5FF');
+        }
+      } else if (theme === 'sunset') {
+        this.raceFog.color.set('#FFD5B8');
+        this.hemiLight.groundColor.set('#E8A69E');
+        if (u) {
+          u.horizonColor.value.set('#FFE5CC');
+          u.groundColor.value.set('#F8C8DC');
+        }
+      } else {
+        this.raceFog.color.set('#263870');
+        this.hemiLight.groundColor.set('#2A3D78');
+        if (u) {
+          u.horizonColor.value.set('#3A4F91');
+          u.groundColor.value.set('#223266');
+        }
+      }
+    } else {
+      // Classic: Mount Numberland lush emerald foothills & alpine snow peaks
+      if (this.mountainRings[0]) {
+        this.recolorMountainRing(this.mountainRings[0], '#469B56', '#58A89A', '#F4FAFF', false);
+      }
+      if (this.mountainRings[1]) {
+        this.recolorMountainRing(this.mountainRings[1], '#5A9FB8', '#7AB8D4', '#FFFFFF', false);
+      }
+    }
+
+    // Apply Sunshower crisp sunlit sky-glint adjustment
+    if (isSunshower) {
+      this.sunLight.intensity += 0.16;
+      this.scene.environmentIntensity += 0.10;
+      this.raceFog.near = Math.max(195, this.raceFog.near - 25);
+      this.rainbowGroup.visible = true;
+      if (this.sunFlareSprite.visible) {
+        const flareMat = this.sunFlareSprite.material as THREE.SpriteMaterial;
+        flareMat.opacity = Math.min(0.88, flareMat.opacity + 0.16);
+      }
+      if (u) {
+        u.sunColor.value.lerp(new THREE.Color('#FFFFFF'), 0.35);
+        if (theme === 'morning') {
+          u.horizonColor.value.lerp(new THREE.Color('#E8F8FF'), 0.28);
+        } else if (theme === 'sunset') {
+          u.horizonColor.value.lerp(new THREE.Color('#FFE8CC'), 0.22);
+        }
       }
     }
   }
@@ -716,11 +874,12 @@ export class SceneManager {
     baseColorHex: string,
     midColorHex: string,
     snowColorHex: string
-  ): THREE.Mesh {
+  ): MountainRingEntry {
     const rows = 5;
     const positions: number[] = [];
     const colors: number[] = [];
     const indices: number[] = [];
+    const ridgeHeights = new Float32Array(segments + 1);
 
     const cBase = new THREE.Color(baseColorHex);
     const cMid = new THREE.Color(midColorHex);
@@ -738,6 +897,7 @@ export class SceneManager {
         0.10 * Math.cos(angle * 19 - phase * 0.9) +
         0.06 * Math.sin(angle * 31 + phase * 2.3);
       const ridgeH = THREE.MathUtils.lerp(minHeight, maxHeight, THREE.MathUtils.clamp(hNoise, 0, 1));
+      ridgeHeights[i] = ridgeH;
       const radialWobble = Math.sin(angle * 7 + phase) * 24 + Math.cos(angle * 13 - phase) * 14;
       const cosA = Math.cos(angle);
       const sinA = Math.sin(angle);
@@ -791,11 +951,78 @@ export class SceneManager {
     });
 
     const mesh = new THREE.Mesh(geom, mat);
-    return mesh;
+    return {
+      mesh,
+      segments,
+      rows,
+      minHeight,
+      maxHeight,
+      ridgeHeights,
+      material: mat,
+    };
+  }
+
+  private recolorMountainRing(
+    entry: MountainRingEntry,
+    baseColorHex: string,
+    midColorHex: string,
+    peakColorHex: string,
+    isCloudBank: boolean
+  ): void {
+    const colAttr = entry.mesh.geometry.getAttribute('color') as THREE.BufferAttribute | undefined;
+    if (!colAttr) return;
+
+    const cBase = new THREE.Color(baseColorHex);
+    const cMid = new THREE.Color(midColorHex);
+    const cPeak = new THREE.Color(peakColorHex);
+    const tmpCol = new THREE.Color();
+
+    const stride = entry.rows + 1;
+    for (let i = 0; i <= entry.segments; i++) {
+      const ridgeH = entry.ridgeHeights[i];
+      const snowStart =
+        0.72 - ((ridgeH - entry.minHeight) / Math.max(1, entry.maxHeight - entry.minHeight)) * 0.14;
+      for (let r = 0; r <= entry.rows; r++) {
+        const v = r / entry.rows;
+        if (isCloudBank) {
+          if (v < 0.45) {
+            tmpCol.copy(cBase).lerp(cMid, v / 0.45);
+          } else {
+            tmpCol.copy(cMid).lerp(cPeak, (v - 0.45) / 0.55);
+          }
+        } else if (v < 0.45) {
+          tmpCol.copy(cBase).lerp(cMid, v / 0.45);
+        } else if (v < snowStart) {
+          tmpCol.copy(cMid);
+        } else {
+          const st = THREE.MathUtils.clamp((v - snowStart) / Math.max(0.08, 1 - snowStart), 0, 1);
+          tmpCol.copy(cMid).lerp(cPeak, st * st);
+        }
+        const vertIdx = i * stride + r;
+        colAttr.setXYZ(vertIdx, tmpCol.r, tmpCol.g, tmpCol.b);
+      }
+    }
+    colAttr.needsUpdate = true;
+
+    const wantsFlat = !isCloudBank;
+    if (entry.material.flatShading !== wantsFlat) {
+      entry.material.flatShading = wantsFlat;
+      entry.material.needsUpdate = true;
+    }
+    if (isCloudBank) {
+      entry.material.roughness = 0.96;
+      entry.material.emissive.set(this.currentTheme === 'starlight' ? '#3B5294' : '#BFE4FF');
+      entry.material.emissiveIntensity = this.currentTheme === 'starlight' ? 0.14 : 0.24;
+    } else {
+      entry.material.roughness = 0.88;
+      entry.material.emissive.set('#000000');
+      entry.material.emissiveIntensity = 0;
+    }
   }
 
   private createMountains(): THREE.Group {
     const group = new THREE.Group();
+    this.mountainRings = [];
 
     // Inner verdant sculpted foothill range centered symmetrically around (0, 0, 0)
     const innerRing = this.buildMountainRidgeRing(
@@ -809,7 +1036,8 @@ export class SceneManager {
       '#58A89A',
       '#F4FAFF'
     );
-    group.add(innerRing);
+    this.mountainRings.push(innerRing);
+    group.add(innerRing.mesh);
 
     // Outer majestic snow-capped Alpine Numberland horizon range centered symmetrically
     const outerRing = this.buildMountainRidgeRing(
@@ -823,9 +1051,48 @@ export class SceneManager {
       '#7AB8D4',
       '#FFFFFF'
     );
-    group.add(outerRing);
+    this.mountainRings.push(outerRing);
+    group.add(outerRing.mesh);
 
     return group;
+  }
+
+  private createRainStreaks(): void {
+    const count = 320;
+    const geom = new THREE.BoxGeometry(0.026, 1.65, 0.026);
+    const mat = new THREE.MeshBasicMaterial({
+      color: '#E8F8FF',
+      transparent: true,
+      opacity: 0.5,
+      depthWrite: false,
+      fog: false,
+    });
+    const inst = new THREE.InstancedMesh(geom, mat, count);
+    inst.frustumCulled = false;
+    inst.castShadow = false;
+    inst.receiveShadow = false;
+    inst.userData.skipAO = true;
+    inst.visible = false;
+
+    for (let i = 0; i < count; i++) {
+      // Deterministic scatter around camera volume
+      const fx = Math.sin(i * 12.9898) * 43758.5453;
+      const fy = Math.sin(i * 78.233 + 1.3) * 43758.5453;
+      const fz = Math.sin(i * 39.425 + 2.7) * 43758.5453;
+      const rx = fx - Math.floor(fx);
+      const ry = fy - Math.floor(fy);
+      const rz = fz - Math.floor(fz);
+      this.rainDrops.push({
+        x: (rx - 0.5) * 52,
+        y: ry * 24 - 4,
+        z: (rz - 0.5) * 52,
+        speed: 24 + (i % 7) * 2.4,
+        scaleY: 0.78 + (i % 5) * 0.16,
+      });
+    }
+
+    this.rainMesh = inst;
+    this.scene.add(inst);
   }
 
   private createClouds(count: number): void {
@@ -1127,16 +1394,11 @@ export class SceneManager {
       );
     }
 
-    // Move sun shadow frustum smoothly around focusPos (texel-snapped on Desktop Ultra to eliminate edge crawl!)
-    let targetX = focusPos.x;
-    let targetY = focusPos.y;
-    let targetZ = focusPos.z;
-    if (IS_DESKTOP_EDITION) {
-      const snapStep = 0.45;
-      targetX = Math.round(targetX / snapStep) * snapStep;
-      targetY = Math.round(targetY / snapStep) * snapStep;
-      targetZ = Math.round(targetZ / snapStep) * snapStep;
-    }
+    // Move sun shadow frustum smoothly around focusPos (0.45m texel-snapped on BOTH Web & Desktop to eliminate edge crawl!)
+    const snapStep = 0.45;
+    const targetX = Math.round(focusPos.x / snapStep) * snapStep;
+    const targetY = Math.round(focusPos.y / snapStep) * snapStep;
+    const targetZ = Math.round(focusPos.z / snapStep) * snapStep;
     this.sunLight.position.set(
       targetX + this.sunOffset.x,
       targetY + this.sunOffset.y,
@@ -1144,6 +1406,38 @@ export class SceneManager {
     );
     this.sunLight.target.position.set(targetX, targetY, targetZ);
     this.sunLight.target.updateMatrixWorld();
+
+    // Update falling sunshower rain-streaks around camera position
+    if (this.rainMesh) {
+      const showRain = this.currentWeather === 'sunshower';
+      this.rainMesh.visible = showRain;
+      if (showRain) {
+        const clampedDt = Math.min(Math.max(dt, 0), 0.05);
+        const camX = this.camera.position.x;
+        const camY = this.camera.position.y;
+        const camZ = this.camera.position.z;
+        const spanXZ = 52;
+        const halfSpanXZ = 26;
+        const spanY = 24;
+
+        for (let i = 0; i < this.rainDrops.length; i++) {
+          const d = this.rainDrops[i];
+          d.y -= d.speed * clampedDt;
+          d.x -= d.speed * 0.16 * clampedDt;
+
+          const wx = camX + ((((d.x - camX + halfSpanXZ) % spanXZ) + spanXZ) % spanXZ - halfSpanXZ);
+          const wz = camZ + ((((d.z - camZ + halfSpanXZ) % spanXZ) + spanXZ) % spanXZ - halfSpanXZ);
+          const wy = camY - 5 + ((((d.y - camY + 5) % spanY) + spanY) % spanY);
+
+          this.rainDummy.position.set(wx, wy, wz);
+          this.rainDummy.rotation.set(0.06, 0, -0.16);
+          this.rainDummy.scale.set(1, d.scaleY, 1);
+          this.rainDummy.updateMatrix();
+          this.rainMesh.setMatrixAt(i, this.rainDummy.matrix);
+        }
+        this.rainMesh.instanceMatrix.needsUpdate = true;
+      }
+    }
 
     // Gently drift clouds strictly high above and clear of the road
     for (const c of this.clouds) {
@@ -1570,6 +1864,9 @@ export class SceneManager {
       }
     });
 
+    this.rainMesh = null;
+    this.rainDrops = [];
+    this.mountainRings = [];
     this.renderer.dispose();
   }
 }

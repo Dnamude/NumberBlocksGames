@@ -1,0 +1,1157 @@
+class_name Main
+extends Control
+
+## Root game orchestrator for Numberblock Rally! Native Ultra.
+## Manages 1P/2P Split-Screen SubViewports, Title preview, Garage showroom,
+## Countdown, Jolt 3D Race loop, Collectible Blobs, Math Feature triggers,
+## Photo Mode, Podium & Stickers, and --capture-qa automated visual QA.
+
+const CLASSIC_RACER_IDS: Array[int] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+
+var _split_hbox: HBoxContainer
+var _vp1_container: SubViewportContainer
+var _vp1: SubViewport
+var _vp2_container: SubViewportContainer
+var _vp2: SubViewport
+
+var _world_root: Node3D
+var _env_director: WorldEnvironmentDirector
+var _track_gen: TrackGenerator
+var _garage: GarageController
+var _drama: DramaDirector
+var _audio: AudioDirector
+var _hud: HUD
+var _racers_root: Node3D
+var _blobs_root: Node3D
+var _cam1: Camera3D
+var _cam2: Camera3D
+
+var _screen: String = "title"
+var _mode: String = "rally-math"
+var _selected_racer: int = 4
+var _paused: bool = false
+var _photo_mode: bool = false
+var _photo_fov: float = 54.0
+var _photo_yaw: float = 0.55
+var _photo_pitch: float = 0.22
+
+var _player1: JoltVehicleController = null
+var _player2: JoltVehicleController = null
+var _all_vehicles: Array[JoltVehicleController] = []
+var _title_karts: Array[NumberblockKart] = []
+var _blobs: Array[Dictionary] = [] # {node, s, lane_x, collected}
+
+var _countdown_timer: float = 0.0
+var _countdown_stage: int = -1
+var _race_time: float = 0.0
+var _stars_earned: int = 0
+var _blobs_collected: int = 0
+var _equations_solved: int = 0
+var _count_progress: int = 0
+var _highest_count: int = 1
+var _starting_number: int = 4
+var _commentary: String = "Ready, steady, pedal!"
+var _used_ramp: bool = false
+var _combined_friend: bool = false
+var _rebuilt_count: int = 0
+var _perfect_arches: int = 0
+var _active_pit_gate_id: String = ""
+var _active_pit_target: int = 10
+var _prev_p_pressed: bool = false
+var _prev_esc_pressed: bool = false
+var _title_cam_time: float = 0.0
+
+
+func _ready() -> void:
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	_build_scene_hierarchy()
+	_connect_hud_signals()
+	_enter_title()
+
+	var qa_dir: String = _get_qa_arg()
+	if not qa_dir.is_empty():
+		call_deferred("_run_qa_capture", qa_dir)
+
+
+func _build_scene_hierarchy() -> void:
+	_split_hbox = HBoxContainer.new()
+	_split_hbox.name = "SplitViewportBox"
+	_split_hbox.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_split_hbox.add_theme_constant_override("separation", 4)
+	add_child(_split_hbox)
+
+	_vp1_container = SubViewportContainer.new()
+	_vp1_container.name = "VP1Container"
+	_vp1_container.stretch = true
+	_vp1_container.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_vp1_container.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_split_hbox.add_child(_vp1_container)
+
+	_vp1 = SubViewport.new()
+	_vp1.name = "VP1"
+	_vp1.audio_listener_enable_3d = true
+	_vp1.handle_input_locally = false
+	_vp1.msaa_3d = Viewport.MSAA_4X
+	_vp1_container.add_child(_vp1)
+
+	_world_root = Node3D.new()
+	_world_root.name = "WorldRoot"
+	_vp1.add_child(_world_root)
+
+	_env_director = WorldEnvironmentDirector.new()
+	_env_director.name = "WorldEnvironmentDirector"
+	_world_root.add_child(_env_director)
+
+	_track_gen = TrackGenerator.new()
+	_track_gen.name = "TrackGenerator"
+	_world_root.add_child(_track_gen)
+
+	_racers_root = Node3D.new()
+	_racers_root.name = "RacersRoot"
+	_world_root.add_child(_racers_root)
+
+	_blobs_root = Node3D.new()
+	_blobs_root.name = "BlobsRoot"
+	_world_root.add_child(_blobs_root)
+
+	_cam1 = Camera3D.new()
+	_cam1.name = "Camera1"
+	_cam1.fov = 56.0
+	_cam1.far = 900.0
+	_cam1.current = true
+	_world_root.add_child(_cam1)
+
+	# 2P Split-Screen right viewport sharing VP1's World3D
+	_vp2_container = SubViewportContainer.new()
+	_vp2_container.name = "VP2Container"
+	_vp2_container.stretch = true
+	_vp2_container.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_vp2_container.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_vp2_container.visible = false
+	_split_hbox.add_child(_vp2_container)
+
+	_vp2 = SubViewport.new()
+	_vp2.name = "VP2"
+	_vp2.world_3d = _vp1.find_world_3d()
+	_vp2.msaa_3d = Viewport.MSAA_2X
+	_vp2_container.add_child(_vp2)
+
+	_cam2 = Camera3D.new()
+	_cam2.name = "Camera2"
+	_cam2.fov = 58.0
+	_cam2.far = 750.0
+	_cam2.current = true
+	_vp2.add_child(_cam2)
+
+	_audio = AudioDirector.new()
+	_audio.name = "AudioDirector"
+	add_child(_audio)
+
+	_garage = GarageController.new()
+	_garage.name = "GarageController"
+	_world_root.add_child(_garage)
+	_garage.setup(_audio, _selected_racer)
+
+	_drama = DramaDirector.new()
+	_drama.name = "DramaDirector"
+	add_child(_drama)
+	_drama.setup(_world_root, _cam1, _env_director, _audio)
+	_drama.drama_started.connect(_on_drama_started)
+	_drama.drama_transformed.connect(_on_drama_transformed)
+
+	_hud = HUD.new()
+	_hud.name = "HUD"
+	add_child(_hud)
+
+
+func _connect_hud_signals() -> void:
+	_hud.play_pressed.connect(_start_race)
+	_hud.garage_pressed.connect(_enter_garage)
+	_hud.garage_racer_selected.connect(func(rid: int) -> void:
+		_selected_racer = rid
+		var spec: Dictionary = _garage.select_racer(rid, true)
+		_hud.update_garage_info(rid, spec)
+		_hud.set_garage_tour_status("")
+	)
+	_hud.garage_count_blocks_pressed.connect(func() -> void: _garage.start_count_blocks_tour())
+	_hud.garage_count_wheels_pressed.connect(func() -> void: _garage.start_count_wheels_tour())
+	_hud.garage_array_shift_pressed.connect(func() -> void:
+		var info: Dictionary = _garage.cycle_array_shape()
+		var spec_arr: Dictionary = _gd().get_spec(_selected_racer) if _gd() != null else {}
+		_hud.update_garage_info(_selected_racer, spec_arr, str(info.get("label", "")))
+	)
+	_hud.garage_back_pressed.connect(_enter_title)
+	_hud.garage_dragged.connect(func(dx: float, dy: float) -> void: _garage.orbit_drag(dx, dy))
+	_hud.settings_changed.connect(_apply_environment_settings)
+	_hud.active_power_clicked.connect(func() -> void:
+		if is_instance_valid(_player1) and _player1.power_charge >= 1.0:
+			_player1._activate_on_demand_power()
+	)
+	_hud.photo_mode_toggled.connect(_set_photo_mode)
+	_hud.photo_params_changed.connect(func(fov: float, bokeh: float) -> void:
+		_photo_fov = fov
+		_cam1.fov = fov
+		_env_director.set_dof_drama(bokeh > 0.01, 6.0, bokeh)
+	)
+	_hud.photo_capture_pressed.connect(_save_photo_png)
+	_hud.pause_toggled.connect(_set_paused)
+	_hud.quit_to_title_pressed.connect(_enter_title)
+	_hud.race_again_pressed.connect(_start_race)
+	_hud.pitstop_answered.connect(_on_pitstop_answered)
+
+	_garage.count_step.connect(func(cur: int, tot: int, kind: String) -> void:
+		if kind.ends_with("_done"):
+			_hud.set_garage_tour_status("All %d counted! ★" % tot)
+		else:
+			var w: String = "blocks" if kind == "blocks" else "wheels"
+			_hud.set_garage_tour_status("%d / %d %s!" % [cur, tot, w])
+	)
+
+
+func _apply_environment_settings() -> void:
+	var s: Dictionary = _gd_settings()
+	var atmo: String = str(s.get("atmosphere_theme", "morning"))
+	var course: String = str(s.get("course_layout", "grand-prix"))
+	var weather: String = str(s.get("weather", "clear"))
+	var quality: String = str(s.get("quality_tier", "ultra"))
+	var split: bool = bool(s.get("split_screen", false)) and _screen in ["countdown", "playing"]
+	_env_director.setup(atmo, course, weather, quality, split)
+	_track_gen.set_weather(weather)
+	var night_on: bool = atmo in ["sunset", "starlight"]
+	for v in _all_vehicles:
+		if is_instance_valid(v):
+			v.set_night_lights(night_on)
+	for tk in _title_karts:
+		if is_instance_valid(tk):
+			tk.set_night_lights(night_on)
+
+
+func _clear_race_entities() -> void:
+	_drama.abort()
+	for v in _all_vehicles:
+		if is_instance_valid(v):
+			v.queue_free()
+	_all_vehicles.clear()
+	_player1 = null
+	_player2 = null
+	for tk in _title_karts:
+		if is_instance_valid(tk):
+			tk.queue_free()
+	_title_karts.clear()
+	for b in _blobs:
+		var bn: Node3D = b.get("node") as Node3D
+		if is_instance_valid(bn):
+			bn.queue_free()
+	_blobs.clear()
+
+
+func _enter_title() -> void:
+	_set_paused(false)
+	_set_photo_mode(false)
+	_clear_race_entities()
+	_screen = "title"
+	_vp2_container.visible = false
+	_garage.set_active_preview(false)
+	_audio.set_music_mode("menu")
+	_audio.update_engine(0.0, false, false, 0.0, false)
+
+	var s: Dictionary = _gd_settings()
+	var course: String = str(s.get("course_layout", "grand-prix"))
+	_env_director.setup(str(s.get("atmosphere_theme", "morning")), course, str(s.get("weather", "clear")), str(s.get("quality_tier", "ultra")), false)
+	_track_gen.build_track("rally-math", 10, 950.0, s)
+
+	# Spawn 3 hero showcase karts on the start grid for a lively 3D title scene!
+	var hero_ids: Array[int] = [4, _selected_racer if _selected_racer != 4 else 10, 3]
+	var night_on: bool = str(s.get("atmosphere_theme", "morning")) in ["sunset", "starlight"]
+	for idx in range(hero_ids.size()):
+		var slot: Dictionary = _track_gen.get_f1_grid_slot(idx)
+		var tk := NumberblockKart.new(hero_ids[idx])
+		_racers_root.add_child(tk)
+		tk.build_kart(hero_ids[idx])
+		tk.set_night_lights(night_on)
+		var smp: Dictionary = _track_gen.sample_at(float(slot.s))
+		tk.position = (slot.position as Vector3) + (smp.up as Vector3) * 0.06
+		tk.basis = Basis(-(smp.right as Vector3), smp.up as Vector3, smp.tangent as Vector3).orthonormalized()
+		_title_karts.append(tk)
+
+	_hud.selected_racer = _selected_racer
+	_hud.show_screen("title")
+
+
+func _enter_garage() -> void:
+	_set_paused(false)
+	_clear_race_entities()
+	_screen = "garage"
+	_vp2_container.visible = false
+	_garage.set_active_preview(true)
+	_garage.select_racer(_selected_racer, true)
+	var g_spec: Dictionary = _gd().get_spec(_selected_racer) if _gd() != null else {}
+	_hud.update_garage_info(_selected_racer, g_spec)
+	_hud.set_garage_tour_status("")
+	_hud.show_screen("garage")
+	_audio.set_music_mode("menu")
+	_audio.update_engine(0.0, false, false, 0.0, false)
+
+
+func _start_race() -> void:
+	_set_paused(false)
+	_set_photo_mode(false)
+	_clear_race_entities()
+
+	_mode = _hud.selected_mode
+	var s: Dictionary = _gd_settings()
+	var split: bool = bool(s.get("split_screen", false))
+	var length_m: float = float(_gd().get_track_length(str(s.get("race_length", "medium")))) if _gd() != null else 1550.0
+	var target_max: int = int(s.get("max_count_target", 10))
+	if _mode == "count-cruise":
+		_selected_racer = 1
+	_starting_number = _selected_racer
+
+	_env_director.setup(
+		str(s.get("atmosphere_theme", "morning")),
+		str(s.get("course_layout", "grand-prix")),
+		str(s.get("weather", "clear")),
+		str(s.get("quality_tier", "ultra")),
+		split
+	)
+	_track_gen.build_track(_mode, target_max, length_m, s)
+	_garage.set_active_preview(false)
+
+	# 2P Split-Screen viewport visibility
+	_vp2_container.visible = split
+	_cam2.current = split
+
+	# Build F1 Grid: 10 competitors (and optional roaming 1s helpers)
+	var night_on: bool = str(s.get("atmosphere_theme", "morning")) in ["sunset", "starlight"]
+	var racer_ids: Array[int] = CLASSIC_RACER_IDS.duplicate()
+	if not racer_ids.has(_selected_racer):
+		racer_ids[9] = _selected_racer
+
+	# Put P1 in slot 9 (back row so kids enjoy overtaking everyone!) or slot 8 if 2P
+	var p1_slot_idx: int = 8 if split else 9
+	var ai_pool: Array[int] = []
+	for id_val in racer_ids:
+		if id_val != _selected_racer:
+			ai_pool.append(id_val)
+
+	var p2_id: int = 2 if _selected_racer != 2 else 4
+	if split:
+		ai_pool.erase(p2_id)
+
+	var ai_idx: int = 0
+	for slot_idx in range(10):
+		var slot: Dictionary = _track_gen.get_f1_grid_slot(slot_idx)
+		var veh := JoltVehicleController.new()
+		_racers_root.add_child(veh)
+		if slot_idx == p1_slot_idx:
+			veh.setup_racer(_selected_racer, true, 0, _track_gen, false)
+			_player1 = veh
+		elif split and slot_idx == 9:
+			veh.setup_racer(p2_id, true, 1, _track_gen, false)
+			_player2 = veh
+		else:
+			var aid: int = ai_pool[ai_idx % ai_pool.size()]
+			ai_idx += 1
+			veh.setup_racer(aid, false, 0, _track_gen, false)
+		veh.set_night_lights(night_on)
+		veh.lock_to_grid(float(slot.s), float(slot.lane_x), _track_gen)
+		veh.active_power_triggered.connect(_on_vehicle_active_power)
+		veh.drift_boost_triggered.connect(_on_vehicle_drift_boost)
+		_all_vehicles.append(veh)
+
+	# Friendly Roaming Ones helpers (only in Rally Math / Count Cruise if configured)
+	var roam_cnt: int = int(s.get("roaming_ones_count", 3))
+	if _mode in ["rally-math", "count-cruise"] and roam_cnt > 0:
+		for r_i in range(mini(8, roam_cnt)):
+			var rs: float = lerpf(130.0, length_m * 0.85, float(r_i + 1) / float(roam_cnt + 1))
+			var rl: float = randf_range(-_track_gen.road_half_width * 0.45, _track_gen.road_half_width * 0.45)
+			var helper := JoltVehicleController.new()
+			_racers_root.add_child(helper)
+			helper.setup_racer(1, false, 0, _track_gen, true)
+			helper.set_night_lights(night_on)
+			helper.lock_to_grid(rs, rl, _track_gen)
+			_all_vehicles.append(helper)
+
+	_spawn_collectible_blobs(length_m)
+
+	# Reset stats
+	_race_time = 0.0
+	_stars_earned = 0
+	_blobs_collected = 0
+	_equations_solved = 0
+	_count_progress = 0
+	_highest_count = _selected_racer
+	_used_ramp = false
+	_combined_friend = false
+	_rebuilt_count = 0
+	_perfect_arches = 0
+	_commentary = "Ready on the starting grid!"
+
+	_hud.set_minimap_track(_track_gen.get_minimap_points(90))
+	_screen = "countdown"
+	_countdown_timer = 0.0
+	_countdown_stage = -1
+	_hud.show_screen("countdown")
+	_audio.set_music_mode("race")
+	_audio.play_catchphrase(_selected_racer)
+
+
+func _spawn_collectible_blobs(length_m: float) -> void:
+	var blob_mesh := SphereMesh.new()
+	blob_mesh.radius = 0.42
+	blob_mesh.height = 0.76
+	var colors: Array[Color] = [
+		Color("#FF5252"), Color("#FF9800"), Color("#FFEB3B"),
+		Color("#4CAF50"), Color("#29B6F6"), Color("#AB47BC"),
+	]
+	var total_blobs: int = 44
+	for i in range(total_blobs):
+		var frac: float = lerpf(0.06, 0.94, float(i) / float(total_blobs - 1))
+		var bs: float = length_m * frac
+		var lane_norm: float = sin(float(i) * 0.95) * 0.52
+		var lane_m: float = lane_norm * (_track_gen.road_half_width - 1.8)
+		var pos: Vector3 = _track_gen.get_world_position(bs, lane_norm, 0.55)
+
+		var col: Color = colors[i % colors.size()]
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = col
+		mat.emission_enabled = true
+		mat.emission = col
+		mat.emission_energy_multiplier = 0.85
+		mat.roughness = 0.16
+		mat.clearcoat_enabled = true
+		mat.clearcoat = 0.9
+
+		var mi := MeshInstance3D.new()
+		mi.mesh = blob_mesh
+		mi.material_override = mat
+		mi.position = pos
+		_blobs_root.add_child(mi)
+		_blobs.append({"node": mi, "s": bs, "lane_m": lane_m, "collected": false})
+
+
+func _process(dt: float) -> void:
+	var p_down: bool = Input.is_key_pressed(KEY_P)
+	if p_down and not _prev_p_pressed and _screen in ["playing", "photo"]:
+		_set_photo_mode(not _photo_mode)
+	_prev_p_pressed = p_down
+
+	var esc_down: bool = Input.is_key_pressed(KEY_ESCAPE)
+	if esc_down and not _prev_esc_pressed and _screen in ["playing", "photo"]:
+		if _photo_mode:
+			_set_photo_mode(false)
+		else:
+			_set_paused(not _paused)
+	_prev_esc_pressed = esc_down
+
+	if _screen == "title":
+		_title_cam_time += dt
+		var center_pos: Vector3 = _track_gen.get_world_position(52.0, 0.0, 0.0)
+		var eye: Vector3 = center_pos + Vector3(sin(_title_cam_time * 0.35) * 4.0, 4.4 + sin(_title_cam_time * 0.5) * 0.2, -13.5 + cos(_title_cam_time * 0.35) * 1.0)
+		_cam1.look_at_from_position(eye, center_pos + Vector3(0.0, 0.45, 6.0), Vector3.UP)
+		for i in range(_title_karts.size()):
+			if is_instance_valid(_title_karts[i]):
+				_title_karts[i].update_visuals(dt, 0.0, 0.0, {}, false, "celebrate" if i == 1 else "idle")
+		_env_director.update_follow_light(center_pos, dt)
+	elif _screen == "garage":
+		_garage.update_garage(dt)
+		_cam1.global_transform = _garage.get_camera_transform()
+		_env_director.update_follow_light(GarageController.GARAGE_ORIGIN, dt)
+	elif _screen == "countdown":
+		_update_countdown(dt)
+		_update_follow_cameras(dt)
+		if is_instance_valid(_player1):
+			_env_director.update_follow_light(_player1.global_position, dt)
+	elif _screen == "playing":
+		if not _paused:
+			_race_time += dt
+			_update_race_gameplay(dt)
+		_update_follow_cameras(dt)
+		if is_instance_valid(_player1):
+			_env_director.update_follow_light(_player1.global_position, dt)
+	elif _screen == "photo":
+		_update_photo_camera(dt)
+	elif _screen == "podium":
+		_title_cam_time += dt
+		if is_instance_valid(_player1):
+			var ppos: Vector3 = _player1.global_position
+			var eye: Vector3 = ppos + Vector3(sin(_title_cam_time * 0.8) * 5.4, 2.5, cos(_title_cam_time * 0.8) * 5.4)
+			_cam1.look_at_from_position(eye, ppos + Vector3(0.0, 1.1, 0.0), Vector3.UP)
+			_player1.kart_visual.update_visuals(dt, 0.0, 0.0, {}, false, "celebrate")
+
+
+func _physics_process(dt: float) -> void:
+	if _paused or _photo_mode:
+		return
+	if _screen in ["countdown", "playing"]:
+		var p1_in: Dictionary = _read_player_input(0) if _screen == "playing" else {}
+		var p2_in: Dictionary = _read_player_input(1) if (_screen == "playing" and _player2 != null) else {}
+		for v in _all_vehicles:
+			if not is_instance_valid(v):
+				continue
+			var cmd: Dictionary = p1_in if v == _player1 else (p2_in if v == _player2 else {})
+			v.step_physics(dt, cmd, _track_gen, _all_vehicles, _player1)
+
+
+func _update_countdown(dt: float) -> void:
+	_countdown_timer += dt
+	var stage: int = int(floor(_countdown_timer / 0.78))
+	if stage != _countdown_stage:
+		_countdown_stage = stage
+		match stage:
+			0:
+				_track_gen.set_gantry_light("red")
+				_hud.show_countdown("3", Color("#FF5252"))
+				_audio.play_sfx("countdown_tick")
+				_audio.play_voice("countdown_ready", false)
+			1:
+				_track_gen.set_gantry_light("amber")
+				_hud.show_countdown("2", Color("#FFAB40"))
+				_audio.play_sfx("countdown_tick")
+			2:
+				_track_gen.set_gantry_light("amber")
+				_hud.show_countdown("1", Color("#FFD54F"))
+				_audio.play_sfx("countdown_tick")
+			3:
+				_track_gen.set_gantry_light("green")
+				_hud.show_countdown("GO!", Color("#4ADE80"))
+				_audio.play_sfx("countdown_go")
+				_audio.play_voice("countdown_go", false)
+				for v in _all_vehicles:
+					if is_instance_valid(v):
+						v.release_from_grid()
+				_screen = "playing"
+				_hud.show_screen("playing")
+				_hud.show_countdown("GO!", Color("#4ADE80"))
+				var t := get_tree().create_timer(0.65)
+				t.timeout.connect(func() -> void:
+					if is_instance_valid(_hud):
+						_hud.show_countdown("")
+				)
+
+
+func _update_race_gameplay(dt: float) -> void:
+	# Animate & collect Numberblobs (with Magnetism slider!)
+	var mag_strength: float = float(_gd_settings().get("number_magnet_strength", 70)) / 100.0
+	var mag_radius: float = 2.4 + mag_strength * 5.2
+	var spin_ang: float = Time.get_ticks_msec() * 0.003
+
+	for b in _blobs:
+		if bool(b.collected):
+			continue
+		var bn: Node3D = b.node as Node3D
+		if not is_instance_valid(bn):
+			continue
+		bn.rotation.y = spin_ang
+		for p in [_player1, _player2]:
+			if p == null or not is_instance_valid(p):
+				continue
+			var dist: float = bn.global_position.distance_to(p.global_position + Vector3(0, 0.7, 0))
+			if dist < mag_radius and dist > 2.2 and mag_strength > 0.02:
+				bn.global_position = bn.global_position.lerp(p.global_position + Vector3(0, 0.7, 0), clampf(dt * (2.5 + mag_strength * 5.5), 0.0, 1.0))
+			if dist <= 2.25:
+				b.collected = true
+				bn.visible = false
+				_blobs_collected += 1
+				_stars_earned += 1
+				p.power_charge = minf(1.0, p.power_charge + 0.14)
+				p.trigger_boost(0.45, 5.5)
+				_audio.play_sfx("blob")
+				break
+
+	# Check TrackGenerator features & cones for P1 and P2
+	_check_features_for_player(_player1)
+	if _player2 != null:
+		_check_features_for_player(_player2)
+	_check_cones_and_bumps()
+
+	# Standings sort
+	var contenders: Array[JoltVehicleController] = []
+	for v in _all_vehicles:
+		if is_instance_valid(v) and v.counts_in_standings:
+			contenders.append(v)
+	contenders.sort_custom(func(a: JoltVehicleController, b: JoltVehicleController) -> bool:
+		return a.track_s > b.track_s
+	)
+	for idx in range(contenders.size()):
+		contenders[idx].race_place = idx + 1
+
+	# Engine audio
+	if is_instance_valid(_player1):
+		_audio.update_engine(
+			_player1.current_speed_mps,
+			_player1.boost_timer > 0.0,
+			_player1.is_airborne,
+			_player1.lateral_slip,
+			true
+		)
+
+		# Update HUD
+		var rivals_xz: Array[Vector2] = []
+		for v in _all_vehicles:
+			if is_instance_valid(v) and v != _player1 and v != _player2:
+				rivals_xz.append(Vector2(v.global_position.x, v.global_position.z))
+		var p2_xz := Vector2(_player2.global_position.x, _player2.global_position.z) if is_instance_valid(_player2) else Vector2.ZERO
+		_hud.update_race_hud({
+			"p1_id": _player1.racer_id,
+			"p2_id": _player2.racer_id if is_instance_valid(_player2) else 2,
+			"p2_place": _player2.race_place if is_instance_valid(_player2) else 2,
+			"split_screen": _player2 != null,
+			"blobs": _blobs_collected,
+			"place": _player1.race_place,
+			"total_racers": contenders.size(),
+			"stars": _stars_earned,
+			"commentary": _commentary,
+			"progress": clampf(_player1.track_s / maxf(1.0, _track_gen.track_length - 44.0), 0.0, 1.0),
+			"speed_kmh": _player1.current_speed_mps * 3.6,
+			"power_charge": _player1.power_charge,
+			"drift_tier": _player1.drift_tier,
+			"p1_xz": Vector2(_player1.global_position.x, _player1.global_position.z),
+			"p2_xz": p2_xz,
+			"rivals_xz": rivals_xz,
+		})
+
+		# Check Finish Line!
+		if _player1.track_s >= _track_gen.track_length - 44.0 and not _player1.finished:
+			_finish_race()
+
+
+func _check_features_for_player(p: JoltVehicleController) -> void:
+	if p == null or not is_instance_valid(p):
+		return
+	var split_flag: bool = (_player2 != null)
+	var dramatic_ok: bool = bool(_gd_settings().get("dramatic_slow_mo", true))
+	var half_w: float = _track_gen.road_half_width
+
+	for feat in _track_gen.features:
+		if bool(feat.get("triggered", false)):
+			continue
+		var fs: float = float(feat.get("z", 0.0))
+		if absf(p.track_s - fs) > 3.2:
+			continue
+
+		var ftype: String = str(feat.get("type", ""))
+		var flane_norm: float = float(feat.get("laneX", 0.0))
+		var flane_m: float = flane_norm * half_w
+		var fid: String = str(feat.get("id", ""))
+		var fval: int = int(feat.get("value", 1))
+
+		# Full-width gates vs lane-specific gates/obstacles
+		var is_wide: bool = ftype in ["count-gate", "rebuild-gate", "double-dipper", "mud-puddle", "fork-choice"]
+		if not is_wide and absf(p.track_lane - flane_m) > 2.8:
+			continue
+
+		match ftype:
+			"count-gate":
+				feat["triggered"] = true
+				_count_progress = maxi(_count_progress, fval)
+				_stars_earned += 2
+				_audio.play_sfx("count")
+				_audio.play_number(fval)
+				var arch_beh: String = str(_gd_settings().get("count_arch_behavior", "keep"))
+				if arch_beh == "step-up" or arch_beh == "transform":
+					p.set_racer_number(fval)
+					_highest_count = maxi(_highest_count, fval)
+				_commentary = "Counted %d!" % fval
+				p.trigger_boost(0.85, 6.5)
+
+			"merge-gate":
+				feat["triggered"] = true
+				_track_gen.hide_feature(fid)
+				var old_n: int = p.racer_id
+				var new_n: int = clampi(old_n + fval, 1, 20)
+				_equations_solved += 1
+				_stars_earned += 3
+				_highest_count = maxi(_highest_count, new_n)
+				_combined_friend = true
+				_commentary = "%d + %d = %d!" % [old_n, fval, new_n]
+				_drama.trigger_math_drama({
+					"target_vehicle": p, "left": old_n, "op": "+", "right": fval, "result": new_n,
+					"popped_id": fval, "is_subtraction": false, "dramatic": dramatic_ok,
+					"split_screen": split_flag, "color": Color("#4ADE80"),
+					"title": "%d + %d = %d!" % [old_n, fval, new_n],
+					"subtitle": "Numberblock Combine!",
+				})
+
+			"multiply-gate":
+				feat["triggered"] = true
+				_track_gen.hide_feature(fid)
+				var old_m: int = p.racer_id
+				var new_m: int = clampi(old_m * fval, 1, 20)
+				_equations_solved += 1
+				_stars_earned += 4
+				_highest_count = maxi(_highest_count, new_m)
+				_commentary = "%d × %d = %d!" % [old_m, fval, new_m]
+				_drama.trigger_math_drama({
+					"target_vehicle": p, "left": old_m, "op": "×", "right": fval, "result": new_m,
+					"popped_id": maxi(1, new_m - old_m), "is_subtraction": false, "dramatic": dramatic_ok,
+					"split_screen": split_flag, "color": Color("#C084FC"),
+					"title": "%d × %d = %d!" % [old_m, fval, new_m],
+					"subtitle": "Times Turbo!",
+				})
+
+			"divide-gate":
+				feat["triggered"] = true
+				_track_gen.hide_feature(fid)
+				var old_d: int = p.racer_id
+				var new_d: int = clampi(maxi(1, old_d / maxi(1, fval)), 1, 20)
+				_equations_solved += 1
+				_commentary = "%d ÷ %d = %d!" % [old_d, fval, new_d]
+				_drama.trigger_math_drama({
+					"target_vehicle": p, "left": old_d, "op": "÷", "right": fval, "result": new_d,
+					"popped_id": maxi(1, old_d - new_d), "is_subtraction": true, "dramatic": dramatic_ok,
+					"split_screen": split_flag, "color": Color("#22D3EE"),
+					"title": "%d ÷ %d = %d!" % [old_d, fval, new_d],
+					"subtitle": "Share Fairly!",
+				})
+
+			"rock":
+				feat["triggered"] = true
+				var samp: Dictionary = _track_gen.sample_at(fs)
+				var road_y: float = (samp.position as Vector3).y
+				if p.global_position.y > road_y + 0.65:
+					_stars_earned += 2
+					_commentary = "Super rock jump!"
+					p.trigger_boost(0.8, 7.0)
+				elif p.racer_id == 16 and bool(_gd_settings().get("racer_abilities", true)):
+					_track_gen.hide_feature(fid)
+					_stars_earned += 2
+					_commentary = "Big Square Smash!"
+					JoltVehicleController.spawn_jolt_debris(_world_root, p.global_position, p.linear_velocity, Color("#9E9E9E"), 5)
+				elif p.try_consume_shield():
+					_track_gen.hide_feature(fid)
+					_commentary = "Rainbow Shield blocked the boulder!"
+					JoltVehicleController.spawn_jolt_debris(_world_root, p.global_position, p.linear_velocity, Color("#AB47BC"), 4)
+				else:
+					_track_gen.hide_feature(fid)
+					var old_r: int = p.racer_id
+					var new_r: int = clampi(old_r - fval, 1, 20)
+					_equations_solved += 1
+					_commentary = "%d − %d = %d!" % [old_r, fval, new_r]
+					JoltVehicleController.spawn_jolt_debris(_world_root, p.global_position, p.linear_velocity, Color("#78909C"), 5)
+					_drama.trigger_math_drama({
+						"target_vehicle": p, "left": old_r, "op": "-", "right": fval, "result": new_r,
+						"popped_id": fval, "is_subtraction": true, "dramatic": dramatic_ok,
+						"split_screen": split_flag, "color": Color("#FB7185"),
+						"title": "%d − %d = %d!" % [old_r, fval, new_r],
+						"subtitle": "Whoa! Wheel popped off!",
+					})
+
+			"ramp":
+				feat["triggered"] = true
+				_used_ramp = true
+				_stars_earned += 2
+				p.linear_velocity.y = maxf(p.linear_velocity.y, 11.2)
+				p.trigger_boost(1.4, 9.5)
+				_audio.play_sfx("jump")
+				_audio.play_voice("super_jump", false)
+				_commentary = "Mega Ramp Launch!"
+
+			"mud-puddle":
+				feat["triggered"] = true
+				p.trigger_mud(1.3)
+				_audio.play_sfx("bump")
+				_audio.play_voice("mud_splash", false)
+				_commentary = "Splish splash mud puddle!"
+
+			"double-dipper":
+				feat["triggered"] = true
+				_stars_earned += 2
+				_audio.play_voice("double_dipper_warn", false)
+				_commentary = "Hold on! Double-Dipper!"
+
+			"array-morph":
+				feat["triggered"] = true
+				var cols: int = int(feat.get("arrayCols", 3))
+				var rows: int = int(feat.get("arrayRows", 4))
+				if p.kart_visual != null:
+					p.kart_visual.set_array_layout(cols, rows)
+					p.kart_visual.trigger_transform_pop()
+				p.trigger_boost(1.5, 9.5)
+				_stars_earned += 3
+				_audio.play_sfx("ability")
+				_commentary = "Super Array %d × %d!" % [cols, rows]
+
+			"fork-choice":
+				feat["triggered"] = true
+				var chose_left: bool = p.track_lane < 0.0
+				var lv: int = int(feat.get("forkLeftValue", 1))
+				var rv: int = int(feat.get("forkRightValue", 1))
+				var picked: int = lv if chose_left else rv
+				var fkind: String = str(feat.get("forkKind", "bond"))
+				if fkind == "subitize":
+					var target_v: int = int(feat.get("forkTarget", picked))
+					if picked == target_v:
+						_stars_earned += 4
+						p.trigger_boost(1.5, 9.5)
+						_audio.play_sfx("success")
+						_commentary = "Found %d! ★" % target_v
+					else:
+						_audio.play_sfx("bump")
+				else:
+					var op_s: String = str(feat.get("forkLeftOp" if chose_left else "forkRightOp", "+"))
+					var old_fk: int = p.racer_id
+					var res_fk: int = clampi(old_fk * picked if op_s == "×" else old_fk + picked, 1, 20)
+					_equations_solved += 1
+					_stars_earned += 3
+					_highest_count = maxi(_highest_count, res_fk)
+					_drama.trigger_math_drama({
+						"target_vehicle": p, "left": old_fk, "op": op_s, "right": picked, "result": res_fk,
+						"popped_id": picked, "is_subtraction": false, "dramatic": dramatic_ok,
+						"split_screen": split_flag, "color": Color("#FBBF24"),
+						"title": "%d %s %d = %d!" % [old_fk, op_s, picked, res_fk],
+						"subtitle": str(feat.get("forkPrompt", "Choice Gate!")),
+					})
+
+			"rebuild-gate":
+				feat["triggered"] = true
+				if p.racer_id < 10 and p == _player1:
+					_active_pit_gate_id = fid
+					_active_pit_target = 10
+					var missing: int = 10 - p.racer_id
+					var wrong1: int = maxi(1, missing + 1)
+					var wrong2: int = maxi(1, missing - 1) if missing > 1 else missing + 2
+					var choices: Array = [missing, wrong1, wrong2]
+					choices.shuffle()
+					_set_paused(true)
+					_hud.show_pitstop_quiz(
+						"REBUILD TO 10!",
+						"%d + ? = 10" % p.racer_id,
+						missing,
+						choices
+					)
+				else:
+					_perfect_arches += 1
+					_stars_earned += 4
+					p.trigger_boost(1.6, 10.0)
+					_audio.play_sfx("success")
+					_commentary = "Perfect Arch! All blocks intact!"
+
+
+func _on_pitstop_answered(choice: int) -> void:
+	if _player1 == null:
+		return
+	var missing: int = _active_pit_target - _player1.racer_id
+	if choice == missing:
+		_rebuilt_count += 1
+		_equations_solved += 1
+		_stars_earned += 4
+		_audio.play_sfx("success")
+		_player1.set_racer_number(_active_pit_target)
+		_player1.trigger_boost(1.8, 10.5)
+		_set_paused(false)
+		_hud.show_screen("playing")
+		_commentary = "Rebuilt to 10! Blast off!"
+	else:
+		_audio.play_sfx("error")
+		_audio.play_voice("pitstop_try_again", true)
+
+
+func _check_cones_and_bumps() -> void:
+	# Knock down trackside cones with Jolt debris!
+	for i in range(_track_gen.cones.size()):
+		var cone: Dictionary = _track_gen.cones[i]
+		if bool(cone.get("hit", false)):
+			continue
+		var cpos: Vector3 = cone.get("position", Vector3.ZERO) as Vector3
+		for p in [_player1, _player2]:
+			if p == null or not is_instance_valid(p):
+				continue
+			if p.global_position.distance_squared_to(cpos) < 3.4:
+				_track_gen.hide_cone(i)
+				_audio.play_sfx("bump")
+				JoltVehicleController.spawn_jolt_debris(_world_root, cpos, p.linear_velocity, Color("#FF6D00"), 2)
+				break
+
+	# Co-op bump & friendly roaming-1 combine!
+	if is_instance_valid(_player1):
+		for v in _all_vehicles:
+			if not is_instance_valid(v) or v == _player1:
+				continue
+			if _player1.bump_cooldown > 0.0 or v.bump_cooldown > 0.0:
+				continue
+			if _player1.global_position.distance_to(v.global_position) < 2.55:
+				if v == _player2:
+					# 2P Co-Op Combine!
+					_player1.bump_cooldown = 2.5
+					_player2.bump_cooldown = 2.5
+					_stars_earned += 3
+					_player1.trigger_boost(1.8, 10.5)
+					_player2.trigger_boost(1.8, 10.5)
+					_audio.play_sfx("success")
+					_commentary = "2P Co-Op Team Turbo!"
+					_hud.show_drama_banner("%d + %d = CO-OP TURBO!" % [_player1.racer_id, _player2.racer_id], "Teamwork Boost!", Color("#38BDF8"))
+				elif v.is_friendly_helper and _mode in ["rally-math", "count-cruise"]:
+					v.bump_cooldown = 4.0
+					_player1.bump_cooldown = 1.8
+					v.visible = false
+					v.teleport_to_track(v.track_s + 180.0, 0.0, _track_gen)
+					v.visible = true
+					var old_n: int = _player1.racer_id
+					var new_n: int = clampi(old_n + 1, 1, 20)
+					_combined_friend = true
+					_equations_solved += 1
+					_stars_earned += 3
+					_highest_count = maxi(_highest_count, new_n)
+					_drama.trigger_math_drama({
+						"target_vehicle": _player1, "left": old_n, "op": "+", "right": 1, "result": new_n,
+						"popped_id": 1, "is_subtraction": false,
+						"dramatic": bool(_gd_settings().get("dramatic_slow_mo", true)),
+						"split_screen": _player2 != null,
+						"color": Color("#4ADE80"),
+						"title": "%d + 1 = %d!" % [old_n, new_n],
+						"subtitle": "Picked up a Friendly One!",
+					})
+
+
+func _finish_race() -> void:
+	_player1.finished = true
+	_player1.celebrate_timer = 5.0
+	_screen = "podium"
+	_audio.set_music_mode("podium")
+	_audio.update_engine(0.0, false, false, 0.0, false)
+	_audio.play_sfx("victory")
+	if _player1.racer_id == 1 and _player1.race_place == 1:
+		_audio.play_voice("one_wins_trophy", true)
+	else:
+		_audio.play_voice("finish_celebrate", true)
+
+	var newly: Array = []
+	var candidate_stickers: Array[String] = ["first-rally"]
+	if _highest_count >= 5:
+		candidate_stickers.append("count-to-five")
+	if _highest_count >= 10:
+		candidate_stickers.append("count-to-ten")
+	if _starting_number == 4 or _player1.racer_id == 4:
+		candidate_stickers.append("four-wheel-drive")
+	if _combined_friend:
+		candidate_stickers.append("friend-combiner")
+	if _used_ramp:
+		candidate_stickers.append("ramp-jumper")
+	if _blobs_collected >= 10:
+		candidate_stickers.append("blob-collector")
+	if _player1.racer_id == 1 and _player1.race_place == 1:
+		candidate_stickers.append("one-lifts-trophy")
+	if _player1.racer_id == 10:
+		candidate_stickers.append("ten-rocket-star")
+	if _highest_count >= 12:
+		candidate_stickers.append("super-rectangle-twelve")
+	if _highest_count >= 20:
+		candidate_stickers.append("twenty-champion")
+	if _rebuilt_count > 0:
+		candidate_stickers.append("rebuild-hero")
+	if _perfect_arches > 0:
+		candidate_stickers.append("perfect-dodger")
+
+	for sid in candidate_stickers:
+		if _gd() != null and _gd().unlock_sticker(sid):
+			newly.append(sid)
+
+	_hud.show_podium({
+		"place": _player1.race_place,
+		"finisher": _player1.racer_id,
+		"stars": _stars_earned,
+		"blobs": _blobs_collected,
+		"equations": _equations_solved,
+		"new_stickers": newly,
+	})
+
+
+func _update_follow_cameras(dt: float) -> void:
+	if not _drama.is_camera_hijacked() and is_instance_valid(_player1):
+		_follow_kart_cam(_cam1, _player1, dt)
+	if _player2 != null and is_instance_valid(_player2) and _vp2_container.visible:
+		_follow_kart_cam(_cam2, _player2, dt)
+
+
+func _follow_kart_cam(cam: Camera3D, veh: JoltVehicleController, dt: float) -> void:
+	var samp: Dictionary = _track_gen.sample_at(veh.track_s)
+	var tan_v: Vector3 = (samp.tangent as Vector3).normalized()
+	var up_v: Vector3 = Vector3.UP
+	var boost_pull: float = 0.85 if veh.boost_timer > 0.0 else 0.0
+	var target_fov: float = 64.0 if veh.boost_timer > 0.0 else 56.0
+	cam.fov = lerpf(cam.fov, target_fov, clampf(dt * 6.0, 0.0, 1.0))
+
+	var desired_pos: Vector3 = veh.global_position - tan_v * (7.2 + boost_pull) + up_v * 3.45
+	var look_at_p: Vector3 = veh.global_position + tan_v * 5.2 + up_v * 1.15
+	if dt <= 0.0 or cam.global_position.distance_to(desired_pos) > 35.0:
+		cam.global_position = desired_pos
+	else:
+		cam.global_position = cam.global_position.lerp(desired_pos, clampf(dt * 9.5, 0.0, 1.0))
+	cam.look_at(look_at_p, Vector3.UP)
+
+
+func _update_photo_camera(dt: float) -> void:
+	if not is_instance_valid(_player1):
+		return
+	if Input.is_key_pressed(KEY_LEFT) or Input.is_key_pressed(KEY_A):
+		_photo_yaw -= dt * 1.4
+	if Input.is_key_pressed(KEY_RIGHT) or Input.is_key_pressed(KEY_D):
+		_photo_yaw += dt * 1.4
+	if Input.is_key_pressed(KEY_UP) or Input.is_key_pressed(KEY_W):
+		_photo_pitch = clampf(_photo_pitch + dt * 0.9, 0.06, 0.75)
+	if Input.is_key_pressed(KEY_DOWN) or Input.is_key_pressed(KEY_S):
+		_photo_pitch = clampf(_photo_pitch - dt * 0.9, 0.06, 0.75)
+
+	var target: Vector3 = _player1.global_position + Vector3(0, 1.1, 0)
+	var eye: Vector3 = target + Vector3(sin(_photo_yaw) * cos(_photo_pitch) * 5.6, sin(_photo_pitch) * 5.6 + 0.5, cos(_photo_yaw) * cos(_photo_pitch) * 5.6)
+	_cam1.look_at_from_position(eye, target, Vector3.UP)
+
+
+func _set_paused(paused: bool) -> void:
+	_paused = paused
+	get_tree().paused = paused
+	if is_instance_valid(_hud):
+		_hud.set_paused_modal(paused)
+
+
+func _set_photo_mode(enabled: bool) -> void:
+	if _screen not in ["playing", "photo"] and enabled:
+		return
+	_photo_mode = enabled
+	get_tree().paused = enabled
+	_screen = "photo" if enabled else "playing"
+	_hud.show_screen(_screen)
+	if enabled:
+		_env_director.set_dof_drama(true, 6.0, 0.14)
+	else:
+		_env_director.set_dof_drama(false)
+
+
+func _save_photo_png() -> void:
+	var dir_path := "user://photos"
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir_path))
+	var fname := "%s/rally_%d.png" % [dir_path, int(Time.get_unix_time_from_system())]
+	var img: Image = _vp1.get_texture().get_image()
+	if img != null:
+		img.save_png(fname)
+		_hud.show_photo_toast("Saved PNG to %s!" % fname)
+
+
+func _read_player_input(p_idx: int) -> Dictionary:
+	var steer: float = 0.0
+	var jump: bool = false
+	var drift: bool = false
+	var power: bool = false
+	var split: bool = (_player2 != null)
+
+	if p_idx == 0:
+		if Input.is_key_pressed(KEY_A) or (not split and Input.is_key_pressed(KEY_LEFT)):
+			steer -= 1.0
+		if Input.is_key_pressed(KEY_D) or (not split and Input.is_key_pressed(KEY_RIGHT)):
+			steer += 1.0
+		jump = Input.is_key_pressed(KEY_SPACE)
+		drift = Input.is_key_pressed(KEY_SHIFT)
+		power = Input.is_key_pressed(KEY_E)
+	else:
+		if Input.is_key_pressed(KEY_J) or Input.is_key_pressed(KEY_LEFT):
+			steer -= 1.0
+		if Input.is_key_pressed(KEY_L) or Input.is_key_pressed(KEY_RIGHT):
+			steer += 1.0
+		jump = Input.is_key_pressed(KEY_I) or Input.is_key_pressed(KEY_UP)
+		drift = Input.is_key_pressed(KEY_K)
+		power = Input.is_key_pressed(KEY_U)
+
+	# Gamepad support (device 0 for P1, device 1 for P2)
+	if Input.get_connected_joypads().has(p_idx):
+		var joy_x: float = Input.get_joy_axis(p_idx, JOY_AXIS_LEFT_X)
+		if absf(joy_x) > 0.16:
+			steer = clampf(steer + joy_x, -1.0, 1.0)
+		jump = jump or Input.is_joy_button_pressed(p_idx, JOY_BUTTON_A)
+		drift = drift or Input.is_joy_button_pressed(p_idx, JOY_BUTTON_RIGHT_SHOULDER)
+		power = power or Input.is_joy_button_pressed(p_idx, JOY_BUTTON_LEFT_SHOULDER)
+
+	return {"steer": clampf(steer, -1.0, 1.0), "jump": jump, "drift": drift, "power": power}
+
+
+func _on_drama_started(info: Dictionary) -> void:
+	_hud.show_drama_banner(str(info.get("title", "")), str(info.get("subtitle", "")), info.get("color", Color("#FFD54F")) as Color)
+
+
+func _on_drama_transformed(veh: JoltVehicleController, res_id: int) -> void:
+	if veh == _player1:
+		_commentary = "Transformed into %d!" % res_id
+
+
+func _on_vehicle_active_power(veh: JoltVehicleController, label: String) -> void:
+	_audio.play_sfx("ability")
+	if veh == _player1:
+		_commentary = "⚡ %s!" % label
+		_hud.show_drama_banner("⚡ %s!" % label, "Active Car Power!", Color("#FDE047"))
+
+
+func _on_vehicle_drift_boost(veh: JoltVehicleController, tier: int) -> void:
+	_audio.play_sfx("boost")
+	if veh == _player1:
+		_commentary = "Mini-Turbo Level %d!" % tier
+
+
+func _get_qa_arg() -> String:
+	var all_args: PackedStringArray = OS.get_cmdline_user_args()
+	for arg_list in [all_args, OS.get_cmdline_args()]:
+		for i in range(arg_list.size() - 1):
+			if arg_list[i] == "--capture-qa":
+				return arg_list[i + 1]
+	return ""
+
+
+func _run_qa_capture(out_dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(out_dir)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+	# 1) Title Morning
+	_save_root_png(out_dir.path_join("01_title_morning.png"))
+
+	# 2) Sunset Wet Road Switchback GP preview
+	var gd_node = _gd()
+	if gd_node != null:
+		gd_node.settings["atmosphere_theme"] = "sunset"
+		gd_node.settings["weather"] = "sunshower"
+		gd_node.settings["course_layout"] = "grand-prix"
+	_apply_environment_settings()
+	_hud.sync_from_settings()
+	await get_tree().create_timer(0.25).timeout
+	_save_root_png(out_dir.path_join("02_sunset_wet_gp.png"))
+
+	# 3) 3D Garage Showroom (Numberblock 12)
+	_selected_racer = 12
+	_enter_garage()
+	await get_tree().create_timer(0.3).timeout
+	_save_root_png(out_dir.path_join("03_garage_showroom.png"))
+
+	# 4) Active Jolt Race
+	if gd_node != null:
+		gd_node.settings["atmosphere_theme"] = "morning"
+		gd_node.settings["weather"] = "clear"
+	_selected_racer = 4
+	_start_race()
+	# Fast-forward countdown into active racing
+	_countdown_timer = 2.6
+	_update_countdown(0.1)
+	if is_instance_valid(_player1):
+		_player1.trigger_boost(1.5, 10.0)
+	await get_tree().create_timer(0.95).timeout
+	_save_root_png(out_dir.path_join("04_active_jolt_race.png"))
+
+	print("QA_CAPTURE_COMPLETE:", out_dir)
+	get_tree().quit(0)
+
+
+func _save_root_png(file_path: String) -> void:
+	var img: Image = get_viewport().get_texture().get_image()
+	if img != null:
+		img.save_png(file_path)
+
+
+func _gd() -> Node:
+	return get_node_or_null("/root/GameData")
+
+
+func _gd_settings() -> Dictionary:
+	var g := _gd()
+	if g != null:
+		return g.settings as Dictionary
+	return {}

@@ -10,6 +10,7 @@ import {
   RaceMathOpsSetting,
   TrackFeature,
   TrackFeatureType,
+  WeatherSetting,
 } from '../types/game';
 import { AssetLibrary } from './AssetLibrary';
 
@@ -118,6 +119,14 @@ function getTrackModelBounds(key: ModelKey): TrackModelBounds | null {
   return entry;
 }
 
+export interface TrackConeEntry {
+  index: number;
+  s: number;
+  laneX: number;
+  worldPos: THREE.Vector3;
+  active: boolean;
+}
+
 export class RallyTrack {
   public group: THREE.Group;
   public length: number;
@@ -127,6 +136,13 @@ export class RallyTrack {
   public featureMeshes: Map<string, THREE.Object3D> = new Map();
   public blobPickups: BlobPickup[] = [];
   public finishTrophy: THREE.Group;
+  public readonly cones: ReadonlyArray<TrackConeEntry>;
+
+  private readonly conesMutable: TrackConeEntry[] = [];
+  private coneMesh: THREE.InstancedMesh | null = null;
+  private readonly zeroScaleMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
+  private roadWetnessUniform = { value: 0.0 };
+  private roadTimeUniform = { value: 0.0 };
 
   private windmills: THREE.Object3D[] = [];
   private animatedBadges: AnimatedBadge[] = [];
@@ -173,6 +189,9 @@ export class RallyTrack {
   private rampDeckMaterials: THREE.MeshStandardMaterial[] = [];
   private treesGroup: THREE.Group | null = null;
   private hasSculptedTrees = false;
+  private gpBarriersGroup: THREE.Group | null = null;
+  private hasSculptedBarriers = false;
+  private gpBarrierTransforms: THREE.Matrix4[] = [];
   private riverS = 0;
 
   private centerMinS = -40;
@@ -199,6 +218,7 @@ export class RallyTrack {
     this.roadHalfWidth = COURSE_LAYOUT_SPECS[this.courseLayout].roadHalfWidth;
     this.group = new THREE.Group();
     this.finishTrophy = new THREE.Group();
+    this.cones = this.conesMutable;
 
     // Precompute dense 1m-step centerline lookup tables BEFORE building terrain/props
     this.centerMinS = -40;
@@ -273,17 +293,28 @@ export class RallyTrack {
       this.roadMaterial.needsUpdate = true;
     }
 
-    const grassPbr = AssetLibrary.getPbrSet('grass');
-    if (grassPbr && this.grassMaterial && !this.grassMaterial.normalMap) {
-      if (this.grassMaterial.map && !AssetLibrary.isSharedAsset(this.grassMaterial.map)) {
-        this.extraDisposableTextures.push(this.grassMaterial.map);
+    if (this.courseLayout === 'classic') {
+      const grassPbr = AssetLibrary.getPbrSet('grass');
+      if (grassPbr && this.grassMaterial && !this.grassMaterial.normalMap) {
+        if (this.grassMaterial.map && !AssetLibrary.isSharedAsset(this.grassMaterial.map)) {
+          this.extraDisposableTextures.push(this.grassMaterial.map);
+        }
+        this.grassMaterial.map = grassPbr.albedo;
+        this.grassMaterial.normalMap = grassPbr.normal;
+        this.grassMaterial.normalScale.set(0.55, 0.55);
+        this.grassMaterial.roughnessMap = grassPbr.roughness;
+        this.grassMaterial.roughness = 0.9;
+        this.grassMaterial.needsUpdate = true;
       }
-      this.grassMaterial.map = grassPbr.albedo;
-      this.grassMaterial.normalMap = grassPbr.normal;
-      this.grassMaterial.normalScale.set(0.55, 0.55);
-      this.grassMaterial.roughnessMap = grassPbr.roughness;
-      this.grassMaterial.roughness = 0.9;
-      this.grassMaterial.needsUpdate = true;
+    } else if (this.courseLayout === 'grand-prix') {
+      const rockPbr = AssetLibrary.getPbrSet('rock');
+      if (rockPbr && this.grassMaterial && !this.grassMaterial.normalMap) {
+        this.grassMaterial.normalMap = rockPbr.normal;
+        this.grassMaterial.normalScale.set(0.55, 0.55);
+        this.grassMaterial.roughnessMap = rockPbr.roughness;
+        this.grassMaterial.roughness = 0.92;
+        this.grassMaterial.needsUpdate = true;
+      }
     }
 
     const rockPbr = AssetLibrary.getPbrSet('rock');
@@ -327,7 +358,7 @@ export class RallyTrack {
       }
     }
 
-    if (!this.hasSculptedTrees && this.treesGroup) {
+    if (!this.hasSculptedTrees && this.treesGroup && this.courseLayout !== 'coaster') {
       const hasTreeModels =
         Boolean(AssetLibrary.getExtractedSubGeometry('tree_oak', 'Trunk')) &&
         Boolean(AssetLibrary.getExtractedSubGeometry('tree_oak', 'Canopy')) &&
@@ -349,6 +380,44 @@ export class RallyTrack {
         this.buildBatchedTrees(this.riverS);
       }
     }
+
+    if (
+      !this.hasSculptedBarriers &&
+      this.gpBarriersGroup &&
+      this.courseLayout === 'grand-prix' &&
+      this.gpBarrierTransforms.length > 0 &&
+      AssetLibrary.getModelScene('barrier_curb')
+    ) {
+      this.gpBarriersGroup.traverse((obj) => {
+        if (obj instanceof THREE.InstancedMesh) {
+          if (obj.geometry && !AssetLibrary.isSharedAsset(obj.geometry)) {
+            obj.geometry.dispose();
+          }
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const m of mats) {
+            if (m && !AssetLibrary.isSharedAsset(m)) m.dispose();
+          }
+        }
+      });
+      this.gpBarriersGroup.clear();
+      this.populateGrandPrixBarriers();
+    }
+  }
+
+  public setWeather(weather: WeatherSetting): void {
+    if (this.disposed) return;
+    this.roadWetnessUniform.value = weather === 'sunshower' ? 0.85 : 0.0;
+  }
+
+  public hideCone(index: number): boolean {
+    const cone = this.conesMutable[index];
+    if (!cone || !cone.active) return false;
+    cone.active = false;
+    if (this.coneMesh) {
+      this.coneMesh.setMatrixAt(index, this.zeroScaleMatrix);
+      this.coneMesh.instanceMatrix.needsUpdate = true;
+    }
+    return true;
   }
 
   public getRoadClearanceXZ(
@@ -626,32 +695,107 @@ export class RallyTrack {
       roughness: 1.0,
       metalness: 0.05,
     });
+    const wetnessU = this.roadWetnessUniform;
+    const timeU = this.roadTimeUniform;
+    roadMat.customProgramCacheKey = () => 'nb-wet-asphalt-v1';
+    roadMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWetness = wetnessU;
+      shader.uniforms.uRoadTime = timeU;
+
+      shader.vertexShader =
+        `varying vec3 vWorldPos;\n` +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          vWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+        );
+
+      shader.fragmentShader =
+        `uniform float uWetness;
+        uniform float uRoadTime;
+        varying vec3 vWorldPos;
+
+        float nbRoadHash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+        }
+        float nbRoadNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(nbRoadHash(i + vec2(0.0, 0.0)), nbRoadHash(i + vec2(1.0, 0.0)), u.x),
+            mix(nbRoadHash(i + vec2(0.0, 1.0)), nbRoadHash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }\n` +
+        shader.fragmentShader
+          .replace(
+            '#include <color_fragment>',
+            `#include <color_fragment>
+            float nbWetMask = 0.0;
+            float nbPuddleMask = 0.0;
+            if (uWetness > 0.001) {
+              float nbN1 = nbRoadNoise(vWorldPos.xz * 0.13);
+              float nbN2 = nbRoadNoise(vWorldPos.xz * 0.34 + vec2(7.3, -4.1));
+              float nbField = nbN1 * 0.65 + nbN2 * 0.35;
+              nbPuddleMask = smoothstep(0.50, 0.70, nbField) * clamp(uWetness * 1.15, 0.0, 1.0);
+              nbWetMask = clamp(uWetness * (0.55 + 0.45 * nbN1), 0.0, 1.0);
+              diffuseColor.rgb *= mix(1.0, 0.84, nbWetMask);
+            }`
+          )
+          .replace(
+            '#include <roughnessmap_fragment>',
+            `#include <roughnessmap_fragment>
+            if (uWetness > 0.001) {
+              float nbDampRough = mix(roughnessFactor, min(roughnessFactor, 0.36), nbWetMask * 0.7);
+              roughnessFactor = mix(nbDampRough, 0.06, nbPuddleMask);
+            }`
+          )
+          .replace(
+            '#include <dithering_fragment>',
+            `#include <dithering_fragment>
+            if (uWetness > 0.001) {
+              vec3 nbV = normalize(vViewPosition);
+              vec3 nbN = normalize(normal);
+              float nbRipple = sin(vWorldPos.x * 5.2 + uRoadTime * 6.4) * cos(vWorldPos.z * 5.2 - uRoadTime * 5.1);
+              nbN = normalize(nbN + vec3(nbRipple * 0.035, 0.0, nbRipple * 0.035) * nbPuddleMask);
+              float nbFres = pow(1.0 - clamp(dot(nbN, nbV), 0.0, 1.0), 3.0);
+              float nbReflStrength = mix(0.14 * nbWetMask, 0.66, nbPuddleMask);
+              vec3 nbSkyGlint = vec3(0.76, 0.90, 1.05) * (0.28 + 0.72 * nbFres);
+              vec3 nbSunDirView = normalize((viewMatrix * vec4(0.48, 0.72, 0.34, 0.0)).xyz);
+              vec3 nbHalfVec = normalize(nbSunDirView + nbV);
+              float nbSunSpec = pow(max(dot(nbN, nbHalfVec), 0.0), 48.0) * nbPuddleMask * 0.52;
+              vec3 nbWetGlare = nbSkyGlint * nbReflStrength + vec3(1.0, 0.95, 0.82) * nbSunSpec;
+              gl_FragColor.rgb = min(gl_FragColor.rgb + nbWetGlare, vec3(1.18));
+            }`
+          );
+    };
     this.roadMaterial = roadMat;
     const roadMesh = new THREE.Mesh(roadGeom, roadMat);
     roadMesh.receiveShadow = true;
     this.group.add(roadMesh);
 
-    // 2. Red-and-White Racing Curbs (left & right, aligned to banked sample.up)
+    // 2. Racing Curbs (Red-and-White for Classic/GP, Sleek Sky-Viaduct Concrete/White for Coaster)
     const curbWidth = 1.25;
     const leftCurbGeom = this.buildCurbGeometry(
       samples,
       -this.roadHalfWidth - curbWidth,
       -this.roadHalfWidth + 0.08,
       0.08,
-      0.02,
+      this.courseLayout === 'coaster' ? 0.14 : 0.02,
       step
     );
     const rightCurbGeom = this.buildCurbGeometry(
       samples,
       this.roadHalfWidth - 0.08,
       this.roadHalfWidth + curbWidth,
-      0.02,
+      this.courseLayout === 'coaster' ? 0.14 : 0.02,
       0.08,
       step
     );
     const curbMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.36,
+      roughness: this.courseLayout === 'coaster' ? 0.32 : 0.36,
       metalness: 0.05,
     });
     const leftCurb = new THREE.Mesh(leftCurbGeom, curbMat);
@@ -660,17 +804,62 @@ export class RallyTrack {
     rightCurb.receiveShadow = true;
     this.group.add(leftCurb, rightCurb);
 
-    // 3. Continuous Valley Skirt (±240m) fading into distant emerald mist
-    const grassTex = createGrassTexture();
-    grassTex.wrapS = THREE.RepeatWrapping;
-    grassTex.wrapT = THREE.RepeatWrapping;
-    grassTex.repeat.set(1, 1);
-    const grassMat = new THREE.MeshStandardMaterial({
-      map: grassTex,
-      vertexColors: true,
-      roughness: 0.88,
-      metalness: 0.0,
-    });
+    // Sleek concrete sky-viaduct under-edge trim for Sky Coaster
+    if (this.courseLayout === 'coaster') {
+      const viaductMat = new THREE.MeshStandardMaterial({
+        color: '#E2E8F0',
+        roughness: 0.42,
+        metalness: 0.08,
+      });
+      const leftDeck = new THREE.Mesh(
+        this.buildRibbonGeometry(
+          samples,
+          -this.roadHalfWidth - curbWidth - 0.35,
+          -this.roadHalfWidth - curbWidth,
+          -1.4,
+          0.08,
+          step,
+          1,
+          8
+        ),
+        viaductMat
+      );
+      const rightDeck = new THREE.Mesh(
+        this.buildRibbonGeometry(
+          samples,
+          this.roadHalfWidth + curbWidth,
+          this.roadHalfWidth + curbWidth + 0.35,
+          0.08,
+          -1.4,
+          step,
+          1,
+          8
+        ),
+        viaductMat
+      );
+      this.group.add(leftDeck, rightDeck);
+    }
+
+    // 3. Continuous Valley Skirt (±240m) — Emerald Meadow / Terracotta Canyon / Cloud Dropoff
+    let grassMat: THREE.MeshStandardMaterial;
+    if (this.courseLayout === 'classic') {
+      const grassTex = createGrassTexture();
+      grassTex.wrapS = THREE.RepeatWrapping;
+      grassTex.wrapT = THREE.RepeatWrapping;
+      grassTex.repeat.set(1, 1);
+      grassMat = new THREE.MeshStandardMaterial({
+        map: grassTex,
+        vertexColors: true,
+        roughness: 0.88,
+        metalness: 0.0,
+      });
+    } else {
+      grassMat = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: this.courseLayout === 'coaster' ? 0.94 : 0.9,
+        metalness: 0.0,
+      });
+    }
     this.grassMaterial = grassMat;
 
     const leftHillGeom = this.buildHillsideGeometry(samples, -1, step);
@@ -764,8 +953,8 @@ export class RallyTrack {
     const colors = new Float32Array(segs * 4 * 3);
     const indices: number[] = [];
 
-    const red = new THREE.Color('#E53935');
-    const white = new THREE.Color('#FFFFFF');
+    const colorA = new THREE.Color(this.courseLayout === 'coaster' ? '#F8FAFC' : '#E53935');
+    const colorB = new THREE.Color(this.courseLayout === 'coaster' ? '#CBD5E1' : '#FFFFFF');
     const p0L = new THREE.Vector3();
     const p0R = new THREE.Vector3();
     const p1L = new THREE.Vector3();
@@ -783,8 +972,8 @@ export class RallyTrack {
 
       const base = i * 4;
       const pts = [p0L, p0R, p1L, p1R];
-      const isRed = Math.floor((i * step) / 4) % 2 === 0;
-      const c = isRed ? red : white;
+      const isAlt = Math.floor((i * step) / 4) % 2 === 0;
+      const c = isAlt ? colorA : colorB;
 
       for (let k = 0; k < 4; k++) {
         const idx = (base + k) * 3;
@@ -830,11 +1019,24 @@ export class RallyTrack {
     const uvs = new Float32Array(rows * cols * 2);
     const indices: number[] = [];
 
-    const lightGrass = new THREE.Color('#80DB68');
-    const midGrass = new THREE.Color('#64C250');
-    const hillGrass = new THREE.Color('#4BA83E');
-    const valleyGrass = new THREE.Color('#459A4D');
-    const mistEmerald = new THREE.Color('#5AA682');
+    const isGP = this.courseLayout === 'grand-prix';
+    const isCoaster = this.courseLayout === 'coaster';
+
+    const lightGrass = new THREE.Color(
+      isGP ? '#E59A64' : isCoaster ? '#DCEEFF' : '#80DB68'
+    );
+    const midGrass = new THREE.Color(
+      isGP ? '#D9824C' : isCoaster ? '#C2E3FF' : '#64C250'
+    );
+    const hillGrass = new THREE.Color(
+      isGP ? '#C46A41' : isCoaster ? '#A8D6FF' : '#4BA83E'
+    );
+    const valleyGrass = new THREE.Color(
+      isGP ? '#9C4A28' : isCoaster ? '#CFE9FF' : '#459A4D'
+    );
+    const mistEmerald = new THREE.Color(
+      isGP ? '#B55B34' : isCoaster ? '#E3F4FF' : '#5AA682'
+    );
     const tempCol = new THREE.Color();
     const p = new THREE.Vector3();
     const sideRight = new THREE.Vector3();
@@ -860,18 +1062,34 @@ export class RallyTrack {
         p.copy(smp.position).addScaledVector(extrudeDir, absLat);
 
         let hillY = -0.08;
-        if (c === 1) {
-          hillY = -0.22 + Math.sin(sVal * 0.04 + sideSign) * 0.32;
-        } else if (c === 2) {
-          hillY = 1.2 + Math.sin(sVal * 0.032 + sideSign * 1.4) * 1.35;
-        } else if (c === 3) {
-          hillY = 4.6 + Math.sin(sVal * 0.024 + sideSign * 2.1) * 2.6;
-        } else if (c === 4) {
-          hillY = 9.5 + Math.sin(sVal * 0.018 + sideSign * 0.7) * 4.2;
-        } else if (c === 5) {
-          hillY = 14.0 + Math.sin(sVal * 0.014 + sideSign * 1.9) * 5.8;
-        } else if (c === 6) {
-          hillY = 18.5 + Math.sin(sVal * 0.011 + sideSign * 2.6) * 7.2;
+        if (isCoaster) {
+          if (c === 1) {
+            hillY = -3.8 + Math.sin(sVal * 0.03 + sideSign) * 0.6;
+          } else if (c === 2) {
+            hillY = -11.5 + Math.sin(sVal * 0.025 + sideSign * 1.4) * 1.4;
+          } else if (c === 3) {
+            hillY = -22.0 + Math.sin(sVal * 0.02 + sideSign * 2.1) * 2.2;
+          } else if (c === 4) {
+            hillY = -34.0 + Math.sin(sVal * 0.016 + sideSign * 0.7) * 3.0;
+          } else if (c === 5) {
+            hillY = -44.0 + Math.sin(sVal * 0.012 + sideSign * 1.9) * 3.5;
+          } else if (c === 6) {
+            hillY = -52.0 + Math.sin(sVal * 0.01 + sideSign * 2.6) * 4.0;
+          }
+        } else {
+          if (c === 1) {
+            hillY = -0.22 + Math.sin(sVal * 0.04 + sideSign) * 0.32;
+          } else if (c === 2) {
+            hillY = 1.2 + Math.sin(sVal * 0.032 + sideSign * 1.4) * 1.35;
+          } else if (c === 3) {
+            hillY = 4.6 + Math.sin(sVal * 0.024 + sideSign * 2.1) * 2.6;
+          } else if (c === 4) {
+            hillY = 9.5 + Math.sin(sVal * 0.018 + sideSign * 0.7) * 4.2;
+          } else if (c === 5) {
+            hillY = 14.0 + Math.sin(sVal * 0.014 + sideSign * 1.9) * 5.8;
+          } else if (c === 6) {
+            hillY = 18.5 + Math.sin(sVal * 0.011 + sideSign * 2.6) * 7.2;
+          }
         }
 
         if (c >= 1) {
@@ -1664,21 +1882,33 @@ export class RallyTrack {
     const riverS = this.length * 0.3;
     this.riverS = riverS;
 
-    // 1. Batched InstancedMesh Pixar Trees (lollipop + pine) along sunny valley hillsides
-    if (!this.treesGroup) {
-      this.treesGroup = new THREE.Group();
-      this.group.add(this.treesGroup);
+    // 1. Batched InstancedMesh Pixar Trees (skipped on Sky Coaster so cloud-puff islands take center stage)
+    if (this.courseLayout !== 'coaster') {
+      if (!this.treesGroup) {
+        this.treesGroup = new THREE.Group();
+        this.group.add(this.treesGroup);
+      }
+      this.buildBatchedTrees(riverS, true);
+
+      // 2. Batched InstancedMesh Roadside Numberland Daisies with vertex-wind sway
+      this.buildRoadsideFlowers(riverS);
+
+      // 3. Batched InstancedMesh White Picket Fences curving gracefully along scenic outer bends
+      this.buildScenicPicketFences(riverS);
     }
-    this.buildBatchedTrees(riverS, true);
-
-    // 2. Batched InstancedMesh Roadside Numberland Daisies with vertex-wind sway
-    this.buildRoadsideFlowers(riverS);
-
-    // 3. Batched InstancedMesh White Picket Fences curving gracefully along scenic outer bends
-    this.buildScenicPicketFences(riverS);
 
     // 3b. High-visibility Yellow/Black Chevron Turn Sign Boards on outside of bold curves
     this.buildCornerChevrons(riverS);
+
+    // 3c. Biome-Specific Apex Barriers (Switchback GP) or Sunlit Cloud-Puff Islands (Sky Coaster)
+    if (this.courseLayout === 'grand-prix') {
+      this.buildGrandPrixApexBarriers(riverS);
+    } else if (this.courseLayout === 'coaster') {
+      this.buildCoasterCloudIslands();
+    }
+
+    // 3d. Destructible Trackside Orange-and-White Safety Cones (~28-44 along curve apex shoulders)
+    this.buildTracksideCones(riverS);
 
     // 4. Animated Stylized Shader Water River, Cliffside Waterfall & Wooden Boardwalk Bridge
     this.buildRiverAndBoardwalkBridge(riverS);
@@ -1871,11 +2101,21 @@ export class RallyTrack {
           if (isLollipop) {
             oakMatrices.push(parentObj.matrix.clone());
             const colorIdx = (i + (side > 0 ? 2 : 0)) % BLOB_COLORS.length;
-            const baseCol = new THREE.Color(BLOB_COLORS[colorIdx]).lerp(warmYellow, 0.12);
+            const baseCol =
+              this.courseLayout === 'grand-prix'
+                ? new THREE.Color(['#E69F45', '#D97724', '#F2C14E', '#A3B146'][i % 4])
+                : new THREE.Color(BLOB_COLORS[colorIdx]).lerp(warmYellow, 0.12);
             oakCanopyColors.push(baseCol);
           } else {
             pineMatrices.push(parentObj.matrix.clone());
-            const pCol = i % 3 === 0 ? pineDeep : i % 3 === 1 ? pineSunny : pineHi;
+            const pCol =
+              this.courseLayout === 'grand-prix'
+                ? new THREE.Color(i % 2 === 0 ? '#9EB25D' : '#C98A3A')
+                : i % 3 === 0
+                  ? pineDeep
+                  : i % 3 === 1
+                    ? pineSunny
+                    : pineHi;
             pineCanopyColors.push(pCol.clone());
           }
           continue;
@@ -2467,8 +2707,14 @@ export class RallyTrack {
     const waterfallGroup = new THREE.Group();
     waterfallGroup.position.set(-(this.roadHalfWidth + 24), -1.6, 0);
 
+    const cliffColor =
+      this.courseLayout === 'grand-prix'
+        ? '#C46A41'
+        : this.courseLayout === 'coaster'
+          ? '#CBD5E1'
+          : '#78909C';
     const cliffMat = new THREE.MeshStandardMaterial({
-      color: '#78909C',
+      color: cliffColor,
       roughness: 0.84,
       flatShading: true,
     });
@@ -2666,6 +2912,284 @@ export class RallyTrack {
     }
 
     this.group.add(bridgeGroup);
+  }
+
+  private buildGrandPrixApexBarriers(riverS: number): void {
+    this.gpBarrierTransforms = [];
+    const anchor = new THREE.Object3D();
+    const pos = new THREE.Vector3();
+    const lookTarget = new THREE.Vector3();
+    const maxS = this.length - 85;
+
+    for (let s = 82; s <= maxS; s += 8) {
+      if (Math.abs(s - riverS) < 20) continue;
+      const ddx = this.getCurvatureAt(s);
+      if (Math.abs(ddx) <= 0.0024) continue;
+
+      const outerSide: -1 | 1 = ddx > 0 ? 1 : -1;
+      const sample = this.sampleAt(s);
+      pos.copy(sample.position).addScaledVector(sample.right, outerSide * (this.roadHalfWidth + 1.48));
+      if (this.getRoadClearanceXZ(pos.x, pos.z).edgeClearance < 1.1) continue;
+
+      anchor.position.copy(pos);
+      anchor.up.copy(sample.up);
+      lookTarget.copy(pos).add(sample.tangent);
+      anchor.lookAt(lookTarget);
+      if (outerSide === -1) {
+        anchor.rotateY(Math.PI);
+      }
+      anchor.updateMatrix();
+      this.gpBarrierTransforms.push(anchor.matrix.clone());
+    }
+
+    if (this.gpBarrierTransforms.length === 0) return;
+
+    if (!this.gpBarriersGroup) {
+      this.gpBarriersGroup = new THREE.Group();
+      this.group.add(this.gpBarriersGroup);
+    }
+    this.populateGrandPrixBarriers();
+  }
+
+  private populateGrandPrixBarriers(): void {
+    if (!this.gpBarriersGroup || this.gpBarrierTransforms.length === 0) return;
+
+    const proto = AssetLibrary.getModelScene('barrier_curb');
+    const bounds = getTrackModelBounds('barrier_curb');
+    if (proto && bounds) {
+      this.hasSculptedBarriers = true;
+      const sx = 0.85 / Math.max(0.15, bounds.size.x);
+      const sy = 0.9 / Math.max(0.15, bounds.size.y);
+      const sz = 3.4 / Math.max(0.3, bounds.size.z);
+      const localOffset = new THREE.Matrix4().compose(
+        new THREE.Vector3(-bounds.center.x * sx, -bounds.minY * sy, -bounds.center.z * sz),
+        new THREE.Quaternion(),
+        new THREE.Vector3(sx, sy, sz)
+      );
+      const subMatrices = this.gpBarrierTransforms.map((m) => m.clone().multiply(localOffset));
+
+      proto.traverse((node) => {
+        const mesh = node as THREE.Mesh;
+        if (!mesh.isMesh || !mesh.geometry) return;
+        const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+        this.createInstancedBatch(
+          mesh.geometry,
+          mat,
+          subMatrices,
+          null,
+          true,
+          true,
+          this.gpBarriersGroup!
+        );
+      });
+      return;
+    }
+
+    // Crisp procedural red/white apex racing barrier fallback until GLB finishes streaming
+    this.hasSculptedBarriers = false;
+    const barrierGeom = new THREE.BoxGeometry(0.65, 0.82, 3.2);
+    const barrierMat = new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      roughness: 0.35,
+      metalness: 0.08,
+    });
+    const colors = this.gpBarrierTransforms.map((_, idx) =>
+      new THREE.Color(idx % 2 === 0 ? '#E53935' : '#FFFFFF')
+    );
+    this.createInstancedBatch(
+      barrierGeom,
+      barrierMat,
+      this.gpBarrierTransforms,
+      colors,
+      true,
+      true,
+      this.gpBarriersGroup
+    );
+  }
+
+  private buildCoasterCloudIslands(): void {
+    const puffTransforms: THREE.Matrix4[] = [];
+    const puffColors: THREE.Color[] = [];
+    const dummy = new THREE.Object3D();
+    const pos = new THREE.Vector3();
+
+    const cloudTop = new THREE.Color('#FFFFFF');
+    const cloudUnder = new THREE.Color('#CFE9FF');
+    const cloudMid = new THREE.Color('#E8F5FF');
+
+    const count = 32;
+    for (let i = 0; i < count; i++) {
+      const t = i / (count - 1);
+      const s = THREE.MathUtils.lerp(45, this.length - 55, t);
+      const sample = this.sampleAt(s);
+      const side: -1 | 1 = i % 2 === 0 ? -1 : 1;
+      const latDist = this.roadHalfWidth + 18 + ((i * 11) % 26);
+      pos.copy(sample.position).addScaledVector(sample.right, side * latDist);
+      if (this.getRoadClearanceXZ(pos.x, pos.z).edgeClearance < 12) continue;
+
+      const yOffset = -9.5 + Math.sin(i * 1.7) * 7.5;
+      const basePosY = pos.y + yOffset;
+      const islandScale = 1.6 + (i % 4) * 0.45;
+
+      const puffs = [
+        { x: 0, y: 0.4, z: 0, sx: 4.8, sy: 2.4, sz: 4.2, col: cloudTop },
+        { x: -3.4, y: -0.3, z: 1.2, sx: 3.4, sy: 1.9, sz: 3.1, col: cloudMid },
+        { x: 3.6, y: -0.2, z: -0.9, sx: 3.6, sy: 2.0, sz: 3.2, col: cloudMid },
+        { x: 0.4, y: -1.1, z: 0.2, sx: 4.2, sy: 1.6, sz: 3.8, col: cloudUnder },
+        { x: -1.3, y: 1.35, z: -0.6, sx: 2.8, sy: 1.8, sz: 2.6, col: cloudTop },
+      ];
+
+      for (const pf of puffs) {
+        dummy.position.set(
+          pos.x + pf.x * islandScale,
+          basePosY + pf.y * islandScale,
+          pos.z + pf.z * islandScale
+        );
+        dummy.rotation.set(0, (i * 0.7) % (Math.PI * 2), 0);
+        dummy.scale.set(pf.sx * islandScale, pf.sy * islandScale, pf.sz * islandScale);
+        dummy.updateMatrix();
+        puffTransforms.push(dummy.matrix.clone());
+        puffColors.push(pf.col);
+      }
+    }
+
+    if (puffTransforms.length === 0) return;
+    const puffGeom = new THREE.SphereGeometry(1, 12, 10);
+    const puffMat = new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      emissive: '#CFE9FF',
+      emissiveIntensity: 0.16,
+      roughness: 0.88,
+      metalness: 0.0,
+    });
+    const mesh = this.createInstancedBatch(
+      puffGeom,
+      puffMat,
+      puffTransforms,
+      puffColors,
+      false,
+      false
+    );
+    if (mesh) {
+      mesh.userData.skipAO = true;
+    }
+  }
+
+  private createSafetyConeTexture(): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#FF6D00';
+      ctx.fillRect(0, 0, 64, 128);
+      // Dark/deep orange base skirt
+      ctx.fillStyle = '#E65100';
+      ctx.fillRect(0, 108, 64, 20);
+      // Two crisp white reflective stripes
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 34, 64, 18);
+      ctx.fillRect(0, 68, 64, 18);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.needsUpdate = true;
+    this.extraDisposableTextures.push(tex);
+    return tex;
+  }
+
+  private buildTracksideCones(riverS: number): void {
+    this.conesMutable.length = 0;
+    const selected: Array<{ s: number; side: -1 | 1 }> = [];
+    const startS = 84;
+    const endS = this.length - 84;
+
+    // Pass 1: Curve apex shoulders where |curvature| is pronounced
+    let lastPlacedS = -999;
+    for (let s = startS; s <= endS && selected.length < 44; s += 8) {
+      if (Math.abs(s - riverS) < 20) continue;
+      if (Math.abs(s - this.length * 0.85) < 16) continue;
+      if (s - lastPlacedS < 20) continue;
+      const ddx = this.getCurvatureAt(s);
+      if (Math.abs(ddx) > 0.0014) {
+        const side: -1 | 1 = ddx > 0 ? -1 : 1;
+        selected.push({ s, side });
+        lastPlacedS = s;
+      }
+    }
+
+    // Pass 2: Guarantee at least 28 cones on shorter/straighter tracks
+    if (selected.length < 28) {
+      const needed = 30 - selected.length;
+      const span = Math.max(40, endS - startS);
+      for (let k = 0; k < needed * 3 && selected.length < 32; k++) {
+        const s = startS + ((k + 0.5) / (needed * 3)) * span;
+        if (Math.abs(s - riverS) < 20) continue;
+        if (Math.abs(s - this.length * 0.85) < 16) continue;
+        if (selected.some((c) => Math.abs(c.s - s) < 15)) continue;
+        const ddx = this.getCurvatureAt(s);
+        const side: -1 | 1 = Math.abs(ddx) > 0.0002 ? (ddx > 0 ? -1 : 1) : k % 2 === 0 ? -1 : 1;
+        selected.push({ s, side });
+      }
+    }
+
+    selected.sort((a, b) => a.s - b.s);
+    const capped = selected.slice(0, 44);
+    if (capped.length === 0) return;
+
+    const coneProfile = [
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(0.42, 0.0),
+      new THREE.Vector2(0.43, 0.08),
+      new THREE.Vector2(0.32, 0.11),
+      new THREE.Vector2(0.28, 0.14),
+      new THREE.Vector2(0.11, 1.02),
+      new THREE.Vector2(0.075, 1.09),
+      new THREE.Vector2(0.0, 1.12),
+    ];
+    const coneGeom = new THREE.LatheGeometry(coneProfile, 14);
+    const coneTex = this.createSafetyConeTexture();
+    const coneMat = new THREE.MeshStandardMaterial({
+      map: coneTex,
+      roughness: 0.34,
+      metalness: 0.04,
+    });
+
+    const inst = new THREE.InstancedMesh(coneGeom, coneMat, capped.length);
+    inst.castShadow = true;
+    inst.receiveShadow = true;
+
+    const dummy = new THREE.Object3D();
+    const quat = new THREE.Quaternion();
+    const latMetersMag = this.roadHalfWidth - 1.35;
+
+    for (let i = 0; i < capped.length; i++) {
+      const item = capped[i];
+      const sample = this.sampleAt(item.s);
+      const latMeters = item.side * latMetersMag;
+      const worldPos = sample.position.clone().addScaledVector(sample.right, latMeters);
+
+      quat.setFromUnitVectors(WORLD_UP, sample.up);
+      dummy.position.copy(worldPos);
+      dummy.quaternion.copy(quat);
+      dummy.scale.setScalar(1);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+
+      this.conesMutable.push({
+        index: i,
+        s: item.s,
+        laneX: latMeters / this.roadHalfWidth,
+        worldPos,
+        active: true,
+      });
+    }
+
+    inst.instanceMatrix.needsUpdate = true;
+    this.coneMesh = inst;
+    this.group.add(inst);
   }
 
   private getWindmillResources() {
@@ -5400,8 +5924,9 @@ export class RallyTrack {
   public update(dt: number, time: number): void {
     if (this.disposed) return;
 
-    // Update vertex-wind sway shader uniform (flowers & tree canopies)
+    // Update vertex-wind sway shader uniform (flowers & tree canopies) & wet-road ripple timer
     this.windUniform.value = time;
+    this.roadTimeUniform.value = time;
 
     // Rotate windmill blades
     for (const blades of this.windmills) {
@@ -5551,6 +6076,10 @@ export class RallyTrack {
     this.woodMaterials = [];
     this.rampDeckMaterials = [];
     this.treesGroup = null;
+    this.gpBarriersGroup = null;
+    this.gpBarrierTransforms = [];
+    this.coneMesh = null;
+    this.conesMutable.length = 0;
     this.contactShadowSpecs = [];
     this.extraDisposableGeometries = [];
     this.extraDisposableMaterials = [];

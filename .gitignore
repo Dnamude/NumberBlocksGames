@@ -7,4 +7,7 @@ electron/node_modules
 .DS_Store
 *.log
 scripts/.voice-cache.json
+godot-ultra/assets/
+godot-ultra/.godot/
+godot-ultra/build/
 

@@ -229,12 +229,20 @@ interface KartMotionRig {
   purrOsc: OscillatorNode;
   purrFilter: BiquadFilterNode;
   purrGain: GainNode;
+  harmonicOsc: OscillatorNode;
+  harmonicFilter: BiquadFilterNode;
+  harmonicGain: GainNode;
+  subOsc: OscillatorNode;
+  subGain: GainNode;
   chugLfo: OscillatorNode;
   chugDepth: GainNode;
   boostOscA: OscillatorNode;
   boostOscB: OscillatorNode;
   boostFilter: BiquadFilterNode;
   boostGain: GainNode;
+  chirpNoise: AudioBufferSourceNode;
+  chirpFilter: BiquadFilterNode;
+  chirpGain: GainNode;
 }
 
 export class SoundEngine {
@@ -438,7 +446,8 @@ export class SoundEngine {
   public updateKartMotion(
     speedRatio: number,
     isAirborne: boolean,
-    isBoosting: boolean
+    isBoosting: boolean,
+    lateralSlip = 0
   ): void {
     if (this.disposed) return;
     if (!this.settings.sfxEnabled) {
@@ -454,24 +463,53 @@ export class SoundEngine {
     const rig = this.ensureKartMotionRig(ctx, this.sfxBus);
     const now = ctx.currentTime;
     const clampedSpeed = Math.max(0, Math.min(1.35, speedRatio));
-    const activeOnGround = clampedSpeed >= 0.05 && !isAirborne;
+    const isMoving = clampedSpeed >= 0.05;
 
-    if (!activeOnGround) {
+    if (!isMoving) {
       rig.purrGain.gain.setTargetAtTime(0, now, 0.055);
+      rig.harmonicGain.gain.setTargetAtTime(0, now, 0.055);
+      rig.subGain.gain.setTargetAtTime(0, now, 0.055);
       rig.boostGain.gain.setTargetAtTime(0, now, 0.055);
+      rig.chirpGain.gain.setTargetAtTime(0, now, 0.045);
       return;
     }
 
-    // Cozy pedal-kart wheel purr + gentle pedal chug cadence
-    const baseFreq = 46 + clampedSpeed * 44 + (isBoosting ? 18 : 0);
+    // 3-layer harmonic pedal-kart engine: warm triangle fundamental + filtered sawtooth 2nd harmonic + gentle sub-octave rumble
+    const airPitchLift = isAirborne ? 1.18 : 1.0;
+    const airVolScale = isAirborne ? 0.56 : 1.0;
+    const baseFreq = (48 + clampedSpeed * 46 + (isBoosting ? 18 : 0)) * airPitchLift;
     const chugHz = 5.5 + clampedSpeed * 8.5 + (isBoosting ? 3.0 : 0);
-    const filterHz = 180 + clampedSpeed * 260 + (isBoosting ? 140 : 0);
-    const targetPurr = 0.022 + Math.min(1, clampedSpeed) * 0.038;
+    const filterHz = 190 + clampedSpeed * 280 + (isBoosting ? 150 : 0);
+    const targetPurr = (0.02 + Math.min(1, clampedSpeed) * 0.036) * airVolScale;
 
     rig.purrOsc.frequency.setTargetAtTime(baseFreq, now, 0.06);
     rig.chugLfo.frequency.setTargetAtTime(chugHz, now, 0.06);
     rig.purrFilter.frequency.setTargetAtTime(filterHz, now, 0.06);
     rig.purrGain.gain.setTargetAtTime(targetPurr, now, 0.06);
+
+    // Layer 2: Soft sawtooth 2nd harmonic through dynamic lowpass
+    const harmCutoff = 175 + clampedSpeed * 440 + (isBoosting ? 240 : 0);
+    const targetHarm = (0.008 + Math.min(1, clampedSpeed) * 0.018 + (isBoosting ? 0.006 : 0)) * airVolScale;
+    rig.harmonicOsc.frequency.setTargetAtTime(baseFreq * 2.0, now, 0.06);
+    rig.harmonicFilter.frequency.setTargetAtTime(harmCutoff, now, 0.06);
+    rig.harmonicGain.gain.setTargetAtTime(targetHarm, now, 0.06);
+
+    // Layer 3: Gentle sub-octave warmth (softened while airborne)
+    const targetSub = (0.012 + Math.min(1, clampedSpeed) * 0.018) * (isAirborne ? 0.3 : 1.0);
+    rig.subOsc.frequency.setTargetAtTime(baseFreq * 0.5, now, 0.06);
+    rig.subGain.gain.setTargetAtTime(targetSub, now, 0.06);
+
+    // Bandpass-filtered rubber tire chirp modulated smoothly by cornering lateralSlip (capped <= 0.045)
+    const clampedSlip = Math.max(0, Math.min(1.5, lateralSlip));
+    if (!isAirborne && clampedSpeed >= 0.14 && clampedSlip > 0.28) {
+      const slipNorm = Math.min(1, (clampedSlip - 0.28) / 0.68);
+      const chirpHz = 1120 + slipNorm * 680 + clampedSpeed * 160;
+      const chirpVol = Math.min(0.045, slipNorm * 0.045);
+      rig.chirpFilter.frequency.setTargetAtTime(chirpHz, now, 0.05);
+      rig.chirpGain.gain.setTargetAtTime(chirpVol, now, 0.05);
+    } else {
+      rig.chirpGain.gain.setTargetAtTime(0, now, 0.045);
+    }
 
     // Sparkling rainbow shimmer when boosting
     if (isBoosting) {
@@ -900,6 +938,47 @@ export class SoundEngine {
     chimes.forEach((hz, idx) => {
       this.playGlockenspielNote(ctx, this.sfxBus!, hz, now + 0.14 + idx * 0.075, 0.35, 0.14);
     });
+  }
+
+  public playConeBonk(): void {
+    if (this.disposed || !this.settings.sfxEnabled) return;
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.sfxBus) return;
+
+    const now = ctx.currentTime;
+
+    // 1. Playful hollow rubber boink-pop
+    const boink = ctx.createOscillator();
+    const boinkGain = ctx.createGain();
+    boink.type = 'sine';
+    boink.frequency.setValueAtTime(210, now);
+    boink.frequency.exponentialRampToValueAtTime(420, now + 0.055);
+    boink.frequency.exponentialRampToValueAtTime(170, now + 0.17);
+
+    boinkGain.gain.setValueAtTime(0.001, now);
+    boinkGain.gain.linearRampToValueAtTime(0.24, now + 0.012);
+    boinkGain.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+
+    boink.connect(boinkGain);
+    boinkGain.connect(this.sfxBus);
+    boink.start(now);
+    boink.stop(now + 0.21);
+
+    // 2. Crisp hollow plastic pop accent
+    const pop = ctx.createOscillator();
+    const popGain = ctx.createGain();
+    pop.type = 'triangle';
+    pop.frequency.setValueAtTime(360, now + 0.01);
+    pop.frequency.exponentialRampToValueAtTime(135, now + 0.095);
+
+    popGain.gain.setValueAtTime(0.001, now + 0.01);
+    popGain.gain.linearRampToValueAtTime(0.16, now + 0.018);
+    popGain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+
+    pop.connect(popGain);
+    popGain.connect(this.sfxBus);
+    pop.start(now + 0.01);
+    pop.stop(now + 0.13);
   }
 
   public playRampLaunch(): void {
@@ -1444,6 +1523,7 @@ export class SoundEngine {
 
     const now = ctx.currentTime;
 
+    // Layer 1: Warm triangle fundamental
     const purrOsc = ctx.createOscillator();
     purrOsc.type = 'triangle';
     purrOsc.frequency.setValueAtTime(52, now);
@@ -1471,6 +1551,34 @@ export class SoundEngine {
     purrFilter.connect(purrGain);
     purrGain.connect(dest);
 
+    // Layer 2: Soft sawtooth 2nd harmonic filtered through dynamic lowpass
+    const harmonicOsc = ctx.createOscillator();
+    harmonicOsc.type = 'sawtooth';
+    harmonicOsc.frequency.setValueAtTime(104, now);
+
+    const harmonicFilter = ctx.createBiquadFilter();
+    harmonicFilter.type = 'lowpass';
+    harmonicFilter.frequency.setValueAtTime(240, now);
+    harmonicFilter.Q.setValueAtTime(1.3, now);
+
+    const harmonicGain = ctx.createGain();
+    harmonicGain.gain.setValueAtTime(0, now);
+
+    harmonicOsc.connect(harmonicFilter);
+    harmonicFilter.connect(harmonicGain);
+    harmonicGain.connect(dest);
+
+    // Layer 3: Gentle sub-octave rumble
+    const subOsc = ctx.createOscillator();
+    subOsc.type = 'sine';
+    subOsc.frequency.setValueAtTime(26, now);
+
+    const subGain = ctx.createGain();
+    subGain.gain.setValueAtTime(0, now);
+
+    subOsc.connect(subGain);
+    subGain.connect(dest);
+
     // Boost shimmer layer (warm fifth harmonic)
     const boostOscA = ctx.createOscillator();
     boostOscA.type = 'sine';
@@ -1493,21 +1601,49 @@ export class SoundEngine {
     boostFilter.connect(boostGain);
     boostGain.connect(dest);
 
+    // Bandpass-filtered rubber tire chirp noise channel
+    const chirpNoise = ctx.createBufferSource();
+    chirpNoise.buffer = this.getNoiseBuffer(ctx);
+    chirpNoise.loop = true;
+
+    const chirpFilter = ctx.createBiquadFilter();
+    chirpFilter.type = 'bandpass';
+    chirpFilter.frequency.setValueAtTime(1320, now);
+    chirpFilter.Q.setValueAtTime(3.2, now);
+
+    const chirpGain = ctx.createGain();
+    chirpGain.gain.setValueAtTime(0, now);
+
+    chirpNoise.connect(chirpFilter);
+    chirpFilter.connect(chirpGain);
+    chirpGain.connect(dest);
+
     purrOsc.start(now);
+    harmonicOsc.start(now);
+    subOsc.start(now);
     chugLfo.start(now);
     boostOscA.start(now);
     boostOscB.start(now);
+    chirpNoise.start(now);
 
     this.kartRig = {
       purrOsc,
       purrFilter,
       purrGain,
+      harmonicOsc,
+      harmonicFilter,
+      harmonicGain,
+      subOsc,
+      subGain,
       chugLfo,
       chugDepth,
       boostOscA,
       boostOscB,
       boostFilter,
       boostGain,
+      chirpNoise,
+      chirpFilter,
+      chirpGain,
     };
 
     return this.kartRig;
@@ -1518,7 +1654,10 @@ export class SoundEngine {
     try {
       const now = this.ctx.currentTime;
       this.kartRig.purrGain.gain.setTargetAtTime(0, now, 0.04);
+      this.kartRig.harmonicGain.gain.setTargetAtTime(0, now, 0.04);
+      this.kartRig.subGain.gain.setTargetAtTime(0, now, 0.04);
       this.kartRig.boostGain.gain.setTargetAtTime(0, now, 0.04);
+      this.kartRig.chirpGain.gain.setTargetAtTime(0, now, 0.04);
     } catch {
       // Ignore
     }
@@ -1532,12 +1671,20 @@ export class SoundEngine {
       rig.purrOsc,
       rig.purrFilter,
       rig.purrGain,
+      rig.harmonicOsc,
+      rig.harmonicFilter,
+      rig.harmonicGain,
+      rig.subOsc,
+      rig.subGain,
       rig.chugLfo,
       rig.chugDepth,
       rig.boostOscA,
       rig.boostOscB,
       rig.boostFilter,
       rig.boostGain,
+      rig.chirpNoise,
+      rig.chirpFilter,
+      rig.chirpGain,
     ];
     for (const node of nodes) {
       try {

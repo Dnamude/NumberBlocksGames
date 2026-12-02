@@ -4,6 +4,7 @@ export interface GamepadSnapshot {
   jumpPressed: boolean;
   boostPressed: boolean;
   driftHeld: boolean;
+  powerPressed: boolean;
   pausePressed: boolean;
   photoPressed: boolean;
 }
@@ -13,6 +14,7 @@ const STICK_DEADZONE = 0.16;
 export class GamepadController {
   private prevJump = false;
   private prevBoost = false;
+  private prevPower = false;
   private prevPause = false;
   private prevPhoto = false;
   private activeGamepadIndex: number | null = null;
@@ -24,6 +26,7 @@ export class GamepadController {
       jumpPressed: false,
       boostPressed: false,
       driftHeld: false,
+      powerPressed: false,
       pausePressed: false,
       photoPressed: false,
     };
@@ -73,7 +76,8 @@ export class GamepadController {
     // 0: A / Cross (Jump)
     // 1: B / Circle (Drift)
     // 2: X / Square (Boost)
-    // 3: Y / Triangle (Photo)
+    // 3: Y / Triangle (Active Power)
+    // 4: LB / L1 (Active Power)
     // 5: RB / R1 (Drift)
     // 7: RT / R2 (Drift)
     // 8: Back / Select (Photo)
@@ -85,16 +89,19 @@ export class GamepadController {
       this.isPressed(gp, 5) ||
       this.isPressed(gp, 7) ||
       (gp.buttons[7]?.value ?? 0) > 0.35;
+    const powerDown = this.isPressed(gp, 4) || this.isPressed(gp, 3);
     const pauseDown = this.isPressed(gp, 9);
-    const photoDown = this.isPressed(gp, 3) || this.isPressed(gp, 8);
+    const photoDown = this.isPressed(gp, 8);
 
     const jumpPressed = jumpDown && !this.prevJump;
     const boostPressed = boostDown && !this.prevBoost;
+    const powerPressed = powerDown && !this.prevPower;
     const pausePressed = pauseDown && !this.prevPause;
     const photoPressed = photoDown && !this.prevPhoto;
 
     this.prevJump = jumpDown;
     this.prevBoost = boostDown;
+    this.prevPower = powerDown;
     this.prevPause = pauseDown;
     this.prevPhoto = photoDown;
 
@@ -104,6 +111,7 @@ export class GamepadController {
       jumpPressed,
       boostPressed,
       driftHeld,
+      powerPressed,
       pausePressed,
       photoPressed,
     };
@@ -184,6 +192,7 @@ export class GamepadController {
   private resetEdges(): void {
     this.prevJump = false;
     this.prevBoost = false;
+    this.prevPower = false;
     this.prevPause = false;
     this.prevPhoto = false;
   }

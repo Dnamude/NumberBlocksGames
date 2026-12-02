@@ -74,6 +74,10 @@ function loadSavedSettings(): ParentSettings {
         rawParsed.countArchBehavior === 'transform'
           ? rawParsed.countArchBehavior
           : DEFAULT_PARENT_SETTINGS.countArchBehavior,
+      weather:
+        rawParsed.weather === 'clear' || rawParsed.weather === 'sunshower'
+          ? rawParsed.weather
+          : DEFAULT_PARENT_SETTINGS.weather,
     };
     if (
       merged.maxCountTarget !== 5 &&
@@ -199,6 +203,10 @@ function bootstrap(): void {
       sound.unlock();
       sim?.setTouchInput(patch);
     },
+    onTriggerPower: () => {
+      sound.unlock();
+      sim?.triggerActivePower();
+    },
     onPauseToggle: () => {
       sim?.togglePause();
     },
@@ -283,6 +291,13 @@ function bootstrap(): void {
       case 'ShiftRight':
         sim.setKeyboardInput({ drift: true });
         break;
+      case 'KeyE':
+      case 'KeyF':
+        if (screen === 'playing' || screen === 'countdown') {
+          e.preventDefault();
+        }
+        sim.setKeyboardInput({ power: true });
+        break;
       case 'KeyP':
         if (IS_DESKTOP_EDITION && !e.repeat && (screen === 'playing' || screen === 'countdown')) {
           e.preventDefault();
@@ -346,6 +361,10 @@ function bootstrap(): void {
       case 'ShiftRight':
         sim.setKeyboardInput({ drift: false });
         break;
+      case 'KeyE':
+      case 'KeyF':
+        sim.setKeyboardInput({ power: false });
+        break;
       default:
         break;
     }
@@ -358,6 +377,7 @@ function bootstrap(): void {
       jump: false,
       boost: false,
       drift: false,
+      power: false,
       steerAnalog: 0,
     });
     sim?.setTouchInput({ dragSteerX: null });

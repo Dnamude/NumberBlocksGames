@@ -140,7 +140,18 @@ export class NumberblockRig {
   private currentLayoutOverride?: NumberblockLayoutOverride;
   private readonly bodyGroup: THREE.Group;
   private faceGroup: THREE.Group;
+  private readonly eyeGroups: THREE.Group[] = [];
   private readonly eyelids: THREE.Mesh[] = [];
+  private readonly eyebrows: Array<{
+    mesh: THREE.Mesh;
+    side: number;
+    baseY: number;
+    baseRotZ: number;
+  }> = [];
+  private mouthGroup: THREE.Group | null = null;
+  private smileMesh: THREE.Mesh | null = null;
+  private oMouthMesh: THREE.Mesh | null = null;
+  private tongueMesh: THREE.Mesh | null = null;
   private readonly pupilEntries: Array<{ mesh: THREE.Mesh; baseX: number }> = [];
   private smoothedSteerLook = 0;
   private leftArm: THREE.Group;
@@ -478,7 +489,13 @@ export class NumberblockRig {
     this.bodyGroup.clear();
     this.blockMeshes.length = 0;
     this.blockBaseColors.length = 0;
+    this.eyeGroups.length = 0;
     this.eyelids.length = 0;
+    this.eyebrows.length = 0;
+    this.mouthGroup = null;
+    this.smileMesh = null;
+    this.oMouthMesh = null;
+    this.tongueMesh = null;
     this.pupilEntries.length = 0;
     this.tentacles.length = 0;
     this.rocketFlames.length = 0;
@@ -547,6 +564,7 @@ export class NumberblockRig {
       eyeGroup.add(lid);
       this.eyelids.push(lid);
 
+      this.eyeGroups.push(eyeGroup);
       this.faceGroup.add(eyeGroup);
     } else {
       // Expressive pair of eyes for 2-20, scaling spread cleanly for 1-4 wide formations
@@ -598,29 +616,100 @@ export class NumberblockRig {
         eyeGroup.add(lid);
         this.eyelids.push(lid);
 
+        this.eyeGroups.push(eyeGroup);
         this.faceGroup.add(eyeGroup);
       }
     }
 
-    // Cheerful curved smile
+    // Sculpted rounded 3D eyebrows (1 expressive arched brow on One, 2 brow bars on 2..20)
+    const browColor =
+      id === 4
+        ? new THREE.Color('#1B5E20')
+        : id === 6
+          ? new THREE.Color('#4A148C')
+          : id === 9
+            ? new THREE.Color('#424242')
+            : id === 10 || id === 1
+              ? new THREE.Color('#9E1C1C')
+              : new THREE.Color(primaryColor).lerp(new THREE.Color('#181C24'), 0.58);
+    const browMat = new THREE.MeshPhysicalMaterial({
+      color: browColor,
+      clearcoat: 0.42,
+      roughness: 0.28,
+    });
+
+    if (id === 1) {
+      const browGeo = new RoundedBoxGeometry(s * 0.28, s * 0.058, s * 0.055, 2, s * 0.015);
+      const brow = new THREE.Mesh(browGeo, browMat);
+      const baseY = s * 0.325;
+      const baseRotZ = 0.04;
+      brow.position.set(0, baseY, s * 0.036);
+      brow.rotation.z = baseRotZ;
+      this.faceGroup.add(brow);
+      this.eyebrows.push({ mesh: brow, side: 0, baseY, baseRotZ });
+    } else {
+      const browSpread =
+        columns >= 4
+          ? s * 0.42
+          : columns === 3
+            ? s * 0.34
+            : columns === 2
+              ? s * 0.25
+              : s * 0.21;
+      const browW = id === 4 ? s * 0.26 : id === 9 ? s * 0.28 : s * 0.215;
+      const browH = id === 4 ? s * 0.085 : id === 9 ? s * 0.095 : s * 0.058;
+      const browY = id === 2 ? s * 0.295 : id === 9 ? s * 0.29 : s * 0.28;
+      const browZ = id === 10 ? s * 0.048 : s * 0.038;
+      const browGeo = new RoundedBoxGeometry(browW, browH, s * 0.055, 2, s * 0.014);
+
+      for (const side of [-1, 1]) {
+        const brow = new THREE.Mesh(browGeo, browMat);
+        const baseRotZ = id === 4 ? -side * 0.08 : side * 0.12;
+        brow.position.set(side * browSpread, browY, browZ);
+        brow.rotation.z = baseRotZ;
+        this.faceGroup.add(brow);
+        this.eyebrows.push({ mesh: brow, side, baseY: browY, baseRotZ });
+      }
+    }
+
+    // Animated Mouth Group (cheerful smile + cute tongue + surprised "O" mouth)
     const smileRadius =
       id === 1 ? s * 0.145 : columns >= 4 ? s * 0.21 : columns === 3 ? s * 0.18 : s * 0.155;
     const smileY = id === 1 ? -s * 0.12 : -s * 0.11;
     const mouthMat = new THREE.MeshStandardMaterial({ color: '#2B1B24', roughness: 0.35 });
+    const tongueMat = new THREE.MeshStandardMaterial({ color: '#FF6B8B', roughness: 0.3 });
+
+    const mouthGroup = new THREE.Group();
+    mouthGroup.position.set(0, smileY, s * 0.018);
+
     const smile = new THREE.Mesh(
       new THREE.TorusGeometry(smileRadius, s * 0.024, 10, 24, Math.PI),
       mouthMat
     );
     smile.rotation.z = Math.PI;
-    smile.position.set(0, smileY, s * 0.018);
-    this.faceGroup.add(smile);
+    mouthGroup.add(smile);
 
-    // Cute tiny tongue inside smile
-    const tongueMat = new THREE.MeshStandardMaterial({ color: '#FF6B8B', roughness: 0.3 });
     const tongue = new THREE.Mesh(new THREE.SphereGeometry(s * 0.042, 10, 10), tongueMat);
     tongue.scale.set(1.2, 0.65, 0.5);
-    tongue.position.set(0, smileY - smileRadius * 0.72, s * 0.025);
-    this.faceGroup.add(tongue);
+    tongue.position.set(0, -smileRadius * 0.72, s * 0.007);
+    mouthGroup.add(tongue);
+
+    const oMouth = new THREE.Mesh(
+      new THREE.TorusGeometry(s * 0.085, s * 0.024, 10, 22),
+      mouthMat
+    );
+    oMouth.position.set(0, -s * 0.03, s * 0.006);
+    const oInterior = new THREE.Mesh(new THREE.CircleGeometry(s * 0.075, 16), mouthMat);
+    oInterior.position.set(0, 0, -s * 0.004);
+    oMouth.add(oInterior);
+    oMouth.visible = false;
+    mouthGroup.add(oMouth);
+
+    this.faceGroup.add(mouthGroup);
+    this.mouthGroup = mouthGroup;
+    this.smileMesh = smile;
+    this.tongueMesh = tongue;
+    this.oMouthMesh = oMouth;
 
     // Rosy cheeks
     const cheekColor = id === 1 || id === 8 ? '#FF8A80' : '#FF7EB6';
@@ -781,22 +870,7 @@ export class NumberblockRig {
       }
 
       case 'square-brows': {
-        // Four's bold dark-green square eyebrows
-        const browMat = new THREE.MeshPhysicalMaterial({
-          color: '#1B5E20',
-          clearcoat: 0.4,
-          roughness: 0.3,
-        });
-        const spread = s * 0.25;
-        for (const side of [-1, 1]) {
-          const brow = new THREE.Mesh(
-            new RoundedBoxGeometry(s * 0.26, s * 0.085, s * 0.06, 2, s * 0.015),
-            browMat
-          );
-          brow.position.set(side * spread, s * 0.28, s * 0.03);
-          brow.rotation.z = -side * 0.08;
-          this.faceGroup.add(brow);
-        }
+        // Four's animated square eyebrows are built and registered in buildFace()
         break;
       }
 
@@ -823,21 +897,7 @@ export class NumberblockRig {
       }
 
       case 'dice': {
-        // Six gets cute purple eyebrows above her eyes
-        const browMat = new THREE.MeshPhysicalMaterial({
-          color: '#4A148C',
-          clearcoat: 0.45,
-          roughness: 0.28,
-        });
-        for (const side of [-1, 1]) {
-          const brow = new THREE.Mesh(
-            new RoundedBoxGeometry(s * 0.21, s * 0.06, s * 0.05, 2, s * 0.012),
-            browMat
-          );
-          brow.position.set(side * s * 0.25, s * 0.27, s * 0.03);
-          brow.rotation.z = side * 0.12;
-          this.faceGroup.add(brow);
-        }
+        // Six's animated eyebrows are built and registered in buildFace()
         break;
       }
 
@@ -925,22 +985,7 @@ export class NumberblockRig {
       }
 
       case 'grey-square': {
-        // Nine's thick expressive dark-grey eyebrows
-        const browMat = new THREE.MeshPhysicalMaterial({
-          color: '#424242',
-          clearcoat: 0.35,
-          roughness: 0.35,
-        });
-        const spread = s * 0.25;
-        for (const side of [-1, 1]) {
-          const brow = new THREE.Mesh(
-            new RoundedBoxGeometry(s * 0.28, s * 0.095, s * 0.06, 2, s * 0.015),
-            browMat
-          );
-          brow.position.set(side * spread, s * 0.29, s * 0.03);
-          brow.rotation.z = side * 0.14;
-          this.faceGroup.add(brow);
-        }
+        // Nine's animated thick eyebrows are built and registered in buildFace()
         break;
       }
 
@@ -1660,14 +1705,91 @@ export class NumberblockRig {
       entry.mesh.position.x = entry.baseX + pupilShiftX;
     }
 
-    // Periodic blinking (~3.2s cycle)
+    // Periodic blinking (~3.2s cycle) + expressive face states
     const blinkCycle = (t % 3.2) / 3.2;
     const isBlinking = blinkCycle > 0.94;
     const blinkAmount = isBlinking
       ? Math.sin(((blinkCycle - 0.94) / 0.06) * Math.PI)
       : 0;
-    for (const lid of this.eyelids) {
-      lid.scale.y = 0.05 + blinkAmount * 0.95;
+
+    if (animState === 'sneeze') {
+      for (const eyeGrp of this.eyeGroups) {
+        eyeGrp.scale.set(1.06, 0.14, 1);
+      }
+      for (const lid of this.eyelids) {
+        lid.scale.y = 0.14;
+      }
+    } else if (animState === 'bump') {
+      for (const eyeGrp of this.eyeGroups) {
+        eyeGrp.scale.set(1.12, 1.16, 1);
+      }
+      for (const lid of this.eyelids) {
+        lid.scale.y = 0.02;
+      }
+    } else {
+      for (const eyeGrp of this.eyeGroups) {
+        eyeGrp.scale.set(1, 1, 1);
+      }
+      for (const lid of this.eyelids) {
+        lid.scale.y = 0.05 + blinkAmount * 0.95;
+      }
+    }
+
+    // Expressive 3D Eyebrow animation
+    const s = this.blockSize;
+    for (const brow of this.eyebrows) {
+      let yOff = 0;
+      let rotZ = brow.baseRotZ;
+      if (animState === 'idle') {
+        yOff = Math.sin(t * 2.2) * s * 0.008;
+      } else if (animState === 'racing') {
+        yOff = -s * 0.018;
+        rotZ = brow.side === 0 ? 0.06 : brow.baseRotZ - brow.side * 0.22;
+      } else if (animState === 'bump') {
+        yOff = s * 0.065;
+        rotZ = brow.side === 0 ? 0.12 : brow.baseRotZ + brow.side * 0.24;
+      } else if (animState === 'sneeze') {
+        yOff = -s * 0.045;
+        rotZ = brow.side === 0 ? -0.16 : brow.baseRotZ - brow.side * 0.34;
+      } else if (animState === 'celebrate') {
+        yOff = s * 0.055 + Math.abs(Math.sin(t * 7.5)) * s * 0.025;
+        rotZ = brow.side === 0 ? 0.08 : brow.baseRotZ + brow.side * 0.14;
+      }
+      brow.mesh.position.y = brow.baseY + yOff;
+      brow.mesh.rotation.z = rotZ;
+    }
+
+    // Expressive Mouth scaling & shape ("O" mouth on bump/sneeze, eager grin on racing, cheering smile on celebrate)
+    if (this.mouthGroup && this.smileMesh && this.oMouthMesh && this.tongueMesh) {
+      if (animState === 'bump') {
+        this.smileMesh.visible = false;
+        this.tongueMesh.visible = false;
+        this.oMouthMesh.visible = true;
+        const pulse = 1 + Math.sin(t * 16) * 0.12;
+        this.mouthGroup.scale.set(1.05 * pulse, 1.15 * pulse, 1);
+      } else if (animState === 'sneeze') {
+        this.smileMesh.visible = false;
+        this.tongueMesh.visible = false;
+        this.oMouthMesh.visible = true;
+        this.mouthGroup.scale.set(0.75, 0.65 + Math.abs(Math.sin(t * 18)) * 0.45, 1);
+      } else if (animState === 'celebrate') {
+        this.smileMesh.visible = true;
+        this.tongueMesh.visible = true;
+        this.oMouthMesh.visible = false;
+        const cheer = 1 + Math.abs(Math.sin(t * 7.5)) * 0.12;
+        this.mouthGroup.scale.set(1.24 * cheer, 1.28 * cheer, 1);
+      } else if (animState === 'racing') {
+        this.smileMesh.visible = true;
+        this.tongueMesh.visible = true;
+        this.oMouthMesh.visible = false;
+        const excited = 1 + Math.max(0, Math.sin(t * 6.5)) * 0.14;
+        this.mouthGroup.scale.set(1.12 * excited, 1.06, 1);
+      } else {
+        this.smileMesh.visible = true;
+        this.tongueMesh.visible = true;
+        this.oMouthMesh.visible = false;
+        this.mouthGroup.scale.set(1, 1, 1);
+      }
     }
 
     // Reset body transforms smoothly

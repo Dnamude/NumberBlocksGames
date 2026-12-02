@@ -367,7 +367,7 @@ export class DesktopHud {
     this.controlHintEl = el(
       'div',
       'nb-console-hint-pill',
-      'A/D Steer • SPACE Hop • SHIFT Drift • P Photo'
+      'A/D Steer • SPACE Hop • SHIFT Drift • E Power • P Photo'
     );
 
     speedoWrap.append(speedoCard, this.controlHintEl);
@@ -575,15 +575,21 @@ export class DesktopHud {
     const driftTier = hud.driftTier ?? 0;
     const driftCharge = Math.max(0, Math.min(1, hud.driftCharge ?? 0));
     const boosting = Boolean(hud.isBoosting);
+    const slipstreaming =
+      Boolean(hud.isSlipstreaming) || (hud.slipstreamCharge ?? 0) > 0.25;
 
     if (this.speedoCard) {
       this.speedoCard.classList.toggle('is-boosting', boosting);
       this.speedoCard.classList.toggle('is-drifting', driftTier > 0 || driftCharge > 0.04);
+      this.speedoCard.classList.toggle('is-slipstreaming', slipstreaming);
     }
     if (this.speedoBoostTag) {
       if (boosting) {
         this.speedoBoostTag.textContent = 'TURBO!';
         this.speedoBoostTag.className = 'nb-speedo-boost-tag is-active is-turbo';
+      } else if (slipstreaming) {
+        this.speedoBoostTag.textContent = 'SLIPSTREAM';
+        this.speedoBoostTag.className = 'nb-speedo-boost-tag is-active is-slipstream';
       } else if (driftTier === 3) {
         this.speedoBoostTag.textContent = 'ULTRA MT';
         this.speedoBoostTag.className = 'nb-speedo-boost-tag is-active is-tier-3';
@@ -618,8 +624,8 @@ export class DesktopHud {
     if (this.lastGamepadPrompt !== useGamepad && this.controlHintEl) {
       this.lastGamepadPrompt = useGamepad;
       this.controlHintEl.textContent = useGamepad
-        ? 'L-Stick Steer • A Hop • RB/B Drift • Y Photo'
-        : 'A/D Steer • SPACE Hop • SHIFT Drift • P Photo';
+        ? 'L-Stick Steer • A Hop • RB/B Drift • LB/Y Power'
+        : 'A/D Steer • SPACE Hop • SHIFT Drift • E Power • P Photo';
     }
 
     if (hud.courseLayout && hud.courseLayout !== this.currentCourseLayout) {

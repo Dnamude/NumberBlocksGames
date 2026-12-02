@@ -7,14 +7,90 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag name (e.g. v2.0.0-desktop-ultra)'
+        description: 'Release tag name (e.g. v3.0.0-native-ultra)'
         required: false
-        default: 'v2.0.0-desktop-ultra'
+        default: 'v3.0.0-native-ultra'
         type: string
 
 jobs:
+  build-godot-native:
+    name: Build Native Godot 4 Ultra (Linux / Windows / macOS)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install root dependencies (for GLB dequantize sync)
+        run: npm ci
+
+      - name: Sync Godot 4 Ultra assets
+        run: node scripts/sync-godot-assets.mjs
+
+      - name: Cache Godot 4.7.2-stable CLI & Export Templates
+        id: godot-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            /home/runner/.local/bin/godot4
+            /home/runner/.local/share/godot/export_templates/4.7.2.stable
+          key: godot-4.7.2-stable-linux-x64-v1
+
+      - name: Download Godot 4.7.2-stable CLI & Templates
+        if: steps.godot-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$HOME/.local/bin" "$HOME/.local/share/godot/export_templates/4.7.2.stable" /tmp/godot_dl
+          curl -fSL "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64.zip" -o /tmp/godot_dl/godot.zip
+          unzip -q /tmp/godot_dl/godot.zip -d /tmp/godot_dl/cli
+          mv /tmp/godot_dl/cli/Godot_v4.7.2-stable_linux.x86_64 "$HOME/.local/bin/godot4"
+          chmod +x "$HOME/.local/bin/godot4"
+
+          curl -fSL "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_export_templates.tpz" -o /tmp/godot_dl/templates.tpz
+          unzip -q /tmp/godot_dl/templates.tpz -d /tmp/godot_dl/tpl
+          mv /tmp/godot_dl/tpl/templates/* "$HOME/.local/share/godot/export_templates/4.7.2.stable/"
+          rm -rf /tmp/godot_dl
+
+      - name: Import Godot 4 Ultra project & validate scripts
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          godot4 --headless --path godot-ultra --import
+          for f in godot-ultra/autoload/*.gd godot-ultra/scripts/*.gd; do
+            echo "Checking $f"
+            godot4 --headless --path godot-ultra --check-only -s "$f"
+          done
+
+      - name: Export Linux, Windows & macOS Native Ultra binaries
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          mkdir -p godot-release-out/linux godot-release-out/windows godot-release-out/macos godot-archives
+
+          godot4 --headless --path godot-ultra --export-release "Linux/X11" "$(pwd)/godot-release-out/linux/NumberblockRallyUltra.x86_64"
+          chmod +x godot-release-out/linux/NumberblockRallyUltra.x86_64
+          tar -czf godot-archives/NumberblockRally-NativeUltra-Linux-x86_64.tar.gz -C godot-release-out/linux .
+
+          godot4 --headless --path godot-ultra --export-release "Windows Desktop" "$(pwd)/godot-release-out/windows/NumberblockRallyUltra.exe"
+          (cd godot-release-out/windows && zip -qr ../../godot-archives/NumberblockRally-NativeUltra-Windows-x64.zip .)
+
+          godot4 --headless --path godot-ultra --export-release "macOS" "$(pwd)/godot-release-out/macos/NumberblockRallyUltra.zip"
+          cp godot-release-out/macos/NumberblockRallyUltra.zip godot-archives/NumberblockRally-NativeUltra-macOS-Universal.zip
+
+      - name: Upload Native Godot 4 Ultra artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: godot-native-ultra
+          path: |
+            godot-archives/NumberblockRally-NativeUltra-Linux-x86_64.tar.gz
+            godot-archives/NumberblockRally-NativeUltra-Windows-x64.zip
+            godot-archives/NumberblockRally-NativeUltra-macOS-Universal.zip
+          if-no-files-found: error
+
   build-desktop:
-    name: Build Desktop (${{ matrix.os }})
+    name: Build Electron Desktop (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -64,7 +140,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: build-desktop
+    needs: [build-godot-native, build-desktop]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -82,7 +158,7 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TAG="${{ inputs.tag_name }}"
             if [ -z "$TAG" ]; then
-              TAG="v2.0.0-desktop-ultra"
+              TAG="v3.0.0-native-ultra"
             fi
           else
             TAG="${{ github.ref_name }}"
@@ -93,17 +169,18 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: Numberblock Rally! Desktop Ultra (${{ steps.meta.outputs.tag }})
+          name: Numberblock Rally! Native Ultra (${{ steps.meta.outputs.tag }})
           files: release-files/*
           generate_release_notes: true
           body: |
-            ## Numberblock Rally! — Desktop Ultra Edition
+            ## Numberblock Rally! — Native Godot 4 Ultra + Desktop Edition
 
-            Offline standalone 3D desktop app with bundled fonts, hardware-accelerated WebGL2 rendering, native PNG photo saving, and instant fullscreen (`F11` / `Cmd+Ctrl+F`).
+            ### Native Godot 4 Ultra (Recommended — Vulkan / Metal / DX12 + Jolt 3D Physics + SDFGI / SSR)
+            - **Windows (`x64`)**: `NumberblockRally-NativeUltra-Windows-x64.zip` — extract and run `NumberblockRallyUltra.exe`.
+            - **macOS (Universal Apple Silicon + Intel)**: `NumberblockRally-NativeUltra-macOS-Universal.zip` — unzip and launch (on first launch, Right-Click → Open if unsigned).
+            - **Linux (`x86_64`)**: `NumberblockRally-NativeUltra-Linux-x86_64.tar.gz` — extract and run `./NumberblockRallyUltra.x86_64`.
 
-            ### Download & Install
-
-            - **macOS (Apple Silicon `arm64` & Intel `x64`)**: Download the `.dmg` (or `.zip`) matching your Mac.
-              - *Note on unsigned build*: Because this community release is ad-hoc signed without an Apple Developer ID, on first launch **Right-Click (or Control-Click) the app in Applications → Open → Open** (or allow in *System Settings → Privacy & Security*).
-            - **Windows (`x64`)**: Download the `.exe` installer (NSIS) for a Start Menu shortcut, or the portable `.exe` to run directly without installing.
-            - **Linux (`x64`)**: Download the `.AppImage` (`chmod +x` and run) or extract the `.tar.gz` archive.
+            ### Electron WebGL2 Fallback Edition
+            - **macOS**: `.dmg` / `.zip` installers
+            - **Windows**: `.exe` NSIS / portable installer
+            - **Linux**: `.AppImage` / `.tar.gz`
