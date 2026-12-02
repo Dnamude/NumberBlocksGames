@@ -60,8 +60,9 @@ jobs:
           export PATH="$HOME/.local/bin:$PATH"
           godot4 --headless --path godot-ultra --import
           for f in godot-ultra/autoload/*.gd godot-ultra/scripts/*.gd; do
-            echo "Checking $f"
-            godot4 --headless --path godot-ultra --check-only -s "$f"
+            rel="${f#godot-ultra/}"
+            echo "Checking res://$rel"
+            godot4 --headless --path godot-ultra --check-only -s "res://$rel"
           done
 
       - name: Export Linux, Windows & macOS Native Ultra binaries
