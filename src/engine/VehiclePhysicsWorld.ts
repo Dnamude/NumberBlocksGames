@@ -598,6 +598,21 @@ export class VehiclePhysicsWorld {
     return false;
   }
 
+  public dampForDrama(): void {
+    this.accumulator = 0;
+    this.interpAlpha = 1;
+    for (const kart of this.karts.values()) {
+      const t = kart.body.translation();
+      const r = kart.body.rotation();
+      kart.prevPos.set(t.x, t.y, t.z);
+      kart.currPos.set(t.x, t.y, t.z);
+      kart.interpPos.set(t.x, t.y, t.z);
+      kart.prevQuat.set(r.x, r.y, r.z, r.w).normalize();
+      kart.currQuat.copy(kart.prevQuat);
+      kart.interpQuat.copy(kart.prevQuat);
+    }
+  }
+
   public step(simDt: number, track: RallyTrack): PhysicsStepResult {
     const kartCollisions: Array<[string, string]> = [];
     if (!this.world || !this.eventQueue) {
@@ -612,6 +627,15 @@ export class VehiclePhysicsWorld {
     this.accumulator += clampedDt;
     let substeps = 0;
     const seenPairs = new Set<string>();
+
+    const recordPair = (id1: string, id2: string): void => {
+      if (id1 === id2) return;
+      const key = id1 < id2 ? `${id1}|${id2}` : `${id2}|${id1}`;
+      if (!seenPairs.has(key)) {
+        seenPairs.add(key);
+        kartCollisions.push(id1 < id2 ? [id1, id2] : [id2, id1]);
+      }
+    };
 
     while (this.accumulator >= FIXED_DT && substeps < MAX_SUBSTEPS) {
       // Snapshot previous transforms right before stepping
@@ -641,14 +665,27 @@ export class VehiclePhysicsWorld {
         if (!started) return;
         const id1 = this.colliderHandleToKartId.get(h1);
         const id2 = this.colliderHandleToKartId.get(h2);
-        if (id1 && id2 && id1 !== id2) {
-          const key = id1 < id2 ? `${id1}|${id2}` : `${id2}|${id1}`;
-          if (!seenPairs.has(key)) {
-            seenPairs.add(key);
-            kartCollisions.push(id1 < id2 ? [id1, id2] : [id2, id1]);
-          }
+        if (id1 && id2) {
+          recordPair(id1, id2);
         }
       });
+
+      // Also detect active ongoing player-vs-AI contacts so grazing/post-cooldown bumps never miss
+      const playerKart = this.karts.get('player');
+      if (playerKart) {
+        for (const [otherId, otherKart] of this.karts) {
+          if (otherId === 'player') continue;
+          let touching = false;
+          this.world.contactPair(playerKart.collider, otherKart.collider, (manifold) => {
+            if (manifold.numContacts() > 0) {
+              touching = true;
+            }
+          });
+          if (touching) {
+            recordPair('player', otherId);
+          }
+        }
+      }
 
       // Update current transforms, anti-flip clamps & telemetry
       for (const kart of this.karts.values()) {
@@ -1087,11 +1124,12 @@ export class VehiclePhysicsWorld {
       .setCollisionGroups(DEBRIS_GROUPS);
     this.world.createCollider(colDesc, body);
 
+    const initNextPos = worldPos.clone().addScaledVector(velocity, FIXED_DT * 1.4);
     const entry: DebrisEntity = {
       body,
       mesh,
       prevPos: worldPos.clone(),
-      currPos: worldPos.clone(),
+      currPos: initNextPos,
       interpPos: worldPos.clone(),
       prevQuat: mesh.quaternion.clone(),
       currQuat: mesh.quaternion.clone(),

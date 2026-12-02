@@ -3099,9 +3099,9 @@ export class GameSimulation {
           if (this.mode !== 'rebuild-rally' && !this.settings.splitObstacles) {
             break;
           }
-          if (Math.abs(this.playerS - feature.z) < 2.3) {
+          if (Math.abs(this.playerS - feature.z) < 2.75) {
             const rockLane = feature.laneX * roadHalf;
-            if (Math.abs(this.playerLane - rockLane) < 2.5) {
+            if (Math.abs(this.playerLane - rockLane) < 2.6) {
               feature.triggered = true;
               if (this.playerY >= 1.35) {
                 // Jumped cleanly over rock!
@@ -3208,9 +3208,11 @@ export class GameSimulation {
 
                   const wheelWord = actualDrop === 1 ? '1 wheel' : `${actualDrop} wheels`;
                   const subtitle =
-                    nextVal === 4
-                      ? `${prev} − ${actualDrop} = 4! Four-wheel drive!`
-                      : `${prev} wheels − ${wheelWord} = ${nextVal} wheels left!`;
+                    this.mode === 'rebuild-rally'
+                      ? `${prev} − ${actualDrop} = ${nextVal}! Rebuild at the arch!`
+                      : nextVal === 4
+                        ? `${prev} − ${actualDrop} = 4! Four-wheel drive!`
+                        : `${prev} wheels − ${wheelWord} = ${nextVal} wheels left!`;
 
                   const splitEvent: MathEventPayload = {
                     left: prev,
@@ -3221,36 +3223,23 @@ export class GameSimulation {
                     subtitle,
                     voiceLine: '',
                     color: NUMBERBLOCK_SPECS[nextVal].primaryColor,
-                    dramatic: this.mode !== 'rebuild-rally',
+                    dramatic: true,
                   };
 
-                  if (this.mode === 'rebuild-rally') {
-                    // Snappy Arcade Split: keep obstacle slalom flowing without halting for 2.2s drama
-                    const sample = this.track.sampleAt(this.playerS);
-                    const side = this.dramaSideSign === 1 ? -1 : 1;
-                    this.dramaSideSign = side;
-                    this.applyPlayerNumberChange(nextVal);
-                    this.playerKart.triggerTransformFlash(NUMBERBLOCK_SPECS[nextVal].primaryColor);
-                    this.launchSplitFlights(splitEvent, nextVal, side, 0.95, sample);
-                    this.sound.playBumpSubtract();
-                    this.ui.showMathBanner(splitEvent);
-                    this.sound.speak(`Minus ${actualDrop}!`, 'high');
-                    this.setCommentary(`${prev} − ${actualDrop} = ${nextVal}! Rebuild at the arch!`);
-                    this.syncHudImmediate();
-                  } else {
-                    this.triggerMathDrama(
-                      splitEvent,
-                      nextVal,
-                      playerWorldPos,
-                      {
-                        poppedCount: actualDrop,
-                        poppedColor: oldColor,
-                        isSubtraction: true,
-                        grantBoost: false,
-                      }
-                    );
-                    this.setCommentary(subtitle);
-                  }
+                  this.triggerMathDrama(
+                    splitEvent,
+                    nextVal,
+                    playerWorldPos,
+                    {
+                      poppedCount: actualDrop,
+                      poppedColor: oldColor,
+                      isSubtraction: true,
+                      grantBoost: false,
+                      duration: this.mode === 'rebuild-rally' ? 1.75 : 2.20,
+                      transformAt: this.mode === 'rebuild-rally' ? 0.16 : 0.18,
+                    }
+                  );
+                  this.setCommentary(subtitle);
                 }
               }
             }
@@ -3833,10 +3822,10 @@ export class GameSimulation {
 
     for (const ai of this.aiRacers) {
       if (ai.bumpCooldown > 0) continue;
-      // Tight physical contact for competitive rivals & race-mode cars; magnet expansion strictly for count-cruise helpers
+      // Physical contact envelope matched to Rapier3D solid kart colliders (2.84m x 1.98m); magnet expansion strictly for count-cruise helpers
       const useCruiseMagnet = ai.isFriendlyHelper && this.mode === 'count-cruise';
-      const bumpDs = useCruiseMagnet ? cruiseBumpDs : 2.20;
-      const bumpLane = useCruiseMagnet ? cruiseBumpLane : 1.60;
+      const bumpDs = useCruiseMagnet ? Math.max(3.05, cruiseBumpDs) : 3.05;
+      const bumpLane = useCruiseMagnet ? Math.max(2.15, cruiseBumpLane) : 2.15;
       const hasPhysicsContact = physicsCollidedIds?.has(ai.physicsId) ?? false;
       if (
         !hasPhysicsContact &&
@@ -5092,6 +5081,8 @@ export class GameSimulation {
       isSubtraction: boolean;
       grantBoost: boolean;
       boostDuration?: number;
+      duration?: number;
+      transformAt?: number;
     }
   ): void {
     const sample = this.track.sampleAt(this.playerS);
@@ -5108,7 +5099,7 @@ export class GameSimulation {
         this.grantBoost(boostDur);
       }
       if (opts.isSubtraction) {
-        this.launchSplitFlights(event, targetId, side, 1.05, sample);
+        this.launchSplitFlights(event, targetId, side, 1.15, sample);
         if (opts.poppedCount > 0) {
           this.particles.emitPoppedBlocks(worldPos, opts.poppedCount, opts.poppedColor);
         }
@@ -5125,12 +5116,16 @@ export class GameSimulation {
     }
 
     this.cancelDramaSequence();
+    if (this.physicsRaceReady) {
+      this.physicsWorld.dampForDrama();
+    }
     const isCombineOp = event.operator === '+' || event.operator === '×';
-    const transformAt = isCombineOp ? 0.56 : 0.24;
+    const transformAt = opts.transformAt ?? (isCombineOp ? 0.54 : 0.18);
+    const duration = opts.duration ?? 2.20;
 
     this.activeDrama = {
       elapsed: 0,
-      duration: 2.20,
+      duration,
       event,
       targetId,
       transformed: false,
@@ -5173,15 +5168,15 @@ export class GameSimulation {
       const colorHex = NUMBERBLOCK_SPECS[cloneId].primaryColor;
       for (let i = 0; i < cloneCount; i++) {
         const sign = i % 2 === 0 ? sideSign : -sideSign;
-        const spread = 4.2 + Math.floor(i / 2) * 2.1;
-        const fwd = 3.8 + (i % 2) * 1.1;
+        const spread = 3.2 + Math.floor(i / 2) * 1.4;
+        const fwd = 3.0 + (i % 2) * 0.9;
         this.spawnDramaFlight({
           id: cloneId,
           kind: 'leap-in',
           duration,
-          startOffset: new THREE.Vector3(sign * spread, 1.0 + i * 0.25, fwd),
-          endOffset: new THREE.Vector3(0, 1.9, 0.1),
-          arcHeight: 4.5 + (i % 2) * 0.9,
+          startOffset: new THREE.Vector3(sign * spread, 0.9 + i * 0.2, fwd),
+          endOffset: new THREE.Vector3(0, 1.75, 0.1),
+          arcHeight: 2.8 + (i % 2) * 0.5,
           spinVel: new THREE.Vector3(1.4, sign * 7.5, -sign * 2.2),
           colorHex,
           sample,
@@ -5195,9 +5190,9 @@ export class GameSimulation {
         id: addId,
         kind: 'leap-in',
         duration,
-        startOffset: new THREE.Vector3(sideSign * 4.6, 0.85, 4.4),
-        endOffset: new THREE.Vector3(0, 1.95, 0.05),
-        arcHeight: 4.8,
+        startOffset: new THREE.Vector3(sideSign * 3.4, 0.85, 3.2),
+        endOffset: new THREE.Vector3(0, 1.8, 0.05),
+        arcHeight: 3.0,
         spinVel: new THREE.Vector3(1.2, sideSign * 8.0, -sideSign * 2.4),
         colorHex,
         sample,
@@ -5213,36 +5208,36 @@ export class GameSimulation {
     sample: { right: THREE.Vector3; tangent: THREE.Vector3 }
   ): void {
     if (event.operator === '÷') {
-      // Division (A ÷ D = C): launch D - 1 equal 3D teams of size C flying gracefully off left & right!
+      // Division (A ÷ D = C): launch D - 1 equal 3D teams of size C arcing cleanly inside the hero drama frame!
       const extraTeams = Math.min(4, Math.max(1, event.right - 1));
       const colorHex = NUMBERBLOCK_SPECS[remainingId].primaryColor;
       for (let i = 0; i < extraTeams; i++) {
         const sign = i % 2 === 0 ? sideSign : -sideSign;
-        const lateral = 5.4 + Math.floor(i / 2) * 2.3;
-        const back = -1.6 - Math.floor(i / 2) * 1.4;
+        const lateral = 2.8 + Math.floor(i / 2) * 1.3;
+        const fwd = 1.6 + (i % 2) * 0.8;
         this.spawnDramaFlight({
           id: remainingId,
           kind: 'fly-off',
           duration,
-          startOffset: new THREE.Vector3(sign * 0.45, 2.1, 0),
-          endOffset: new THREE.Vector3(sign * lateral, 0.5, back),
-          arcHeight: 4.7 + (i % 2) * 0.7,
+          startOffset: new THREE.Vector3(sign * 0.35, 1.85, 0.15),
+          endOffset: new THREE.Vector3(sign * lateral, 0.65, fwd),
+          arcHeight: 2.35 + (i % 2) * 0.45,
           spinVel: new THREE.Vector3(2.8, sign * 5.8, -sign * 4.2),
           colorHex,
           sample,
         });
       }
     } else {
-      // Subtraction (A - B = C): launch the exact popped 3D Numberblock B off the top/side of the car!
+      // Subtraction (A - B = C): throw the exact popped 3D Numberblock B + loose tire into the forward-side hero frame!
       const droppedId = clampNumberblockId(event.right);
       const colorHex = NUMBERBLOCK_SPECS[droppedId].primaryColor;
       this.spawnDramaFlight({
         id: droppedId,
         kind: 'fly-off',
         duration,
-        startOffset: new THREE.Vector3(0, 2.25, 0.1),
-        endOffset: new THREE.Vector3(sideSign * 6.4, 0.45, -2.5),
-        arcHeight: 5.2,
+        startOffset: new THREE.Vector3(0, 1.85, 0.2),
+        endOffset: new THREE.Vector3(sideSign * 3.3, 0.65, 1.7),
+        arcHeight: 2.55,
         spinVel: new THREE.Vector3(3.4, sideSign * 6.5, -sideSign * 5.0),
         colorHex,
         sample,
@@ -5328,10 +5323,16 @@ export class GameSimulation {
 
       // Expressive scale pop on entry / smooth shrink on fusion or exit
       if (f.kind === 'leap-in') {
-        const scale = t > 0.85 ? THREE.MathUtils.lerp(1.12, 0.4, (t - 0.85) / 0.15) : 1.0 + Math.sin(t * Math.PI) * 0.18;
+        const scale =
+          t > 0.85
+            ? THREE.MathUtils.lerp(1.18, 0.4, (t - 0.85) / 0.15)
+            : 1.05 + Math.sin(t * Math.PI) * 0.2;
         f.mesh.scale.setScalar(scale);
       } else {
-        const scale = t > 0.82 ? THREE.MathUtils.lerp(1.05, 0.12, (t - 0.82) / 0.18) : 1.0 + Math.sin(t * Math.PI) * 0.12;
+        const scale =
+          t > 0.84
+            ? THREE.MathUtils.lerp(1.15, 0.12, (t - 0.84) / 0.16)
+            : 1.08 + Math.sin(t * Math.PI) * 0.22;
         f.mesh.scale.setScalar(scale);
       }
 
@@ -5385,7 +5386,7 @@ export class GameSimulation {
           drama.event,
           drama.targetId,
           drama.sideSign,
-          Math.max(1.45, drama.duration - drama.elapsed - 0.1),
+          Math.max(1.35, drama.duration - drama.elapsed - 0.08),
           sample
         );
         if (drama.poppedCount > 0) {
@@ -5398,8 +5399,9 @@ export class GameSimulation {
       this.syncHudImmediate();
     }
 
-    // Beat 2 (1.15s): Triumphant reveal chord + confetti shower
-    if (!drama.revealed && drama.elapsed >= 1.15) {
+    // Beat 2: Triumphant reveal chord + confetti shower
+    const revealAt = Math.min(1.15, drama.duration * 0.54);
+    if (!drama.revealed && drama.elapsed >= revealAt) {
       drama.revealed = true;
       this.sound.playDramaReveal();
       this.particles.emitConfetti(worldPos, 44);

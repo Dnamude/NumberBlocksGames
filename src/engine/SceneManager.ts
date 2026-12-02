@@ -1438,14 +1438,14 @@ export class SceneManager {
     const exitT = 1 - THREE.MathUtils.smoothstep(p, 0.80, 1.0);
     const dramaWeight = enterT * exitT;
 
-    // Sweeping low-angle hero arc around the kart (-0.65 rad to +0.55 rad relative to behind-right/left)
-    const sweepAngle = Math.PI + sideSign * THREE.MathUtils.lerp(-0.55, 0.62, p) * dramaWeight;
+    // Sweeping low-angle hero arc around the kart (-0.52 rad to +0.58 rad relative to behind-right/left)
+    const sweepAngle = Math.PI + sideSign * THREE.MathUtils.lerp(-0.52, 0.58, p) * dramaWeight;
     const chaseRadius = 9.2 + portraitFactor * 3.8;
-    const heroRadius = 6.2 + portraitFactor * 3.2;
+    const heroRadius = 7.2 + portraitFactor * 3.5;
     const radius = THREE.MathUtils.lerp(chaseRadius, heroRadius, dramaWeight);
 
     const chaseHeight = 4.5 + portraitFactor * 1.4;
-    const heroHeight = 2.45 + portraitFactor * 0.9;
+    const heroHeight = 2.75 + portraitFactor * 0.95;
     const height = THREE.MathUtils.lerp(chaseHeight, heroHeight, dramaWeight);
 
     const fwdComp = Math.cos(sweepAngle) * radius;
@@ -1457,9 +1457,9 @@ export class SceneManager {
       .addScaledVector(right, sideComp);
     this.desiredCamPos.y += height;
 
-    // Focus tightly on the transforming Numberblock & kart
-    const lookAhead = THREE.MathUtils.lerp(7.5 + portraitFactor * 1.5, 0.4, dramaWeight);
-    const lookY = THREE.MathUtils.lerp(1.35 + portraitFactor * 0.25, 1.55, dramaWeight);
+    // Focus cleanly on the transforming Numberblock, kart & thrown-off/leaping friend arc
+    const lookAhead = THREE.MathUtils.lerp(7.5 + portraitFactor * 1.5, 0.9, dramaWeight);
+    const lookY = THREE.MathUtils.lerp(1.35 + portraitFactor * 0.25, 1.95, dramaWeight);
 
     this.desiredLookAt.copy(targetPos).addScaledVector(fwd, lookAhead);
     this.desiredLookAt.y += lookY;
