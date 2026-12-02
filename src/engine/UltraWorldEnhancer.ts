@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import { NUMBERBLOCK_SPECS } from '../data/numberblocks';
 import { AtmosphereTheme, DesktopQualityTier, NumberblockId } from '../types/game';
+import { AssetLibrary } from './AssetLibrary';
 import { RallyTrack } from './TrackBuilder';
 
 const RAINBOW_HEX = [
@@ -75,9 +76,12 @@ export class UltraWorldEnhancer {
   private qualityTier: DesktopQualityTier = 'ultra';
   private disposed = false;
 
+  private static readonly activeEnhancers = new Set<UltraWorldEnhancer>();
+
   // 1. Ten-Tower Numberland Grand Citadel
   private citadelStars: THREE.Object3D[] = [];
   private citadelWindowMats: THREE.MeshStandardMaterial[] = [];
+  private citadelStoneMats: THREE.MeshStandardMaterial[] = [];
 
   // 2. Crystal Rainbow Tunnel
   private tunnelRainbowMats: THREE.MeshStandardMaterial[] = [];
@@ -153,8 +157,31 @@ export class UltraWorldEnhancer {
     this.buildAmbientParticles();
     this.buildFireworksSystem();
 
+    UltraWorldEnhancer.activeEnhancers.add(this);
+    this.refreshPbr();
     this.setTheme(initialTheme);
     this.setQuality('ultra');
+  }
+
+  public static refreshAllActivePbr(): void {
+    for (const enhancer of UltraWorldEnhancer.activeEnhancers) {
+      enhancer.refreshPbr();
+    }
+  }
+
+  public refreshPbr(): void {
+    if (this.disposed) return;
+    const stonePbr = AssetLibrary.getPbrSet('stone');
+    if (stonePbr) {
+      for (const mat of this.citadelStoneMats) {
+        mat.map = stonePbr.albedo;
+        mat.normalMap = stonePbr.normal;
+        mat.normalScale.set(0.65, 0.65);
+        mat.roughnessMap = stonePbr.roughness;
+        mat.roughness = 0.88;
+        mat.needsUpdate = true;
+      }
+    }
   }
 
   // =========================================================================
@@ -186,6 +213,7 @@ export class UltraWorldEnhancer {
       roughness: 0.65,
       metalness: 0.08,
     });
+    this.citadelStoneMats.push(stoneMat, stoneTrimMat);
     const peakMat = new THREE.MeshStandardMaterial({
       color: '#469C43',
       roughness: 0.88,
@@ -1562,6 +1590,7 @@ export class UltraWorldEnhancer {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    UltraWorldEnhancer.activeEnhancers.delete(this);
 
     if (this.reflector) {
       this.reflector.geometry.dispose();
@@ -1576,24 +1605,39 @@ export class UltraWorldEnhancer {
 
     this.group.traverse((obj) => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.InstancedMesh) {
-        if (obj.geometry) geometries.add(obj.geometry);
+        if (obj.geometry && !AssetLibrary.isSharedAsset(obj.geometry)) {
+          geometries.add(obj.geometry);
+        }
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (const m of mats) {
-          if (m) materials.add(m);
+          if (m && !AssetLibrary.isSharedAsset(m)) materials.add(m);
         }
       }
     });
 
-    for (const g of geometries) g.dispose();
-    for (const m of materials) {
-      const anyMat = m as unknown as { map?: THREE.Texture | null };
-      if (anyMat.map) textures.add(anyMat.map);
-      m.dispose();
+    for (const g of geometries) {
+      if (!AssetLibrary.isSharedAsset(g)) g.dispose();
     }
-    for (const t of textures) t.dispose();
+    for (const m of materials) {
+      const anyMat = m as unknown as {
+        map?: THREE.Texture | null;
+        normalMap?: THREE.Texture | null;
+        roughnessMap?: THREE.Texture | null;
+      };
+      if (anyMat.map && !AssetLibrary.isSharedAsset(anyMat.map)) textures.add(anyMat.map);
+      if (anyMat.normalMap && !AssetLibrary.isSharedAsset(anyMat.normalMap)) textures.add(anyMat.normalMap);
+      if (anyMat.roughnessMap && !AssetLibrary.isSharedAsset(anyMat.roughnessMap)) {
+        textures.add(anyMat.roughnessMap);
+      }
+      if (!AssetLibrary.isSharedAsset(m)) m.dispose();
+    }
+    for (const t of textures) {
+      if (!AssetLibrary.isSharedAsset(t)) t.dispose();
+    }
 
     this.citadelStars = [];
     this.citadelWindowMats = [];
+    this.citadelStoneMats = [];
     this.tunnelRainbowMats = [];
     this.tunnelCrystalMat = null;
     this.grassMesh = null;

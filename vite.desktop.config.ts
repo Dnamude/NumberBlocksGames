@@ -23,6 +23,17 @@ export default defineConfig({
     chunkSizeWarningLimit: 1200,
     rollupOptions: {
       input: path.resolve(__dirname, 'desktop.html'),
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/three') || id.includes('node_modules\\three')) {
+            return 'three';
+          }
+          if (id.includes('@dimforge/rapier3d-compat')) {
+            return 'rapier';
+          }
+          return undefined;
+        },
+      },
     },
   },
 });

@@ -5,11 +5,13 @@ import {
   CountTargetSetting,
   CourseLayoutSetting,
   GameMode,
+  ModelKey,
   NumberblockId,
   RaceMathOpsSetting,
   TrackFeature,
   TrackFeatureType,
 } from '../types/game';
+import { AssetLibrary } from './AssetLibrary';
 
 export interface TrackBuildOptions {
   countArchBehavior?: CountArchBehavior;
@@ -92,6 +94,30 @@ interface StartLightMats {
   green: THREE.MeshStandardMaterial;
 }
 
+interface TrackModelBounds {
+  size: THREE.Vector3;
+  center: THREE.Vector3;
+  minY: number;
+}
+
+const trackModelBoundsCache = new Map<ModelKey, TrackModelBounds>();
+
+function getTrackModelBounds(key: ModelKey): TrackModelBounds | null {
+  const cached = trackModelBoundsCache.get(key);
+  if (cached) return cached;
+  const proto = AssetLibrary.getModelScene(key);
+  if (!proto) return null;
+  const box = new THREE.Box3().setFromObject(proto);
+  if (box.isEmpty()) return null;
+  const size = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  box.getSize(size);
+  box.getCenter(center);
+  const entry: TrackModelBounds = { size, center, minY: box.min.y };
+  trackModelBoundsCache.set(key, entry);
+  return entry;
+}
+
 export class RallyTrack {
   public group: THREE.Group;
   public length: number;
@@ -135,8 +161,19 @@ export class RallyTrack {
     armSpokeGeom: THREE.CylinderGeometry;
     sailGeom: THREE.BoxGeometry;
   } | null = null;
+  private static readonly activeTracks = new Set<RallyTrack>();
+
   private disposed = false;
   private options: TrackBuildOptions;
+  private roadMaterial: THREE.MeshStandardMaterial | null = null;
+  private grassMaterial: THREE.MeshStandardMaterial | null = null;
+  private cliffMaterials: THREE.MeshStandardMaterial[] = [];
+  private rockMaterials: THREE.MeshStandardMaterial[] = [];
+  private woodMaterials: THREE.MeshStandardMaterial[] = [];
+  private rampDeckMaterials: THREE.MeshStandardMaterial[] = [];
+  private treesGroup: THREE.Group | null = null;
+  private hasSculptedTrees = false;
+  private riverS = 0;
 
   private centerMinS = -40;
   private centerMaxS = 0;
@@ -194,6 +231,124 @@ export class RallyTrack {
 
     // Build single-draw-call InstancedMesh contact shadows for all ground props & gates
     this.buildContactShadowBatch();
+
+    RallyTrack.activeTracks.add(this);
+    this.refreshPbrAndProps();
+  }
+
+  public static refreshAllActivePbrAndProps(): void {
+    for (const track of RallyTrack.activeTracks) {
+      track.refreshPbrAndProps();
+    }
+  }
+
+  public refreshPbrAndProps(): void {
+    if (this.disposed) return;
+
+    const asphaltPbr = AssetLibrary.getPbrSet('asphalt');
+    if (asphaltPbr && this.roadMaterial && !this.roadMaterial.normalMap) {
+      const nTex = asphaltPbr.normal.clone();
+      nTex.userData.sharedAsset = false;
+      nTex.channel = 1;
+      nTex.wrapS = THREE.RepeatWrapping;
+      nTex.wrapT = THREE.RepeatWrapping;
+      nTex.needsUpdate = true;
+
+      const rTex = asphaltPbr.roughness.clone();
+      rTex.userData.sharedAsset = false;
+      rTex.channel = 1;
+      rTex.wrapS = THREE.RepeatWrapping;
+      rTex.wrapT = THREE.RepeatWrapping;
+      rTex.needsUpdate = true;
+
+      this.extraDisposableTextures.push(nTex, rTex);
+      if (this.roadMaterial.bumpMap && !AssetLibrary.isSharedAsset(this.roadMaterial.bumpMap)) {
+        this.extraDisposableTextures.push(this.roadMaterial.bumpMap);
+      }
+      this.roadMaterial.bumpMap = null;
+      this.roadMaterial.normalMap = nTex;
+      this.roadMaterial.normalScale.set(0.8, 0.8);
+      this.roadMaterial.roughnessMap = rTex;
+      this.roadMaterial.roughness = 0.92;
+      this.roadMaterial.needsUpdate = true;
+    }
+
+    const grassPbr = AssetLibrary.getPbrSet('grass');
+    if (grassPbr && this.grassMaterial && !this.grassMaterial.normalMap) {
+      if (this.grassMaterial.map && !AssetLibrary.isSharedAsset(this.grassMaterial.map)) {
+        this.extraDisposableTextures.push(this.grassMaterial.map);
+      }
+      this.grassMaterial.map = grassPbr.albedo;
+      this.grassMaterial.normalMap = grassPbr.normal;
+      this.grassMaterial.normalScale.set(0.55, 0.55);
+      this.grassMaterial.roughnessMap = grassPbr.roughness;
+      this.grassMaterial.roughness = 0.9;
+      this.grassMaterial.needsUpdate = true;
+    }
+
+    const rockPbr = AssetLibrary.getPbrSet('rock');
+    if (rockPbr) {
+      for (const mat of this.cliffMaterials) {
+        if (mat.normalMap) continue;
+        mat.map = rockPbr.albedo;
+        mat.normalMap = rockPbr.normal;
+        mat.normalScale.set(0.75, 0.75);
+        mat.roughnessMap = rockPbr.roughness;
+        mat.flatShading = false;
+        mat.needsUpdate = true;
+      }
+      for (const mat of this.rockMaterials) {
+        if (mat.normalMap) continue;
+        mat.map = rockPbr.albedo;
+        mat.normalMap = rockPbr.normal;
+        mat.normalScale.set(0.75, 0.75);
+        mat.roughnessMap = rockPbr.roughness;
+        mat.flatShading = false;
+        mat.needsUpdate = true;
+      }
+    }
+
+    const woodPbr = AssetLibrary.getPbrSet('wood');
+    if (woodPbr) {
+      for (const mat of this.woodMaterials) {
+        if (mat.normalMap) continue;
+        mat.map = woodPbr.albedo;
+        mat.normalMap = woodPbr.normal;
+        mat.normalScale.set(0.65, 0.65);
+        mat.roughnessMap = woodPbr.roughness;
+        mat.needsUpdate = true;
+      }
+      for (const mat of this.rampDeckMaterials) {
+        if (mat.normalMap) continue;
+        mat.normalMap = woodPbr.normal;
+        mat.normalScale.set(0.55, 0.55);
+        mat.roughnessMap = woodPbr.roughness;
+        mat.needsUpdate = true;
+      }
+    }
+
+    if (!this.hasSculptedTrees && this.treesGroup) {
+      const hasTreeModels =
+        Boolean(AssetLibrary.getExtractedSubGeometry('tree_oak', 'Trunk')) &&
+        Boolean(AssetLibrary.getExtractedSubGeometry('tree_oak', 'Canopy')) &&
+        Boolean(AssetLibrary.getExtractedSubGeometry('tree_pine', 'Trunk')) &&
+        Boolean(AssetLibrary.getExtractedSubGeometry('tree_pine', 'Canopy'));
+      if (hasTreeModels) {
+        this.treesGroup.traverse((obj) => {
+          if (obj instanceof THREE.InstancedMesh) {
+            if (obj.geometry && !AssetLibrary.isSharedAsset(obj.geometry)) {
+              obj.geometry.dispose();
+            }
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            for (const m of mats) {
+              if (m && !AssetLibrary.isSharedAsset(m)) m.dispose();
+            }
+          }
+        });
+        this.treesGroup.clear();
+        this.buildBatchedTrees(this.riverS);
+      }
+    }
   }
 
   public getRoadClearanceXZ(
@@ -471,6 +626,7 @@ export class RallyTrack {
       roughness: 1.0,
       metalness: 0.05,
     });
+    this.roadMaterial = roadMat;
     const roadMesh = new THREE.Mesh(roadGeom, roadMat);
     roadMesh.receiveShadow = true;
     this.group.add(roadMesh);
@@ -515,6 +671,7 @@ export class RallyTrack {
       roughness: 0.88,
       metalness: 0.0,
     });
+    this.grassMaterial = grassMat;
 
     const leftHillGeom = this.buildHillsideGeometry(samples, -1, step);
     const rightHillGeom = this.buildHillsideGeometry(samples, 1, step);
@@ -538,10 +695,13 @@ export class RallyTrack {
     const count = samples.length;
     const positions = new Float32Array(count * 2 * 3);
     const uvs = new Float32Array(count * 2 * 2);
+    const uv1s = new Float32Array(count * 2 * 2);
     const indices: number[] = [];
 
     const pL = new THREE.Vector3();
     const pR = new THREE.Vector3();
+    const roadWidthMeters = Math.max(1, rightOffset - leftOffset);
+    const u1Right = roadWidthMeters / 4.0;
 
     for (let i = 0; i < count; i++) {
       const smp = samples[i];
@@ -567,6 +727,12 @@ export class RallyTrack {
       uvs[(vIdx + 1) * 2] = uRepeat;
       uvs[(vIdx + 1) * 2 + 1] = vCoord;
 
+      const v1Coord = (i * step) / 4.0;
+      uv1s[vIdx * 2] = 0;
+      uv1s[vIdx * 2 + 1] = v1Coord;
+      uv1s[(vIdx + 1) * 2] = u1Right;
+      uv1s[(vIdx + 1) * 2 + 1] = v1Coord;
+
       if (i < count - 1) {
         const a = vIdx;
         const b = vIdx + 1;
@@ -579,6 +745,7 @@ export class RallyTrack {
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geom.setAttribute('uv1', new THREE.BufferAttribute(uv1s, 2));
     geom.setIndex(indices);
     geom.computeVertexNormals();
     return geom;
@@ -797,17 +964,23 @@ export class RallyTrack {
       metalness: 0.35,
     });
 
-    // Candy-striped pillars (raised +1.6 units so Title logo sits cleanly in sky/frame)
+    // Candy-striped or sculpted pillars (raised +1.6 units so Title logo sits cleanly in sky/frame)
     for (const side of [-1, 1]) {
       const pillarX = side * span;
-      for (let seg = 0; seg < 7; seg++) {
-        const cyl = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.65, 0.72, 1.62, 16),
-          seg % 2 === 0 ? redMat : whiteMat
-        );
-        cyl.position.set(pillarX, 0.81 + seg * 1.58, 0);
-        cyl.castShadow = true;
-        gantry.add(cyl);
+      const sculptedPillar = this.createSculptedArchPillar(11.0, 1.44, redMat, whiteMat, goldMat);
+      if (sculptedPillar) {
+        sculptedPillar.position.set(pillarX, 0, 0);
+        gantry.add(sculptedPillar);
+      } else {
+        for (let seg = 0; seg < 7; seg++) {
+          const cyl = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.65, 0.72, 1.62, 16),
+            seg % 2 === 0 ? redMat : whiteMat
+          );
+          cyl.position.set(pillarX, 0.81 + seg * 1.58, 0);
+          cyl.castShadow = true;
+          gantry.add(cyl);
+        }
       }
       const cap = new THREE.Mesh(new THREE.SphereGeometry(0.95, 16, 12), goldMat);
       cap.position.set(pillarX, 11.8, 0);
@@ -1124,13 +1297,19 @@ export class RallyTrack {
 
     // Giant Finish Arch Pillars
     for (const side of [-1, 1]) {
-      const pillar = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.85, 1.0, 11.5, 18),
-        checkerMat
-      );
-      pillar.position.set(side * span, 5.75, 0);
-      pillar.castShadow = true;
-      finishGroup.add(pillar);
+      const sculptedPillar = this.createSculptedArchPillar(11.5, 1.9, checkerMat, goldMat, goldMat);
+      if (sculptedPillar) {
+        sculptedPillar.position.set(side * span, 0, 0);
+        finishGroup.add(sculptedPillar);
+      } else {
+        const pillar = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.85, 1.0, 11.5, 18),
+          checkerMat
+        );
+        pillar.position.set(side * span, 5.75, 0);
+        pillar.castShadow = true;
+        finishGroup.add(pillar);
+      }
 
       const star = new THREE.Mesh(new THREE.OctahedronGeometry(1.3, 0), goldMat);
       star.position.set(side * span, 12.2, 0);
@@ -1306,22 +1485,50 @@ export class RallyTrack {
     podiumGlowRing.position.y = 1.98;
     podiumBase.add(podiumGlowRing);
 
-    // Build spinning Golden Trophy
-    const cupStem = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.75, 1.5, 16), trophyGoldMat);
-    cupStem.position.y = 0.75;
-    const cupBowl = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.45, 0.65, 1.9, 20),
-      trophyGoldMat
-    );
-    cupBowl.position.y = 2.15;
-    const handleL = new THREE.Mesh(new THREE.TorusGeometry(0.65, 0.16, 10, 18), trophyGoldMat);
-    handleL.position.set(-1.35, 2.25, 0);
-    const handleR = new THREE.Mesh(new THREE.TorusGeometry(0.65, 0.16, 10, 18), trophyGoldMat);
-    handleR.position.set(1.35, 2.25, 0);
-    const crownStar = new THREE.Mesh(new THREE.OctahedronGeometry(0.68, 0), trophyCrownMat);
-    crownStar.position.y = 3.55;
+    // Build spinning Golden Trophy (sculpted GLB with procedural fallback)
+    const trophyPedestalMat = new THREE.MeshStandardMaterial({
+      color: '#ECEFF1',
+      roughness: 0.32,
+      metalness: 0.12,
+    });
+    const trophyClone = AssetLibrary.getModelClone('trophy_cup', {
+      Mat_Gold: trophyGoldMat,
+      Mat_Trophy: trophyGoldMat,
+      Mat_Metal: trophyGoldMat,
+      Mat_Stone: trophyPedestalMat,
+      Mat_Crown: trophyCrownMat,
+      Mat_Star: trophyCrownMat,
+      Mat_Gem: trophyCrownMat,
+    });
+    if (trophyClone) {
+      const bounds = getTrackModelBounds('trophy_cup');
+      if (bounds) {
+        const s = 4.0 / Math.max(0.4, bounds.size.y);
+        trophyClone.scale.setScalar(s);
+        trophyClone.position.set(
+          -bounds.center.x * s,
+          -bounds.minY * s,
+          -bounds.center.z * s
+        );
+      }
+      this.finishTrophy.add(trophyClone);
+    } else {
+      const cupStem = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.75, 1.5, 16), trophyGoldMat);
+      cupStem.position.y = 0.75;
+      const cupBowl = new THREE.Mesh(
+        new THREE.CylinderGeometry(1.45, 0.65, 1.9, 20),
+        trophyGoldMat
+      );
+      cupBowl.position.y = 2.15;
+      const handleL = new THREE.Mesh(new THREE.TorusGeometry(0.65, 0.16, 10, 18), trophyGoldMat);
+      handleL.position.set(-1.35, 2.25, 0);
+      const handleR = new THREE.Mesh(new THREE.TorusGeometry(0.65, 0.16, 10, 18), trophyGoldMat);
+      handleR.position.set(1.35, 2.25, 0);
+      const crownStar = new THREE.Mesh(new THREE.OctahedronGeometry(0.68, 0), trophyCrownMat);
+      crownStar.position.y = 3.55;
 
-    this.finishTrophy.add(cupStem, cupBowl, handleL, handleR, crownStar);
+      this.finishTrophy.add(cupStem, cupBowl, handleL, handleR, crownStar);
+    }
     this.finishTrophy.position.set(0, 2.05, 0);
     this.finishTrophy.traverse((c) => {
       if (c instanceof THREE.Mesh) c.castShadow = true;
@@ -1391,13 +1598,49 @@ export class RallyTrack {
     mat.customProgramCacheKey = () => `wind_sway_${amplitude.toFixed(3)}`;
   }
 
+  private createSculptedArchPillar(
+    targetHeight: number,
+    targetDiameter: number,
+    primaryMat: THREE.Material,
+    accentMat: THREE.Material,
+    glowMat: THREE.Material
+  ): THREE.Group | null {
+    const clone = AssetLibrary.getModelClone('arch_pillar', {
+      Mat_Primary: primaryMat,
+      Mat_Pillar: primaryMat,
+      Mat_Body: primaryMat,
+      Mat_Stone: accentMat,
+      Mat_Accent: accentMat,
+      Mat_Trim: accentMat,
+      Mat_Gold: glowMat,
+      Mat_Ring: glowMat,
+      Mat_Glow: glowMat,
+    });
+    if (!clone) return null;
+
+    const bounds = getTrackModelBounds('arch_pillar');
+    if (bounds) {
+      const sx = targetDiameter / Math.max(0.25, bounds.size.x);
+      const sy = targetHeight / Math.max(0.5, bounds.size.y);
+      const sz = targetDiameter / Math.max(0.25, bounds.size.z);
+      clone.scale.set(sx, sy, sz);
+      clone.position.set(
+        -bounds.center.x * sx,
+        -bounds.minY * sy,
+        -bounds.center.z * sz
+      );
+    }
+    return clone;
+  }
+
   private createInstancedBatch(
     geom: THREE.BufferGeometry,
     mat: THREE.Material,
     transforms: THREE.Matrix4[],
     colors: THREE.Color[] | null,
     castShadow: boolean,
-    receiveShadow: boolean
+    receiveShadow: boolean,
+    targetParent: THREE.Group = this.group
   ): THREE.InstancedMesh | null {
     if (transforms.length === 0) return null;
     const inst = new THREE.InstancedMesh(geom, mat, transforms.length);
@@ -1413,15 +1656,20 @@ export class RallyTrack {
     if (colors && inst.instanceColor) {
       inst.instanceColor.needsUpdate = true;
     }
-    this.group.add(inst);
+    targetParent.add(inst);
     return inst;
   }
 
   private buildScenicProps(): void {
     const riverS = this.length * 0.3;
+    this.riverS = riverS;
 
     // 1. Batched InstancedMesh Pixar Trees (lollipop + pine) along sunny valley hillsides
-    this.buildBatchedTrees(riverS);
+    if (!this.treesGroup) {
+      this.treesGroup = new THREE.Group();
+      this.group.add(this.treesGroup);
+    }
+    this.buildBatchedTrees(riverS, true);
 
     // 2. Batched InstancedMesh Roadside Numberland Daisies with vertex-wind sway
     this.buildRoadsideFlowers(riverS);
@@ -1534,13 +1782,29 @@ export class RallyTrack {
     }
   }
 
-  private buildBatchedTrees(riverS: number): void {
+  private buildBatchedTrees(riverS: number, registerContactShadows = false): void {
     const treeStartS = 30;
     const treeEndS = this.length - 54;
     const treeSpan = Math.max(100, treeEndS - treeStartS);
     const lengthFactor = THREE.MathUtils.clamp((this.length - 1150) / (2850 - 1150), 0, 1);
     const treeRowCount = Math.round(THREE.MathUtils.lerp(23, 33, lengthFactor));
     const treeStep = treeSpan / Math.max(1, treeRowCount - 1);
+
+    const oakTrunkGeom = AssetLibrary.getExtractedSubGeometry('tree_oak', 'Trunk');
+    const oakCanopyGeom = AssetLibrary.getExtractedSubGeometry('tree_oak', 'Canopy');
+    const pineTrunkGeom = AssetLibrary.getExtractedSubGeometry('tree_pine', 'Trunk');
+    const pineCanopyGeom = AssetLibrary.getExtractedSubGeometry('tree_pine', 'Canopy');
+    const useSculptedTrees = Boolean(
+      oakTrunkGeom && oakCanopyGeom && pineTrunkGeom && pineCanopyGeom
+    );
+    this.hasSculptedTrees = useSculptedTrees;
+
+    const targetGroup = this.treesGroup ?? this.group;
+
+    const oakMatrices: THREE.Matrix4[] = [];
+    const oakCanopyColors: THREE.Color[] = [];
+    const pineMatrices: THREE.Matrix4[] = [];
+    const pineCanopyColors: THREE.Color[] = [];
 
     const trunkMatrices: THREE.Matrix4[] = [];
     const canopyMatrices: THREE.Matrix4[] = [];
@@ -1599,11 +1863,25 @@ export class RallyTrack {
         parentObj.scale.setScalar(scale);
         parentObj.updateMatrix();
 
-        // Register ground contact shadow disc
-        this.addWorldContactShadow(pos, 2.3 * scale);
+        if (registerContactShadows) {
+          this.addWorldContactShadow(pos, 2.3 * scale);
+        }
+
+        if (useSculptedTrees) {
+          if (isLollipop) {
+            oakMatrices.push(parentObj.matrix.clone());
+            const colorIdx = (i + (side > 0 ? 2 : 0)) % BLOB_COLORS.length;
+            const baseCol = new THREE.Color(BLOB_COLORS[colorIdx]).lerp(warmYellow, 0.12);
+            oakCanopyColors.push(baseCol);
+          } else {
+            pineMatrices.push(parentObj.matrix.clone());
+            const pCol = i % 3 === 0 ? pineDeep : i % 3 === 1 ? pineSunny : pineHi;
+            pineCanopyColors.push(pCol.clone());
+          }
+          continue;
+        }
 
         if (isLollipop) {
-          // Two trunk segments
           childObj.position.set(0, 1.0, 0);
           childObj.rotation.set(0, 0, -0.07);
           childObj.scale.set(0.46, 2.0, 0.46);
@@ -1656,14 +1934,55 @@ export class RallyTrack {
       }
     }
 
-    const trunkGeom = new THREE.CylinderGeometry(0.8, 1.15, 1.0, 10);
     const trunkMat = new THREE.MeshStandardMaterial({
       color: '#84563C',
       roughness: 0.72,
       metalness: 0.0,
       envMapIntensity: 0.45,
     });
-    this.createInstancedBatch(trunkGeom, trunkMat, trunkMatrices, null, true, false);
+
+    if (useSculptedTrees && oakTrunkGeom && oakCanopyGeom && pineTrunkGeom && pineCanopyGeom) {
+      const oakCanopyMat = new THREE.MeshStandardMaterial({
+        color: '#FFFFFF',
+        roughness: 0.56,
+        metalness: 0.0,
+        envMapIntensity: 0.45,
+      });
+      this.applyWindSwayMaterial(oakCanopyMat, 0.14);
+
+      const pineCanopyMat = new THREE.MeshStandardMaterial({
+        color: '#FFFFFF',
+        roughness: 0.6,
+        metalness: 0.0,
+        envMapIntensity: 0.45,
+      });
+      this.applyWindSwayMaterial(pineCanopyMat, 0.12);
+
+      this.createInstancedBatch(oakTrunkGeom, trunkMat, oakMatrices, null, true, false, targetGroup);
+      this.createInstancedBatch(
+        oakCanopyGeom,
+        oakCanopyMat,
+        oakMatrices,
+        oakCanopyColors,
+        true,
+        true,
+        targetGroup
+      );
+      this.createInstancedBatch(pineTrunkGeom, trunkMat, pineMatrices, null, true, false, targetGroup);
+      this.createInstancedBatch(
+        pineCanopyGeom,
+        pineCanopyMat,
+        pineMatrices,
+        pineCanopyColors,
+        true,
+        true,
+        targetGroup
+      );
+      return;
+    }
+
+    const trunkGeom = new THREE.CylinderGeometry(0.8, 1.15, 1.0, 10);
+    this.createInstancedBatch(trunkGeom, trunkMat, trunkMatrices, null, true, false, targetGroup);
 
     const canopyGeom = new THREE.SphereGeometry(1.0, 10, 8);
     const canopyMat = new THREE.MeshStandardMaterial({
@@ -1673,7 +1992,15 @@ export class RallyTrack {
       envMapIntensity: 0.45,
     });
     this.applyWindSwayMaterial(canopyMat, 0.14);
-    this.createInstancedBatch(canopyGeom, canopyMat, canopyMatrices, canopyColors, true, true);
+    this.createInstancedBatch(
+      canopyGeom,
+      canopyMat,
+      canopyMatrices,
+      canopyColors,
+      true,
+      true,
+      targetGroup
+    );
   }
 
   private buildRoadsideFlowers(riverS: number): void {
@@ -2145,6 +2472,7 @@ export class RallyTrack {
       roughness: 0.84,
       flatShading: true,
     });
+    this.cliffMaterials.push(cliffMat);
     const cliffMain = new THREE.Mesh(new THREE.DodecahedronGeometry(9.5, 1), cliffMat);
     cliffMain.scale.set(1.15, 1.6, 1.3);
     cliffMain.position.set(-4.2, 8.5, 0);
@@ -2236,6 +2564,7 @@ export class RallyTrack {
     // 2. Wooden Boardwalk Bridge Deck Edge Beams, Railings & Festive Red/White Flags
     const woodMat = new THREE.MeshStandardMaterial({ color: '#A96B31', roughness: 0.62 });
     const darkWoodMat = new THREE.MeshStandardMaterial({ color: '#6D421B', roughness: 0.72 });
+    this.woodMaterials.push(woodMat, darkWoodMat);
     const redFlagMat = new THREE.MeshStandardMaterial({
       color: '#E53935',
       roughness: 0.35,
@@ -2660,31 +2989,85 @@ export class RallyTrack {
       roughness: 0.15,
       metalness: 0.1,
     });
+    this.rampDeckMaterials.push(rampMat);
+    this.woodMaterials.push(sideMat);
 
-    // Wedge prism built with ExtrudeGeometry for crisp bevels
-    const shape = new THREE.Shape();
-    shape.moveTo(-2.6, 0);
-    shape.lineTo(2.6, 0);
-    shape.lineTo(2.6, 1.35);
-    shape.closePath();
+    const woodPbr = AssetLibrary.getPbrSet('wood');
+    if (woodPbr) {
+      rampMat.normalMap = woodPbr.normal;
+      rampMat.normalScale.set(0.55, 0.55);
+      rampMat.roughnessMap = woodPbr.roughness;
+      sideMat.map = woodPbr.albedo;
+      sideMat.normalMap = woodPbr.normal;
+      sideMat.normalScale.set(0.65, 0.65);
+      sideMat.roughnessMap = woodPbr.roughness;
+    }
 
-    const extrude = new THREE.ExtrudeGeometry(shape, {
-      depth: 4.8,
-      bevelEnabled: true,
-      bevelSegments: 2,
-      steps: 1,
-      bevelSize: 0.08,
-      bevelThickness: 0.08,
+    const rampClone = AssetLibrary.getModelClone('ramp_wedge', {
+      Mat_Wood: rampMat,
+      Mat_Deck: rampMat,
+      Mat_Ramp: rampMat,
+      Mat_Body: sideMat,
+      Mat_Accent: chevronGlowMat,
+      Mat_Rail: sideMat,
+      Mat_Trim: sideMat,
+      Mat_Glow: chevronGlowMat,
+      Mat_Chevron: chevronGlowMat,
     });
-    extrude.center();
 
-    // Rotate so ramp rises along +Z
-    const wedge = new THREE.Mesh(extrude, rampMat);
-    wedge.rotation.y = -Math.PI / 2;
-    wedge.position.y = 0.68;
-    wedge.castShadow = true;
-    wedge.receiveShadow = true;
-    g.add(wedge);
+    if (rampClone) {
+      const bounds = getTrackModelBounds('ramp_wedge');
+      if (bounds) {
+        const sx = 5.0 / Math.max(0.4, bounds.size.x);
+        const sy = 1.38 / Math.max(0.2, bounds.size.y);
+        const sz = 5.2 / Math.max(0.4, bounds.size.z);
+        rampClone.scale.set(sx, sy, sz);
+        rampClone.position.set(
+          -bounds.center.x * sx,
+          -bounds.minY * sy,
+          -bounds.center.z * sz
+        );
+      }
+      g.add(rampClone);
+    } else {
+      // Wedge prism built with ExtrudeGeometry for crisp bevels
+      const shape = new THREE.Shape();
+      shape.moveTo(-2.6, 0);
+      shape.lineTo(2.6, 0);
+      shape.lineTo(2.6, 1.35);
+      shape.closePath();
+
+      const extrude = new THREE.ExtrudeGeometry(shape, {
+        depth: 4.8,
+        bevelEnabled: true,
+        bevelSegments: 2,
+        steps: 1,
+        bevelSize: 0.08,
+        bevelThickness: 0.08,
+      });
+      extrude.center();
+
+      // Rotate so ramp rises along +Z
+      const wedge = new THREE.Mesh(extrude, rampMat);
+      wedge.rotation.y = -Math.PI / 2;
+      wedge.position.y = 0.68;
+      wedge.castShadow = true;
+      wedge.receiveShadow = true;
+      g.add(wedge);
+
+      // Yellow glowing side rails + HDR edge strips
+      for (const side of [-1, 1]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.35, 5.2), sideMat);
+        rail.position.set(side * 2.45, 0.45, 0);
+        rail.rotation.x = -0.24;
+        g.add(rail);
+
+        const glowStrip = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 5.15), chevronGlowMat);
+        glowStrip.position.set(side * 2.45, 0.66, 0);
+        glowStrip.rotation.x = -0.24;
+        g.add(glowStrip);
+      }
+    }
 
     // Luminous HDR boost chevrons along the ramp surface (emissive > 1.28 bloom threshold)
     const barGeom = new THREE.BoxGeometry(1.35, 0.08, 0.26);
@@ -2698,19 +3081,6 @@ export class RallyTrack {
         bar.rotation.x = -0.255;
         g.add(bar);
       }
-    }
-
-    // Yellow glowing side rails + HDR edge strips
-    for (const side of [-1, 1]) {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.35, 5.2), sideMat);
-      rail.position.set(side * 2.45, 0.45, 0);
-      rail.rotation.x = -0.24;
-      g.add(rail);
-
-      const glowStrip = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 5.15), chevronGlowMat);
-      glowStrip.position.set(side * 2.45, 0.66, 0);
-      glowStrip.rotation.x = -0.24;
-      g.add(glowStrip);
     }
 
     return g;
@@ -2861,28 +3231,34 @@ export class RallyTrack {
     });
 
     for (const side of [-1, 1]) {
-      const pillar = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.58, 0.72, 8.2, 16),
-        pillarMat
-      );
-      pillar.position.set(side * span, 4.1, 0);
-      pillar.castShadow = true;
-      g.add(pillar);
+      const sculptedPillar = this.createSculptedArchPillar(8.2, 1.44, pillarMat, whiteMat, haloMat);
+      if (sculptedPillar) {
+        sculptedPillar.position.set(side * span, 0, 0);
+        g.add(sculptedPillar);
+      } else {
+        const pillar = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.58, 0.72, 8.2, 16),
+          pillarMat
+        );
+        pillar.position.set(side * span, 4.1, 0);
+        pillar.castShadow = true;
+        g.add(pillar);
 
-      const baseRing = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.95, 1.05, 0.5, 16),
-        whiteMat
-      );
-      baseRing.position.set(side * span, 0.25, 0);
-      g.add(baseRing);
+        const baseRing = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.95, 1.05, 0.5, 16),
+          whiteMat
+        );
+        baseRing.position.set(side * span, 0.25, 0);
+        g.add(baseRing);
 
-      const topCollar = new THREE.Mesh(
-        new THREE.TorusGeometry(0.68, 0.11, 8, 20),
-        haloMat
-      );
-      topCollar.rotation.x = Math.PI / 2;
-      topCollar.position.set(side * span, 7.65, 0);
-      g.add(topCollar);
+        const topCollar = new THREE.Mesh(
+          new THREE.TorusGeometry(0.68, 0.11, 8, 20),
+          haloMat
+        );
+        topCollar.rotation.x = Math.PI / 2;
+        topCollar.position.set(side * span, 7.65, 0);
+        g.add(topCollar);
+      }
     }
 
     // Overhead luminous arch beam + neon bloom trim
@@ -4643,7 +5019,7 @@ export class RallyTrack {
     hazardPad.userData.skipAO = true;
     g.add(hazardPad);
 
-    // 2. Chunky boulders + glowing coral-red HDR bumper torus
+    // 2. Chunky sculpted or procedural boulders + glowing coral-red HDR bumper torus
     const rockMat = new THREE.MeshStandardMaterial({
       color: '#78909C',
       roughness: 0.78,
@@ -4661,18 +5037,53 @@ export class RallyTrack {
       roughness: 0.18,
       metalness: 0.12,
     });
+    this.rockMaterials.push(rockMat, rockDark);
 
-    const mainBoulder = new THREE.Mesh(new THREE.DodecahedronGeometry(1.75, 1), rockMat);
-    mainBoulder.scale.set(1.25, 0.92, 1.1);
-    mainBoulder.position.y = 1.2;
-    mainBoulder.castShadow = true;
-    mainBoulder.receiveShadow = true;
-    g.add(mainBoulder);
+    const rockPbr = AssetLibrary.getPbrSet('rock');
+    if (rockPbr) {
+      for (const rm of [rockMat, rockDark]) {
+        rm.map = rockPbr.albedo;
+        rm.normalMap = rockPbr.normal;
+        rm.normalScale.set(0.75, 0.75);
+        rm.roughnessMap = rockPbr.roughness;
+        rm.flatShading = false;
+      }
+    }
 
-    const sideStone = new THREE.Mesh(new THREE.DodecahedronGeometry(0.95, 0), rockDark);
-    sideStone.position.set(1.25, 0.65, 0.55);
-    sideStone.castShadow = true;
-    g.add(sideStone);
+    const boulderClone = AssetLibrary.getModelClone('boulder_split', {
+      Mat_Rock: rockMat,
+      Mat_Boulder: rockMat,
+      Mat_Stone: rockMat,
+      Mat_Dark: rockDark,
+      Mat_Bumper: bumperNeonMat,
+      Mat_Glow: bumperNeonMat,
+    });
+
+    if (boulderClone) {
+      const bounds = getTrackModelBounds('boulder_split');
+      if (bounds) {
+        const s = 3.5 / Math.max(0.4, bounds.size.x, bounds.size.z);
+        boulderClone.scale.setScalar(s);
+        boulderClone.position.set(
+          -bounds.center.x * s,
+          -bounds.minY * s,
+          -bounds.center.z * s
+        );
+      }
+      g.add(boulderClone);
+    } else {
+      const mainBoulder = new THREE.Mesh(new THREE.DodecahedronGeometry(1.75, 1), rockMat);
+      mainBoulder.scale.set(1.25, 0.92, 1.1);
+      mainBoulder.position.y = 1.2;
+      mainBoulder.castShadow = true;
+      mainBoulder.receiveShadow = true;
+      g.add(mainBoulder);
+
+      const sideStone = new THREE.Mesh(new THREE.DodecahedronGeometry(0.95, 0), rockDark);
+      sideStone.position.set(1.25, 0.65, 0.55);
+      sideStone.castShadow = true;
+      g.add(sideStone);
+    }
 
     const bumperTorus = new THREE.Mesh(
       new THREE.TorusGeometry(2.15, 0.18, 10, 28),
@@ -5043,6 +5454,7 @@ export class RallyTrack {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    RallyTrack.activeTracks.delete(this);
 
     const geometries = new Set<THREE.BufferGeometry>(this.extraDisposableGeometries);
     const materials = new Set<THREE.Material>(this.extraDisposableMaterials);
@@ -5050,10 +5462,12 @@ export class RallyTrack {
 
     this.group.traverse((obj) => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.InstancedMesh) {
-        geometries.add(obj.geometry);
+        if (obj.geometry && !AssetLibrary.isSharedAsset(obj.geometry)) {
+          geometries.add(obj.geometry);
+        }
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (const m of mats) {
-          if (m) materials.add(m);
+          if (m && !AssetLibrary.isSharedAsset(m)) materials.add(m);
         }
       }
     });
@@ -5093,23 +5507,35 @@ export class RallyTrack {
     }
 
     for (const geom of geometries) {
-      geom.dispose();
+      if (!AssetLibrary.isSharedAsset(geom)) {
+        geom.dispose();
+      }
     }
     for (const mat of materials) {
       const anyMat = mat as unknown as {
         map?: THREE.Texture | null;
         bumpMap?: THREE.Texture | null;
+        normalMap?: THREE.Texture | null;
         roughnessMap?: THREE.Texture | null;
         emissiveMap?: THREE.Texture | null;
       };
-      if (anyMat.map) textures.add(anyMat.map);
-      if (anyMat.bumpMap) textures.add(anyMat.bumpMap);
-      if (anyMat.roughnessMap) textures.add(anyMat.roughnessMap);
-      if (anyMat.emissiveMap) textures.add(anyMat.emissiveMap);
-      mat.dispose();
+      if (anyMat.map && !AssetLibrary.isSharedAsset(anyMat.map)) textures.add(anyMat.map);
+      if (anyMat.bumpMap && !AssetLibrary.isSharedAsset(anyMat.bumpMap)) textures.add(anyMat.bumpMap);
+      if (anyMat.normalMap && !AssetLibrary.isSharedAsset(anyMat.normalMap)) textures.add(anyMat.normalMap);
+      if (anyMat.roughnessMap && !AssetLibrary.isSharedAsset(anyMat.roughnessMap)) {
+        textures.add(anyMat.roughnessMap);
+      }
+      if (anyMat.emissiveMap && !AssetLibrary.isSharedAsset(anyMat.emissiveMap)) {
+        textures.add(anyMat.emissiveMap);
+      }
+      if (!AssetLibrary.isSharedAsset(mat)) {
+        mat.dispose();
+      }
     }
     for (const tex of textures) {
-      tex.dispose();
+      if (!AssetLibrary.isSharedAsset(tex)) {
+        tex.dispose();
+      }
     }
 
     this.buntingResources = null;
@@ -5118,6 +5544,13 @@ export class RallyTrack {
     this.waterfallShaderMat = null;
     this.waterfallMistSpheres = [];
     this.startLightMats = null;
+    this.roadMaterial = null;
+    this.grassMaterial = null;
+    this.cliffMaterials = [];
+    this.rockMaterials = [];
+    this.woodMaterials = [];
+    this.rampDeckMaterials = [];
+    this.treesGroup = null;
     this.contactShadowSpecs = [];
     this.extraDisposableGeometries = [];
     this.extraDisposableMaterials = [];

@@ -28,7 +28,13 @@ class DesktopGTAOPass extends GTAOPass {
         const mesh = object as THREE.Mesh;
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         for (const m of mats) {
-          if (m && (m.transparent || m.depthWrite === false)) {
+          if (
+            m &&
+            (m.transparent ||
+              m.depthWrite === false ||
+              m.opacity < 1.0 ||
+              ((m as THREE.MeshPhysicalMaterial).transmission ?? 0) > 0)
+          ) {
             skip = true;
             break;
           }

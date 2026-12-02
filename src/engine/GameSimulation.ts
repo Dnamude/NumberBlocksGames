@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { SoundEngine } from '../audio/SoundEngine';
 import {
   ALL_NUMBERBLOCK_IDS,
@@ -18,6 +19,7 @@ import {
   GameScreen,
   HudState,
   InputState,
+  KartSuspensionTelemetry,
   MathEventPayload,
   MathOperator,
   NumberblockId,
@@ -36,10 +38,12 @@ import { ParticleSystem } from './ParticleSystem';
 import { createPoppedNumberblockActor, RallyKartRig } from './RallyKartMesh';
 import { SceneManager } from './SceneManager';
 import { TireTrailRenderer } from './TireTrailRenderer';
-import { RallyTrack } from './TrackBuilder';
+import { RallyTrack, TrackSample } from './TrackBuilder';
 import { UltraWorldEnhancer } from './UltraWorldEnhancer';
+import { KartPhysicsPose, VehiclePhysicsWorld } from './VehiclePhysicsWorld';
 
 interface AiRacer {
+  physicsId: string;
   id: NumberblockId;
   kart: RallyKartRig;
   s: number;
@@ -271,6 +275,58 @@ export class GameSimulation {
   private readonly tempLookTarget = new THREE.Vector3();
   private readonly tempPodiumPos = new THREE.Vector3();
   private readonly tempCamTangent = new THREE.Vector3();
+  private readonly tempBumpVec = new THREE.Vector3();
+
+  // Rapier3D physics world & reusable telemetry/pose structs
+  private readonly physicsWorld = new VehiclePhysicsWorld();
+  private physicsRaceReady = false;
+  private playerLateralSlip = 0;
+  private readonly neutralTelemetry: KartSuspensionTelemetry = {
+    chassisPitch: 0,
+    chassisRoll: 0,
+    wheelCompressions: [0, 0, 0, 0],
+    lateralSlip: 0,
+    groundClearance: 0,
+    isPhysicsDriven: false,
+  };
+  private readonly tempPlayerPose: KartPhysicsPose = {
+    position: new THREE.Vector3(),
+    quaternion: new THREE.Quaternion(),
+    velocity: new THREE.Vector3(),
+    s: 0,
+    laneX: 0,
+    forwardSpeed: 0,
+    groundClearance: 0,
+    isGrounded: true,
+    justLanded: false,
+    telemetry: {
+      chassisPitch: 0,
+      chassisRoll: 0,
+      wheelCompressions: [0, 0, 0, 0],
+      lateralSlip: 0,
+      groundClearance: 0,
+      isPhysicsDriven: false,
+    },
+  };
+  private readonly tempAiPose: KartPhysicsPose = {
+    position: new THREE.Vector3(),
+    quaternion: new THREE.Quaternion(),
+    velocity: new THREE.Vector3(),
+    s: 0,
+    laneX: 0,
+    forwardSpeed: 0,
+    groundClearance: 0,
+    isGrounded: true,
+    justLanded: false,
+    telemetry: {
+      chassisPitch: 0,
+      chassisRoll: 0,
+      wheelCompressions: [0, 0, 0, 0],
+      lateralSlip: 0,
+      groundClearance: 0,
+      isPhysicsDriven: false,
+    },
+  };
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -351,6 +407,9 @@ export class GameSimulation {
     this.setupTitleLineup();
     this.applyNightLightsToAllKarts();
     this.ui.updateStickerBook(this.stickerStore.getUnlocked());
+
+    // Non-blocking WASM init so Rapier3D physics is ready before race start
+    void VehiclePhysicsWorld.ensureInitialized();
   }
 
   // =========================================================================
@@ -431,7 +490,10 @@ export class GameSimulation {
     this.particles.clear();
     this.tireTrails.clear();
     this.clearPoppedActors();
+    this.clearPhysicsDebris();
     this.clearDramaFlights();
+    this.physicsRaceReady = false;
+    this.physicsWorld.dispose();
     this.ui.hideForkBanner();
     this.sceneManager.setFogEnabled(false);
     this.track.group.visible = false;
@@ -708,6 +770,7 @@ export class GameSimulation {
     this.particles.clear();
     this.tireTrails.clear();
     this.clearPoppedActors();
+    this.clearPhysicsDebris();
     this.clearDramaFlights();
     this.cancelDramaSequence();
     this.ui.hideForkBanner();
@@ -796,6 +859,7 @@ export class GameSimulation {
 
     this.spawnAiRacers();
     this.resetAbilityState(true);
+    this.initPhysicsForActiveRace();
 
     this.countdownElapsed = 0;
     this.countdownStage = -1;
@@ -1253,7 +1317,10 @@ export class GameSimulation {
     this.disposeTitleKarts();
     this.disposeAiRacers();
     this.clearPoppedActors();
+    this.clearPhysicsDebris();
     this.clearDramaFlights();
+    this.physicsRaceReady = false;
+    this.physicsWorld.dispose();
 
     this.sceneManager.scene.remove(this.playerKart.group);
     this.playerKart.dispose();
@@ -1307,8 +1374,11 @@ export class GameSimulation {
     this.particles.clear();
     this.tireTrails.clear();
     this.clearPoppedActors();
+    this.clearPhysicsDebris();
     this.clearDramaFlights();
     this.cancelDramaSequence();
+    this.physicsRaceReady = false;
+    this.physicsWorld.dispose();
     this.sceneManager.setFogEnabled(true);
     if (rebuildTrack) {
       this.rebuildTrack(this.mode, this.settings.maxCountTarget);
@@ -1411,6 +1481,7 @@ export class GameSimulation {
           maxLane
         );
         const racer: AiRacer = {
+          physicsId: `ai-${i}`,
           id: 1,
           kart,
           s: startS,
@@ -1468,6 +1539,7 @@ export class GameSimulation {
             : 0.95 - (idx - 6) * 0.015;
 
       const racer: AiRacer = {
+        physicsId: `ai-${idx}`,
         id,
         kart,
         s: startS,
@@ -1502,6 +1574,7 @@ export class GameSimulation {
         maxLane
       );
       const racer: AiRacer = {
+        physicsId: `ai-${packIds.length + i}`,
         id: 1,
         kart,
         s: startS,
@@ -1865,6 +1938,68 @@ export class GameSimulation {
       }
     }
 
+    if (!this.physicsRaceReady && VehiclePhysicsWorld.isReady()) {
+      this.initPhysicsForActiveRace();
+    }
+
+    if (this.physicsRaceReady && !this.paused) {
+      this.physicsWorld.updateKartDrive('player', {
+        targetSpeed: 0,
+        desiredLaneX: this.playerLane,
+        steerInput: 0,
+        isDrifting: false,
+        isInMud: false,
+        isJumping: false,
+        trackSample: this.track.sampleAt(this.playerS),
+        lockToGrid: true,
+        gridS: this.playerS,
+      });
+      for (const ai of this.aiRacers) {
+        this.physicsWorld.updateKartDrive(ai.physicsId, {
+          targetSpeed: 0,
+          desiredLaneX: ai.laneX,
+          steerInput: 0,
+          isDrifting: false,
+          isInMud: false,
+          isJumping: false,
+          trackSample: this.track.sampleAt(ai.s),
+          lockToGrid: true,
+          gridS: ai.s,
+        });
+      }
+      this.physicsWorld.step(dt, this.track);
+
+      const pPose = this.physicsWorld.getKartPose(
+        'player',
+        this.playerS,
+        this.track,
+        this.tempPlayerPose
+      );
+      if (pPose) {
+        this.playerKart.group.position.copy(pPose.position);
+        this.playerKart.group.quaternion.copy(pPose.quaternion);
+        this.playerKart.group.userData.suspensionTelemetry = pPose.telemetry;
+      }
+      for (const ai of this.aiRacers) {
+        const aPose = this.physicsWorld.getKartPose(
+          ai.physicsId,
+          ai.s,
+          this.track,
+          this.tempAiPose
+        );
+        if (aPose) {
+          ai.kart.group.position.copy(aPose.position);
+          ai.kart.group.quaternion.copy(aPose.quaternion);
+          ai.kart.group.userData.suspensionTelemetry = aPose.telemetry;
+        }
+      }
+    } else {
+      this.playerKart.group.userData.suspensionTelemetry = this.neutralTelemetry;
+      for (const ai of this.aiRacers) {
+        ai.kart.group.userData.suspensionTelemetry = this.neutralTelemetry;
+      }
+    }
+
     this.playerKart.setShieldActive(
       this.settings.racerAbilities && this.shieldReady,
       this.elapsedTime
@@ -2058,16 +2193,14 @@ export class GameSimulation {
       targetSpeed *= 1.05;
     }
 
+    if (!this.physicsRaceReady && VehiclePhysicsWorld.isReady()) {
+      this.initPhysicsForActiveRace();
+    }
+
     if (this.boostTimer > 0) targetSpeed += speedPreset.boostBonus;
     if (this.bumpSlowTimer > 0) targetSpeed -= baseCruise * 0.24;
     if (this.mudSlowTimer > 0) targetSpeed *= 0.82;
     targetSpeed = Math.max(9.0, targetSpeed);
-
-    const accelAlpha = 1 - Math.exp(-5.5 * simDt);
-    this.playerSpeed = THREE.MathUtils.lerp(this.playerSpeed, targetSpeed, accelAlpha);
-
-    // Advance forward along track
-    this.playerS += this.playerSpeed * simDt;
 
     // Lateral steering (+ 1-Finger Drag-to-Steer, Drift Power-Slide & Toddler Auto-Steer Assist)
     const maxLane = this.track.roadHalfWidth - 1.9;
@@ -2081,49 +2214,61 @@ export class GameSimulation {
       !this.activeDrama &&
       !this.settings.autoSteerAssist;
 
-    let steerRate = (12.5 + baseCruise * 0.14) * (isActivelyDrifting ? 1.18 : 1.0);
+    let steerMult = isActivelyDrifting ? 1.18 : 1.0;
     if (this.settings.racerAbilities) {
       if (this.currentNumber === 8 || this.currentNumber === 12) {
-        steerRate *= 1.22;
+        steerMult *= 1.22;
       } else if (this.currentNumber === 19) {
-        steerRate *= 1.28;
+        steerMult *= 1.28;
       } else if (this.currentNumber === 4) {
-        steerRate *= 1.08;
+        steerMult *= 1.08;
       }
     }
+    const steerRate = (12.5 + baseCruise * 0.14) * steerMult;
+
+    let desiredLaneX: number | null = null;
     if (Math.abs(manualSteer) > 0.05) {
-      lateralDelta = manualSteer * steerRate * simDt;
-      this.playerLane = THREE.MathUtils.clamp(
-        this.playerLane + lateralDelta,
-        -maxLane,
-        maxLane
-      );
+      desiredLaneX = null;
+      if (!this.physicsRaceReady) {
+        lateralDelta = manualSteer * steerRate * simDt;
+        this.playerLane = THREE.MathUtils.clamp(
+          this.playerLane + lateralDelta,
+          -maxLane,
+          maxLane
+        );
+      }
     } else if (
       this.touchInput.dragSteerX !== null &&
       this.touchInput.dragSteerX !== undefined
     ) {
       const dragHalf = Math.max(1, this.track.roadHalfWidth - 2.0);
       const targetLane = THREE.MathUtils.clamp(this.touchInput.dragSteerX, -1, 1) * dragHalf;
+      desiredLaneX = targetLane;
       const diff = targetLane - this.playerLane;
-      const dragAlpha = 1 - Math.exp(-8.5 * simDt);
-      const nextLane = THREE.MathUtils.clamp(
-        THREE.MathUtils.lerp(this.playerLane, targetLane, dragAlpha),
-        -maxLane,
-        maxLane
-      );
-      lateralDelta = nextLane - this.playerLane;
-      this.playerLane = nextLane;
+      if (!this.physicsRaceReady) {
+        const dragAlpha = 1 - Math.exp(-8.5 * simDt);
+        const nextLane = THREE.MathUtils.clamp(
+          THREE.MathUtils.lerp(this.playerLane, targetLane, dragAlpha),
+          -maxLane,
+          maxLane
+        );
+        lateralDelta = nextLane - this.playerLane;
+        this.playerLane = nextLane;
+      }
       effectiveSteer = THREE.MathUtils.clamp(diff * 0.28, -1, 1);
     } else if (this.settings.autoSteerAssist) {
       const desiredLane = this.computeAssistTargetLane();
+      desiredLaneX = desiredLane;
       const diff = desiredLane - this.playerLane;
-      const maxStep = 5.4 * simDt;
-      lateralDelta = THREE.MathUtils.clamp(diff * 2.2 * simDt, -maxStep, maxStep);
-      this.playerLane = THREE.MathUtils.clamp(
-        this.playerLane + lateralDelta,
-        -maxLane,
-        maxLane
-      );
+      if (!this.physicsRaceReady) {
+        const maxStep = 5.4 * simDt;
+        lateralDelta = THREE.MathUtils.clamp(diff * 2.2 * simDt, -maxStep, maxStep);
+        this.playerLane = THREE.MathUtils.clamp(
+          this.playerLane + lateralDelta,
+          -maxLane,
+          maxLane
+        );
+      }
       effectiveSteer = THREE.MathUtils.clamp(diff * 0.22, -0.55, 0.55);
     }
 
@@ -2182,54 +2327,196 @@ export class GameSimulation {
       this.tryJump(jumpJustPressed);
     }
 
-    // Vertical jump physics
-    this.playerVy -= 30.0 * simDt;
-    this.playerY += this.playerVy * simDt;
-    if (this.playerY <= 0) {
-      if (this.wasAirborne && this.playerVy < -3) {
-        const landPos = this.track.getWorldPosition(
-          this.playerS,
-          this.playerLane / this.track.roadHalfWidth,
-          0.1
+    let isAirborne = false;
+    const physicsCollidedAiIds = new Set<string>();
+
+    if (this.physicsRaceReady) {
+      const playerSample = this.track.sampleAt(this.playerS);
+      this.physicsWorld.updateKartDrive('player', {
+        targetSpeed,
+        desiredLaneX,
+        steerInput: manualSteer * steerMult,
+        isDrifting: isActivelyDrifting,
+        isInMud: this.mudSlowTimer > 0,
+        isJumping: false,
+        trackSample: playerSample,
+        lockToGrid: false,
+      });
+
+      this.prepareAiPhysicsCommands(simDt, baseCruise);
+
+      const stepRes = this.physicsWorld.step(simDt, this.track);
+      const prevPlayerS = this.playerS;
+      const prevPlayerLane = this.playerLane;
+
+      const pPose = this.physicsWorld.getKartPose(
+        'player',
+        this.playerS,
+        this.track,
+        this.tempPlayerPose
+      );
+      if (pPose) {
+        this.playerS = pPose.s;
+        this.playerLane = pPose.laneX;
+        this.playerY = Math.max(0, pPose.groundClearance);
+        this.playerVy = pPose.velocity.y;
+        this.playerSpeed = Math.max(0, pPose.forwardSpeed);
+        this.playerLateralSlip = pPose.telemetry.lateralSlip;
+
+        this.playerKart.group.position.copy(pPose.position);
+        this.playerKart.group.quaternion.copy(pPose.quaternion);
+        this.playerKart.group.userData.suspensionTelemetry = pPose.telemetry;
+
+        lateralDelta = this.playerLane - prevPlayerLane;
+        void prevPlayerS;
+
+        if (pPose.justLanded && this.wasAirborne) {
+          this.particles.emitDust(pPose.position, 6);
+          if (this.launchedFromRamp) {
+            this.sceneManager.triggerCameraShake(0.24, 0.25);
+            this.gamepad.rumble(0.55, 0.35, 150);
+            if (
+              this.settings.racerAbilities &&
+              (this.currentNumber === 2 ||
+                this.currentNumber === 13 ||
+                this.currentNumber === 14)
+            ) {
+              const landTurbo = this.currentNumber === 14 ? 2.4 : 1.3;
+              this.grantBoost(landTurbo);
+              this.sound.playBoost();
+              this.abilityFlashTimer = 1.6;
+              this.abilityStatusText =
+                this.currentNumber === 14 ? 'SKATE LANDING TURBO!' : 'AIR LANDING TURBO!';
+            }
+          }
+          this.launchedFromRamp = false;
+        } else if (pPose.isGrounded) {
+          this.launchedFromRamp = false;
+        }
+
+        isAirborne = !pPose.isGrounded || this.playerY > 0.08;
+        this.wasAirborne = isAirborne;
+      }
+
+      for (const ai of this.aiRacers) {
+        const aPose = this.physicsWorld.getKartPose(
+          ai.physicsId,
+          ai.s,
+          this.track,
+          this.tempAiPose
         );
-        this.particles.emitDust(landPos, 6);
-        if (this.launchedFromRamp) {
-          this.sceneManager.triggerCameraShake(0.24, 0.25);
-          this.gamepad.rumble(0.55, 0.35, 150);
-          if (
-            this.settings.racerAbilities &&
-            (this.currentNumber === 2 ||
-              this.currentNumber === 13 ||
-              this.currentNumber === 14)
-          ) {
-            const landTurbo = this.currentNumber === 14 ? 2.4 : 1.3;
-            this.grantBoost(landTurbo);
-            this.sound.playBoost();
-            this.abilityFlashTimer = 1.6;
-            this.abilityStatusText =
-              this.currentNumber === 14 ? 'SKATE LANDING TURBO!' : 'AIR LANDING TURBO!';
+        if (aPose) {
+          ai.s = aPose.s;
+          ai.laneX = aPose.laneX;
+          ai.yOffset = Math.max(0, aPose.groundClearance);
+          ai.vy = aPose.velocity.y;
+          ai.currentSpeed = Math.max(0, aPose.forwardSpeed);
+          ai.kart.group.position.copy(aPose.position);
+          ai.kart.group.quaternion.copy(aPose.quaternion);
+          ai.kart.group.userData.suspensionTelemetry = aPose.telemetry;
+        }
+      }
+
+      for (const [idA, idB] of stepRes.kartCollisions) {
+        const aiId = idA === 'player' ? idB : idB === 'player' ? idA : null;
+        if (aiId) {
+          physicsCollidedAiIds.add(aiId);
+          const ai = this.aiRacers.find((r) => r.physicsId === aiId);
+          if (ai) {
+            const smp = this.track.sampleAt(this.playerS);
+            const pushSign = ai.laneX >= this.playerLane ? 1 : -1;
+            this.tempBumpVec
+              .copy(smp.right)
+              .multiplyScalar(pushSign * 4.2)
+              .addScaledVector(smp.tangent, 2.5);
+            this.tempBumpVec.y = 2.6;
+            this.physicsWorld.applyBumpImpulse(ai.physicsId, this.tempBumpVec, pushSign * 0.45);
+            this.tempBumpVec
+              .copy(smp.right)
+              .multiplyScalar(-pushSign * 2.2)
+              .addScaledVector(smp.tangent, -1.2);
+            this.tempBumpVec.y = 0.8;
+            this.physicsWorld.applyBumpImpulse('player', this.tempBumpVec, -pushSign * 0.2);
           }
         }
       }
-      this.playerY = 0;
-      this.playerVy = 0;
-      this.launchedFromRamp = false;
-    }
-    const isAirborne = this.playerY > 0.08;
-    this.wasAirborne = isAirborne;
 
-    // Position and orient player kart (with expressive power-slide drift yaw!)
-    const driftYawExtra = isActivelyDrifting ? Math.sign(manualSteer) * 0.24 : 0;
-    const yawOffset =
-      Math.atan2(lateralDelta / Math.max(simDt, 0.001), Math.max(this.playerSpeed, 10)) +
-      driftYawExtra;
-    this.placeKartOnTrack(
-      this.playerKart,
-      this.playerS,
-      this.playerLane,
-      this.playerY,
-      yawOffset
-    );
+      this.syncPhysicsDebris();
+    } else {
+      const accelAlpha = 1 - Math.exp(-5.5 * simDt);
+      this.playerSpeed = THREE.MathUtils.lerp(this.playerSpeed, targetSpeed, accelAlpha);
+      this.playerS += this.playerSpeed * simDt;
+      this.playerLateralSlip = Math.abs(effectiveSteer) > 0.35 ? 0.45 : 0;
+
+      // Vertical jump physics fallback
+      this.playerVy -= 30.0 * simDt;
+      this.playerY += this.playerVy * simDt;
+      if (this.playerY <= 0) {
+        if (this.wasAirborne && this.playerVy < -3) {
+          const landPos = this.track.getWorldPosition(
+            this.playerS,
+            this.playerLane / this.track.roadHalfWidth,
+            0.1
+          );
+          this.particles.emitDust(landPos, 6);
+          if (this.launchedFromRamp) {
+            this.sceneManager.triggerCameraShake(0.24, 0.25);
+            this.gamepad.rumble(0.55, 0.35, 150);
+            if (
+              this.settings.racerAbilities &&
+              (this.currentNumber === 2 ||
+                this.currentNumber === 13 ||
+                this.currentNumber === 14)
+            ) {
+              const landTurbo = this.currentNumber === 14 ? 2.4 : 1.3;
+              this.grantBoost(landTurbo);
+              this.sound.playBoost();
+              this.abilityFlashTimer = 1.6;
+              this.abilityStatusText =
+                this.currentNumber === 14 ? 'SKATE LANDING TURBO!' : 'AIR LANDING TURBO!';
+            }
+          }
+        }
+        this.playerY = 0;
+        this.playerVy = 0;
+        this.launchedFromRamp = false;
+      }
+      isAirborne = this.playerY > 0.08;
+      this.wasAirborne = isAirborne;
+
+      // Position and orient player kart (with expressive power-slide drift yaw!)
+      const driftYawExtra = isActivelyDrifting ? Math.sign(manualSteer) * 0.24 : 0;
+      const yawOffset =
+        Math.atan2(lateralDelta / Math.max(simDt, 0.001), Math.max(this.playerSpeed, 10)) +
+        driftYawExtra;
+      this.placeKartOnTrack(
+        this.playerKart,
+        this.playerS,
+        this.playerLane,
+        this.playerY,
+        yawOffset
+      );
+      this.playerKart.group.userData.suspensionTelemetry = this.neutralTelemetry;
+    }
+
+    // Physical cornering sparks when lateral tire slip is high on Switchback GP bends
+    if (
+      !isActivelyDrifting &&
+      this.playerLateralSlip > 0.46 &&
+      !isAirborne &&
+      !this.activeDrama
+    ) {
+      this.driftSparkTimer += simDt;
+      if (this.driftSparkTimer >= 0.075) {
+        this.driftSparkTimer = 0;
+        const sparkSample = this.track.sampleAt(this.playerS);
+        const sparkPos = this.playerKart.group.position
+          .clone()
+          .addScaledVector(sparkSample.tangent, -1.0);
+        sparkPos.y += 0.2;
+        this.particles.emitDriftSparks(sparkPos, 1);
+      }
+    }
 
     // Note: in RallyKartRig, positive steerAngle visually turns wheels/lean toward +X (left),
     // while positive effectiveSteer moves along +sample.right (screen-right, -X). Pass -effectiveSteer!
@@ -2277,10 +2564,29 @@ export class GameSimulation {
       this.evaluateTrackInteractions(trackProgress, simDt);
     }
 
-    // Update AI rivals & check racer-to-racer bump addition (A + B = C)
-    this.updateAiRacers(simDt, baseCruise);
+    // Update AI rivals (kinematic fallback if WASM not ready; animation always runs) & check bump addition (A + B = C)
+    if (!this.physicsRaceReady) {
+      this.updateAiRacers(simDt, baseCruise);
+    } else {
+      for (const ai of this.aiRacers) {
+        const steerVisual = THREE.MathUtils.clamp(
+          (ai.targetLaneX - ai.laneX) * -0.1,
+          -0.45,
+          0.45
+        );
+        ai.kart.update(
+          simDt,
+          this.elapsedTime + ai.phase,
+          ai.currentSpeed,
+          steerVisual,
+          ai.yOffset > 0.1,
+          'racing',
+          ai.yOffset
+        );
+      }
+    }
     if (!this.activeDrama) {
-      this.evaluateAiBumpAddition();
+      this.evaluateAiBumpAddition(physicsCollidedAiIds);
     }
 
     // 11's Striker Overtake Sprint whenever race position improves
@@ -2311,6 +2617,10 @@ export class GameSimulation {
 
     // Camera follow (or Neon's Bullet-Time Drama Camera Director!) & live pedal-kart audio
     const sample = this.track.sampleAt(this.playerS);
+    const isSlidingOrHardTurn =
+      (Math.abs(effectiveSteer) > 0.35 || this.playerLateralSlip > 0.34) &&
+      !isAirborne &&
+      !this.activeDrama;
     this.tireTrails.update(
       simDt,
       this.playerKart.group.position,
@@ -2320,7 +2630,7 @@ export class GameSimulation {
       this.playerKart.getRearWheelTrackHalfWidth(),
       !isAirborne,
       this.boostTimer > 0 && !this.activeDrama,
-      Math.abs(effectiveSteer) > 0.35 && !isAirborne && !this.activeDrama,
+      isSlidingOrHardTurn,
       spec.primaryColor
     );
     if (this.dramaFlights.length > 0) {
@@ -2692,6 +3002,9 @@ export class GameSimulation {
               this.usedRampThisRace = true;
               this.launchedFromRamp = true;
               this.playerVy = 17.5;
+              if (this.physicsRaceReady) {
+                this.physicsWorld.jumpKart('player', 16.5);
+              }
               this.grantBoost(2.0);
               this.sound.playRampLaunch();
               this.sound.playBoost();
@@ -2881,6 +3194,17 @@ export class GameSimulation {
                     Math.min(10, actualDrop),
                     oldColor
                   );
+                  this.spawnPhysicsPoppedBlocks(
+                    playerWorldPos,
+                    Math.min(6, actualDrop),
+                    oldColor,
+                    this.track.sampleAt(this.playerS)
+                  );
+                  if (this.physicsRaceReady) {
+                    const smp = this.track.sampleAt(this.playerS);
+                    this.tempBumpVec.copy(smp.up).multiplyScalar(3.2).addScaledVector(smp.tangent, -2.5);
+                    this.physicsWorld.applyBumpImpulse('player', this.tempBumpVec, 0.35);
+                  }
 
                   const wheelWord = actualDrop === 1 ? '1 wheel' : `${actualDrop} wheels`;
                   const subtitle =
@@ -2974,6 +3298,12 @@ export class GameSimulation {
 
               this.bumpAnimTimer = 0.75;
               this.equationsSolved++;
+              this.spawnPhysicsPoppedBlocks(
+                playerWorldPos,
+                Math.min(6, actualDrop),
+                oldColor,
+                this.track.sampleAt(this.playerS)
+              );
               const subtitle =
                 nextVal === 4
                   ? `${prev} − ${actualDrop} = 4! Four-wheel drive!`
@@ -3123,6 +3453,12 @@ export class GameSimulation {
                 const poppedVisual = clampNumberblockId(Math.min(10, prev - nextVal));
                 const oldColor = NUMBERBLOCK_SPECS[prev].primaryColor;
                 this.equationsSolved++;
+                this.spawnPhysicsPoppedBlocks(
+                  playerWorldPos,
+                  Math.min(6, poppedVisual),
+                  oldColor,
+                  this.track.sampleAt(this.playerS)
+                );
                 const subtitle = `${prev} shared into ${divisor} equal teams = ${nextVal}!`;
 
                 this.triggerMathDrama(
@@ -3458,6 +3794,14 @@ export class GameSimulation {
             helperOne.homeLane = helperOne.laneX;
             helperOne.bumpCooldown = 0;
             helperOne.isFriendlyHelper = true;
+            if (this.physicsRaceReady) {
+              this.physicsWorld.teleportKart(
+                helperOne.physicsId,
+                helperOne.s,
+                helperOne.laneX,
+                this.track
+              );
+            }
           }
         }
       } else if (this.storyBeatIndex <= 4 && trackProgress >= 0.83) {
@@ -3469,7 +3813,7 @@ export class GameSimulation {
     }
   }
 
-  private evaluateAiBumpAddition(): void {
+  private evaluateAiBumpAddition(physicsCollidedIds?: Set<string>): void {
     if (this.playerY >= 1.5 || this.activeDrama) return;
 
     const roadHalf = this.track.roadHalfWidth;
@@ -3493,9 +3837,11 @@ export class GameSimulation {
       const useCruiseMagnet = ai.isFriendlyHelper && this.mode === 'count-cruise';
       const bumpDs = useCruiseMagnet ? cruiseBumpDs : 2.20;
       const bumpLane = useCruiseMagnet ? cruiseBumpLane : 1.60;
+      const hasPhysicsContact = physicsCollidedIds?.has(ai.physicsId) ?? false;
       if (
-        Math.abs(ai.s - this.playerS) >= bumpDs ||
-        Math.abs(ai.laneX - this.playerLane) >= bumpLane
+        !hasPhysicsContact &&
+        (Math.abs(ai.s - this.playerS) >= bumpDs ||
+          Math.abs(ai.laneX - this.playerLane) >= bumpLane)
       ) {
         continue;
       }
@@ -3508,6 +3854,9 @@ export class GameSimulation {
         ai.s = Math.min(this.track.length - 55, this.playerS + 75 + Math.random() * 45);
         ai.laneX = (Math.random() - 0.5) * (roadHalf * 1.1);
         ai.targetLaneX = ai.laneX;
+        if (this.physicsRaceReady) {
+          this.physicsWorld.teleportKart(ai.physicsId, ai.s, ai.laneX, this.track);
+        }
 
         if (prev < this.settings.maxCountTarget) {
           const nextVal = clampNumberblockId(prev + 1);
@@ -3601,6 +3950,9 @@ export class GameSimulation {
           ai.targetLaneX = ai.laneX;
           ai.homeLane = ai.laneX;
         }
+        if (this.physicsRaceReady) {
+          this.physicsWorld.teleportKart(ai.physicsId, ai.s, ai.laneX, this.track);
+        }
         return;
       } else if (A < maxCap) {
         const added = clampNumberblockId(maxCap - A);
@@ -3612,6 +3964,9 @@ export class GameSimulation {
         ai.kart.setDriver(rem);
         ai.vy = 9.0;
         ai.bumpCooldown = 3.0;
+        if (this.physicsRaceReady) {
+          this.physicsWorld.jumpKart(ai.physicsId, 9.0);
+        }
 
         this.triggerMathDrama(
           {
@@ -3634,6 +3989,9 @@ export class GameSimulation {
       } else {
         ai.bumpCooldown = 2.5;
         ai.vy = 7.5;
+        if (this.physicsRaceReady) {
+          this.physicsWorld.jumpKart(ai.physicsId, 7.5);
+        }
         this.bumpAnimTimer = 0.45;
         this.sound.playUiClick();
         this.particles.emitMathMagic(playerWorldPos, '#FFD54F', 12);
@@ -3706,6 +4064,233 @@ export class GameSimulation {
         m.map.dispose();
       }
       m.dispose();
+    }
+  }
+
+  private initPhysicsForActiveRace(): void {
+    if (this.disposed || !VehiclePhysicsWorld.isReady()) {
+      this.physicsRaceReady = false;
+      return;
+    }
+    this.physicsWorld.resetForTrack(this.track);
+    this.physicsWorld.addKart('player', this.playerS, this.playerLane, this.track);
+    for (const ai of this.aiRacers) {
+      this.physicsWorld.addKart(ai.physicsId, ai.s, ai.laneX, this.track);
+    }
+    this.physicsRaceReady = true;
+  }
+
+  private spawnPhysicsPoppedBlocks(
+    worldPos: THREE.Vector3,
+    count: number,
+    colorHex: string,
+    sample: TrackSample
+  ): void {
+    const spawnCount = Math.min(6, Math.max(1, count));
+    for (let i = 0; i < spawnCount; i++) {
+      const side = i % 2 === 0 ? 1 : -1;
+      const spread = 0.35 + (i % 3) * 0.25;
+      const spawnPos = worldPos
+        .clone()
+        .addScaledVector(sample.right, side * spread)
+        .addScaledVector(sample.up, 0.95 + (i % 2) * 0.3);
+
+      const group = new THREE.Group();
+      const geom = new RoundedBoxGeometry(0.52, 0.52, 0.52, 2, 0.08);
+      const mat = new THREE.MeshPhysicalMaterial({
+        color: colorHex,
+        clearcoat: 0.72,
+        clearcoatRoughness: 0.16,
+        roughness: 0.24,
+      });
+      const cube = new THREE.Mesh(geom, mat);
+      cube.castShadow = true;
+      group.add(cube);
+      group.position.copy(spawnPos);
+      this.sceneManager.scene.add(group);
+
+      const vel = new THREE.Vector3()
+        .copy(sample.right)
+        .multiplyScalar(side * (4.2 + Math.random() * 4.5))
+        .addScaledVector(sample.tangent, -2.0 + Math.random() * 3.5);
+      vel.y += 7.5 + Math.random() * 5.0;
+
+      const angVel = new THREE.Vector3(
+        (Math.random() - 0.5) * 14,
+        (Math.random() - 0.5) * 14,
+        (Math.random() - 0.5) * 14
+      );
+
+      const spawned = this.physicsWorld.spawnDebris(group, spawnPos, vel, angVel, 2.4, 0.26);
+      if (!spawned) {
+        this.poppedActors.push({
+          mesh: group,
+          velocity: vel,
+          rotVel: angVel,
+          life: 2.2,
+          groundY: sample.position.y + 0.26,
+        });
+      }
+    }
+  }
+
+  private syncPhysicsDebris(): void {
+    const expired = this.physicsWorld.drainExpiredDebris();
+    for (const mesh of expired) {
+      this.sceneManager.scene.remove(mesh);
+      this.disposeObjectTree(mesh);
+    }
+    const active = this.physicsWorld.getActiveDebris();
+    for (const d of active) {
+      d.mesh.position.copy(d.position);
+      d.mesh.quaternion.copy(d.quaternion);
+      d.mesh.scale.setScalar(d.scale);
+    }
+  }
+
+  private clearPhysicsDebris(): void {
+    const active = this.physicsWorld.getActiveDebris();
+    for (const d of active) {
+      this.sceneManager.scene.remove(d.mesh);
+      this.disposeObjectTree(d.mesh);
+    }
+    const expired = this.physicsWorld.drainExpiredDebris();
+    for (const mesh of expired) {
+      this.sceneManager.scene.remove(mesh);
+      this.disposeObjectTree(mesh);
+    }
+  }
+
+  private prepareAiPhysicsCommands(dt: number, playerBaseCruise: number): void {
+    const roadHalf = this.track.roadHalfWidth;
+    const maxLane = roadHalf - 2.1;
+    const magnetFactor = THREE.MathUtils.clamp(
+      this.settings.numberMagnetStrength / 100,
+      0,
+      1
+    );
+
+    for (const ai of this.aiRacers) {
+      if (ai.bumpCooldown > 0) ai.bumpCooldown = Math.max(0, ai.bumpCooldown - dt);
+      if (ai.boostTimer > 0) ai.boostTimer = Math.max(0, ai.boostTimer - dt);
+
+      let deltaS = ai.s - this.playerS;
+      let rubber = 0;
+
+      if (this.mode === 'count-cruise' || ai.isFriendlyHelper) {
+        if (magnetFactor === 0 || this.mode !== 'count-cruise') {
+          if (deltaS < -35 && this.playerS < this.track.length - 85) {
+            ai.s = Math.min(this.track.length - 30, this.playerS + 110 + Math.random() * 40);
+            ai.laneX = THREE.MathUtils.clamp(
+              (Math.random() * 2 - 1) * maxLane * 0.85,
+              -maxLane,
+              maxLane
+            );
+            ai.targetLaneX = ai.laneX;
+            ai.homeLane = ai.laneX;
+            this.physicsWorld.teleportKart(ai.physicsId, ai.s, ai.laneX, this.track);
+            deltaS = ai.s - this.playerS;
+          }
+        } else {
+          const maxAhead = 65;
+          const minBehind = -12;
+          if (deltaS > maxAhead) rubber = -playerBaseCruise * 0.34 * magnetFactor;
+          else if (deltaS < minBehind) rubber = playerBaseCruise * 0.44 * magnetFactor;
+        }
+      } else {
+        if (deltaS > 95) rubber = -playerBaseCruise * 0.14;
+        else if (deltaS < -55) rubber = playerBaseCruise * 0.18;
+      }
+
+      const baseAiSpeed = playerBaseCruise * ai.speedFactor;
+      const targetSpeed =
+        ai.s >= this.track.length - 14
+          ? 0
+          : Math.max(7.5, baseAiSpeed + rubber + (ai.boostTimer > 0 ? 4.5 : 0));
+
+      let desiredLane = ai.homeLane;
+
+      if (ai.countsInStandings) {
+        ai.laneTimer -= dt;
+        if (ai.laneTimer <= 0) {
+          ai.laneTimer = 4.5 + ((ai.id * 0.37) % 1.4);
+          ai.homeLane = Math.sin(this.elapsedTime * 0.35 + ai.phase) * (maxLane * 0.55);
+        }
+        const ddxAhead = this.track.getCurvatureAt(ai.s + 14);
+        const apexLane = THREE.MathUtils.clamp(-ddxAhead * 3600, -maxLane * 0.72, maxLane * 0.72);
+        const curveWeight = Math.min(1, Math.abs(ddxAhead) * 420);
+        desiredLane = THREE.MathUtils.lerp(ai.homeLane, apexLane, curveWeight);
+
+        if (
+          -10.0 <= deltaS &&
+          deltaS <= 22.0 &&
+          Math.abs(ai.laneX - this.playerLane) < 4.1
+        ) {
+          const rightRoom = maxLane - this.playerLane;
+          const leftRoom = this.playerLane - -maxLane;
+          desiredLane =
+            rightRoom >= leftRoom
+              ? Math.min(maxLane, this.playerLane + 4.4)
+              : Math.max(-maxLane, this.playerLane - 4.4);
+        }
+      } else if (
+        this.mode === 'count-cruise' &&
+        magnetFactor >= 0.4 &&
+        ai.bumpCooldown <= 0 &&
+        deltaS > 3 &&
+        deltaS < THREE.MathUtils.lerp(10, 28, magnetFactor)
+      ) {
+        desiredLane = THREE.MathUtils.lerp(
+          ai.homeLane,
+          THREE.MathUtils.clamp(this.playerLane, -maxLane, maxLane),
+          magnetFactor * 0.65
+        );
+      }
+
+      for (const other of this.aiRacers) {
+        if (other === ai) continue;
+        const aheadDs = other.s - ai.s;
+        if (0 <= aheadDs && aheadDs < 12.0 && Math.abs(desiredLane - other.laneX) < 3.4) {
+          const rightOpen = maxLane - other.laneX;
+          const leftOpen = other.laneX - -maxLane;
+          desiredLane =
+            rightOpen >= leftOpen
+              ? Math.min(maxLane, other.laneX + 3.8)
+              : Math.max(-maxLane, other.laneX - 3.8);
+        }
+      }
+
+      for (const f of this.track.features) {
+        if (f.type === 'rock') {
+          const ds = f.z - ai.s;
+          if (ds > 0 && ds < 22) {
+            const rockLane = f.laneX * roadHalf;
+            if (Math.abs(ai.laneX - rockLane) < 3.2) {
+              desiredLane = rockLane >= 0 ? -5.0 : 5.0;
+            }
+          }
+        } else if (f.type === 'ramp') {
+          const ds = Math.abs(f.z - ai.s);
+          if (ds < 2.2 && ai.yOffset <= 0.15 && Math.abs(ai.laneX - f.laneX * roadHalf) < 2.5) {
+            this.physicsWorld.jumpKart(ai.physicsId, 14.5);
+            ai.boostTimer = 1.2;
+          }
+        }
+      }
+
+      ai.targetLaneX = THREE.MathUtils.clamp(desiredLane, -maxLane, maxLane);
+      const steerHint = THREE.MathUtils.clamp((ai.targetLaneX - ai.laneX) * 0.25, -1, 1);
+
+      this.physicsWorld.updateKartDrive(ai.physicsId, {
+        targetSpeed,
+        desiredLaneX: ai.targetLaneX,
+        steerInput: steerHint,
+        isDrifting: false,
+        isInMud: false,
+        isJumping: false,
+        trackSample: this.track.sampleAt(ai.s),
+        lockToGrid: false,
+      });
     }
   }
 
@@ -3867,6 +4452,7 @@ export class GameSimulation {
       const latVel = (ai.laneX - prevLane) / Math.max(dt, 0.001);
       const yawOffset = Math.atan2(latVel, Math.max(ai.currentSpeed, 8));
       this.placeKartOnTrack(ai.kart, ai.s, ai.laneX, ai.yOffset, yawOffset);
+      ai.kart.group.userData.suspensionTelemetry = this.neutralTelemetry;
 
       const steerVisual = THREE.MathUtils.clamp(-latVel * 0.06, -0.45, 0.45);
       ai.kart.update(
@@ -4221,9 +4807,14 @@ export class GameSimulation {
       newlyUnlockedStickers,
     };
 
+    this.clearPhysicsDebris();
+    this.physicsRaceReady = false;
+    this.physicsWorld.dispose();
+
     // Place player kart proudly beside the spinning Golden Trophy
     const podiumS = this.track.length - 21;
     this.placeKartOnTrack(this.playerKart, podiumS, -3.2, 0, -0.42);
+    this.playerKart.group.userData.suspensionTelemetry = this.neutralTelemetry;
 
     // Park AI rivals cleanly behind the trophy arch
     for (let i = 0; i < this.aiRacers.length; i++) {
@@ -4233,6 +4824,7 @@ export class GameSimulation {
       const parkS = this.track.length - 30 - row * 3.8;
       const parkLane = (col - 1.5) * 4.2;
       this.placeKartOnTrack(ai.kart, parkS, parkLane, 0, 0);
+      ai.kart.group.userData.suspensionTelemetry = this.neutralTelemetry;
     }
 
     this.podiumOrbitAngle = 0.55;
@@ -4850,14 +5442,20 @@ export class GameSimulation {
   private tryJump(canHop = true): void {
     if (this.disposed || this.screen !== 'playing' || this.paused) return;
 
-    const isGrounded = this.playerY <= 0.001 && this.playerVy <= 0.01;
+    const isGrounded = this.physicsRaceReady
+      ? this.physicsWorld.isKartGrounded('player') || this.playerY <= 0.12
+      : this.playerY <= 0.001 && this.playerVy <= 0.01;
     if (canHop && isGrounded) {
       const isAirAce =
         this.settings.racerAbilities &&
         (this.currentNumber === 2 ||
           this.currentNumber === 13 ||
           this.currentNumber === 14);
-      this.playerVy = isAirAce ? 16.4 : 13.8;
+      const jumpVel = isAirAce ? 16.4 : 13.8;
+      this.playerVy = jumpVel;
+      if (this.physicsRaceReady) {
+        this.physicsWorld.jumpKart('player', jumpVel);
+      }
       this.sound.playJump();
       this.playerKart.triggerHappyHop();
       const dustPos = this.track.getWorldPosition(

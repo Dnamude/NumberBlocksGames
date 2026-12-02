@@ -10,6 +10,7 @@ import {
   IS_DESKTOP_EDITION,
 } from '../platform/capabilities';
 import { setMaxTextureAnisotropy } from '../utils/textures';
+import { AssetLibrary } from './AssetLibrary';
 import { UltraGraphicsPipeline } from './UltraGraphicsPipeline';
 
 interface CloudEntry {
@@ -47,7 +48,10 @@ export class SceneManager {
   private cloudsGroup: THREE.Group;
   private balloons: BalloonEntry[] = [];
   private balloonsGroup: THREE.Group;
+  private static readonly activeInstances = new Set<SceneManager>();
+
   private envRT: THREE.WebGLRenderTarget | null = null;
+  private readonly hdriEnvCache = new Map<AtmosphereTheme, THREE.WebGLRenderTarget>();
   private composer: EffectComposer | null = null;
   private bloomPass: UnrealBloomPass | null = null;
   private ultraPipeline: UltraGraphicsPipeline | null = null;
@@ -198,7 +202,47 @@ export class SceneManager {
       this.initPostProcessing(width, height);
     }
 
-    this.setAtmosphereTheme(initialTheme);
+    SceneManager.activeInstances.add(this);
+    if (AssetLibrary.isReady()) {
+      this.applyLoadedHdris();
+    } else {
+      this.setAtmosphereTheme(initialTheme);
+    }
+  }
+
+  public static applyLoadedHdrisToAll(): void {
+    for (const instance of SceneManager.activeInstances) {
+      instance.applyLoadedHdris();
+    }
+  }
+
+  public applyLoadedHdris(): void {
+    if (this.disposed) return;
+
+    const themes: readonly AtmosphereTheme[] = ['morning', 'sunset', 'starlight'];
+    const pending: Array<{ theme: AtmosphereTheme; hdrTex: THREE.DataTexture }> = [];
+    for (const theme of themes) {
+      if (this.hdriEnvCache.has(theme)) continue;
+      const hdrTex = AssetLibrary.getHdri(theme);
+      if (hdrTex) {
+        pending.push({ theme, hdrTex });
+      }
+    }
+
+    if (pending.length > 0) {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      try {
+        pmrem.compileEquirectangularShader();
+        for (const item of pending) {
+          const rt = pmrem.fromEquirectangular(item.hdrTex);
+          this.hdriEnvCache.set(item.theme, rt);
+        }
+      } finally {
+        pmrem.dispose();
+      }
+    }
+
+    this.setAtmosphereTheme(this.currentTheme);
   }
 
   public setFogEnabled(enabled: boolean): void {
@@ -233,16 +277,20 @@ export class SceneManager {
     const skyMat = this.skyDome.material as THREE.ShaderMaterial;
     const u = skyMat.uniforms;
 
+    const hdriRT = this.hdriEnvCache.get(theme);
+    const hasHdri = Boolean(hdriRT);
+    this.scene.environment = hdriRT ? hdriRT.texture : (this.envRT?.texture ?? null);
+
     if (theme === 'sunset') {
       this.sunOffset.set(74, 28, 62);
       this.sunLight.color.set('#FFAE6D');
-      this.sunLight.intensity = 2.45;
+      this.sunLight.intensity = hasHdri ? 2.3 : 2.45;
       this.hemiLight.color.set('#FFB085');
       this.hemiLight.groundColor.set('#3E5E36');
-      this.hemiLight.intensity = 0.56;
+      this.hemiLight.intensity = hasHdri ? 0.44 : 0.56;
       this.fillLight.color.set('#A580FF');
       this.fillLight.intensity = 0.44;
-      this.scene.environmentIntensity = 0.46;
+      this.scene.environmentIntensity = hasHdri ? 0.5 : 0.46;
       this.renderer.toneMappingExposure = 1.00;
       this.raceFog.color.set('#FFAD78');
       this.raceFog.near = 230;
@@ -264,13 +312,13 @@ export class SceneManager {
     } else if (theme === 'starlight') {
       this.sunOffset.set(-45, 58, 52);
       this.sunLight.color.set('#B3D8FF');
-      this.sunLight.intensity = 1.15;
+      this.sunLight.intensity = hasHdri ? 1.2 : 1.15;
       this.hemiLight.color.set('#4A5FC1');
       this.hemiLight.groundColor.set('#192B45');
-      this.hemiLight.intensity = 0.52;
+      this.hemiLight.intensity = hasHdri ? 0.4 : 0.52;
       this.fillLight.color.set('#B388FF');
       this.fillLight.intensity = 0.45;
-      this.scene.environmentIntensity = 0.34;
+      this.scene.environmentIntensity = hasHdri ? 0.58 : 0.34;
       this.renderer.toneMappingExposure = 1.05;
       this.raceFog.color.set('#141E3C');
       this.raceFog.near = 240;
@@ -292,13 +340,13 @@ export class SceneManager {
       // Sunny Morning (default canonical Mount Numberland)
       this.sunOffset.set(48, 72, 34);
       this.sunLight.color.set('#FFF3CC');
-      this.sunLight.intensity = 2.25;
+      this.sunLight.intensity = hasHdri ? 2.15 : 2.25;
       this.hemiLight.color.set('#7AD2FF');
       this.hemiLight.groundColor.set('#2E7D32');
-      this.hemiLight.intensity = 0.62;
+      this.hemiLight.intensity = hasHdri ? 0.5 : 0.62;
       this.fillLight.color.set('#FFD180');
       this.fillLight.intensity = 0.38;
-      this.scene.environmentIntensity = 0.52;
+      this.scene.environmentIntensity = hasHdri ? 0.46 : 0.52;
       this.renderer.toneMappingExposure = 1.02;
       this.raceFog.color.set('#88D4FF');
       this.raceFog.near = 260;
@@ -1477,6 +1525,7 @@ export class SceneManager {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    SceneManager.activeInstances.delete(this);
 
     if (this.ultraPipeline) {
       this.ultraPipeline.dispose();
@@ -1489,11 +1538,15 @@ export class SceneManager {
       this.bloomPass = null;
     }
 
+    this.scene.environment = null;
     if (this.envRT) {
-      this.scene.environment = null;
       this.envRT.dispose();
       this.envRT = null;
     }
+    for (const rt of this.hdriEnvCache.values()) {
+      rt.dispose();
+    }
+    this.hdriEnvCache.clear();
 
     const flareMat = this.sunFlareSprite.material;
     flareMat.map?.dispose();
@@ -1501,12 +1554,14 @@ export class SceneManager {
 
     this.scene.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
-        obj.geometry.dispose();
+        if (obj.geometry && !AssetLibrary.isSharedAsset(obj.geometry)) {
+          obj.geometry.dispose();
+        }
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (const m of mats) {
-          if (m && typeof m.dispose === 'function') {
+          if (m && typeof m.dispose === 'function' && !AssetLibrary.isSharedAsset(m)) {
             const anyMat = m as unknown as { map?: THREE.Texture | null };
-            if (anyMat.map) {
+            if (anyMat.map && !AssetLibrary.isSharedAsset(anyMat.map)) {
               anyMat.map.dispose();
             }
             m.dispose();

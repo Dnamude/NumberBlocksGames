@@ -1,7 +1,12 @@
 import './ui/styles.css';
 import { SoundEngine } from './audio/SoundEngine';
 import { DEFAULT_PARENT_SETTINGS } from './data/numberblocks';
+import { AssetLibrary } from './engine/AssetLibrary';
 import { GameSimulation } from './engine/GameSimulation';
+import { RallyKartRig } from './engine/RallyKartMesh';
+import { SceneManager } from './engine/SceneManager';
+import { RallyTrack } from './engine/TrackBuilder';
+import { UltraWorldEnhancer } from './engine/UltraWorldEnhancer';
 import { getDesktopBridge, IS_DESKTOP_EDITION } from './platform/capabilities';
 import { GameMode, GameScreen, NumberblockId, ParentSettings } from './types/game';
 import { UIManager } from './ui/UIManager';
@@ -199,8 +204,22 @@ function bootstrap(): void {
     },
   });
 
+  let disposed = false;
   sim = new GameSimulation(canvas, ui, sound, currentSettings);
   sim.start();
+
+  // Non-blocking AAA 3D asset preloading (procedural fallbacks render frame 0 instantly!)
+  void AssetLibrary.preloadAll();
+  AssetLibrary.onReady(() => {
+    if (disposed) return;
+    SceneManager.applyLoadedHdrisToAll();
+    RallyTrack.refreshAllActivePbrAndProps();
+    UltraWorldEnhancer.refreshAllActivePbr();
+    const screen = sim?.getScreen();
+    if (screen === 'title' || screen === 'garage') {
+      RallyKartRig.refreshAllActiveKarts();
+    }
+  });
 
   // Lightweight QA / debug inspection hook
   window.__NUMBERBLOCK_RALLY__ = {
@@ -415,6 +434,7 @@ function bootstrap(): void {
   window.visualViewport?.addEventListener('resize', onResize);
 
   window.addEventListener('beforeunload', () => {
+    disposed = true;
     canvas.removeEventListener('pointerdown', onCanvasPointerDown);
     canvas.removeEventListener('pointermove', onCanvasPointerMove);
     canvas.removeEventListener('pointerup', onCanvasPointerEnd);

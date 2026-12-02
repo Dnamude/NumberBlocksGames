@@ -288,3 +288,43 @@ export interface TrackFeature {
   arrayCols?: number;
   arrayRows?: number;
 }
+
+export type ModelKey =
+  | 'wheel_sport'
+  | 'wheel_offroad'
+  | 'wheel_f1'
+  | 'wheel_mono'
+  | 'chassis_unicycle'
+  | 'chassis_moto'
+  | 'chassis_trike'
+  | 'chassis_jeep'
+  | 'chassis_cruiser'
+  | 'chassis_rocket'
+  | 'chassis_skate_deck'
+  | 'chassis_limo'
+  | 'seat_bucket'
+  | 'steering_gt'
+  | 'handlebar_rally'
+  | 'spoiler_aero'
+  | 'exhaust_twin'
+  | 'headlight_round'
+  | 'headlight_square'
+  | 'tree_oak'
+  | 'tree_pine'
+  | 'boulder_split'
+  | 'arch_pillar'
+  | 'barrier_curb'
+  | 'ramp_wedge'
+  | 'trophy_cup';
+
+export type PbrSurfaceKey = 'asphalt' | 'grass' | 'rock' | 'wood' | 'stone';
+
+export interface KartSuspensionTelemetry {
+  chassisPitch: number;
+  chassisRoll: number;
+  wheelCompressions: [number, number, number, number];
+  lateralSlip: number;
+  groundClearance: number;
+  isPhysicsDriven: boolean;
+}
+
