@@ -11,8 +11,16 @@ exports.default = async function afterPack(context) {
   const appFilename = `${context.packager.appInfo.productFilename}.app`;
   const appPath = path.join(context.appOutDir, appFilename);
 
-  console.log(`[afterPack] Ad-hoc signing macOS app bundle: ${appPath}`);
+  console.log(`[afterPack] Cleaning xattrs & ad-hoc signing macOS app bundle: ${appPath}`);
+  try {
+    execFileSync('xattr', ['-cr', appPath], { stdio: 'inherit' });
+  } catch {
+    // Ignore if no extended attributes exist
+  }
   execFileSync('codesign', ['--force', '--deep', '--sign', '-', appPath], {
+    stdio: 'inherit',
+  });
+  execFileSync('codesign', ['--verify', '--deep', '--strict', appPath], {
     stdio: 'inherit',
   });
 };

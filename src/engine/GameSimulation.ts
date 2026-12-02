@@ -3208,15 +3208,19 @@ export class GameSimulation {
 
       switch (feature.type) {
         case 'ramp': {
-          if (Math.abs(this.playerS - feature.z) < 2.8) {
+          if (this.playerS >= feature.z - 0.6 && this.playerS <= feature.z + 2.9) {
             const rampLane = feature.laneX * roadHalf;
-            if (Math.abs(this.playerLane - rampLane) < rampHalfWidth && this.playerY < 1.9) {
+            if (Math.abs(this.playerLane - rampLane) < rampHalfWidth && this.playerY < 2.2) {
               feature.triggered = true;
               this.usedRampThisRace = true;
               this.launchedFromRamp = true;
               this.playerVy = 17.5;
               if (this.physicsRaceReady) {
-                this.physicsWorld.jumpKart('player', 16.5);
+                this.physicsWorld.launchOffRamp(
+                  'player',
+                  16.5,
+                  this.track.sampleAt(this.playerS)
+                );
               }
               this.grantBoost(2.0);
               this.sound.playRampLaunch();

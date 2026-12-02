@@ -2354,10 +2354,10 @@ func _spawn_ramp(id: String, s: float, lane_x: float) -> void:
 		"value": 1, "label": "JUMP!", "triggered": false,
 	}, ramp)
 
-	# ConvexPolygonShape3D wedge collider in Jolt StaticBody3D
-	var w: float = 2.5
+	# ConvexPolygonShape3D wedge collider on layer 8 (wheel-raycast only so chassis never clips side-walls)
+	var w: float = 2.68
 	var h: float = 1.38
-	var half_l: float = 2.6
+	var half_l: float = 2.75
 	var pts := PackedVector3Array([
 		Vector3(-w, 0.0, -half_l), Vector3(w, 0.0, -half_l),
 		Vector3(-w, 0.0, half_l), Vector3(w, 0.0, half_l),
@@ -2365,11 +2365,16 @@ func _spawn_ramp(id: String, s: float, lane_x: float) -> void:
 	])
 	var shape := ConvexPolygonShape3D.new()
 	shape.points = pts
+	var ramp_body := StaticBody3D.new()
+	ramp_body.name = id + "_RampBody"
+	ramp_body.collision_layer = 8
+	ramp_body.collision_mask = 0
+	ramp_body.transform = Transform3D(ramp.basis, ramp.position)
 	var col := CollisionShape3D.new()
 	col.name = id + "_Collider"
 	col.shape = shape
-	col.transform = Transform3D(ramp.basis, ramp.position)
-	_collision_body.add_child(col)
+	ramp_body.add_child(col)
+	_track_root.add_child(ramp_body)
 
 func _spawn_rock(id: String, s: float, lane_x: float, subtract_val: int) -> void:
 	var smp: Dictionary = sample_at(s)

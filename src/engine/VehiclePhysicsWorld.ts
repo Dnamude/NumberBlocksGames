@@ -8,6 +8,7 @@ const GROUP_TRACK = 0x0001;
 const GROUP_KART = 0x0002;
 const GROUP_DEBRIS = 0x0004;
 const GROUP_GUARDRAIL = 0x0008;
+const GROUP_RAMP = 0x0010;
 
 function packGroups(membership: number, mask: number): number {
   return ((membership & 0xffff) << 16) | (mask & 0xffff);
@@ -15,9 +16,14 @@ function packGroups(membership: number, mask: number): number {
 
 const TRACK_GROUPS = packGroups(GROUP_TRACK, GROUP_KART | GROUP_DEBRIS);
 const GUARDRAIL_GROUPS = packGroups(GROUP_GUARDRAIL, GROUP_KART | GROUP_DEBRIS);
+// Ramps are hit by wheel suspension rays and debris, never solid side-wall slammed by kart chassis
+const RAMP_GROUPS = packGroups(GROUP_RAMP, GROUP_KART | GROUP_DEBRIS);
 const KART_GROUPS = packGroups(GROUP_KART, GROUP_TRACK | GROUP_GUARDRAIL | GROUP_KART);
-const DEBRIS_GROUPS = packGroups(GROUP_DEBRIS, GROUP_TRACK | GROUP_GUARDRAIL | GROUP_DEBRIS);
-const WHEEL_RAYCAST_GROUPS = packGroups(GROUP_KART, GROUP_TRACK);
+const DEBRIS_GROUPS = packGroups(
+  GROUP_DEBRIS,
+  GROUP_TRACK | GROUP_GUARDRAIL | GROUP_RAMP | GROUP_DEBRIS
+);
+const WHEEL_RAYCAST_GROUPS = packGroups(GROUP_KART, GROUP_TRACK | GROUP_RAMP);
 
 const FIXED_DT = 1 / 60;
 const MAX_SUBSTEPS = 3;
@@ -352,16 +358,16 @@ export class VehiclePhysicsWorld {
       this.world.createCollider(wallDesc, this.trackBody);
     }
 
-    // Static Ramp Wedge colliders for every 'ramp' feature
-    const rampHalfW = 2.42;
-    const rampEntryZ = -2.95;
+    // Static Ramp Wedge colliders (GROUP_RAMP: wheels roll up smoothly, chassis never clips side-walls)
+    const rampHalfW = 2.68;
+    const rampEntryZ = -3.15;
     const rampExitZ = 2.75;
     const rampHeight = 1.32;
     const rampVertsLocal = [
-      [-rampHalfW, -0.08, rampEntryZ],
-      [rampHalfW, -0.08, rampEntryZ],
-      [-rampHalfW, -0.08, rampExitZ],
-      [rampHalfW, -0.08, rampExitZ],
+      [-rampHalfW, -0.06, rampEntryZ],
+      [rampHalfW, -0.06, rampEntryZ],
+      [-rampHalfW, -0.06, rampExitZ],
+      [rampHalfW, -0.06, rampExitZ],
       [-rampHalfW, rampHeight, rampExitZ],
       [rampHalfW, rampHeight, rampExitZ],
     ];
@@ -391,9 +397,9 @@ export class VehiclePhysicsWorld {
       const rampDesc = RAPIER.ColliderDesc.convexHull(hullVerts);
       if (rampDesc) {
         rampDesc
-          .setCollisionGroups(TRACK_GROUPS)
-          .setFriction(0.9)
-          .setRestitution(0.04);
+          .setCollisionGroups(RAMP_GROUPS)
+          .setFriction(0.65)
+          .setRestitution(0.0);
         this.world.createCollider(rampDesc, this.trackBody);
       }
     }
@@ -569,6 +575,27 @@ export class VehiclePhysicsWorld {
     if (vel.y < verticalVelocity) {
       kart.body.setLinvel({ x: vel.x, y: verticalVelocity, z: vel.z }, true);
     }
+  }
+
+  public launchOffRamp(id: string, verticalVelocity: number, sample: TrackSample): void {
+    const kart = this.karts.get(id);
+    if (!kart) return;
+    const vel = kart.body.linvel();
+    const velVec = this.tmpVecB.set(vel.x, vel.y, vel.z);
+    const fwdSpeed = Math.max(velVec.dot(sample.tangent), kart.lastCommand?.targetSpeed ?? 16);
+    // Dampen any stray sideways wheel-edge kick so ramp launches track smoothly forward
+    const latSpeed = THREE.MathUtils.clamp(velVec.dot(sample.right) * 0.32, -4.0, 4.0);
+    const nextY = Math.max(vel.y, verticalVelocity);
+    kart.body.setLinvel(
+      {
+        x: sample.tangent.x * fwdSpeed + sample.right.x * latSpeed,
+        y: nextY,
+        z: sample.tangent.z * fwdSpeed + sample.right.z * latSpeed,
+      },
+      true
+    );
+    const av = kart.body.angvel();
+    kart.body.setAngvel({ x: av.x * 0.35, y: av.y * 0.2, z: av.z * 0.2 }, true);
   }
 
   public applyBumpImpulse(id: string, impulseVec: THREE.Vector3, yawImpulse = 0): void {
@@ -792,7 +819,6 @@ export class VehiclePhysicsWorld {
     const rawVel = kart.body.linvel();
     const velVec = this.tmpVecB.set(rawVel.x, rawVel.y, rawVel.z);
     const currentForwardSpeed = velVec.dot(smp.tangent);
-    const currentRightVel = velVec.dot(smp.right);
 
     const speedDiff = cmd.targetSpeed - currentForwardSpeed;
     const engineForce = grounded ? THREE.MathUtils.clamp(speedDiff * 420, -1800, 3400) : 0;
@@ -842,9 +868,15 @@ export class VehiclePhysicsWorld {
       desiredRightVel = Math.max(desiredRightVel, -(currLaneX + maxSafeLane) * 8.0);
     }
 
-    const latStiffness = kart.bumpGraceTimer > 0 ? 3.0 : cmd.isDrifting ? 6.5 : grounded ? 11.5 : 2.2;
+    const latStiffness = kart.bumpGraceTimer > 0 ? 3.0 : cmd.isDrifting ? 6.5 : grounded ? 11.5 : 5.4;
     const latAlpha = 1 - Math.exp(-latStiffness * dt);
-    const nextRightVel = THREE.MathUtils.lerp(currentRightVel, desiredRightVel, latAlpha);
+    const postRightVel = velVec.dot(smp.right);
+    const clampedBaseRight =
+      kart.bumpGraceTimer > 0 ? postRightVel : THREE.MathUtils.clamp(postRightVel, -15, 15);
+    let nextRightVel = THREE.MathUtils.lerp(clampedBaseRight, desiredRightVel, latAlpha);
+    if (kart.bumpGraceTimer <= 0) {
+      nextRightVel = THREE.MathUtils.clamp(nextRightVel, -15, 15);
+    }
 
     // Reconstruct horizontal velocity along banked road tangent & right, while keeping vertical Y!
     const horizSpeedVecX = smp.tangent.x * nextForwardSpeed + smp.right.x * nextRightVel;

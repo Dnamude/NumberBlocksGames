@@ -77,17 +77,93 @@ jobs:
           godot4 --headless --path godot-ultra --export-release "Windows Desktop" "$(pwd)/godot-release-out/windows/NumberblockRallyUltra.exe"
           (cd godot-release-out/windows && zip -qr ../../godot-archives/NumberblockRally-NativeUltra-Windows-x64.zip .)
 
-          godot4 --headless --path godot-ultra --export-release "macOS" "$(pwd)/godot-release-out/macos/NumberblockRallyUltra.zip"
-          cp godot-release-out/macos/NumberblockRallyUltra.zip godot-archives/NumberblockRally-NativeUltra-macOS-Universal.zip
+          godot4 --headless --path godot-ultra --export-release "macOS" "$(pwd)/godot-release-out/macos/NumberblockRallyUltra-raw.zip"
 
-      - name: Upload Native Godot 4 Ultra artifacts
+      - name: Upload Linux & Windows Native Godot 4 Ultra artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: godot-native-ultra
+          name: godot-native-ultra-lin-win
           path: |
             godot-archives/NumberblockRally-NativeUltra-Linux-x86_64.tar.gz
             godot-archives/NumberblockRally-NativeUltra-Windows-x64.zip
-            godot-archives/NumberblockRally-NativeUltra-macOS-Universal.zip
+          if-no-files-found: error
+
+      - name: Upload raw macOS bundle for native Apple codesigning
+        uses: actions/upload-artifact@v4
+        with:
+          name: godot-macos-raw
+          path: godot-release-out/macos/NumberblockRallyUltra-raw.zip
+          if-no-files-found: error
+
+  package-godot-macos:
+    name: Sign & Package Native Godot 4 Ultra (macOS Universal)
+    needs: [build-godot-native]
+    runs-on: macos-latest
+    steps:
+      - name: Download raw macOS Godot bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: godot-macos-raw
+          path: raw-macos
+
+      - name: Ad-hoc sign on macOS, verify strict signature, and build DMG + ditto ZIP
+        run: |
+          set -euo pipefail
+          mkdir -p unpack dmg-stage out-macos
+          unzip -q raw-macos/NumberblockRallyUltra-raw.zip -d unpack
+
+          SRC_APP=$(find unpack -maxdepth 2 -name "*.app" -print -quit)
+          if [ -z "$SRC_APP" ]; then
+            echo "ERROR: No .app bundle found inside exported macOS zip!"
+            ls -la unpack
+            exit 1
+          fi
+
+          APP_NAME="Numberblock Rally Native Ultra.app"
+          mv "$SRC_APP" "dmg-stage/$APP_NAME"
+          chmod -R u+rwX,go+rX "dmg-stage/$APP_NAME"
+          chmod +x "dmg-stage/$APP_NAME/Contents/MacOS/"*
+          xattr -cr "dmg-stage/$APP_NAME"
+
+          # Native Apple Silicon + Intel ad-hoc signature (required for arm64 Mach-O execution!)
+          codesign --force --deep --sign - "dmg-stage/$APP_NAME"
+          codesign --verify --deep --strict --verbose=2 "dmg-stage/$APP_NAME"
+
+          # Package clean macOS ZIP using Apple's ditto (preserves Mach-O metadata & permissions)
+          ditto -c -k --sequesterRsrc --keepParent "dmg-stage/$APP_NAME" "out-macos/NumberblockRally-NativeUltra-macOS-Universal.zip"
+
+          # Build drag-to-Applications DMG with helpful first-launch note
+          ln -s /Applications "dmg-stage/Applications"
+          cat <<'EOF' > "dmg-stage/First Launch on macOS.txt"
+          Numberblock Rally! — Native Ultra Edition (Godot 4 + Jolt 3D)
+
+          1. Drag "Numberblock Rally Native Ultra.app" into the Applications folder.
+          2. Because this free community release is ad-hoc signed without a paid Apple
+             Developer ID notarization certificate, macOS Gatekeeper may quarantine
+             downloads from a browser and say the app "can't be opened" or "is damaged".
+          3. To clear Apple's browser quarantine flag once (safe & official):
+             Open Terminal and run:
+
+               xattr -cr "/Applications/Numberblock Rally Native Ultra.app"
+
+             Then double-click the app in Applications to launch!
+          EOF
+
+          hdiutil create \
+            -volname "Numberblock Rally Native Ultra" \
+            -srcfolder dmg-stage \
+            -ov -format UDZO \
+            "out-macos/NumberblockRally-NativeUltra-macOS-Universal.dmg"
+
+          ls -lh out-macos/
+
+      - name: Upload signed macOS Native Godot 4 Ultra artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: godot-native-ultra-macos
+          path: |
+            out-macos/NumberblockRally-NativeUltra-macOS-Universal.dmg
+            out-macos/NumberblockRally-NativeUltra-macOS-Universal.zip
           if-no-files-found: error
 
   build-desktop:
@@ -141,16 +217,20 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-godot-native, build-desktop]
+    needs: [build-godot-native, package-godot-macos, build-desktop]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download all installer artifacts
+      - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-files
           merge-multiple: true
+          pattern: '*'
+
+      - name: Remove raw unsigned macOS zip before publishing
+        run: rm -f release-files/NumberblockRallyUltra-raw.zip
 
       - name: Resolve release tag
         id: meta
@@ -159,7 +239,7 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TAG="${{ inputs.tag_name }}"
             if [ -z "$TAG" ]; then
-              TAG="v3.0.0-native-ultra"
+              TAG="v3.0.2-native-ultra"
             fi
           else
             TAG="${{ github.ref_name }}"
@@ -177,11 +257,16 @@ jobs:
             ## Numberblock Rally! — Native Godot 4 Ultra + Desktop Edition
 
             ### Native Godot 4 Ultra (Recommended — Vulkan / Metal / DX12 + Jolt 3D Physics + SDFGI / SSR)
+            - **macOS (Apple Silicon & Intel Universal)**: Download **`NumberblockRally-NativeUltra-macOS-Universal.dmg`** (recommended) or `.zip`, drag **`Numberblock Rally Native Ultra.app`** to Applications.
+              - **First Launch on macOS (Important — Unsigned Community Build):** Because this free open-source release is ad-hoc signed on macOS without a paid Apple Developer ID notarization certificate, macOS Sequoia/Sonoma attaches a browser quarantine flag (`com.apple.quarantine`) that can display *"is damaged and can't be opened"*. Clear the browser quarantine flag once in Terminal:
+                ```bash
+                xattr -cr "/Applications/Numberblock Rally Native Ultra.app"
+                ```
+                Then open normally!
             - **Windows (`x64`)**: `NumberblockRally-NativeUltra-Windows-x64.zip` — extract and run `NumberblockRallyUltra.exe`.
-            - **macOS (Universal Apple Silicon + Intel)**: `NumberblockRally-NativeUltra-macOS-Universal.zip` — unzip and launch (on first launch, Right-Click → Open if unsigned).
             - **Linux (`x86_64`)**: `NumberblockRally-NativeUltra-Linux-x86_64.tar.gz` — extract and run `./NumberblockRallyUltra.x86_64`.
 
             ### Electron WebGL2 Fallback Edition
-            - **macOS**: `.dmg` / `.zip` installers
+            - **macOS**: `.dmg` / `.zip` installers (same `xattr -cr "/Applications/Numberblock Rally Ultra.app"` step applies on macOS Sequoia)
             - **Windows**: `.exe` NSIS / portable installer
             - **Linux**: `.AppImage` / `.tar.gz`

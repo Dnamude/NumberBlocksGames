@@ -454,7 +454,7 @@ func _apply_suspension_and_upright(_dt: float, _track_pos: Vector3, track_up: Ve
 
 	for i in range(4):
 		var origin: Vector3 = global_transform * corners[i]
-		var q := PhysicsRayQueryParameters3D.create(origin, origin + down_dir * max_ray, 1, [get_rid()])
+		var q := PhysicsRayQueryParameters3D.create(origin, origin + down_dir * max_ray, 1 | 8, [get_rid()])
 		var hit: Dictionary = space.intersect_ray(q)
 		if not hit.is_empty():
 			hit_count += 1
