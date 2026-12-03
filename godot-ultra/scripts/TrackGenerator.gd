@@ -230,7 +230,8 @@ func sample_at(s: float) -> Dictionary:
 	var tangent: Vector3 = (p_next - p_prev).normalized()
 	var flat_right: Vector3 = tangent.cross(Vector3.UP).normalized()
 
-	var ddx: float = get_curvature_at(clamped_s)
+	# Compute exact second derivative directly from p_prev / position / p_next (eps = 0.5 -> eps^2 = 0.25)
+	var ddx: float = (p_next.x - 2.0 * position.x + p_prev.x) * 4.0
 	var bank_gain: float = 16.0
 	var max_bank: float = PI / 30.0
 	if course_layout == "grand-prix":
@@ -251,6 +252,7 @@ func sample_at(s: float) -> Dictionary:
 		"up": up_banked,
 		"width": road_half_width * 2.0,
 		"dip_height": dip_height,
+		"curvature": ddx,
 	}
 
 func get_world_position(s: float, lane_offset: float, y_offset: float = 0.0) -> Vector3:

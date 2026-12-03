@@ -31,8 +31,10 @@ var settings: Dictionary = {
 	"racer_abilities": true,
 	"atmosphere_theme": "morning",
 	"weather": "clear",
-	"quality_tier": "high",
+	"quality_tier": "ultra",
 	"split_screen": false,
+	"show_fps_overlay": false,
+	"settings_version": 2,
 }
 
 const STICKER_CATALOG := [
@@ -162,9 +164,15 @@ func load_settings() -> void:
 	file.close()
 	var parsed: Variant = JSON.parse_string(text)
 	if parsed is Dictionary:
+		var old_ver: int = int(parsed.get("settings_version", 1))
 		for key in settings.keys():
 			if parsed.has(key):
 				settings[key] = parsed[key]
+		if old_ver < 2:
+			# Upgrade from v3.1.0 back to full native-resolution Ultra by default
+			settings["quality_tier"] = "ultra"
+			settings["settings_version"] = 2
+			save_settings()
 
 func unlock_sticker(id: String) -> bool:
 	if id.is_empty():

@@ -73,6 +73,9 @@ var _passive_ability_timer: float = 8.0
 var _last_place: int = 10
 var _prev_steer: float = 0.0
 var _collision_shape: CollisionShape3D = null
+var _kart_pool: Dictionary = {} # int racer_id -> NumberblockKart (instant <0.05ms transform swap!)
+var _night_lights_enabled: bool = false
+var _ray_query: PhysicsRayQueryParameters3D = null
 
 
 func _ready() -> void:
@@ -90,6 +93,10 @@ func _ready() -> void:
 	pmat.bounce = 0.15
 	physics_material_override = pmat
 
+	_ray_query = PhysicsRayQueryParameters3D.new()
+	_ray_query.collision_mask = 1 | 8
+	_ray_query.exclude = [get_rid()]
+
 	if _collision_shape == null:
 		_collision_shape = CollisionShape3D.new()
 		var box := BoxShape3D.new()
@@ -97,11 +104,6 @@ func _ready() -> void:
 		_collision_shape.shape = box
 		_collision_shape.position = Vector3(0.0, 0.62, 0.0)
 		add_child(_collision_shape)
-
-	if kart_visual == null:
-		kart_visual = NumberblockKart.new(racer_id)
-		kart_visual.name = "KartVisual"
-		add_child(kart_visual)
 
 
 func setup_racer(p_id: int, p_is_player: bool, p_player_index: int = 0, p_track: Node = null, p_helper: bool = false) -> void:
@@ -113,18 +115,52 @@ func setup_racer(p_id: int, p_is_player: bool, p_player_index: int = 0, p_track:
 	_track_ref = p_track
 
 	if kart_visual == null:
-		kart_visual = NumberblockKart.new(racer_id)
-		kart_visual.name = "KartVisual"
-		add_child(kart_visual)
+		kart_visual = _get_or_create_pooled_kart(racer_id)
+		kart_visual.visible = true
 	else:
-		kart_visual.build_kart(racer_id)
+		_activate_pooled_kart(racer_id, false)
 
 	var spec: Dictionary = _get_spec_safe(racer_id)
 	var kind: String = str(spec.get("ability_kind", ""))
 	shield_active = (kind == "rainbow-shield") and _abilities_enabled()
 	kart_visual.set_shield_active(shield_active)
+	kart_visual.set_night_lights(_night_lights_enabled)
 	power_charge = 0.65 if is_player else 0.0
 	ai_speed_factor = randf_range(0.90, 1.04) if not is_friendly_helper else randf_range(0.76, 0.88)
+
+
+func prewarm_kart_pool(ids: Array[int]) -> void:
+	for rid in ids:
+		var cid: int = clampi(rid, 1, 20)
+		var k: NumberblockKart = _get_or_create_pooled_kart(cid)
+		k.visible = (cid == racer_id)
+		k.set_night_lights(_night_lights_enabled)
+
+
+func _get_or_create_pooled_kart(id: int) -> NumberblockKart:
+	var cid: int = clampi(id, 1, 20)
+	if _kart_pool.has(cid):
+		var existing: NumberblockKart = _kart_pool[cid] as NumberblockKart
+		if is_instance_valid(existing):
+			return existing
+	var nk := NumberblockKart.new(cid)
+	nk.name = "KartVisual_%d" % cid
+	nk.visible = false
+	add_child(nk)
+	nk.set_night_lights(_night_lights_enabled)
+	_kart_pool[cid] = nk
+	return nk
+
+
+func _activate_pooled_kart(new_id: int, is_recoil: bool) -> void:
+	var cid: int = clampi(new_id, 1, 20)
+	var next_kart: NumberblockKart = _get_or_create_pooled_kart(cid)
+	if is_instance_valid(kart_visual) and kart_visual != next_kart:
+		kart_visual.visible = false
+	kart_visual = next_kart
+	kart_visual.visible = true
+	kart_visual.set_night_lights(_night_lights_enabled)
+	kart_visual.trigger_transform_pop(is_recoil)
 
 
 static var _debris_mesh: BoxMesh = null
@@ -149,9 +185,14 @@ func _process(dt: float) -> void:
 
 
 func set_racer_number(new_id: int, is_recoil: bool = false) -> void:
-	racer_id = clampi(new_id, 1, 20)
+	var clamped: int = clampi(new_id, 1, 20)
+	racer_id = clamped
+	if is_player:
+		# Instant O(1) pooled swap (< 0.05 ms, ZERO mid-race GLB/Label3D/particle rebuild hitch!)
+		_activate_pooled_kart(clamped, is_recoil)
+	elif kart_visual != null:
+		kart_visual.set_driver(clamped, is_recoil)
 	if kart_visual != null:
-		kart_visual.set_driver(racer_id, is_recoil)
 		var spec: Dictionary = _get_spec_safe(racer_id)
 		var kind: String = str(spec.get("ability_kind", ""))
 		shield_active = (kind == "rainbow-shield") and _abilities_enabled()
@@ -159,6 +200,11 @@ func set_racer_number(new_id: int, is_recoil: bool = false) -> void:
 
 
 func set_night_lights(enabled: bool) -> void:
+	_night_lights_enabled = enabled
+	for k in _kart_pool.values():
+		var nk := k as NumberblockKart
+		if is_instance_valid(nk):
+			nk.set_night_lights(enabled)
 	if kart_visual != null:
 		kart_visual.set_night_lights(enabled)
 
@@ -277,9 +323,7 @@ func step_physics(
 	var track_up: Vector3 = (samp.get("up", Vector3.UP) as Vector3).normalized()
 	var track_pos: Vector3 = samp.get("position", Vector3.ZERO) as Vector3
 	var road_half_w: float = float(samp.get("width", 22.0)) * 0.5
-	var curvature: float = 0.0
-	if track != null and track.has_method("get_curvature_at"):
-		curvature = float(track.get_curvature_at(track_s))
+	var curvature: float = float(samp.get("curvature", 0.0))
 
 	# True banked road surface position at the kart's actual lateral lane!
 	var clamped_lane_for_surf: float = clampf(track_lane, -road_half_w, road_half_w)
@@ -403,11 +447,11 @@ func step_physics(
 	var fwd_force: float = clampf(target_speed - v_fwd, -14.0, 22.0) * accel_gain * 0.12
 	apply_central_force(fwd_flat * fwd_force)
 
-	# Lateral grip + Steering yaw torque
+	# Lateral grip + Steering yaw torque (bounded for 100% Jolt numerical stability)
 	var grip_coeff: float = 5.4 if _was_drifting else 11.8
 	if _abilities_enabled() and racer_id in [4, 8, 12, 19]:
 		grip_coeff *= 1.25
-	apply_central_force(-right_flat * v_lat * mass * grip_coeff)
+	apply_central_force(-right_flat * clampf(v_lat, -28.0, 28.0) * mass * grip_coeff)
 
 	var steer_speed: float = float(preset.get("steer_speed", 10.5))
 	var target_yaw_rate: float = -eff_steer * (1.85 if _was_drifting else 1.48) * (steer_speed / 10.5)
@@ -415,14 +459,14 @@ func step_physics(
 	var tangent_align: float = fwd_cross_tan.dot(track_up)
 	var heading_assist: float = tangent_align * (1.95 if is_player else 3.2)
 	var desired_ang_y: float = target_yaw_rate + heading_assist
-	var yaw_err: float = desired_ang_y - angular_velocity.dot(track_up)
+	var yaw_err: float = clampf(desired_ang_y - angular_velocity.dot(track_up), -8.0, 8.0)
 	apply_torque(track_up * yaw_err * 920.0)
 
 	# Smooth lateral cushion guard (forces + velocity damping only — NEVER mutating global_position!)
 	var max_lane: float = maxf(2.0, road_half_w - 1.25)
 	if absf(track_lane) > max_lane:
 		var push_in: float = -signf(track_lane)
-		var excess: float = absf(track_lane) - max_lane
+		var excess: float = minf(absf(track_lane) - max_lane, 12.0)
 		apply_central_force(right_vec * push_in * (2400.0 + excess * 4200.0))
 		var outward_vel: float = linear_velocity.dot(right_vec * -push_in)
 		if outward_vel > 0.0:
@@ -478,8 +522,9 @@ func _apply_suspension_and_upright(_dt: float, _surface_pos: Vector3, track_up: 
 
 	for i in range(4):
 		var origin: Vector3 = global_transform * corners[i]
-		var q := PhysicsRayQueryParameters3D.create(origin, origin + down_dir * max_ray, 1 | 8, [get_rid()])
-		var hit: Dictionary = space.intersect_ray(q)
+		_ray_query.from = origin
+		_ray_query.to = origin + down_dir * max_ray
+		var hit: Dictionary = space.intersect_ray(_ray_query)
 		if not hit.is_empty():
 			hit_count += 1
 			var hit_pos: Vector3 = hit.position as Vector3
@@ -531,12 +576,11 @@ func _update_track_projection(track: Node) -> Dictionary:
 			"width": 22.0,
 			"curvature": 0.0,
 		}
-	for _it in range(2):
-		var s_samp: Dictionary = track.sample_at(track_s)
-		var p: Vector3 = s_samp.get("position", Vector3.ZERO) as Vector3
-		var tan_v: Vector3 = (s_samp.get("tangent", Vector3(0, 0, 1)) as Vector3).normalized()
-		var ds: float = (global_position - p).dot(tan_v)
-		track_s = clampf(track_s + ds, 0.0, float(track.get("track_length")) + 40.0)
+	var s_samp: Dictionary = track.sample_at(track_s)
+	var p: Vector3 = s_samp.get("position", Vector3.ZERO) as Vector3
+	var tan_v: Vector3 = (s_samp.get("tangent", Vector3(0, 0, 1)) as Vector3).normalized()
+	var ds: float = (global_position - p).dot(tan_v)
+	track_s = clampf(track_s + ds, 0.0, float(track.get("track_length")) + 40.0)
 
 	var final_samp: Dictionary = track.sample_at(track_s)
 	var final_p: Vector3 = final_samp.get("position", Vector3.ZERO) as Vector3

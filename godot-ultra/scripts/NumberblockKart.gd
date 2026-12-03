@@ -112,12 +112,11 @@ func build_kart(id: int) -> void:
 	# Build vehicle chassis, wheels, cockpit & lights
 	_assemble_vehicle(numberblock_id, spec, mats, primary_c, kart_c)
 
-	# Mount Numberblock driver
+	# Mount Numberblock driver (_ready builds it once on add_child)
 	var drv_block_size: float = _get_driver_block_size(numberblock_id)
 	driver = NumberblockBuilder.new(numberblock_id, drv_block_size)
 	driver.name = "Driver"
 	_driver_mount.add_child(driver)
-	driver.build(numberblock_id, drv_block_size)
 
 	# Rainbow Shield (7 / 17 or shield powerup)
 	_build_shield()
@@ -880,6 +879,33 @@ func _apply_materials_recursive(node: Node, mat_map: Dictionary) -> void:
 							break
 	for child in node.get_children():
 		_apply_materials_recursive(child, mat_map)
+
+
+static var _prewarmed: bool = false
+
+static func prewarm_assets() -> void:
+	if _prewarmed:
+		return
+	_prewarmed = true
+	var keys: Array[String] = [
+		"chassis_unicycle", "chassis_moto", "chassis_trike", "chassis_jeep",
+		"chassis_cruiser", "chassis_rocket", "chassis_limo", "chassis_skate_deck",
+		"wheel_mono", "wheel_sport", "wheel_offroad", "wheel_f1",
+		"seat_bucket", "steering_gt", "handlebar_rally", "spoiler_aero",
+		"exhaust_twin", "headlight_round", "headlight_square",
+	]
+	for k in keys:
+		var path: String = "res://assets/models/%s.glb" % k
+		if ResourceLoader.exists(path):
+			var packed := _load_model_packed(path)
+			if packed != null:
+				_get_model_bounds(path, packed)
+
+
+static func clear_caches() -> void:
+	_model_scene_cache.clear()
+	_model_bounds_cache.clear()
+	_prewarmed = false
 
 
 static func _load_model_packed(path: String) -> PackedScene:

@@ -18,6 +18,8 @@ const RAINBOW_COLORS: Array[Color] = [
 
 static var _mesh_cache: Dictionary = {}
 static var _tex_cache: Dictionary = {}
+static var _shared_pixar_shader: Shader = null
+static var _prewarmed: bool = false
 
 @export var numberblock_id: int = 4
 @export var block_size: float = 0.42
@@ -59,6 +61,29 @@ var _base_numberling_y: float = 1.2
 var _pixar_shader: Shader = null
 
 
+static func prewarm_caches() -> void:
+	if _prewarmed:
+		return
+	_prewarmed = true
+	if _shared_pixar_shader == null and ResourceLoader.exists("res://shaders/pixar_block_sss.gdshader"):
+		_shared_pixar_shader = load("res://shaders/pixar_block_sss.gdshader") as Shader
+	var sizes: Array[float] = [0.54, 0.48, 0.46, 0.44, 0.42, 0.38, 0.36, 0.34, 0.33, 0.32, 0.31, 0.29, 0.28, 0.27]
+	for s in sizes:
+		_get_rounded_cube_mesh(s * 0.96, s * 0.14)
+	# Pre-generate Six's dice pip textures once so transforming to 6 never runs CPU pixel loops mid-race
+	var dice_colors: Array[Color] = [Color("#7E57C2"), Color("#5C6BC0")]
+	for dc in dice_colors:
+		for dots in range(1, 7):
+			_get_dice_texture_static(dc, dots)
+
+
+static func clear_caches() -> void:
+	_mesh_cache.clear()
+	_tex_cache.clear()
+	_shared_pixar_shader = null
+	_prewarmed = false
+
+
 func _init(p_id: int = 4, p_block_size: float = 0.42) -> void:
 	numberblock_id = clampi(p_id, 1, 20)
 	block_size = p_block_size
@@ -79,8 +104,9 @@ func build(p_id: int, p_block_size: float = -1.0) -> void:
 	array_cols = 0
 	array_rows = 0
 	_phase = float(numberblock_id) * 0.93
-	if ResourceLoader.exists("res://shaders/pixar_block_sss.gdshader"):
-		_pixar_shader = load("res://shaders/pixar_block_sss.gdshader") as Shader
+	if _shared_pixar_shader == null and ResourceLoader.exists("res://shaders/pixar_block_sss.gdshader"):
+		_shared_pixar_shader = load("res://shaders/pixar_block_sss.gdshader") as Shader
+	_pixar_shader = _shared_pixar_shader
 	_rebuild()
 
 
@@ -1061,6 +1087,10 @@ func _get_bordered_texture(fill_col: Color, border_col: Color) -> ImageTexture:
 
 
 func _get_dice_texture(fill_col: Color, dots: int) -> ImageTexture:
+	return _get_dice_texture_static(fill_col, dots)
+
+
+static func _get_dice_texture_static(fill_col: Color, dots: int) -> ImageTexture:
 	var key: String = "dice_%s_%d" % [fill_col.to_html(false), dots]
 	if _tex_cache.has(key):
 		return _tex_cache[key] as ImageTexture

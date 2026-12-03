@@ -10,12 +10,7 @@ var _voice_queue: Array[String] = []
 var _voice_player: AudioStreamPlayer
 
 var _engine_player: AudioStreamPlayer
-var _engine_gen: AudioStreamGenerator
-var _engine_playback: AudioStreamGeneratorPlayback
-var _engine_phase1: float = 0.0
-var _engine_phase2: float = 0.0
-var _screech_phase: float = 0.0
-var _engine_buf: PackedVector2Array = PackedVector2Array()
+var _engine_wav: AudioStreamWAV
 
 var _music_player: AudioStreamPlayer
 var _music_tracks: Dictionary = {}
@@ -39,6 +34,7 @@ func _ready() -> void:
 	_setup_players()
 	_load_voice_manifest()
 	_prebake_sfx()
+	_prebake_engine()
 	_prebake_music()
 	set_music_mode("menu")
 
@@ -50,14 +46,10 @@ func _setup_players() -> void:
 	add_child(_voice_player)
 	_voice_player.finished.connect(_on_voice_finished)
 
-	# Engine + tire screech generator (11025 Hz low-CPU, warm rally tone)
-	_engine_gen = AudioStreamGenerator.new()
-	_engine_gen.mix_rate = 11025.0
-	_engine_gen.buffer_length = 0.12
+	# Pre-baked seamless looping kart engine player (0.0% per-frame GDScript CPU!)
 	_engine_player = AudioStreamPlayer.new()
 	_engine_player.name = "EnginePlayer"
-	_engine_player.stream = _engine_gen
-	_engine_player.volume_db = -14.0
+	_engine_player.volume_db = -18.0
 	add_child(_engine_player)
 
 	# Pre-baked seamless looping music player (0.0% per-frame GDScript CPU!)
@@ -233,45 +225,51 @@ func play_sfx(kind: String) -> void:
 	sp.play()
 
 
+func _prebake_engine() -> void:
+	var sr: int = 16000
+	var base_freq: float = 80.0 # exact integer cycles in 0.5s -> 40 cycles (100% clickless seamless loop!)
+	var dur: float = 0.5
+	var n: int = int(round(dur * float(sr)))
+	var data := PackedByteArray()
+	data.resize(n * 2)
+	for i in range(n):
+		var ph: float = float(i) / float(sr)
+		var v: float = sin(ph * TAU * base_freq) * 0.52 + sin(ph * TAU * base_freq * 2.0) * 0.28 + sin(ph * TAU * base_freq * 3.0) * 0.12
+		var pcm: int = clampi(int(round(v * 0.42 * 32767.0)), -32767, 32767)
+		data[i * 2] = pcm & 0xFF
+		data[i * 2 + 1] = (pcm >> 8) & 0xFF
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = sr
+	wav.stereo = false
+	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	wav.loop_begin = 0
+	wav.loop_end = n
+	wav.data = data
+	_engine_wav = wav
+	if is_instance_valid(_engine_player):
+		_engine_player.stream = _engine_wav
+
+
 func _fill_engine_audio() -> void:
 	var sfx_ok: bool = _is_sfx_enabled() and _eng_active
 	if not sfx_ok:
 		if _engine_player.playing:
 			_engine_player.stop()
-			_engine_playback = null
+		return
+	if _engine_wav == null:
 		return
 	if not _engine_player.playing:
+		_engine_player.stream = _engine_wav
 		_engine_player.play()
-		_engine_playback = _engine_player.get_stream_playback() as AudioStreamGeneratorPlayback
-	if _engine_playback == null:
-		return
-	var avail: int = mini(_engine_playback.get_frames_available(), 512)
-	if avail <= 0:
-		return
-
-	var sr: float = 11025.0
-	var base_freq: float = 48.0 + _eng_speed * 3.1
+	var target_freq: float = 48.0 + _eng_speed * 3.1
 	if _eng_boost:
-		base_freq *= 1.32
+		target_freq *= 1.32
 	if _eng_airborne:
-		base_freq *= 1.15
-	var amp: float = clampf(0.06 + (_eng_speed / 35.0) * 0.14, 0.04, 0.22)
-	var screech_amp: float = maxf(0.0, (_eng_slip - 0.18) * 0.22)
-
-	if _engine_buf.size() != avail:
-		_engine_buf.resize(avail)
-	for i in range(avail):
-		_engine_phase1 = fmod(_engine_phase1 + (base_freq / sr), 1.0)
-		_engine_phase2 = fmod(_engine_phase2 + ((base_freq * 2.01) / sr), 1.0)
-		var tone: float = sin(_engine_phase1 * TAU) * 0.65 + sin(_engine_phase2 * TAU) * 0.35
-		var s_val: float = tone * amp
-		if screech_amp > 0.005:
-			_screech_phase = fmod(_screech_phase + (1180.0 / sr), 1.0)
-			var grit: float = sin(_screech_phase * TAU) * 0.6 + randf_range(-0.4, 0.4)
-			s_val += grit * screech_amp
-		s_val = clampf(s_val, -0.6, 0.6)
-		_engine_buf[i] = Vector2(s_val, s_val)
-	_engine_playback.push_buffer(_engine_buf)
+		target_freq *= 1.15
+	_engine_player.pitch_scale = clampf(target_freq / 80.0, 0.55, 2.6)
+	var amp: float = clampf(0.08 + (_eng_speed / 35.0) * 0.18 + _eng_slip * 0.08, 0.05, 0.32)
+	_engine_player.volume_db = linear_to_db(amp)
 
 
 func _prebake_music() -> void:

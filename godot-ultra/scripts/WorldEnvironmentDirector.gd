@@ -274,12 +274,12 @@ func _refresh_biome_and_weather() -> void:
 		sun_light.light_energy = _base_sun_energy * 0.85
 		env.volumetric_fog_density = _base_vol_density * 1.45
 		env.fog_density = exp_fog_density * 1.4
-		env.ssr_max_steps = 40
+		env.ssr_max_steps = 64
 	else:
 		sun_light.light_energy = _base_sun_energy
 		env.volumetric_fog_density = _base_vol_density
 		env.fog_density = exp_fog_density
-		env.ssr_max_steps = 28
+		env.ssr_max_steps = 48
 
 	env.fog_light_color = fog_col
 	env.volumetric_fog_albedo = vol_albedo
@@ -302,33 +302,49 @@ func apply_quality_tier(quality: String, is_split_screen: bool) -> void:
 			env.sdfgi_enabled = false
 			env.ssr_enabled = false
 			env.ssil_enabled = false
-			env.ssao_enabled = false
-			env.volumetric_fog_enabled = false
-			sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-			sun_light.directional_shadow_max_distance = 135.0
-		"high":
-			# Default smooth 60/120 FPS profile for Apple Silicon & laptops:
-			# Crisp HDRI IBL + AgX + SSAO + 3-split shadows, zero MoltenVK SDFGI/SSR stutter!
-			env.sdfgi_enabled = false
-			env.ssr_enabled = false
-			env.ssil_enabled = false
 			env.ssao_enabled = true
-			env.ssao_radius = 1.15
-			env.ssao_intensity = 0.95
+			env.ssao_radius = 1.05
+			env.ssao_intensity = 0.85
 			env.volumetric_fog_enabled = (_current_course == "coaster")
-			sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-			sun_light.directional_shadow_max_distance = 165.0
-		_:
-			# ultra (high-end GPUs): smooth 3-cascade SDFGI + wet-only SSR (zero dry-road streaks!)
+			sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+			sun_light.directional_shadow_max_distance = 145.0
+		"high":
+			# High: crisp 3-cascade SDFGI + SSR + SSAO + Volumetric Fog + 4-split shadows
 			env.sdfgi_enabled = true
 			env.sdfgi_cascades = 3
-			env.sdfgi_min_cell_size = 0.65
-			env.ssr_enabled = is_wet
+			env.sdfgi_min_cell_size = 0.55
+			env.sdfgi_use_occlusion = true
+			env.sdfgi_bounce_feedback = 0.48
+			env.sdfgi_y_scale = Environment.SDFGI_Y_SCALE_75_PERCENT
+			env.ssr_enabled = true
+			env.ssr_max_steps = 36 if is_wet else 28
 			env.ssil_enabled = false
 			env.ssao_enabled = true
+			env.ssao_radius = 1.25
+			env.ssao_intensity = 1.1
 			env.volumetric_fog_enabled = true
 			sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-			sun_light.directional_shadow_max_distance = 200.0
+			sun_light.directional_shadow_max_distance = 185.0
+		_:
+			# Ultra (default): full v3.0.4 Forward+ look — 4-cascade SDFGI + SSIL + SSAO + SSR + Volumetric Fog
+			env.sdfgi_enabled = true
+			env.sdfgi_cascades = 4
+			env.sdfgi_min_cell_size = 0.45
+			env.sdfgi_use_occlusion = true
+			env.sdfgi_bounce_feedback = 0.52
+			env.sdfgi_energy = 1.05
+			env.sdfgi_y_scale = Environment.SDFGI_Y_SCALE_75_PERCENT
+			env.ssr_enabled = true
+			env.ssr_max_steps = 64 if is_wet else 48
+			env.ssil_enabled = true
+			env.ssil_radius = 4.0
+			env.ssil_intensity = 0.75
+			env.ssao_enabled = true
+			env.ssao_radius = 1.35
+			env.ssao_intensity = 1.2
+			env.volumetric_fog_enabled = true
+			sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+			sun_light.directional_shadow_max_distance = 220.0
 
 func set_dof_drama(enabled: bool, focus_dist: float = 18.0, blur_amount: float = 0.035) -> void:
 	_ensure_nodes()
@@ -349,10 +365,7 @@ func set_bloom_boost(active: bool) -> void:
 		env.glow_intensity = 0.42
 		env.glow_bloom = 0.06
 
-func update_follow_light(focus_pos: Vector3, dt: float) -> void:
-	_ensure_nodes()
-	var target_pos := focus_pos + Vector3(0.0, 42.0, 0.0)
-	if dt <= 0.0:
-		sun_light.global_position = target_pos
-	else:
-		sun_light.global_position = sun_light.global_position.lerp(target_pos, minf(1.0, dt * 8.0))
+func update_follow_light(_focus_pos: Vector3, _dt: float) -> void:
+	# DirectionalLight3D lighting depends only on rotation; moving global_position
+	# every frame unnecessarily dirties transforms & SDFGI light state.
+	pass

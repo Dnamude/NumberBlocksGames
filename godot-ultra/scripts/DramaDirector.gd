@@ -55,6 +55,11 @@ var _last_usec: int = 0
 static var _trail_mesh: SphereMesh = null
 static var _ring_mesh: TorusMesh = null
 static var _flash_mesh: SphereMesh = null
+static var _shockwave_mesh: TorusMesh = null
+static var _confetti_mesh: BoxMesh = null
+static var _loose_wheel_packed: PackedScene = null
+var _warmup_root: Node3D = null
+var _warmup_frames_left: int = 0
 
 
 func _ready() -> void:
@@ -64,6 +69,15 @@ func _ready() -> void:
 
 func _exit_tree() -> void:
 	Engine.time_scale = 1.0
+	if is_instance_valid(_warmup_root):
+		_warmup_root.queue_free()
+		_warmup_root = null
+	_trail_mesh = null
+	_ring_mesh = null
+	_flash_mesh = null
+	_shockwave_mesh = null
+	_confetti_mesh = null
+	_loose_wheel_packed = null
 
 
 func setup(
@@ -76,6 +90,87 @@ func setup(
 	_hero_cam = hero_cam
 	_env_director = env_director
 	_audio = audio
+
+
+func prewarm_fx() -> void:
+	if _world_root == null:
+		return
+	if _shockwave_mesh == null:
+		_shockwave_mesh = TorusMesh.new()
+		_shockwave_mesh.inner_radius = 0.72
+		_shockwave_mesh.outer_radius = 1.02
+	if _flash_mesh == null:
+		_flash_mesh = SphereMesh.new()
+		_flash_mesh.radius = 0.65
+		_flash_mesh.height = 1.30
+	if _trail_mesh == null:
+		_trail_mesh = SphereMesh.new()
+		_trail_mesh.radius = 0.16
+		_trail_mesh.height = 0.32
+	if _confetti_mesh == null:
+		_confetti_mesh = BoxMesh.new()
+		_confetti_mesh.size = Vector3(0.20, 0.20, 0.20)
+	if _loose_wheel_packed == null and ResourceLoader.exists("res://assets/models/wheel_sport.glb"):
+		_loose_wheel_packed = load("res://assets/models/wheel_sport.glb") as PackedScene
+
+	if is_instance_valid(_warmup_root):
+		_warmup_root.queue_free()
+	_warmup_root = Node3D.new()
+	_warmup_root.name = "DramaFXWarmup"
+	_world_root.add_child(_warmup_root)
+	# Place far below terrain at tiny scale for 3 frames so Metal/Vulkan compiles FX pipelines during boot!
+	_warmup_root.global_position = Vector3(0.0, -60.0, 20.0)
+	_warmup_root.scale = Vector3.ONE * 0.01
+
+	var unshaded_alpha := StandardMaterial3D.new()
+	unshaded_alpha.albedo_color = Color(1.0, 0.9, 0.4, 0.05)
+	unshaded_alpha.emission_enabled = true
+	unshaded_alpha.emission = Color("#FFD54F")
+	unshaded_alpha.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	unshaded_alpha.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+
+	var sw := MeshInstance3D.new()
+	sw.mesh = _shockwave_mesh
+	sw.material_override = unshaded_alpha
+	_warmup_root.add_child(sw)
+
+	var fl := MeshInstance3D.new()
+	fl.mesh = _flash_mesh
+	fl.material_override = unshaded_alpha
+	_warmup_root.add_child(fl)
+
+	var cmat := StandardMaterial3D.new()
+	cmat.albedo_color = Color("#4ADE80")
+	cmat.emission_enabled = true
+	cmat.emission = Color("#4ADE80")
+	cmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var pmesh := BoxMesh.new()
+	pmesh.size = Vector3(0.18, 0.18, 0.18)
+	pmesh.material = cmat
+	var proc := ParticleProcessMaterial.new()
+	proc.direction = Vector3(0.0, 1.0, 0.0)
+	proc.spread = 45.0
+	proc.initial_velocity_min = 2.0
+	proc.initial_velocity_max = 4.0
+	var gp := GPUParticles3D.new()
+	gp.amount = 4
+	gp.lifetime = 0.15
+	gp.one_shot = true
+	gp.process_material = proc
+	gp.draw_pass_1 = pmesh
+	gp.emitting = true
+	_warmup_root.add_child(gp)
+
+	# Pre-rasterize all 128px drama badge glyphs (+ − × ÷ 0..9) at boot so first drama frame has 0 font-atlas stall!
+	var warm_lbl := Label3D.new()
+	warm_lbl.text = "+−×÷0123456789"
+	warm_lbl.font_size = 128
+	warm_lbl.pixel_size = 0.0074
+	warm_lbl.outline_size = 26
+	warm_lbl.outline_modulate = Color("#0F172A")
+	_warmup_root.add_child(warm_lbl)
+
+	_warmup_frames_left = 4
 
 
 func is_active() -> bool:
@@ -198,6 +293,12 @@ func _process(_delta: float) -> void:
 	var now_usec: int = Time.get_ticks_usec()
 	var real_dt: float = clampf(float(now_usec - _last_usec) / 1000000.0, 0.0, 0.05)
 	_last_usec = now_usec
+
+	if _warmup_frames_left > 0:
+		_warmup_frames_left -= 1
+		if _warmup_frames_left == 0 and is_instance_valid(_warmup_root):
+			_warmup_root.queue_free()
+			_warmup_root = null
 
 	if not _active:
 		return
@@ -361,7 +462,6 @@ func _add_flying_numberblock(
 	var nb := NumberblockBuilder.new(nb_id, bsize)
 	nb.name = "DramaNumberblock"
 	holder.add_child(nb)
-	nb.build(nb_id, bsize)
 	nb.set_anim_state("bump" if is_fly_off else "celebrate")
 
 	# Big glossy floating operation badge ("+1", "−2", "×2", "÷2") directly above the flying block!
@@ -428,11 +528,12 @@ func _spawn_impact_burst(color: Color, is_sub: bool) -> void:
 	_shockwave_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_shockwave_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 
-	var ring := TorusMesh.new()
-	ring.inner_radius = 0.72
-	ring.outer_radius = 1.02
+	if _shockwave_mesh == null:
+		_shockwave_mesh = TorusMesh.new()
+		_shockwave_mesh.inner_radius = 0.72
+		_shockwave_mesh.outer_radius = 1.02
 	_shockwave = MeshInstance3D.new()
-	_shockwave.mesh = ring
+	_shockwave.mesh = _shockwave_mesh
 	_shockwave.material_override = _shockwave_mat
 	_world_root.add_child(_shockwave)
 	_shockwave.global_position = xf.origin + Vector3(0.0, 0.65, 0.0)
@@ -666,13 +767,13 @@ func _clear_drama_nodes() -> void:
 
 func _build_loose_tire_node(accent: Color) -> Node3D:
 	var root := Node3D.new()
-	if ResourceLoader.exists("res://assets/models/wheel_sport.glb"):
-		var packed := load("res://assets/models/wheel_sport.glb") as PackedScene
-		if packed != null:
-			var inst := packed.instantiate()
-			inst.scale = Vector3.ONE * 0.72
-			root.add_child(inst)
-			return root
+	if _loose_wheel_packed == null and ResourceLoader.exists("res://assets/models/wheel_sport.glb"):
+		_loose_wheel_packed = load("res://assets/models/wheel_sport.glb") as PackedScene
+	if _loose_wheel_packed != null:
+		var inst := _loose_wheel_packed.instantiate()
+		inst.scale = Vector3.ONE * 0.72
+		root.add_child(inst)
+		return root
 	var tire_m := CylinderMesh.new()
 	tire_m.top_radius = 0.38
 	tire_m.bottom_radius = 0.38

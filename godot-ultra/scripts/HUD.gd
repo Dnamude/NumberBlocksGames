@@ -189,6 +189,10 @@ var _podium_stats_lbl: Label
 var _podium_stickers_lbl: Label
 var _photo_toast_lbl: Label
 
+# Optional live FPS & Stutter telemetry overlay (Settings -> FPS & Stutter Counter)
+var _perf_panel: PanelContainer
+var _perf_lbl: Label
+
 var _dragging_garage: bool = false
 
 
@@ -396,53 +400,108 @@ func set_minimap_track(pts: PackedVector2Array) -> void:
 		_minimap.set_track_points(pts)
 
 
+var _last_hud_p1_id: int = -1
+var _last_hud_blobs: int = -1
+var _last_hud_place: int = -1
+var _last_hud_total: int = -1
+var _last_hud_stars: int = -1
+var _last_hud_speed: int = -1
+var _last_hud_comm: String = ""
+var _last_hud_comm_vis: bool = false
+var _last_hud_power_ready: int = -1
+var _last_hud_drift_tier: int = -1
+var _last_hud_p2_str: String = ""
+var _cached_sb_power_ready: StyleBoxFlat = null
+var _cached_sb_power_idle: StyleBoxFlat = null
+var _cached_sb_drift: Dictionary = {}
+
+
 func update_race_hud(data: Dictionary) -> void:
 	var p1_id: int = int(data.get("p1_id", 4))
+	var blobs_n: int = int(data.get("blobs", 0))
 	var spec: Dictionary = _get_spec_safe(p1_id)
 	var p_col: Color = _to_color(spec.get("primary_color", Color("#43A047")))
-	_style_nb_badge_panel(_hud_p1_tile, _hud_p1_tile_lbl, p1_id, p_col, 12)
-	_hud_p1_name.text = "%d  %s" % [p1_id, str(spec.get("name", str(p1_id))).to_upper()]
-	_hud_p1_wheels.text = "%d Wheels  •  %d Blobs" % [p1_id, int(data.get("blobs", 0))]
+
+	if p1_id != _last_hud_p1_id:
+		_last_hud_p1_id = p1_id
+		_last_hud_power_ready = -1
+		_style_nb_badge_panel(_hud_p1_tile, _hud_p1_tile_lbl, p1_id, p_col, 12)
+		_hud_p1_name.text = "%d  %s" % [p1_id, str(spec.get("name", str(p1_id))).to_upper()]
+		_hud_p1_wheels.text = "%d Wheels  •  %d Blobs" % [p1_id, blobs_n]
+		_last_hud_blobs = blobs_n
+	elif blobs_n != _last_hud_blobs:
+		_last_hud_blobs = blobs_n
+		_hud_p1_wheels.text = "%d Wheels  •  %d Blobs" % [p1_id, blobs_n]
 
 	var is_split: bool = bool(data.get("split_screen", false))
-	_hud_p2_pill.visible = is_split
+	if _hud_p2_pill.visible != is_split:
+		_hud_p2_pill.visible = is_split
 	if is_split:
 		var p2_id: int = int(data.get("p2_id", 2))
-		_hud_p2_lbl.text = "P2: #%d (%s)" % [p2_id, _ordinal(int(data.get("p2_place", 2)))]
+		var p2_str: String = "P2: #%d (%s)" % [p2_id, _ordinal(int(data.get("p2_place", 2)))]
+		if p2_str != _last_hud_p2_str:
+			_last_hud_p2_str = p2_str
+			_hud_p2_lbl.text = p2_str
 
 	var place: int = int(data.get("place", 1))
 	var total: int = int(data.get("total_racers", 10))
-	_hud_place_lbl.text = "%s / %d" % [_ordinal(place), total]
-	_hud_stars_lbl.text = "★ %d" % int(data.get("stars", 0))
+	if place != _last_hud_place or total != _last_hud_total:
+		_last_hud_place = place
+		_last_hud_total = total
+		_hud_place_lbl.text = "%s / %d" % [_ordinal(place), total]
+
+	var stars_n: int = int(data.get("stars", 0))
+	if stars_n != _last_hud_stars:
+		_last_hud_stars = stars_n
+		_hud_stars_lbl.text = "★ %d" % stars_n
 
 	var comm: String = str(data.get("commentary", ""))
-	_hud_commentary_lbl.text = comm
-	_hud_commentary_panel.visible = not comm.is_empty() and not _drama_banner.visible
+	if comm != _last_hud_comm:
+		_last_hud_comm = comm
+		_hud_commentary_lbl.text = comm
+	var comm_vis: bool = not comm.is_empty() and not _drama_banner.visible
+	if comm_vis != _last_hud_comm_vis:
+		_last_hud_comm_vis = comm_vis
+		_hud_commentary_panel.visible = comm_vis
 
 	_hud_progress_bar.value = clampf(float(data.get("progress", 0.0)) * 100.0, 0.0, 100.0)
-	_hud_speed_lbl.text = "%d km/h" % roundi(float(data.get("speed_kmh", 0.0)))
+
+	var spd_i: int = roundi(float(data.get("speed_kmh", 0.0)))
+	if spd_i != _last_hud_speed:
+		_last_hud_speed = spd_i
+		_hud_speed_lbl.text = "%d km/h" % spd_i
 
 	var p_charge: float = clampf(float(data.get("power_charge", 0.0)), 0.0, 1.0)
 	_hud_power_bar.value = p_charge * 100.0
-	var ab_name: String = str(spec.get("ability_name", "Turbo Boost"))
-	var ab_tag: String = str(spec.get("ability_tag", "POWER"))
-	if p_charge >= 1.0:
-		_hud_power_btn.text = "⚡ %s READY! [E]" % ab_tag
-		_hud_power_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#FEF08A"), Color("#F59E0B"), 18, 3, 4))
-		_hud_power_btn.add_theme_color_override("font_color", Color("#78350F"))
-	else:
-		_hud_power_btn.text = "⚡ %s  •  %s" % [ab_name, ab_tag]
-		_hud_power_btn.add_theme_stylebox_override("normal", _make_white_card_style(Color("#E2E8F0"), 18, 2, 4))
-		_hud_power_btn.add_theme_color_override("font_color", Color("#1E293B"))
+	var p_ready: int = 1 if p_charge >= 1.0 else 0
+	if p_ready != _last_hud_power_ready:
+		_last_hud_power_ready = p_ready
+		var ab_name: String = str(spec.get("ability_name", "Turbo Boost"))
+		var ab_tag: String = str(spec.get("ability_tag", "POWER"))
+		if _cached_sb_power_ready == null:
+			_cached_sb_power_ready = _make_toy_tile_style(Color("#FEF08A"), Color("#F59E0B"), 18, 3, 4)
+			_cached_sb_power_idle = _make_white_card_style(Color("#E2E8F0"), 18, 2, 4)
+		if p_ready == 1:
+			_hud_power_btn.text = "⚡ %s READY! [E]" % ab_tag
+			_hud_power_btn.add_theme_stylebox_override("normal", _cached_sb_power_ready)
+			_hud_power_btn.add_theme_color_override("font_color", Color("#78350F"))
+		else:
+			_hud_power_btn.text = "⚡ %s  •  %s" % [ab_name, ab_tag]
+			_hud_power_btn.add_theme_stylebox_override("normal", _cached_sb_power_idle)
+			_hud_power_btn.add_theme_color_override("font_color", Color("#1E293B"))
 
 	var dtier: int = int(data.get("drift_tier", 0))
-	if dtier > 0:
-		_hud_drift_pill.visible = true
-		_hud_drift_lbl.text = "DRIFT TURBO LV.%d!" % dtier
-		var dc: Color = Color("#0284C7") if dtier == 1 else (Color("#EA580C") if dtier == 2 else Color("#9333EA"))
-		_hud_drift_pill.add_theme_stylebox_override("panel", _make_toy_tile_style(dc, Color("#FFFFFF"), 14, 2, 3))
-	else:
-		_hud_drift_pill.visible = false
+	if dtier != _last_hud_drift_tier:
+		_last_hud_drift_tier = dtier
+		if dtier > 0:
+			_hud_drift_pill.visible = true
+			_hud_drift_lbl.text = "DRIFT TURBO LV.%d!" % dtier
+			if not _cached_sb_drift.has(dtier):
+				var dc: Color = Color("#0284C7") if dtier == 1 else (Color("#EA580C") if dtier == 2 else Color("#9333EA"))
+				_cached_sb_drift[dtier] = _make_toy_tile_style(dc, Color("#FFFFFF"), 14, 2, 3)
+			_hud_drift_pill.add_theme_stylebox_override("panel", _cached_sb_drift[dtier] as StyleBoxFlat)
+		else:
+			_hud_drift_pill.visible = false
 
 	if is_instance_valid(_minimap):
 		var p1_xz: Vector2 = data.get("p1_xz", Vector2.ZERO) as Vector2
@@ -610,6 +669,23 @@ func sync_from_settings() -> void:
 		_style_nb_badge_panel(_title_racer_badge_panel, _title_racer_badge_lbl, selected_racer, col, 10)
 		_title_racer_text_lbl.text = "Racer: %s" % str(spec.get("name", str(selected_racer)))
 
+	if is_instance_valid(_perf_panel):
+		_perf_panel.visible = bool(s.get("show_fps_overlay", false))
+
+
+func update_perf_overlay(fps: float, avg_ms: float, p1_low_fps: float, max_ms: float, spikes: int, tier: String) -> void:
+	if not is_instance_valid(_perf_panel) or not _perf_panel.visible:
+		return
+	var tier_tag: String = tier.to_upper()
+	_perf_lbl.text = "%d FPS  •  %.1f ms  •  1%% Low %d  •  Max %.1f ms  •  %d spikes  [%s]" % [
+		int(round(fps)),
+		avg_ms,
+		int(round(p1_low_fps)),
+		max_ms,
+		spikes,
+		tier_tag,
+	]
+
 
 # ---------------------------------------------------------------------------
 # UI Builders
@@ -650,6 +726,24 @@ func _build_ui() -> void:
 	_countdown_lbl.add_theme_font_size_override("font_size", 86)
 	_countdown_lbl.add_theme_color_override("font_color", Color("#FFFFFF"))
 	_countdown_card.add_child(_countdown_lbl)
+
+	# Optional Live FPS & Stutter Telemetry Pill (hidden by default; toggle in Settings)
+	_perf_panel = PanelContainer.new()
+	_perf_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	_perf_panel.offset_left = 18
+	_perf_panel.offset_bottom = -70
+	_perf_panel.offset_top = -100
+	_perf_panel.visible = false
+	_perf_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_perf_panel.add_theme_stylebox_override("panel", _make_pill_flat(Color(0.06, 0.10, 0.18, 0.84), 12))
+	_root.add_child(_perf_panel)
+
+	_perf_lbl = Label.new()
+	_perf_lbl.text = "60 FPS  •  16.6 ms  •  1% Low 60  •  0 spikes  [ULTRA]"
+	_perf_lbl.add_theme_font_override("font", _font_body_bold)
+	_perf_lbl.add_theme_font_size_override("font_size", 12)
+	_perf_lbl.add_theme_color_override("font_color", Color("#E2E8F0"))
+	_perf_panel.add_child(_pad_hv(_perf_lbl, 12, 4))
 
 
 func _build_title_screen() -> void:
@@ -1690,7 +1784,8 @@ func _build_settings_drawer() -> void:
 	_add_setting_segmented(list, "Atmosphere Theme", "Morning sun, golden Sunset, or Starlight GP", "atmosphere_theme", ["morning", "sunset", "starlight"], ["Morning", "Sunset", "Starlight"])
 	_add_setting_segmented(list, "Track Weather", "Clear sunshine or wet sunshower road spray", "weather", ["clear", "sunshower"], ["Clear Sky", "Sunshower Wet"])
 	_add_setting_toggle_seg(list, "2-Player Split-Screen", "Local 2P side-by-side racing (WASD + Arrows)", "split_screen")
-	_add_setting_segmented(list, "Graphics Quality", "High runs silky 60+ FPS; Ultra enables SDFGI", "quality_tier", ["balanced", "high", "ultra"], ["Balanced", "High (Smooth)", "Ultra"])
+	_add_setting_segmented(list, "Graphics Quality", "Ultra = Full SDFGI + 4K Shadows + 4X MSAA (Default)", "quality_tier", ["balanced", "high", "ultra"], ["Balanced", "High", "Ultra (Max)"])
+	_add_setting_toggle_seg(list, "FPS & Stutter Counter", "Show live FPS, frame time, 1% low & stutter spikes", "show_fps_overlay")
 	_add_setting_toggle_seg(list, "Music", "Cheerful rally music", "music_enabled")
 	_add_setting_toggle_seg(list, "Sound Effects", "Engine, boosts, pops & confetti SFX", "sfx_enabled")
 	_add_setting_toggle_seg(list, "Character Voices", "Numberblock counting & catchphrases", "voice_enabled")

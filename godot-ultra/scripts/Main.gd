@@ -67,17 +67,43 @@ var _cam1_look_init: bool = false
 var _cam2_look_init: bool = false
 var _post_drama_blend: float = 0.0
 
+# Live FPS & Stutter telemetry (rolling 120-frame window)
+var _perf_last_usec: int = 0
+var _perf_frame_ms: Array[float] = []
+var _perf_phys_ms: Array[float] = []
+var _perf_ui_accum: float = 0.0
+var _bench_capture_active: bool = false
+var _bench_frame_ms: Array[float] = []
+var _bench_phys_ms: Array[float] = []
+var _bench_max_y_snap: float = 0.0
+var _bench_prev_rel_y: float = 0.0
+var _bench_has_prev_y: bool = false
+
 
 func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	_perf_last_usec = Time.get_ticks_usec()
+	# Pre-warm all GLB karts, rounded block meshes, and dice textures once during boot
+	# so mid-race transformations & collisions have ZERO disk I/O or CPU texture hitches!
+	NumberblockKart.prewarm_assets()
+	NumberblockBuilder.prewarm_caches()
 	_build_scene_hierarchy()
 	_connect_hud_signals()
 	_enter_title()
+	_drama.prewarm_fx()
 
+	var bench_mode: bool = _has_cli_flag("--bench-perf")
 	var qa_dir: String = _get_qa_arg()
-	if not qa_dir.is_empty():
+	if bench_mode:
+		call_deferred("_run_perf_benchmark", qa_dir)
+	elif not qa_dir.is_empty():
 		call_deferred("_run_qa_capture", qa_dir)
+
+
+func _exit_tree() -> void:
+	NumberblockKart.clear_caches()
+	NumberblockBuilder.clear_caches()
 
 
 func _build_scene_hierarchy() -> void:
@@ -98,7 +124,7 @@ func _build_scene_hierarchy() -> void:
 	_vp1.name = "VP1"
 	_vp1.audio_listener_enable_3d = true
 	_vp1.handle_input_locally = false
-	_vp1.msaa_3d = Viewport.MSAA_2X
+	_vp1.msaa_3d = Viewport.MSAA_4X
 	_vp1_container.add_child(_vp1)
 
 	_world_root = Node3D.new()
@@ -218,17 +244,19 @@ func _connect_hud_signals() -> void:
 
 
 func _apply_viewport_quality(quality: String, split: bool) -> void:
-	var dpi_scale: float = DisplayServer.screen_get_scale() if DisplayServer.get_name() != "headless" else 1.0
-	var is_hidpi: bool = dpi_scale > 1.25
 	if quality == "balanced" or split:
-		_vp1.msaa_3d = Viewport.MSAA_DISABLED
-		_vp1.scaling_3d_scale = 0.72 if is_hidpi else 0.90
+		_vp1.msaa_3d = Viewport.MSAA_2X
+		_vp1.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR
+		_vp1.scaling_3d_scale = 0.85
 	elif quality == "high":
 		_vp1.msaa_3d = Viewport.MSAA_2X
-		_vp1.scaling_3d_scale = 0.78 if is_hidpi else 1.0
+		_vp1.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+		_vp1.scaling_3d_scale = 1.0
 	else:
-		_vp1.msaa_3d = Viewport.MSAA_2X
-		_vp1.scaling_3d_scale = 0.85 if is_hidpi else 1.0
+		# Ultra (default): 100% native Retina resolution + 4X MSAA (zero bilinear blur!)
+		_vp1.msaa_3d = Viewport.MSAA_4X
+		_vp1.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+		_vp1.scaling_3d_scale = 1.0
 	_vp2.render_target_update_mode = SubViewport.UPDATE_ALWAYS if split else SubViewport.UPDATE_DISABLED
 
 
@@ -237,7 +265,7 @@ func _apply_environment_settings() -> void:
 	var atmo: String = str(s.get("atmosphere_theme", "morning"))
 	var course: String = str(s.get("course_layout", "grand-prix"))
 	var weather: String = str(s.get("weather", "clear"))
-	var quality: String = str(s.get("quality_tier", "high"))
+	var quality: String = str(s.get("quality_tier", "ultra"))
 	var split: bool = bool(s.get("split_screen", false)) and _screen in ["countdown", "playing"]
 	_apply_viewport_quality(quality, split)
 	_env_director.setup(atmo, course, weather, quality, split)
@@ -289,8 +317,9 @@ func _enter_title() -> void:
 	_audio.update_engine(0.0, false, false, 0.0, false)
 
 	var s: Dictionary = _gd_settings()
-	_apply_viewport_quality(str(s.get("quality_tier", "high")), false)
-	_env_director.setup(str(s.get("atmosphere_theme", "morning")), str(s.get("course_layout", "grand-prix")), str(s.get("weather", "clear")), str(s.get("quality_tier", "high")), false)
+	var quality: String = str(s.get("quality_tier", "ultra"))
+	_apply_viewport_quality(quality, false)
+	_env_director.setup(str(s.get("atmosphere_theme", "morning")), str(s.get("course_layout", "grand-prix")), str(s.get("weather", "clear")), quality, false)
 	_rebuild_title_showcase(s)
 
 	_hud.selected_racer = _selected_racer
@@ -313,7 +342,6 @@ func _rebuild_title_showcase(s: Dictionary) -> void:
 		var slot: Dictionary = _track_gen.get_f1_grid_slot(idx)
 		var tk := NumberblockKart.new(showcase_ids[idx])
 		_racers_root.add_child(tk)
-		tk.build_kart(showcase_ids[idx])
 		tk.set_night_lights(night_on)
 		var smp: Dictionary = _track_gen.sample_at(float(slot.s))
 		tk.position = (slot.position as Vector3) + (smp.up as Vector3) * 0.06
@@ -350,7 +378,7 @@ func _start_race() -> void:
 		_selected_racer = 1
 	_starting_number = _selected_racer
 
-	var quality: String = str(s.get("quality_tier", "high"))
+	var quality: String = str(s.get("quality_tier", "ultra"))
 	_apply_viewport_quality(quality, split)
 	_env_director.setup(
 		str(s.get("atmosphere_theme", "morning")),
@@ -407,6 +435,16 @@ func _start_race() -> void:
 		veh.active_power_triggered.connect(_on_vehicle_active_power)
 		veh.drift_boost_triggered.connect(_on_vehicle_drift_boost)
 		_all_vehicles.append(veh)
+
+	# Pre-populate player kart visual pool (1..10 + key upper numbers) at race load
+	# so mid-race +N / -N transformations swap in <0.05ms with ZERO stutter!
+	var pool_ids: Array[int] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+	if target_max > 10:
+		pool_ids.append_array([11, 12, 14, 15, 16, 18, 20])
+	if is_instance_valid(_player1):
+		_player1.prewarm_kart_pool(pool_ids)
+	if is_instance_valid(_player2):
+		_player2.prewarm_kart_pool(pool_ids)
 
 	# Friendly Roaming Ones helpers (only in Rally Math / Count Cruise if configured)
 	var roam_cnt: int = int(s.get("roaming_ones_count", 3))
@@ -480,6 +518,31 @@ func _spawn_collectible_blobs(length_m: float) -> void:
 
 
 func _process(dt: float) -> void:
+	var now_usec: int = Time.get_ticks_usec()
+	if _perf_last_usec > 0:
+		var frame_ms: float = float(now_usec - _perf_last_usec) / 1000.0
+		if frame_ms > 0.0 and frame_ms < 5000.0:
+			_perf_frame_ms.append(frame_ms)
+			if _perf_frame_ms.size() > 120:
+				_perf_frame_ms.pop_front()
+		if _bench_capture_active and frame_ms > 0.0 and frame_ms < 60000.0:
+			_bench_frame_ms.append(frame_ms)
+	_perf_last_usec = now_usec
+
+	_perf_ui_accum += dt
+	if _perf_ui_accum >= 0.25:
+		_perf_ui_accum = 0.0
+		if bool(_gd_settings().get("show_fps_overlay", false)) and _perf_frame_ms.size() >= 8:
+			var st: Dictionary = _compute_perf_stats(_perf_frame_ms, _perf_phys_ms)
+			_hud.update_perf_overlay(
+				float(st.get("avg_fps", 60.0)),
+				float(st.get("avg_ms", 16.6)),
+				float(st.get("p1_low_fps", 60.0)),
+				float(st.get("max_ms", 16.6)),
+				int(st.get("stutters_gt_33ms", 0)),
+				str(_gd_settings().get("quality_tier", "ultra"))
+			)
+
 	var p_down: bool = Input.is_key_pressed(KEY_P)
 	if p_down and not _prev_p_pressed and _screen in ["playing", "photo"]:
 		_set_photo_mode(not _photo_mode)
@@ -534,6 +597,7 @@ func _physics_process(dt: float) -> void:
 	if _paused or _photo_mode:
 		return
 	if _screen in ["countdown", "playing"]:
+		var p_start: int = Time.get_ticks_usec()
 		var p1_in: Dictionary = _read_player_input(0) if _screen == "playing" else {}
 		var p2_in: Dictionary = _read_player_input(1) if (_screen == "playing" and _player2 != null) else {}
 		for v in _all_vehicles:
@@ -541,6 +605,20 @@ func _physics_process(dt: float) -> void:
 				continue
 			var cmd: Dictionary = p1_in if v == _player1 else (p2_in if v == _player2 else {})
 			v.step_physics(dt, cmd, _track_gen, _all_vehicles, _player1)
+		var p_ms: float = float(Time.get_ticks_usec() - p_start) / 1000.0
+		_perf_phys_ms.append(p_ms)
+		if _perf_phys_ms.size() > 120:
+			_perf_phys_ms.pop_front()
+		if _bench_capture_active:
+			_bench_phys_ms.append(p_ms)
+			if is_instance_valid(_player1) and _screen == "playing":
+				var smp: Dictionary = _track_gen.sample_at(_player1.track_s)
+				var surf_y: float = ((smp["position"] as Vector3) + (smp["right"] as Vector3) * _player1.track_lane).y
+				var rel_y: float = _player1.global_position.y - surf_y
+				if _bench_has_prev_y:
+					_bench_max_y_snap = maxf(_bench_max_y_snap, absf(rel_y - _bench_prev_rel_y))
+				_bench_prev_rel_y = rel_y
+				_bench_has_prev_y = true
 
 
 func _update_countdown(dt: float) -> void:
@@ -1187,6 +1265,22 @@ func _on_vehicle_drift_boost(veh: JoltVehicleController, tier: int) -> void:
 		_commentary = "Mini-Turbo Level %d!" % tier
 
 
+func _has_cli_flag(flag: String) -> bool:
+	for arg_list in [OS.get_cmdline_user_args(), OS.get_cmdline_args()]:
+		for a in arg_list:
+			if a == flag:
+				return true
+	return false
+
+
+func _get_int_arg(flag: String, default_val: int) -> int:
+	for arg_list in [OS.get_cmdline_user_args(), OS.get_cmdline_args()]:
+		for i in range(arg_list.size() - 1):
+			if arg_list[i] == flag:
+				return maxi(5, int(arg_list[i + 1]))
+	return default_val
+
+
 func _get_qa_arg() -> String:
 	var all_args: PackedStringArray = OS.get_cmdline_user_args()
 	for arg_list in [all_args, OS.get_cmdline_args()]:
@@ -1194,6 +1288,198 @@ func _get_qa_arg() -> String:
 			if arg_list[i] == "--capture-qa":
 				return arg_list[i + 1]
 	return ""
+
+
+func _compute_perf_stats(frames: Array[float], phys: Array[float]) -> Dictionary:
+	if frames.is_empty():
+		return {
+			"frames": 0, "avg_fps": 0.0, "p1_low_fps": 0.0, "median_ms": 0.0,
+			"avg_ms": 0.0, "p95_ms": 0.0, "p99_ms": 0.0, "max_ms": 0.0,
+			"stutters_gt_33ms": 0, "stutters_gt_50ms": 0, "hitches_gt_2x_median": 0,
+			"avg_phys_ms": 0.0, "max_phys_ms": 0.0,
+		}
+	var sorted: Array[float] = frames.duplicate()
+	sorted.sort()
+	var n: int = sorted.size()
+	var sum_ms: float = 0.0
+	for v in sorted:
+		sum_ms += v
+	var avg_ms: float = sum_ms / float(n)
+	var median_ms: float = sorted[n / 2]
+	var p95_ms: float = sorted[mini(n - 1, int(floor(float(n) * 0.95)))]
+	var p99_ms: float = sorted[mini(n - 1, int(floor(float(n) * 0.99)))]
+	var max_ms: float = sorted[n - 1]
+
+	var stut_33: int = 0
+	var stut_50: int = 0
+	var hitches_2x: int = 0
+	var hitch_thresh: float = maxf(24.0, median_ms * 2.0)
+	for v in sorted:
+		if v > 33.4:
+			stut_33 += 1
+		if v > 50.0:
+			stut_50 += 1
+		if v > hitch_thresh:
+			hitches_2x += 1
+
+	var avg_phys: float = 0.0
+	var max_phys: float = 0.0
+	if not phys.is_empty():
+		var psum: float = 0.0
+		for pv in phys:
+			psum += pv
+			max_phys = maxf(max_phys, pv)
+		avg_phys = psum / float(phys.size())
+
+	return {
+		"frames": n,
+		"avg_fps": snappedf(1000.0 / maxf(0.01, avg_ms), 0.1),
+		"p1_low_fps": snappedf(1000.0 / maxf(0.01, p99_ms), 0.1),
+		"median_ms": snappedf(median_ms, 0.01),
+		"avg_ms": snappedf(avg_ms, 0.01),
+		"p95_ms": snappedf(p95_ms, 0.01),
+		"p99_ms": snappedf(p99_ms, 0.01),
+		"max_ms": snappedf(max_ms, 0.01),
+		"stutters_gt_33ms": stut_33,
+		"stutters_gt_50ms": stut_50,
+		"hitches_gt_2x_median": hitches_2x,
+		"avg_phys_ms": snappedf(avg_phys, 0.001),
+		"max_phys_ms": snappedf(max_phys, 0.001),
+	}
+
+
+func _bench_begin_phase() -> void:
+	_bench_frame_ms.clear()
+	_bench_phys_ms.clear()
+	_bench_max_y_snap = 0.0
+	_bench_has_prev_y = false
+	_perf_last_usec = Time.get_ticks_usec()
+	_bench_capture_active = true
+
+
+func _bench_end_phase() -> Dictionary:
+	_bench_capture_active = false
+	var st: Dictionary = _compute_perf_stats(_bench_frame_ms, _bench_phys_ms)
+	st["max_banked_y_snap_m"] = snappedf(_bench_max_y_snap, 0.0001)
+	return st
+
+
+func _run_perf_benchmark(qa_dir: String = "") -> void:
+	var race_frames: int = _get_int_arg("--bench-frames", 60)
+	var title_frames: int = maxi(6, race_frames / 2)
+	var drama_frames: int = maxi(6, race_frames / 3)
+
+	# Ensure Ultra quality & Switchback GP active
+	if _gd() != null:
+		_gd().settings["quality_tier"] = "ultra"
+		_gd().settings["course_layout"] = "grand-prix"
+		_gd().settings["atmosphere_theme"] = "morning"
+		_gd().settings["weather"] = "clear"
+	_apply_environment_settings()
+
+	# Warmup 8 frames so boot & DramaFXWarmup settle cleanly
+	for _w in range(8):
+		await get_tree().process_frame
+
+	var results: Dictionary = {}
+
+	# Phase 1: Title Screen (10-Kart F1 Grid, Full Ultra SDFGI + 4K Shadows + 4X MSAA)
+	_bench_begin_phase()
+	for _i in range(title_frames):
+		await get_tree().process_frame
+	results["01_title_10kart_ultra"] = _bench_end_phase()
+
+	# Phase 2: Active Jolt 3D Race (Straightaway + 10 Karts + 3 Roaming 1s + Boost)
+	_selected_racer = 4
+	_start_race()
+	_countdown_timer = 2.6
+	_update_countdown(0.1)
+	if is_instance_valid(_player1):
+		_player1.trigger_boost(3.0, 9.5)
+	for _w2 in range(5):
+		await get_tree().process_frame
+	_bench_begin_phase()
+	for _i in range(race_frames):
+		await get_tree().process_frame
+	results["02_race_straight_ultra"] = _bench_end_phase()
+
+	# Phase 3: Banked Switchback Curve Physics & Vertical Stability Check (s = 230, outer bank lane)
+	if is_instance_valid(_player1):
+		_player1.teleport_to_track(230.0, 5.2, _track_gen)
+		_player1.trigger_boost(3.0, 9.5)
+	for _w3 in range(4):
+		await get_tree().process_frame
+	_bench_begin_phase()
+	for _i in range(race_frames):
+		await get_tree().process_frame
+	results["03_race_banked_curve_ultra"] = _bench_end_phase()
+
+	# Measure raw CPU cost of prewarmed mid-race kart rebuild (4 -> 5 and 5 -> 4)
+	var rebuild_4_to_5_ms: float = 0.0
+	var rebuild_5_to_4_ms: float = 0.0
+	if is_instance_valid(_player1):
+		var t0: int = Time.get_ticks_usec()
+		_player1.set_racer_number(5, false)
+		rebuild_4_to_5_ms = float(Time.get_ticks_usec() - t0) / 1000.0
+		var t1: int = Time.get_ticks_usec()
+		_player1.set_racer_number(4, true)
+		rebuild_5_to_4_ms = float(Time.get_ticks_usec() - t1) / 1000.0
+
+	# Phase 4: Mid-Race Addition Fly-On Animation (4 + 1 = 5, including live transform & confetti!)
+	if is_instance_valid(_player1):
+		await get_tree().process_frame
+		_bench_begin_phase()
+		_drama.trigger_math_drama({
+			"target_vehicle": _player1, "left": 4, "op": "+", "right": 1, "result": 5,
+			"popped_id": 1, "is_subtraction": false, "dramatic": true, "split_screen": false,
+			"color": Color("#22C55E"), "title": "4 + 1 = 5!", "subtitle": "Numberblock Combine!",
+		})
+		for _i in range(drama_frames):
+			await get_tree().process_frame
+		results["04_drama_fly_on_ultra"] = _bench_end_phase()
+		_drama.abort()
+
+	# Phase 5: Mid-Race Subtraction Fly-Off Animation (5 - 1 = 4, recoil + detached block + loose wheel)
+	if is_instance_valid(_player1):
+		_player1.set_racer_number(5, false)
+		await get_tree().process_frame
+		_bench_begin_phase()
+		_drama.trigger_math_drama({
+			"target_vehicle": _player1, "left": 5, "op": "-", "right": 1, "result": 4,
+			"popped_id": 1, "is_subtraction": true, "dramatic": true, "split_screen": false,
+			"color": Color("#EF4444"), "title": "5 − 1 = 4!", "subtitle": "Whoa! Block popped off!",
+		})
+		for _i in range(drama_frames):
+			await get_tree().process_frame
+		results["05_drama_fly_off_ultra"] = _bench_end_phase()
+		_drama.abort()
+
+	var adapter_name: String = RenderingServer.get_video_adapter_name() if DisplayServer.get_name() != "headless" else "headless_cpu_only"
+	var report: Dictionary = {
+		"display_driver": DisplayServer.get_name(),
+		"gpu_adapter": adapter_name,
+		"viewport_size": "%dx%d" % [_vp1.size.x, _vp1.size.y],
+		"scaling_3d_scale": _vp1.scaling_3d_scale,
+		"msaa_3d": _vp1.msaa_3d,
+		"quality_tier": str(_gd_settings().get("quality_tier", "ultra")),
+		"sdfgi_enabled": _env_director.env.sdfgi_enabled,
+		"ssil_enabled": _env_director.env.ssil_enabled,
+		"ssr_enabled": _env_director.env.ssr_enabled,
+		"ssao_enabled": _env_director.env.ssao_enabled,
+		"volumetric_fog_enabled": _env_director.env.volumetric_fog_enabled,
+		"physics_interpolation": ProjectSettings.get_setting("physics/common/physics_interpolation"),
+		"rebuild_4_to_5_cpu_ms": snappedf(rebuild_4_to_5_ms, 0.01),
+		"rebuild_5_to_4_cpu_ms": snappedf(rebuild_5_to_4_ms, 0.01),
+		"phases": results,
+	}
+	print("PERF_BENCH_JSON:", JSON.stringify(report))
+
+	if not qa_dir.is_empty():
+		_enter_title()
+		await _run_qa_capture(qa_dir)
+		return
+
+	get_tree().quit(0)
 
 
 func _run_qa_capture(out_dir: String) -> void:
