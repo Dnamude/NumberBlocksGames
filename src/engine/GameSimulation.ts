@@ -30,7 +30,7 @@ import {
   StickerId,
 } from '../types/game';
 import { getDesktopBridge, IS_DESKTOP_EDITION } from '../platform/capabilities';
-import { GamepadController } from '../input/GamepadController';
+import { GamepadController, GamepadSnapshot } from '../input/GamepadController';
 import { DesktopHud } from '../ui/DesktopHud';
 import { UIManager } from '../ui/UIManager';
 import { NumberblockAnimState } from './NumberblockMesh';
@@ -249,6 +249,7 @@ export class GameSimulation {
   private pitStopSecondTriggered = false;
   private pitStopSolved = false;
   private currentPitStop: PitStopQuestion | null = null;
+  private pitStopFocusIndex = 0;
   private pitStopResumeTimerId: number | null = null;
 
   // Countdown state (driven inside update loop so pause works cleanly)
@@ -421,6 +422,8 @@ export class GameSimulation {
     this.setupTitleLineup();
     this.applyNightLightsToAllKarts();
     this.ui.updateStickerBook(this.stickerStore.getUnlocked());
+    this.ui.setConnectStadiaHidHandler(() => this.gamepad.connectWebHidStadia());
+    this.ui.updateGamepadStatus(this.gamepad.getStatus());
 
     // Non-blocking WASM init so Rapier3D physics is ready before race start
     void VehiclePhysicsWorld.ensureInitialized();
@@ -1409,6 +1412,7 @@ export class GameSimulation {
     this.clearPitStopTimer();
     this.cancelDramaSequence();
     this.exitPhotoModeIfActive();
+    this.gamepad.dispose();
     this.sound.updateKartMotion(0, false, false);
     this.sound.setFinalStretch(false);
 
@@ -1869,6 +1873,14 @@ export class GameSimulation {
   private update(dt: number): void {
     this.elapsedTime += dt;
 
+    // Poll Google Stadia (USB-C / Bluetooth / WebHID) & universal gamepads across ALL screens
+    const gp = this.gamepad.poll();
+    this.activeGamepad = gp.connected;
+    this.ui.updateGamepadStatus(this.gamepad.getStatus());
+    if (gp.connected) {
+      this.handleControllerNavigation(gp, dt);
+    }
+
     switch (this.screen) {
       case 'title':
         this.updateTitle(dt);
@@ -1880,7 +1892,7 @@ export class GameSimulation {
         this.updateCountdown(dt);
         break;
       case 'playing':
-        this.updatePlaying(dt);
+        this.updatePlaying(dt, gp);
         break;
       case 'pitstop':
         this.updatePitStop(dt);
@@ -1897,6 +1909,189 @@ export class GameSimulation {
           : dt;
       this.particles.update(particleDt);
       this.updatePoppedActors(particleDt);
+    }
+  }
+
+  private handleControllerNavigation(gp: GamepadSnapshot, dt: number): void {
+    const anyButton =
+      gp.confirmPressed ||
+      gp.backPressed ||
+      gp.garagePressed ||
+      gp.settingsPressed ||
+      gp.pausePressed ||
+      gp.jumpPressed ||
+      gp.boostPressed ||
+      gp.powerPressed ||
+      gp.navLeft ||
+      gp.navRight ||
+      gp.navUp ||
+      gp.navDown ||
+      gp.prevCoursePressed ||
+      gp.nextCoursePressed;
+    if (anyButton) {
+      this.sound.unlock();
+    }
+
+    // 1. Sticker Book modal open: B or Start closes it cleanly
+    if (this.ui.isStickerModalOpen()) {
+      if (gp.backPressed || gp.pausePressed) {
+        this.ui.closeStickerModal();
+        this.sound.playUiClick();
+      }
+      return;
+    }
+
+    // 2. Settings drawer open: B, Start, or Settings closes it (and auto-resumes if racing)
+    if (this.ui.isSettingsOpen()) {
+      if (gp.backPressed || gp.pausePressed || gp.settingsPressed) {
+        this.ui.closeSettingsDrawer();
+        this.sound.playUiClick();
+      }
+      return;
+    }
+
+    switch (this.screen) {
+      case 'title': {
+        const modes: GameMode[] = [
+          'count-cruise',
+          'rally-math',
+          'times-share',
+          'rebuild-rally',
+        ];
+        if (gp.navLeft || gp.navRight) {
+          const idx = Math.max(0, modes.indexOf(this.mode));
+          const delta = gp.navRight ? 1 : -1;
+          const nextMode = modes[(idx + delta + modes.length) % modes.length];
+          this.setMode(nextMode);
+        }
+        if (gp.prevCoursePressed || gp.navUp) {
+          this.ui.cycleCourse(-1);
+          this.sound.playUiClick();
+        } else if (gp.nextCoursePressed || gp.navDown) {
+          this.ui.cycleCourse(1);
+          this.sound.playUiClick();
+        }
+        if (gp.confirmPressed || gp.pausePressed) {
+          this.startRace();
+        } else if (gp.garagePressed) {
+          this.openGarage();
+        } else if (gp.settingsPressed) {
+          this.ui.openSettingsDrawer();
+          this.sound.playUiClick();
+        }
+        break;
+      }
+
+      case 'garage': {
+        // Right stick smoothly spins the 3D showcase turntable
+        if (Math.abs(gp.rightStickX) > 0.05) {
+          this.garageTurntableSpin.rotation.y += gp.rightStickX * dt * 2.4;
+        }
+        if (gp.navLeft || gp.navRight || gp.navUp || gp.navDown) {
+          const minId = this.mode === 'rebuild-rally' ? 2 : 1;
+          let nextId = this.selectedRacer;
+          if (gp.navRight) nextId += 1;
+          else if (gp.navLeft) nextId -= 1;
+          else if (gp.navDown) nextId += 5;
+          else if (gp.navUp) nextId -= 5;
+          if (nextId > 20) nextId = minId;
+          if (nextId < minId) nextId = 20;
+          this.selectRacer(nextId as NumberblockId);
+        }
+        if (gp.confirmPressed || gp.pausePressed) {
+          this.startRace();
+        } else if (gp.boostPressed) {
+          this.startGarageBlockCount(this.selectedRacer);
+        } else if (gp.garagePressed) {
+          this.startGarageWheelCount(this.selectedRacer);
+        } else if (gp.backPressed) {
+          this.backToTitle();
+        }
+        break;
+      }
+
+      case 'countdown':
+      case 'playing': {
+        if (this.isPhotoMode) {
+          if (gp.backPressed || gp.photoPressed) {
+            this.togglePhotoMode(false);
+          } else if (gp.confirmPressed) {
+            void this.savePhotoPoster();
+          }
+          return;
+        }
+        if (gp.photoPressed && IS_DESKTOP_EDITION) {
+          this.togglePhotoMode();
+          return;
+        }
+        if (gp.pausePressed) {
+          if (this.paused) {
+            this.togglePause(false);
+          } else {
+            this.togglePause(true);
+            this.ui.openSettingsDrawer();
+          }
+          this.sound.playUiClick();
+          return;
+        }
+        if (this.paused) {
+          if (gp.confirmPressed || gp.backPressed) {
+            this.togglePause(false);
+            this.sound.playUiClick();
+          } else if (gp.garagePressed) {
+            this.backToTitle();
+          }
+        }
+        break;
+      }
+
+      case 'pitstop': {
+        if (this.pitStopSolved || !this.currentPitStop) return;
+        if (this.currentPitStop.visualType === 'tap-count') {
+          if (gp.confirmPressed || gp.jumpPressed || gp.boostPressed) {
+            this.ui.triggerPitStopTapStep();
+          }
+          return;
+        }
+        const choices = this.currentPitStop.choices;
+        if (choices.length === 0) return;
+        if (gp.prevCoursePressed) {
+          this.pitStopFocusIndex = 0;
+          this.ui.setPitStopFocusIndex(0);
+          this.handlePitStopAnswer(choices[0]);
+          return;
+        }
+        if (gp.nextCoursePressed && choices.length >= 3) {
+          const last = choices.length - 1;
+          this.pitStopFocusIndex = last;
+          this.ui.setPitStopFocusIndex(last);
+          this.handlePitStopAnswer(choices[last]);
+          return;
+        }
+        if (gp.navLeft || gp.navRight) {
+          const delta = gp.navRight ? 1 : -1;
+          this.pitStopFocusIndex =
+            (this.pitStopFocusIndex + delta + choices.length) % choices.length;
+          this.ui.setPitStopFocusIndex(this.pitStopFocusIndex);
+          this.sound.playUiClick();
+        }
+        if (gp.confirmPressed) {
+          const picked = choices[this.pitStopFocusIndex] ?? choices[0];
+          this.handlePitStopAnswer(picked);
+        }
+        break;
+      }
+
+      case 'podium': {
+        if (gp.confirmPressed || gp.pausePressed) {
+          this.startRace();
+        } else if (gp.backPressed) {
+          this.backToTitle();
+        } else if (gp.garagePressed) {
+          this.openGarage();
+        }
+        break;
+      }
     }
   }
 
@@ -2145,17 +2340,7 @@ export class GameSimulation {
     this.ultraWorld?.update(dt, this.elapsedTime, this.sceneManager.camera.position);
   }
 
-  private updatePlaying(dt: number): void {
-    // Poll Xbox / PlayStation / Switch Pro Gamepad cleanly
-    const gp = this.gamepad.poll();
-    this.activeGamepad = gp.connected;
-    if (gp.photoPressed && IS_DESKTOP_EDITION) {
-      this.togglePhotoMode();
-    }
-    if (gp.pausePressed) {
-      this.togglePause();
-    }
-
+  private updatePlaying(dt: number, gp: GamepadSnapshot): void {
     // Cinematic Photo Mode: freeze simulation cleanly, orbit freely with custom FOV & Bokeh DoF!
     if (this.isPhotoMode) {
       this.photoControls?.update();
@@ -4804,7 +4989,11 @@ export class GameSimulation {
 
     const question = this.buildPitStopQuestion();
     this.currentPitStop = question;
+    this.pitStopFocusIndex = 0;
     this.ui.showPitStopQuiz(question);
+    if (this.activeGamepad) {
+      this.ui.setPitStopFocusIndex(0);
+    }
     this.ui.setScreen('pitstop');
     this.sound.updateKartMotion(0, false, false);
     this.sound.playUiClick();
@@ -4858,7 +5047,11 @@ export class GameSimulation {
     };
 
     this.currentPitStop = question;
+    this.pitStopFocusIndex = 0;
     this.ui.showPitStopQuiz(question);
+    if (this.activeGamepad) {
+      this.ui.setPitStopFocusIndex(0);
+    }
     this.ui.setScreen('pitstop');
     this.sound.updateKartMotion(0, false, false);
     this.sound.playUiClick();

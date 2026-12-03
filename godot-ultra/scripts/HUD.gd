@@ -193,6 +193,16 @@ var _photo_toast_lbl: Label
 var _perf_panel: PanelContainer
 var _perf_lbl: Label
 
+# Game Controller (Google Stadia / Xbox / PlayStation) UI refs
+var _title_controller_pill: PanelContainer
+var _title_controller_lbl: Label
+var _hud_controls_hint_lbl: Label
+var _settings_ctrl_pill: PanelContainer
+var _settings_ctrl_status_lbl: Label
+var _settings_ctrl_live_lbl: Label
+var _last_ctrl_status_key: String = ""
+var _pit_focus_idx: int = 0
+
 var _dragging_garage: bool = false
 
 
@@ -312,6 +322,126 @@ func open_settings_drawer(visible_flag: bool) -> void:
 		for fn in _settings_refreshers:
 			fn.call()
 	_settings_drawer.visible = visible_flag
+
+
+func is_settings_open() -> bool:
+	return is_instance_valid(_settings_drawer) and _settings_drawer.visible
+
+
+func is_stickers_open() -> bool:
+	return is_instance_valid(_stickers_modal) and _stickers_modal.visible
+
+
+func is_pitstop_open() -> bool:
+	return is_instance_valid(_pitstop_modal) and _pitstop_modal.visible
+
+
+func close_stickers_modal() -> void:
+	if is_instance_valid(_stickers_modal):
+		_stickers_modal.visible = false
+
+
+func close_settings_and_save() -> void:
+	_close_settings_and_save()
+
+
+func cycle_mode(dir: int) -> void:
+	var order: Array[String] = ["count-cruise", "rally-math", "times-share", "rebuild-rally"]
+	var idx: int = maxi(0, order.find(selected_mode))
+	var next_idx: int = (idx + dir + order.size()) % order.size()
+	selected_mode = order[next_idx]
+	sync_from_settings()
+
+
+func cycle_course(dir: int) -> void:
+	var order: Array[String] = ["classic", "grand-prix", "coaster"]
+	var gd = get_node_or_null("/root/GameData")
+	var cur: String = str(gd.settings.get("course_layout", "grand-prix")) if gd != null else "grand-prix"
+	var idx: int = maxi(0, order.find(cur))
+	var next_c: String = order[(idx + dir + order.size()) % order.size()]
+	if gd != null:
+		gd.settings["course_layout"] = next_c
+		gd.save_settings()
+	sync_from_settings()
+	settings_changed.emit()
+
+
+func get_pitstop_choice_count() -> int:
+	var n: int = 0
+	for b in _pit_choice_btns:
+		if is_instance_valid(b) and b.visible:
+			n += 1
+	return n
+
+
+func get_pitstop_choice_value(idx: int) -> int:
+	if idx < 0 or idx >= _pit_choice_btns.size():
+		return _pit_correct_answer
+	var b: Button = _pit_choice_btns[idx]
+	if is_instance_valid(b) and b.has_meta("choice_val"):
+		return int(b.get_meta("choice_val"))
+	return _pit_correct_answer
+
+
+func set_pitstop_focus(idx: int) -> void:
+	var count: int = get_pitstop_choice_count()
+	if count <= 0:
+		return
+	_pit_focus_idx = clampi(idx, 0, count - 1)
+	var btn_cols: Array[Color] = [Color("#0284C7"), Color("#7E57C2"), Color("#FB8C00")]
+	for i in range(_pit_choice_btns.size()):
+		var btn: Button = _pit_choice_btns[i]
+		if not is_instance_valid(btn) or not btn.visible:
+			continue
+		var val: int = int(btn.get_meta("choice_val")) if btn.has_meta("choice_val") else (i + 1)
+		var c: Color = _to_color(_get_spec_safe(clampi(val, 1, 20)).get("primary_color", btn_cols[i % 3]))
+		if c.get_luminance() > 0.78:
+			c = btn_cols[i % 3]
+		var focused: bool = (i == _pit_focus_idx)
+		var border_col: Color = Color("#FACC15") if focused else Color("#FFFFFF")
+		var bw: int = 6 if focused else 3
+		btn.add_theme_stylebox_override("normal", _make_toy_tile_style(c.lightened(0.08) if focused else c, border_col, 20, bw, 6))
+
+
+func update_controller_status(info: Dictionary) -> void:
+	var conn: bool = bool(info.get("connected", false))
+	var cname: String = str(info.get("name", ""))
+	var cnt: int = int(info.get("count", 0))
+	var steer_pct: int = roundi(float(info.get("steer", 0.0)) * 100.0)
+	var last_act: String = str(info.get("last_input", "Ready"))
+	var key: String = "%d|%s|%d|%d|%s" % [1 if conn else 0, cname, cnt, steer_pct, last_act]
+	if key == _last_ctrl_status_key:
+		return
+	_last_ctrl_status_key = key
+
+	if is_instance_valid(_title_controller_pill) and is_instance_valid(_title_controller_lbl):
+		_title_controller_pill.visible = conn
+		if conn:
+			var multi: String = " (+%d)" % (cnt - 1) if cnt > 1 else ""
+			_title_controller_lbl.text = "🎮 %s%s  •  Stick/D-Pad Move  •  A Play  •  Y Garage  •  L1/R1 Track" % [cname, multi]
+
+	if is_instance_valid(_hud_controls_hint_lbl):
+		if conn:
+			_hud_controls_hint_lbl.text = "🎮 Stick/D-Pad Steer  •  A Jump  •  B/R2 Drift  •  Y/L1 Power  •  ≡ Pause"
+		else:
+			_hud_controls_hint_lbl.text = "← → Steer  •  SPACE Jump  •  SHIFT Drift  •  E Power"
+
+	if is_instance_valid(_settings_ctrl_pill) and is_instance_valid(_settings_ctrl_status_lbl):
+		if conn:
+			_settings_ctrl_status_lbl.text = "✓ Connected: %s" % cname
+			_settings_ctrl_status_lbl.add_theme_color_override("font_color", Color("#FFFFFF"))
+			_settings_ctrl_pill.add_theme_stylebox_override("panel", _make_toy_tile_style(Color("#22C55E"), Color("#FFFFFF"), 12, 2, 2))
+		else:
+			_settings_ctrl_status_lbl.text = "Waiting for controller..."
+			_settings_ctrl_status_lbl.add_theme_color_override("font_color", Color("#475569"))
+			_settings_ctrl_pill.add_theme_stylebox_override("panel", _make_pill_flat(Color("#E2E8F0"), 12))
+
+	if is_instance_valid(_settings_ctrl_live_lbl):
+		if conn:
+			var steer_s: String = "Center" if steer_pct == 0 else ("Left %d%%" % absi(steer_pct) if steer_pct < 0 else "Right %d%%" % steer_pct)
+			_settings_ctrl_live_lbl.text = "Live Test — Steer: %s  •  Last Input: %s" % [steer_s, last_act]
+		else:
+			_settings_ctrl_live_lbl.text = "Plug in Stadia via USB-C or pair via Bluetooth (Stadia + Y), then press any button!"
 
 
 func show_countdown(text_str: String, color: Color = Color("#FACC15")) -> void:
@@ -830,7 +960,7 @@ func _build_title_screen() -> void:
 	logo_vb.offset_left = -360
 	logo_vb.offset_right = 360
 	logo_vb.offset_top = 14
-	logo_vb.offset_bottom = 175
+	logo_vb.offset_bottom = 216
 	logo_vb.alignment = BoxContainer.ALIGNMENT_CENTER
 	logo_vb.add_theme_constant_override("separation", 6)
 	logo_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -901,6 +1031,24 @@ func _build_title_screen() -> void:
 	_title_course_sub_lbl.add_theme_font_size_override("font_size", 14)
 	_title_course_sub_lbl.add_theme_color_override("font_color", Color("#1E3A5F"))
 	sub_pill.add_child(_pad_hv(_title_course_sub_lbl, 18, 4))
+
+	# Subtle Controller Connected Badge (hidden unless a gamepad/Stadia controller is plugged in!)
+	var ctrl_wrap := CenterContainer.new()
+	ctrl_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	logo_vb.add_child(ctrl_wrap)
+
+	_title_controller_pill = PanelContainer.new()
+	_title_controller_pill.add_theme_stylebox_override("panel", _make_toy_tile_style(Color("#DCFCE7"), Color("#FFFFFF"), 16, 2, 3))
+	_title_controller_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_title_controller_pill.visible = false
+	ctrl_wrap.add_child(_title_controller_pill)
+
+	_title_controller_lbl = Label.new()
+	_title_controller_lbl.text = ""
+	_title_controller_lbl.add_theme_font_override("font", _font_display_med)
+	_title_controller_lbl.add_theme_font_size_override("font_size", 13)
+	_title_controller_lbl.add_theme_color_override("font_color", Color("#166534"))
+	_title_controller_pill.add_child(_pad_hv(_title_controller_lbl, 14, 3))
 
 	# --- BOTTOM FLOATING STACK (NO dark background slab — clean like Web!) ---
 	var bot_vb := VBoxContainer.new()
@@ -1625,24 +1773,24 @@ func _build_race_hud() -> void:
 	_hud_drift_pill.add_child(_pad_hv(_hud_drift_lbl, 16, 6))
 	_race_hud.add_child(_hud_drift_pill)
 
-	# Bottom-Center: Controls Hint Pill (matches Web!)
+	# Bottom-Center: Controls Hint Pill (matches Web & updates dynamically for Gamepad!)
 	var hint_panel := PanelContainer.new()
 	hint_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	hint_panel.offset_left = -165
-	hint_panel.offset_right = 165
+	hint_panel.offset_left = -240
+	hint_panel.offset_right = 240
 	hint_panel.offset_bottom = -16
 	hint_panel.offset_top = -48
 	hint_panel.add_theme_stylebox_override("panel", _make_pill_flat(Color(1, 1, 1, 0.88), 16))
 	hint_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_race_hud.add_child(hint_panel)
-	var hint_lbl := Label.new()
-	hint_lbl.text = "← → Steer  •  SPACE Jump  •  SHIFT Drift  •  E Power"
-	hint_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	hint_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	hint_lbl.add_theme_font_override("font", _font_body_bold)
-	hint_lbl.add_theme_font_size_override("font_size", 12)
-	hint_lbl.add_theme_color_override("font_color", Color("#334155"))
-	hint_panel.add_child(_pad_hv(hint_lbl, 12, 4))
+	_hud_controls_hint_lbl = Label.new()
+	_hud_controls_hint_lbl.text = "← → Steer  •  SPACE Jump  •  SHIFT Drift  •  E Power"
+	_hud_controls_hint_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_hud_controls_hint_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_hud_controls_hint_lbl.add_theme_font_override("font", _font_body_bold)
+	_hud_controls_hint_lbl.add_theme_font_size_override("font_size", 12)
+	_hud_controls_hint_lbl.add_theme_color_override("font_color", Color("#334155"))
+	hint_panel.add_child(_pad_hv(_hud_controls_hint_lbl, 12, 4))
 
 	# Bottom-Right: White Speed Pill + Crisp Vector Minimap Card
 	var br_hb := HBoxContainer.new()
@@ -1769,6 +1917,30 @@ func _build_settings_drawer() -> void:
 	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	list.add_theme_constant_override("separation", 10)
 	scroll.add_child(list)
+
+	# Game Controller (Google Stadia / Xbox / PlayStation) Live Status & Tester Card
+	var ctrl_vb := _add_setting_card_shell(
+		list,
+		"Game Controller (Stadia / Xbox / PS)",
+		"Plug in USB-C or pair via Bluetooth — works across all menus & racing!"
+	)
+	_settings_ctrl_pill = PanelContainer.new()
+	_settings_ctrl_pill.add_theme_stylebox_override("panel", _make_pill_flat(Color("#E2E8F0"), 12))
+	_settings_ctrl_status_lbl = Label.new()
+	_settings_ctrl_status_lbl.text = "Waiting for controller..."
+	_settings_ctrl_status_lbl.add_theme_font_override("font", _font_display_med)
+	_settings_ctrl_status_lbl.add_theme_font_size_override("font_size", 13)
+	_settings_ctrl_status_lbl.add_theme_color_override("font_color", Color("#475569"))
+	_settings_ctrl_pill.add_child(_pad_hv(_settings_ctrl_status_lbl, 12, 5))
+	ctrl_vb.add_child(_settings_ctrl_pill)
+
+	_settings_ctrl_live_lbl = Label.new()
+	_settings_ctrl_live_lbl.text = "Plug in Stadia via USB-C or pair via Bluetooth (Stadia + Y), then press any button!"
+	_settings_ctrl_live_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_settings_ctrl_live_lbl.add_theme_font_override("font", _font_body_bold)
+	_settings_ctrl_live_lbl.add_theme_font_size_override("font_size", 12)
+	_settings_ctrl_live_lbl.add_theme_color_override("font_color", Color("#334155"))
+	ctrl_vb.add_child(_settings_ctrl_live_lbl)
 
 	_add_setting_segmented(list, "Car Speed", "Pick a comfortable racing pace", "car_speed", ["slow", "normal", "fast"], ["Slow", "Normal", "Fast"])
 	_add_setting_segmented(list, "Race Length", "Short sprints or epic mountain rallies", "race_length", ["short", "medium", "long"], ["Short", "Medium", "Long"])

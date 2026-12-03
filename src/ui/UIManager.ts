@@ -8,6 +8,7 @@ import {
 } from '../data/numberblocks';
 import { STICKER_CATALOG, STICKER_MAP, StickerStore } from '../data/stickers';
 import { FAMILY_VOICE_SLOTS, FamilyVoiceSlot } from '../data/voiceManifest';
+import { GamepadStatusInfo } from '../input/GamepadController';
 import {
   DESKTOP_RELEASES_URL,
   IS_DESKTOP_EDITION,
@@ -52,6 +53,7 @@ export interface UIHandlers {
   onTouchInput: (patch: Partial<InputState>) => void;
   onTriggerPower?: () => void;
   onPauseToggle: () => void;
+  onConnectStadiaHid?: () => Promise<{ ok: boolean; message: string }>;
 }
 
 const TITLE_LETTER_COLORS = [
@@ -748,6 +750,19 @@ export class UIManager {
   private titleRacerChipNum!: HTMLElement;
   private titleRacerChipLabel!: HTMLElement;
   private titleStickersCountEl!: HTMLElement;
+  private titleGamepadBadgeEl!: HTMLElement;
+  private hudDesktopHintEl!: HTMLElement;
+
+  // Game Controller (Stadia / Xbox / PS) Settings Card elements
+  private connectStadiaHidHandler:
+    | (() => Promise<{ ok: boolean; message: string }>)
+    | null = null;
+  private gamepadStatusBadgeEl!: HTMLElement;
+  private gamepadLiveReadoutEl!: HTMLElement;
+  private gamepadWebHidBtn!: HTMLButtonElement;
+  private gamepadWebHidNoteEl!: HTMLElement;
+  private lastGamepadStatusKey = '';
+  private pitStopChoiceButtons: HTMLButtonElement[] = [];
 
   // Garage elements
   private garageNumBadge!: HTMLElement;
@@ -1026,7 +1041,10 @@ export class UIManager {
         'Mount Numberland Pedal-Car Adventure'
     );
     this.titleSubtitleEl = subtitle;
-    logoStack.append(wordRow, rallyRibbon, subtitle);
+    this.titleGamepadBadgeEl = el('div', 'nb-title-gamepad-badge');
+    this.titleGamepadBadgeEl.setAttribute('role', 'status');
+    this.titleGamepadBadgeEl.setAttribute('aria-live', 'polite');
+    logoStack.append(wordRow, rallyRibbon, subtitle, this.titleGamepadBadgeEl);
 
     const gearWrap = el('div', 'nb-title-gear-wrap');
     if (!IS_ELECTRON_APP) {
@@ -1601,6 +1619,7 @@ export class UIManager {
       'nb-desktop-hint nb-kbd-hint',
       '← → Steer • SPACE Jump'
     );
+    this.hudDesktopHintEl = desktopHint;
 
     this.hudTouchHint = el(
       'div',
@@ -1899,7 +1918,11 @@ export class UIManager {
     this.stickerBackdrop.classList.add('is-open');
   }
 
-  private closeStickerModal(): void {
+  public isStickerModalOpen(): boolean {
+    return Boolean(this.stickerBackdrop?.classList.contains('is-open'));
+  }
+
+  public closeStickerModal(): void {
     this.stickerBackdrop.classList.remove('is-open');
   }
 
@@ -1975,6 +1998,61 @@ export class UIManager {
     this.listen(closeBtn, 'click', () => this.closeSettingsDrawer());
     head.append(title, closeBtn);
     drawer.appendChild(head);
+
+    // Game Controller (Google Stadia / Xbox / PlayStation) Status & Direct USB/WebHID Link
+    const gpCard = el('div', 'nb-setting-row nb-setting-row--stacked nb-gamepad-card');
+    const gpHead = el('div', 'nb-gamepad-card-head');
+    const gpLabels = el('div', 'nb-setting-label-wrap');
+    gpLabels.append(
+      el('span', 'nb-setting-label', 'Game Controller (Stadia / Xbox / PS)'),
+      el(
+        'span',
+        'nb-setting-hint',
+        'Plug in USB-C or pair Bluetooth, then press any button to wake!'
+      )
+    );
+    this.gamepadStatusBadgeEl = el('span', 'nb-gamepad-status-pill', 'Waiting...');
+    gpHead.append(gpLabels, this.gamepadStatusBadgeEl);
+
+    this.gamepadLiveReadoutEl = el(
+      'div',
+      'nb-gamepad-readout',
+      'Menu: Stick/D-Pad Move • A Play • Y Garage • L1/R1 Track • B Back'
+    );
+
+    this.gamepadWebHidBtn = el(
+      'button',
+      'nb-btn nb-btn--sun nb-gamepad-hid-btn',
+      'Connect Stadia Controller (USB / WebHID)'
+    ) as HTMLButtonElement;
+    this.gamepadWebHidBtn.type = 'button';
+    this.gamepadWebHidNoteEl = el('div', 'nb-gamepad-hid-note');
+    this.listen(this.gamepadWebHidBtn, 'click', () => {
+      const fn = this.connectStadiaHidHandler ?? this.handlers.onConnectStadiaHid;
+      if (!fn) return;
+      this.gamepadWebHidBtn.disabled = true;
+      this.gamepadWebHidNoteEl.textContent = 'Select Google Stadia Controller in the browser prompt...';
+      void fn()
+        .then((res) => {
+          this.gamepadWebHidNoteEl.textContent = res.message;
+          this.gamepadWebHidNoteEl.classList.toggle('is-ok', res.ok);
+        })
+        .catch(() => {
+          this.gamepadWebHidNoteEl.textContent = 'Could not link Stadia Controller.';
+          this.gamepadWebHidNoteEl.classList.remove('is-ok');
+        })
+        .finally(() => {
+          this.gamepadWebHidBtn.disabled = false;
+        });
+    });
+
+    gpCard.append(
+      gpHead,
+      this.gamepadLiveReadoutEl,
+      this.gamepadWebHidBtn,
+      this.gamepadWebHidNoteEl
+    );
+    drawer.appendChild(gpCard);
 
     this.toggleMusic = this.addToggleRow(
       drawer,
@@ -2726,12 +2804,16 @@ export class UIManager {
     this.handlers.onSettingsChange({ ...this.settings });
   }
 
-  private openSettingsDrawer(): void {
+  public isSettingsOpen(): boolean {
+    return Boolean(this.settingsBackdrop?.classList.contains('is-open'));
+  }
+
+  public openSettingsDrawer(): void {
     this.settingsBackdrop.classList.add('is-open');
     void this.refreshFamilyVoices();
   }
 
-  private closeSettingsDrawer(): void {
+  public closeSettingsDrawer(): void {
     const wasOpen = this.settingsBackdrop.classList.contains('is-open');
     this.settingsBackdrop.classList.remove('is-open');
     if (this.activeRecording) {
@@ -2743,6 +2825,99 @@ export class UIManager {
     ) {
       this.handlers.onPauseToggle();
     }
+  }
+
+  public setConnectStadiaHidHandler(
+    handler: () => Promise<{ ok: boolean; message: string }>
+  ): void {
+    this.connectStadiaHidHandler = handler;
+  }
+
+  public updateGamepadStatus(status: GamepadStatusInfo): void {
+    const steerRounded = Math.round(status.steer * 100);
+    const key = `${status.connected ? 1 : 0}|${status.deviceName}|${status.transport}|${status.mapping}|${steerRounded}|${status.lastActionLabel}|${status.webHidSupported ? 1 : 0}`;
+    if (key === this.lastGamepadStatusKey) return;
+    this.lastGamepadStatusKey = key;
+
+    // 1. Subtle floating Title screen pill (hidden until a controller connects)
+    if (this.titleGamepadBadgeEl) {
+      this.titleGamepadBadgeEl.classList.toggle('is-connected', status.connected);
+      if (status.connected) {
+        const transportTag = status.transport === 'webhid' ? 'USB/HID' : 'Ready';
+        this.titleGamepadBadgeEl.textContent = `🎮 ${status.deviceName} (${transportTag}) • D-Pad/Stick Move • A Play • Y Garage • L1/R1 Track`;
+      } else {
+        this.titleGamepadBadgeEl.textContent = '';
+      }
+    }
+
+    // 2. Dynamic Race HUD bottom controls hint
+    if (this.hudDesktopHintEl) {
+      this.hudDesktopHintEl.textContent = status.connected
+        ? '🎮 Stick/D-Pad Steer • A Jump • B/R2 Drift • Y/L1 Power • ≡ Pause'
+        : '← → Steer • SPACE Jump';
+    }
+
+    // 3. Settings Drawer Game Controller status & live tester card
+    if (this.gamepadStatusBadgeEl) {
+      this.gamepadStatusBadgeEl.classList.toggle('is-connected', status.connected);
+      if (status.connected) {
+        const via = status.transport === 'webhid' ? 'WebHID' : 'Gamepad';
+        this.gamepadStatusBadgeEl.textContent = `✓ ${status.deviceName} (${via})`;
+      } else {
+        this.gamepadStatusBadgeEl.textContent = 'Not Connected';
+      }
+    }
+
+    if (this.gamepadLiveReadoutEl) {
+      if (status.connected) {
+        const steerPct = Math.round(status.steer * 100);
+        const steerTxt =
+          steerPct === 0 ? 'Center' : steerPct < 0 ? `Left ${Math.abs(steerPct)}%` : `Right ${steerPct}%`;
+        this.gamepadLiveReadoutEl.textContent = `Live Test — Steer: ${steerTxt} • Last Input: ${status.lastActionLabel}`;
+      } else {
+        this.gamepadLiveReadoutEl.textContent =
+          'Menu: Stick/D-Pad Move • A Play • Y Garage • L1/R1 Track • B Back';
+      }
+    }
+
+    if (this.gamepadWebHidBtn) {
+      this.gamepadWebHidBtn.style.display = status.webHidSupported ? '' : 'none';
+      if (status.connected && status.transport === 'webhid') {
+        this.gamepadWebHidBtn.textContent = 'Stadia Controller Linked (Switch Device)';
+      } else {
+        this.gamepadWebHidBtn.textContent = 'Connect Stadia Controller (USB / WebHID)';
+      }
+    }
+
+    if (this.gamepadWebHidNoteEl && !status.webHidSupported && !status.connected) {
+      this.gamepadWebHidNoteEl.textContent =
+        'Tip: Plug in via USB-C or pair Stadia in Bluetooth mode & press any button. Chrome/Edge also support direct USB WebHID!';
+    }
+  }
+
+  public setPitStopFocusIndex(index: number): void {
+    for (let i = 0; i < this.pitStopChoiceButtons.length; i += 1) {
+      this.pitStopChoiceButtons[i].classList.toggle('is-gp-focused', i === index);
+    }
+  }
+
+  public triggerPitStopTapStep(): boolean {
+    if (!this.pitStopVisualsEl) return false;
+    const nextTap = this.pitStopVisualsEl.querySelector<HTMLButtonElement>(
+      '.nb-pitstop-tap-item:not(.is-counted), .nb-pitstop-tf-slot.is-empty-tile'
+    );
+    if (nextTap) {
+      nextTap.click();
+      return true;
+    }
+    return false;
+  }
+
+  public cycleCourse(dir: -1 | 1): void {
+    const order: CourseLayoutSetting[] = ['classic', 'grand-prix', 'coaster'];
+    const idx = Math.max(0, order.indexOf(this.settings.courseLayout ?? 'grand-prix'));
+    const next = order[(idx + dir + order.length) % order.length];
+    this.patchSetting({ courseLayout: next });
   }
 
   // =========================================================================
@@ -3850,6 +4025,7 @@ export class UIManager {
     }
 
     this.pitStopChoicesEl.replaceChildren();
+    this.pitStopChoiceButtons = [];
     if (!isTapCount) {
       for (const choice of question.choices) {
         const btn = el(
@@ -3886,6 +4062,7 @@ export class UIManager {
         const onPick = (): void => this.handlers.onPitStopAnswer(choice);
         btn.addEventListener('click', onPick);
         this.pitStopCleanups.push(() => btn.removeEventListener('click', onPick));
+        this.pitStopChoiceButtons.push(btn);
         this.pitStopChoicesEl.appendChild(btn);
       }
     }

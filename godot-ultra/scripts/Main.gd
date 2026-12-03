@@ -79,11 +79,33 @@ var _bench_max_y_snap: float = 0.0
 var _bench_prev_rel_y: float = 0.0
 var _bench_has_prev_y: bool = false
 
+# Universal Gamepad & Google Stadia Controller state
+var _joy_prev_a: bool = false
+var _joy_prev_b: bool = false
+var _joy_prev_x: bool = false
+var _joy_prev_y: bool = false
+var _joy_prev_l1: bool = false
+var _joy_prev_r1: bool = false
+var _joy_prev_start: bool = false
+var _joy_prev_back: bool = false
+var _joy_nav_dir_prev: String = ""
+var _joy_nav_repeat_t: float = 0.0
+var _joy_last_action_label: String = "Ready"
+var _joy_last_steer: float = 0.0
+var _raw_joy_axes: Dictionary = {} # dev_id -> {axis_idx: float}
+var _raw_joy_buttons: Dictionary = {} # dev_id -> {btn_idx: bool}
+var _pit_focus_idx: int = 0
+
 
 func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_perf_last_usec = Time.get_ticks_usec()
+	_register_stadia_controller_mappings()
+	if not Input.joy_connection_changed.is_connected(_on_joy_connection_changed):
+		Input.joy_connection_changed.connect(_on_joy_connection_changed)
+	for dev_id in Input.get_connected_joypads():
+		_ensure_stadia_mapping_for_device(dev_id)
 	# Pre-warm all GLB karts, rounded block meshes, and dice textures once during boot
 	# so mid-race transformations & collisions have ZERO disk I/O or CPU texture hitches!
 	NumberblockKart.prewarm_assets()
@@ -102,6 +124,8 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	if Input.joy_connection_changed.is_connected(_on_joy_connection_changed):
+		Input.joy_connection_changed.disconnect(_on_joy_connection_changed)
 	NumberblockKart.clear_caches()
 	NumberblockBuilder.clear_caches()
 
@@ -556,6 +580,8 @@ func _process(dt: float) -> void:
 			_set_paused(not _paused)
 	_prev_esc_pressed = esc_down
 
+	_poll_controller_navigation(dt)
+
 	if _screen == "title":
 		_title_cam_time += dt
 		var grid_mid: Vector3 = _track_gen.get_world_position(33.0, 0.0, 0.0)
@@ -868,6 +894,8 @@ func _check_features_for_player(p: JoltVehicleController) -> void:
 					_equations_solved += 1
 					_commentary = "%d − %d = %d!" % [old_r, fval, new_r]
 					JoltVehicleController.spawn_jolt_debris(_world_root, p.global_position, p.linear_velocity, Color("#78909C"), 5)
+					if p == _player1:
+						_rumble_controllers(0.45, 0.72, 0.22)
 					_drama.trigger_math_drama({
 						"target_vehicle": p, "left": old_r, "op": "-", "right": fval, "result": new_r,
 						"popped_id": fval, "is_subtraction": true, "dramatic": dramatic_ok,
@@ -884,6 +912,8 @@ func _check_features_for_player(p: JoltVehicleController) -> void:
 				p.trigger_boost(1.4, 9.5)
 				_audio.play_sfx("jump")
 				_audio.play_voice("super_jump", false)
+				if p == _player1:
+					_rumble_controllers(0.55, 0.35, 0.18)
 				_commentary = "Mega Ramp Launch!"
 
 			"mud-puddle":
@@ -891,6 +921,8 @@ func _check_features_for_player(p: JoltVehicleController) -> void:
 				p.trigger_mud(1.3)
 				_audio.play_sfx("bump")
 				_audio.play_voice("mud_splash", false)
+				if p == _player1:
+					_rumble_controllers(0.35, 0.45, 0.16)
 				_commentary = "Splish splash mud puddle!"
 
 			"double-dipper":
@@ -953,12 +985,15 @@ func _check_features_for_player(p: JoltVehicleController) -> void:
 					var choices: Array = [missing, wrong1, wrong2]
 					choices.shuffle()
 					_set_paused(true)
+					_pit_focus_idx = 0
 					_hud.show_pitstop_quiz(
 						"REBUILD TO 10!",
 						"%d + ? = 10" % p.racer_id,
 						missing,
 						choices
 					)
+					if not Input.get_connected_joypads().is_empty():
+						_hud.set_pitstop_focus(0)
 				else:
 					_perfect_arches += 1
 					_stars_earned += 4
@@ -1202,6 +1237,151 @@ func _save_photo_png() -> void:
 		_hud.show_photo_toast("Saved PNG to %s!" % fname)
 
 
+func _input(event: InputEvent) -> void:
+	if event is InputEventJoypadMotion:
+		var jm: InputEventJoypadMotion = event as InputEventJoypadMotion
+		var dev: int = jm.device
+		if not _raw_joy_axes.has(dev):
+			_raw_joy_axes[dev] = {}
+		(_raw_joy_axes[dev] as Dictionary)[jm.axis] = jm.axis_value
+	elif event is InputEventJoypadButton:
+		var jb: InputEventJoypadButton = event as InputEventJoypadButton
+		var dev: int = jb.device
+		if not _raw_joy_buttons.has(dev):
+			_raw_joy_buttons[dev] = {}
+		(_raw_joy_buttons[dev] as Dictionary)[jb.button_index] = jb.pressed
+
+
+func _register_stadia_controller_mappings() -> void:
+	# Official SDL_GameControllerDB mappings for Google Stadia Controller (18d1:9400)
+	# covering macOS USB-C, macOS Bluetooth HID, macOS SDL3 CRC, Windows USB/BT, and Linux USB/BT.
+	var stadia_mappings: Array[String] = [
+		"03000000d11800000094000000010000,Google Stadia Controller,a:b0,b:b1,back:b6,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b8,leftshoulder:b4,leftstick:b9,lefttrigger:a5,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b10,righttrigger:a4,rightx:a2,righty:a3,start:b7,x:b2,y:b3,platform:Mac OS X,",
+		"05000000d11800000094000000010000,Google Stadia Controller,a:b0,b:b1,back:b6,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b8,leftshoulder:b4,leftstick:b9,lefttrigger:a5,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b10,righttrigger:a4,rightx:a2,righty:a3,start:b7,x:b2,y:b3,platform:Mac OS X,",
+		"030068bad11800000094000000016800,Google Stadia Controller,a:b0,b:b1,back:b4,dpdown:b12,dpleft:b13,dpright:b14,dpup:b11,guide:b5,leftshoulder:b9,leftstick:b7,lefttrigger:a4,leftx:a0,lefty:a1,rightshoulder:b10,rightstick:b8,righttrigger:a5,rightx:a2,righty:a3,start:b6,x:b2,y:b3,misc1:b15,platform:Mac OS X,",
+		"03000000d11800000094000000000000,Google Stadia Controller,a:b0,b:b1,back:b8,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b10,leftshoulder:b4,leftstick:b6,lefttrigger:b12,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b7,righttrigger:b11,rightx:a3,righty:a4,start:b9,x:b2,y:b3,platform:Windows,",
+		"05000000d11800000094000000010000,Google Stadia Controller,a:b0,b:b1,back:b6,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b8,leftshoulder:b4,leftstick:b9,lefttrigger:a5,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b10,righttrigger:a4,rightx:a2,righty:a3,start:b7,x:b2,y:b3,platform:Windows,",
+		"03000000d11800000094000011010000,Google Stadia Controller,a:b0,b:b1,back:b6,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b8,leftshoulder:b4,leftstick:b9,lefttrigger:a5,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b10,righttrigger:a4,rightx:a2,righty:a3,start:b7,x:b2,y:b3,platform:Linux,",
+		"05000000d11800000094000000010000,Google Stadia Controller,a:b0,b:b1,back:b6,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b8,leftshoulder:b4,leftstick:b9,lefttrigger:a5,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b10,righttrigger:a4,rightx:a2,righty:a3,start:b7,x:b2,y:b3,platform:Linux,",
+	]
+	for m in stadia_mappings:
+		Input.add_joy_mapping(m, true)
+
+
+func _on_joy_connection_changed(device_id: int, connected: bool) -> void:
+	if connected:
+		_ensure_stadia_mapping_for_device(device_id)
+		_joy_last_action_label = "Connected!"
+	else:
+		_raw_joy_axes.erase(device_id)
+		_raw_joy_buttons.erase(device_id)
+
+
+func _ensure_stadia_mapping_for_device(device_id: int) -> void:
+	var jname: String = Input.get_joy_name(device_id).to_lower()
+	var jguid: String = Input.get_joy_guid(device_id).to_lower()
+	var is_stadia: bool = jname.contains("stadia") or jguid.contains("d118") or jguid.contains("18d1")
+	if is_stadia and not Input.is_joy_known(device_id) and not jguid.is_empty():
+		var os_n: String = OS.get_name()
+		var plat: String = "Mac OS X" if os_n == "macOS" else ("Windows" if os_n == "Windows" else "Linux")
+		var dyn_map: String
+		if plat == "Windows":
+			dyn_map = "%s,Google Stadia Controller,a:b0,b:b1,back:b8,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b10,leftshoulder:b4,leftstick:b6,lefttrigger:b12,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b7,righttrigger:b11,rightx:a3,righty:a4,start:b9,x:b2,y:b3,platform:Windows," % jguid
+		else:
+			dyn_map = "%s,Google Stadia Controller,a:b0,b:b1,back:b6,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b8,leftshoulder:b4,leftstick:b9,lefttrigger:a5,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b10,righttrigger:a4,rightx:a2,righty:a3,start:b7,x:b2,y:b3,platform:%s," % [jguid, plat]
+		Input.add_joy_mapping(dyn_map, true)
+
+
+func _get_friendly_joy_name(device_id: int) -> String:
+	var raw_n: String = Input.get_joy_name(device_id)
+	var lower: String = raw_n.to_lower()
+	var guid: String = Input.get_joy_guid(device_id).to_lower()
+	if lower.contains("stadia") or guid.contains("d118") or guid.contains("18d1"):
+		return "Google Stadia Controller"
+	if lower.contains("dualsense") or lower.contains("ps5"):
+		return "PlayStation DualSense"
+	if lower.contains("dualshock") or lower.contains("ps4"):
+		return "PlayStation Controller"
+	if lower.contains("xbox") or lower.contains("xinput"):
+		return "Xbox Controller"
+	if lower.contains("pro controller") or lower.contains("nintendo"):
+		return "Switch Pro Controller"
+	if raw_n.strip_edges().is_empty():
+		return "Game Controller #%d" % (device_id + 1)
+	return raw_n.strip_edges().left(32)
+
+
+func _apply_joy_deadzone(v: float, dz: float = 0.16) -> float:
+	if absf(v) <= dz:
+		return 0.0
+	var sgn: float = -1.0 if v < 0.0 else 1.0
+	return sgn * clampf((absf(v) - dz) / (1.0 - dz), 0.0, 1.0)
+
+
+func _read_joy_state_for_device(dev_id: int) -> Dictionary:
+	var lx: float = _apply_joy_deadzone(Input.get_joy_axis(dev_id, JOY_AXIS_LEFT_X))
+	var ly: float = _apply_joy_deadzone(Input.get_joy_axis(dev_id, JOY_AXIS_LEFT_Y))
+	var rx: float = _apply_joy_deadzone(Input.get_joy_axis(dev_id, JOY_AXIS_RIGHT_X))
+	var ry: float = _apply_joy_deadzone(Input.get_joy_axis(dev_id, JOY_AXIS_RIGHT_Y))
+	var lt: float = Input.get_joy_axis(dev_id, JOY_AXIS_TRIGGER_LEFT)
+	var rt: float = Input.get_joy_axis(dev_id, JOY_AXIS_TRIGGER_RIGHT)
+
+	var d_left: bool = Input.is_joy_button_pressed(dev_id, JOY_BUTTON_DPAD_LEFT)
+	var d_right: bool = Input.is_joy_button_pressed(dev_id, JOY_BUTTON_DPAD_RIGHT)
+	var d_up: bool = Input.is_joy_button_pressed(dev_id, JOY_BUTTON_DPAD_UP)
+	var d_down: bool = Input.is_joy_button_pressed(dev_id, JOY_BUTTON_DPAD_DOWN)
+
+	var btn_a: bool = Input.is_joy_button_pressed(dev_id, JOY_BUTTON_A)
+	var btn_b: bool = Input.is_joy_button_pressed(dev_id, JOY_BUTTON_B)
+	var btn_x: bool = Input.is_joy_button_pressed(dev_id, JOY_BUTTON_X)
+	var btn_y: bool = Input.is_joy_button_pressed(dev_id, JOY_BUTTON_Y)
+	var btn_l1: bool = Input.is_joy_button_pressed(dev_id, JOY_BUTTON_LEFT_SHOULDER)
+	var btn_r1: bool = Input.is_joy_button_pressed(dev_id, JOY_BUTTON_RIGHT_SHOULDER)
+	var btn_l2: bool = lt > 0.30
+	var btn_r2: bool = rt > 0.30
+	var btn_start: bool = Input.is_joy_button_pressed(dev_id, JOY_BUTTON_START)
+	var btn_back: bool = Input.is_joy_button_pressed(dev_id, JOY_BUTTON_BACK) or Input.is_joy_button_pressed(dev_id, JOY_BUTTON_MISC1)
+
+	# Raw unmapped HID fallback (in case an unknown firmware/USB bridge bypasses SDL virtual map)
+	if not Input.is_joy_known(dev_id):
+		var ra: Dictionary = _raw_joy_axes.get(dev_id, {}) as Dictionary
+		var rb: Dictionary = _raw_joy_buttons.get(dev_id, {}) as Dictionary
+		if absf(lx) < 0.01:
+			lx = _apply_joy_deadzone(float(ra.get(0, 0.0)))
+		if absf(ly) < 0.01:
+			ly = _apply_joy_deadzone(float(ra.get(1, 0.0)))
+		if absf(rx) < 0.01:
+			rx = _apply_joy_deadzone(float(ra.get(2, 0.0)))
+		if absf(ry) < 0.01:
+			ry = _apply_joy_deadzone(float(ra.get(3, 0.0)))
+		btn_a = btn_a or bool(rb.get(0, false))
+		btn_b = btn_b or bool(rb.get(1, false))
+		btn_x = btn_x or bool(rb.get(2, false))
+		btn_y = btn_y or bool(rb.get(3, false))
+		btn_l1 = btn_l1 or bool(rb.get(4, false))
+		btn_r1 = btn_r1 or bool(rb.get(5, false))
+		btn_back = btn_back or bool(rb.get(6, false)) or bool(rb.get(8, false))
+		btn_start = btn_start or bool(rb.get(7, false)) or bool(rb.get(9, false))
+		d_up = d_up or bool(rb.get(11, false))
+		d_down = d_down or bool(rb.get(12, false))
+		d_left = d_left or bool(rb.get(13, false))
+		d_right = d_right or bool(rb.get(14, false))
+
+	var steer: float = lx
+	if d_left:
+		steer = clampf(steer - 1.0, -1.0, 1.0)
+	if d_right:
+		steer = clampf(steer + 1.0, -1.0, 1.0)
+
+	return {
+		"steer": steer, "lx": lx, "ly": ly, "rx": rx, "ry": ry,
+		"d_left": d_left, "d_right": d_right, "d_up": d_up, "d_down": d_down,
+		"a": btn_a, "b": btn_b, "x": btn_x, "y": btn_y,
+		"l1": btn_l1, "r1": btn_r1, "l2": btn_l2, "r2": btn_r2,
+		"start": btn_start, "back": btn_back,
+	}
+
+
 func _read_player_input(p_idx: int) -> Dictionary:
 	var steer: float = 0.0
 	var jump: bool = false
@@ -1226,15 +1406,304 @@ func _read_player_input(p_idx: int) -> Dictionary:
 		drift = Input.is_key_pressed(KEY_K)
 		power = Input.is_key_pressed(KEY_U)
 
-	if Input.get_connected_joypads().has(p_idx):
-		var joy_x: float = Input.get_joy_axis(p_idx, JOY_AXIS_LEFT_X)
-		if absf(joy_x) > 0.16:
-			steer = clampf(steer + joy_x, -1.0, 1.0)
-		jump = jump or Input.is_joy_button_pressed(p_idx, JOY_BUTTON_A)
-		drift = drift or Input.is_joy_button_pressed(p_idx, JOY_BUTTON_RIGHT_SHOULDER)
-		power = power or Input.is_joy_button_pressed(p_idx, JOY_BUTTON_LEFT_SHOULDER)
+	# Poll actual connected joypad device IDs (never hardcode device ID 0!)
+	# In 1P mode, ANY connected controller controls Player 1; in 2P, pads[0] -> P1 and pads[1] -> P2.
+	var pads: Array[int] = Input.get_connected_joypads()
+	var target_pads: Array[int] = []
+	if not split:
+		target_pads = pads
+	elif p_idx < pads.size():
+		target_pads = [pads[p_idx]]
+
+	for dev_id in target_pads:
+		var js: Dictionary = _read_joy_state_for_device(dev_id)
+		var j_steer: float = float(js["steer"])
+		if absf(j_steer) > 0.01:
+			steer = clampf(steer + j_steer, -1.0, 1.0)
+		jump = jump or bool(js["a"]) or bool(js["x"])
+		drift = drift or bool(js["b"]) or bool(js["r1"]) or bool(js["r2"])
+		power = power or bool(js["y"]) or bool(js["l1"]) or bool(js["l2"])
 
 	return {"steer": clampf(steer, -1.0, 1.0), "jump": jump, "drift": drift, "power": power}
+
+
+func _poll_controller_navigation(dt: float) -> void:
+	var pads: Array[int] = Input.get_connected_joypads()
+	if pads.is_empty():
+		_joy_prev_a = false
+		_joy_prev_b = false
+		_joy_prev_x = false
+		_joy_prev_y = false
+		_joy_prev_l1 = false
+		_joy_prev_r1 = false
+		_joy_prev_start = false
+		_joy_prev_back = false
+		_joy_nav_dir_prev = ""
+		_joy_nav_repeat_t = 0.0
+		_joy_last_steer = 0.0
+		if is_instance_valid(_hud):
+			_hud.update_controller_status({"connected": false, "name": "", "count": 0, "steer": 0.0, "last_input": "Ready"})
+		return
+
+	# Aggregate all connected controllers so whichever slot macOS/Windows assigned to Stadia works seamlessly!
+	var agg_steer: float = 0.0
+	var agg_lx: float = 0.0
+	var agg_ly: float = 0.0
+	var agg_rx: float = 0.0
+	var agg_ry: float = 0.0
+	var a_down: bool = false
+	var b_down: bool = false
+	var x_down: bool = false
+	var y_down: bool = false
+	var l1_down: bool = false
+	var r1_down: bool = false
+	var start_down: bool = false
+	var back_down: bool = false
+	var d_left: bool = false
+	var d_right: bool = false
+	var d_up: bool = false
+	var d_down: bool = false
+	var primary_dev: int = pads[0]
+
+	for dev_id in pads:
+		var js: Dictionary = _read_joy_state_for_device(dev_id)
+		var st: float = float(js["steer"])
+		if absf(st) > absf(agg_steer):
+			agg_steer = st
+			primary_dev = dev_id
+		if absf(float(js["lx"])) > absf(agg_lx):
+			agg_lx = float(js["lx"])
+		if absf(float(js["ly"])) > absf(agg_ly):
+			agg_ly = float(js["ly"])
+		if absf(float(js["rx"])) > absf(agg_rx):
+			agg_rx = float(js["rx"])
+		if absf(float(js["ry"])) > absf(agg_ry):
+			agg_ry = float(js["ry"])
+		var any_btn: bool = bool(js["a"]) or bool(js["b"]) or bool(js["x"]) or bool(js["y"]) or bool(js["l1"]) or bool(js["r1"]) or bool(js["start"]) or bool(js["back"])
+		if any_btn:
+			primary_dev = dev_id
+		a_down = a_down or bool(js["a"])
+		b_down = b_down or bool(js["b"])
+		x_down = x_down or bool(js["x"])
+		y_down = y_down or bool(js["y"])
+		l1_down = l1_down or bool(js["l1"]) or bool(js["l2"])
+		r1_down = r1_down or bool(js["r1"]) or bool(js["r2"])
+		start_down = start_down or bool(js["start"])
+		back_down = back_down or bool(js["back"])
+		d_left = d_left or bool(js["d_left"])
+		d_right = d_right or bool(js["d_right"])
+		d_up = d_up or bool(js["d_up"])
+		d_down = d_down or bool(js["d_down"])
+
+	var a_just: bool = a_down and not _joy_prev_a
+	var b_just: bool = b_down and not _joy_prev_b
+	var x_just: bool = x_down and not _joy_prev_x
+	var y_just: bool = y_down and not _joy_prev_y
+	var l1_just: bool = l1_down and not _joy_prev_l1
+	var r1_just: bool = r1_down and not _joy_prev_r1
+	var start_just: bool = start_down and not _joy_prev_start
+	var back_just: bool = back_down and not _joy_prev_back
+
+	_joy_prev_a = a_down
+	_joy_prev_b = b_down
+	_joy_prev_x = x_down
+	_joy_prev_y = y_down
+	_joy_prev_l1 = l1_down
+	_joy_prev_r1 = r1_down
+	_joy_prev_start = start_down
+	_joy_prev_back = back_down
+
+	# Debounced 4-way menu navigation (Stick + D-Pad)
+	var cur_dir: String = ""
+	if d_left or agg_lx < -0.52:
+		cur_dir = "left"
+	elif d_right or agg_lx > 0.52:
+		cur_dir = "right"
+	elif d_up or agg_ly < -0.52:
+		cur_dir = "up"
+	elif d_down or agg_ly > 0.52:
+		cur_dir = "down"
+
+	var nav_dir: String = ""
+	if cur_dir.is_empty():
+		_joy_nav_dir_prev = ""
+		_joy_nav_repeat_t = 0.0
+	elif cur_dir != _joy_nav_dir_prev:
+		nav_dir = cur_dir
+		_joy_nav_dir_prev = cur_dir
+		_joy_nav_repeat_t = 0.34
+	else:
+		_joy_nav_repeat_t -= dt
+		if _joy_nav_repeat_t <= 0.0:
+			nav_dir = cur_dir
+			_joy_nav_repeat_t = 0.14
+
+	if a_just:
+		_joy_last_action_label = "A (Select / Jump)"
+	elif b_just:
+		_joy_last_action_label = "B (Back / Drift)"
+	elif x_just:
+		_joy_last_action_label = "X (Boost / Settings)"
+	elif y_just:
+		_joy_last_action_label = "Y (Garage / Power)"
+	elif l1_just:
+		_joy_last_action_label = "L1 / L2"
+	elif r1_just:
+		_joy_last_action_label = "R1 / R2"
+	elif start_just:
+		_joy_last_action_label = "Menu (Start)"
+	elif back_just:
+		_joy_last_action_label = "Options / Capture"
+	elif not nav_dir.is_empty():
+		_joy_last_action_label = "Move " + nav_dir.capitalize()
+	_joy_last_steer = agg_steer
+
+	if is_instance_valid(_hud):
+		_hud.update_controller_status({
+			"connected": true,
+			"name": _get_friendly_joy_name(primary_dev),
+			"count": pads.size(),
+			"steer": agg_steer,
+			"last_input": _joy_last_action_label,
+		})
+
+	# 1. Modal overlays take top priority
+	if is_instance_valid(_hud) and _hud.is_stickers_open():
+		if b_just or start_just:
+			_hud.close_stickers_modal()
+			_audio.play_sfx("click")
+		return
+
+	if is_instance_valid(_hud) and _hud.is_settings_open():
+		if b_just or start_just or back_just:
+			_hud.close_settings_and_save()
+			_audio.play_sfx("click")
+		return
+
+	if is_instance_valid(_hud) and _hud.is_pitstop_open():
+		var cnt: int = _hud.get_pitstop_choice_count()
+		if cnt > 0:
+			if nav_dir == "left":
+				_pit_focus_idx = (_pit_focus_idx - 1 + cnt) % cnt
+				_hud.set_pitstop_focus(_pit_focus_idx)
+				_audio.play_sfx("click")
+			elif nav_dir == "right":
+				_pit_focus_idx = (_pit_focus_idx + 1) % cnt
+				_hud.set_pitstop_focus(_pit_focus_idx)
+				_audio.play_sfx("click")
+			elif l1_just:
+				_pit_focus_idx = 0
+				_hud.set_pitstop_focus(0)
+				_on_pitstop_answered(_hud.get_pitstop_choice_value(0))
+			elif r1_just:
+				_pit_focus_idx = cnt - 1
+				_hud.set_pitstop_focus(_pit_focus_idx)
+				_on_pitstop_answered(_hud.get_pitstop_choice_value(_pit_focus_idx))
+			elif a_just or start_just:
+				_on_pitstop_answered(_hud.get_pitstop_choice_value(_pit_focus_idx))
+		return
+
+	# 2. Screen-specific controller navigation
+	match _screen:
+		"title":
+			if nav_dir == "left":
+				_hud.cycle_mode(-1)
+				_audio.play_sfx("click")
+			elif nav_dir == "right":
+				_hud.cycle_mode(1)
+				_audio.play_sfx("click")
+			elif l1_just or nav_dir == "up":
+				_hud.cycle_course(-1)
+				_audio.play_sfx("click")
+			elif r1_just or nav_dir == "down":
+				_hud.cycle_course(1)
+				_audio.play_sfx("click")
+			if a_just or start_just:
+				_start_race()
+			elif y_just:
+				_enter_garage()
+			elif x_just or back_just:
+				_hud.open_settings_drawer(true)
+				_audio.play_sfx("click")
+
+		"garage":
+			if absf(agg_rx) > 0.05 or absf(agg_ry) > 0.05:
+				_garage.orbit_drag(agg_rx * dt * 260.0, agg_ry * dt * 180.0)
+			if not nav_dir.is_empty():
+				var next_id: int = _selected_racer
+				if nav_dir == "right":
+					next_id += 1
+				elif nav_dir == "left":
+					next_id -= 1
+				elif nav_dir == "down":
+					next_id += 5
+				elif nav_dir == "up":
+					next_id -= 5
+				if next_id > 20:
+					next_id = 1
+				elif next_id < 1:
+					next_id = 20
+				_selected_racer = next_id
+				var gspec: Dictionary = _garage.select_racer(next_id, true)
+				_hud.update_garage_info(next_id, gspec)
+				_hud.set_garage_tour_status("")
+			if a_just or start_just:
+				_start_race()
+			elif x_just:
+				_garage.start_count_blocks_tour()
+			elif y_just:
+				var info: Dictionary = _garage.cycle_array_shape()
+				var spec_arr: Dictionary = _gd().get_spec(_selected_racer) if _gd() != null else {}
+				_hud.update_garage_info(_selected_racer, spec_arr, str(info.get("label", "")))
+			elif l1_just or r1_just:
+				_garage.start_count_wheels_tour()
+			elif b_just:
+				_enter_title()
+
+		"countdown", "playing":
+			if _paused:
+				if a_just or b_just or start_just:
+					_set_paused(false)
+					_audio.play_sfx("click")
+				elif y_just:
+					_set_paused(false)
+					_enter_title()
+				elif x_just:
+					_hud.open_settings_drawer(true)
+					_audio.play_sfx("click")
+			else:
+				if start_just:
+					_set_paused(true)
+					_audio.play_sfx("click")
+				elif back_just and _screen == "playing":
+					_set_photo_mode(true)
+					_audio.play_sfx("click")
+
+		"photo":
+			if absf(agg_lx) > 0.05 or absf(agg_rx) > 0.05:
+				var ox: float = agg_rx if absf(agg_rx) > absf(agg_lx) else agg_lx
+				_photo_yaw += ox * dt * 1.6
+			if absf(agg_ly) > 0.05 or absf(agg_ry) > 0.05:
+				var oy: float = agg_ry if absf(agg_ry) > absf(agg_ly) else agg_ly
+				_photo_pitch = clampf(_photo_pitch - oy * dt * 1.0, 0.06, 0.75)
+			if a_just:
+				_save_photo_png()
+			elif b_just or back_just or start_just:
+				_set_photo_mode(false)
+				_audio.play_sfx("click")
+
+		"podium":
+			if a_just or start_just:
+				_start_race()
+			elif b_just:
+				_enter_title()
+			elif y_just:
+				_enter_garage()
+
+
+func _rumble_controllers(weak: float, strong: float, duration: float) -> void:
+	for dev_id in Input.get_connected_joypads():
+		Input.start_joy_vibration(dev_id, clampf(weak, 0.0, 1.0), clampf(strong, 0.0, 1.0), clampf(duration, 0.04, 0.6))
 
 
 func _on_drama_started(info: Dictionary) -> void:
@@ -1255,6 +1724,7 @@ func _on_drama_finished() -> void:
 func _on_vehicle_active_power(veh: JoltVehicleController, label: String) -> void:
 	_audio.play_sfx("ability")
 	if veh == _player1:
+		_rumble_controllers(0.55, 0.40, 0.18)
 		_commentary = "⚡ %s!" % label
 		_hud.show_drama_banner("⚡ %s!" % label, "Active Car Power!", Color("#F59E0B"))
 
@@ -1262,6 +1732,7 @@ func _on_vehicle_active_power(veh: JoltVehicleController, label: String) -> void
 func _on_vehicle_drift_boost(veh: JoltVehicleController, tier: int) -> void:
 	_audio.play_sfx("boost")
 	if veh == _player1:
+		_rumble_controllers(0.35 + float(tier) * 0.12, 0.30, 0.14)
 		_commentary = "Mini-Turbo Level %d!" % tier
 
 
