@@ -260,7 +260,9 @@ export class SoundEngine {
   private currentMusicMode: MusicMode = 'menu';
   private musicShouldPlay = false;
   private finalStretchActive = false;
+  private boostIntensityActive = false;
   private dramaSlowMoActive = false;
+  private lastPassByWhooshTime = -10;
   private nextStepTime = 0;
   private currentStepIndex = 0;
   private musicSessionCounter = 0;
@@ -360,6 +362,7 @@ export class SoundEngine {
     const modeChanged = this.currentMusicMode !== mode;
     if (modeChanged) {
       this.finalStretchActive = false;
+      this.boostIntensityActive = false;
     }
     this.currentMusicMode = mode;
     this.musicShouldPlay = true;
@@ -397,6 +400,7 @@ export class SoundEngine {
   public stopMusic(): void {
     this.musicShouldPlay = false;
     this.finalStretchActive = false;
+    this.boostIntensityActive = false;
     this.teardownScheduler();
   }
 
@@ -441,6 +445,51 @@ export class SoundEngine {
     this.musicFilter.frequency.cancelScheduledValues(now);
     this.musicFilter.frequency.setValueAtTime(this.musicFilter.frequency.value, now);
     this.musicFilter.frequency.setTargetAtTime(targetFreq, now, timeConst);
+  }
+
+  public setBoostIntensity(active: boolean): void {
+    if (this.disposed) return;
+    this.boostIntensityActive = active;
+  }
+
+  public playPassByWhoosh(pan: number, intensity = 1.0): void {
+    if (this.disposed || !this.settings.sfxEnabled) return;
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.sfxBus) return;
+
+    const now = ctx.currentTime;
+    if (now - this.lastPassByWhooshTime < 0.42) return;
+    this.lastPassByWhooshTime = now;
+
+    const clampedIntensity = Math.max(0.3, Math.min(1.3, intensity));
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.getNoiseBuffer(ctx);
+    noise.loop = true;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.setValueAtTime(2.0, now);
+    filter.frequency.setValueAtTime(1550, now);
+    filter.frequency.exponentialRampToValueAtTime(310, now + 0.36);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.26 * clampedIntensity, now + 0.08);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+
+    noise.connect(filter);
+    filter.connect(gain);
+    if (typeof ctx.createStereoPanner === 'function') {
+      const panner = ctx.createStereoPanner();
+      panner.pan.setValueAtTime(Math.max(-0.9, Math.min(0.9, pan)), now);
+      gain.connect(panner);
+      panner.connect(this.sfxBus);
+    } else {
+      gain.connect(this.sfxBus);
+    }
+
+    noise.start(now);
+    noise.stop(now + 0.4);
   }
 
   public updateKartMotion(
@@ -1379,6 +1428,7 @@ export class SoundEngine {
     this.disposed = true;
     this.musicShouldPlay = false;
     this.finalStretchActive = false;
+    this.boostIntensityActive = false;
     this.teardownScheduler();
     this.teardownKartMotionRig();
     this.stopActiveVoiceBuffers();
@@ -1983,6 +2033,9 @@ export class SoundEngine {
       const hz = midiToHz(step.lead + semitoneShift);
       if (mode === 'race') {
         this.playMarimbaNote(ctx, dest, hz, time, stepDur * 1.15, 0.24 * accentMult);
+        if (this.boostIntensityActive) {
+          this.playGlockenspielNote(ctx, dest, hz * 2, time, stepDur * 0.9, 0.13 * accentMult);
+        }
       } else if (mode === 'podium') {
         this.playGlockenspielNote(ctx, dest, hz, time, stepDur * 1.5, 0.2 * accentMult);
       } else {
@@ -2005,7 +2058,8 @@ export class SoundEngine {
     }
 
     if (step.shaker) {
-      this.playGentleShaker(ctx, dest, time, mode === 'race' ? 0.085 : 0.055);
+      const shakerBoost = mode === 'race' && this.boostIntensityActive ? 1.32 : 1.0;
+      this.playGentleShaker(ctx, dest, time, (mode === 'race' ? 0.085 : 0.055) * shakerBoost);
     }
   }
 

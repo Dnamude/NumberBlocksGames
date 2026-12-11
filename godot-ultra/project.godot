@@ -17,6 +17,9 @@ config/features=PackedStringArray("4.7", "Forward Plus")
 [autoload]
 
 GameData="*res://autoload/GameData.gd"
+PhantomCameraManager="*res://addons/phantom_camera/scripts/managers/phantom_camera_manager.gd"
+BeehaveGlobalMetrics="*res://addons/beehave/metrics/beehave_global_metrics.gd"
+BeehaveGlobalDebugger="*res://addons/beehave/debug/global_debugger.gd"
 
 [display]
 

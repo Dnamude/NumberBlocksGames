@@ -45,6 +45,15 @@ MATERIAL_DEFS = {
     "Mat_Wood": {"color": (0.58, 0.36, 0.18, 1.0), "roughness": 0.74, "metallic": 0.00},
     "Mat_Stone": {"color": (0.72, 0.70, 0.66, 1.0), "roughness": 0.82, "metallic": 0.00},
     "Mat_Gold": {"color": (0.98, 0.78, 0.20, 1.0), "roughness": 0.18, "metallic": 0.92},
+    "Mat_Water": {"color": (0.12, 0.72, 0.98, 1.0), "roughness": 0.08, "metallic": 0.04, "emissive": (0.10, 0.56, 0.95), "emissive_strength": 0.55},
+    "Mat_Spring": {"color": (0.14, 0.68, 0.98, 1.0), "roughness": 0.24, "metallic": 0.74},
+    "Mat_Afterburner": {"color": (1.00, 0.58, 0.14, 1.0), "roughness": 0.14, "metallic": 0.05, "emissive": (1.00, 0.48, 0.08), "emissive_strength": 2.4},
+    "Mat_Rainbow_R": {"color": (0.96, 0.18, 0.20, 1.0), "roughness": 0.28, "metallic": 0.04, "emissive": (0.96, 0.18, 0.20), "emissive_strength": 0.85},
+    "Mat_Rainbow_O": {"color": (0.99, 0.48, 0.12, 1.0), "roughness": 0.28, "metallic": 0.04, "emissive": (0.99, 0.48, 0.12), "emissive_strength": 0.85},
+    "Mat_Rainbow_Y": {"color": (0.99, 0.86, 0.14, 1.0), "roughness": 0.28, "metallic": 0.04, "emissive": (0.99, 0.86, 0.14), "emissive_strength": 0.85},
+    "Mat_Rainbow_G": {"color": (0.16, 0.82, 0.34, 1.0), "roughness": 0.28, "metallic": 0.04, "emissive": (0.16, 0.82, 0.34), "emissive_strength": 0.85},
+    "Mat_Rainbow_B": {"color": (0.14, 0.56, 0.98, 1.0), "roughness": 0.28, "metallic": 0.04, "emissive": (0.14, 0.56, 0.98), "emissive_strength": 0.85},
+    "Mat_Rainbow_P": {"color": (0.64, 0.24, 0.94, 1.0), "roughness": 0.28, "metallic": 0.04, "emissive": (0.64, 0.24, 0.94), "emissive_strength": 0.85},
 }
 
 _MAT_CACHE = {}
@@ -77,7 +86,7 @@ def get_mat(name):
         if "emissive" in spec and "Emission Color" in bsdf.inputs:
             r, g, b = spec["emissive"]
             bsdf.inputs["Emission Color"].default_value = (r, g, b, 1.0)
-            bsdf.inputs["Emission Strength"].default_value = 2.0
+            bsdf.inputs["Emission Strength"].default_value = spec.get("emissive_strength", 2.0)
     _MAT_CACHE[name] = mat
     return mat
 
@@ -584,7 +593,7 @@ def build_wheel_base(variant):
     rim_obj = join_objects(rim_parts, "Rim", parent=spin_group)
     ensure_uvs(rim_obj)
 
-    # BrakeDisc (Mat_Chrome)
+    # BrakeDisc (Mat_Chrome) with slotted cooling vents (Mat_Frame)
     disc_x = 0.0 if variant == "mono" else -0.028
     disc_prof = [
         (0.06, disc_x - 0.012),
@@ -592,10 +601,26 @@ def build_wheel_base(variant):
         (disc_r, disc_x + 0.012),
         (0.06, disc_x + 0.012),
     ]
-    disc_obj = create_lathe("BrakeDisc", disc_prof, segments=22, axis="X", mat_name="Mat_Chrome", closed_ring=True, parent=spin_group)
+    disc_base = create_lathe("BrakeDiscBase", disc_prof, segments=22, axis="X", mat_name="Mat_Chrome", closed_ring=True)
+    disc_parts = [disc_base]
+    slot_r = disc_r * 0.72
+    slot_len = disc_r * 0.36
+    for v in range(10):
+        va = (2.0 * math.pi * v) / 10.0
+        slot = create_beveled_box(
+            f"RotorSlot_{v}",
+            size=(0.028, slot_len, 0.014),
+            center=(disc_x, math.cos(va) * slot_r, math.sin(va) * slot_r),
+            bevel=0.002,
+            segments=1,
+            mat_name="Mat_Frame",
+            rot=(va + 0.42, 0.0, 0.0),
+        )
+        disc_parts.append(slot)
+    disc_obj = join_objects(disc_parts, "BrakeDisc", parent=spin_group)
     ensure_uvs(disc_obj)
 
-    # Hub (Mat_Chrome)
+    # Hub (Mat_Chrome) + 5 lug nuts
     if variant == "mono":
         hub_prof = [
             (0.0, -half_w * 0.62),
@@ -614,7 +639,23 @@ def build_wheel_base(variant):
             (0.042, half_w * 0.64),
             (0.0, half_w * 0.66),
         ]
-    hub_obj = create_lathe("Hub", hub_prof, segments=16, axis="X", mat_name="Mat_Chrome", closed_ring=False, parent=spin_group)
+    hub_base = create_lathe("HubBase", hub_prof, segments=16, axis="X", mat_name="Mat_Chrome", closed_ring=False)
+    hub_parts = [hub_base]
+    for side in sides:
+        x_lug = side * (half_w * 0.50 if variant == "mono" else half_w * 0.54)
+        for l_idx in range(5):
+            la = (2.0 * math.pi * l_idx) / 5.0
+            lug = create_beveled_box(
+                f"LugNut_{side}_{l_idx}",
+                size=(0.024, 0.020, 0.020),
+                center=(x_lug, math.cos(la) * 0.056, math.sin(la) * 0.056),
+                bevel=0.004,
+                segments=1,
+                mat_name="Mat_Chrome",
+                rot=(la, 0.0, 0.0),
+            )
+            hub_parts.append(lug)
+    hub_obj = join_objects(hub_parts, "Hub", parent=spin_group)
     ensure_uvs(hub_obj)
 
     # StaticKnuckle -> Caliper (Mat_Caliper) positioned at glTF +Z / +Y => Blender -Y / +Z
@@ -782,12 +823,16 @@ def build_chassis_jeep():
             arches.append(arch)
 
     hood_louver = create_beveled_box("HoodLouver", (0.68, 0.42, 0.07), center=(0.0, -0.78, 0.85), bevel=0.02, mat_name="Mat_Stripe")
+    hood_slat_l = create_beveled_box("HoodSlatL", (0.22, 0.34, 0.045), center=(-0.20, -0.78, 0.88), bevel=0.012, mat_name="Mat_Frame")
+    hood_slat_r = create_beveled_box("HoodSlatR", (0.22, 0.34, 0.045), center=(0.20, -0.78, 0.88), bevel=0.012, mat_name="Mat_Frame")
     grille = create_beveled_box("Grille", (0.94, 0.10, 0.30), center=(0.0, -1.36, 0.56), bevel=0.025, mat_name="Mat_Frame")
     step_l = create_beveled_box("StepL", (0.18, 1.15, 0.08), center=(-0.82, 0.0, 0.22), bevel=0.02, mat_name="Mat_Frame")
     step_r = create_beveled_box("StepR", (0.18, 1.15, 0.08), center=(0.82, 0.0, 0.22), bevel=0.02, mat_name="Mat_Frame")
     skid = create_beveled_box("Skid", (1.10, 2.55, 0.14), center=(0.0, 0.0, 0.16), bevel=0.04, mat_name="Mat_Frame")
+    tow_l = create_beveled_box("TowShackleL", (0.08, 0.10, 0.08), center=(-0.40, -1.44, 0.30), bevel=0.015, mat_name="Mat_Accent")
+    tow_r = create_beveled_box("TowShackleR", (0.08, 0.10, 0.08), center=(0.40, -1.44, 0.30), bevel=0.015, mat_name="Mat_Accent")
 
-    # Tubular chrome front bullbar & rear roll hoop
+    # Tubular chrome front bullbar & rear roll cage brace
     bullbar = create_tube(
         "Bullbar",
         [(-0.56, -1.36, 0.24), (-0.54, -1.48, 0.58), (0.0, -1.50, 0.62), (0.54, -1.48, 0.58), (0.56, -1.36, 0.24)],
@@ -804,12 +849,21 @@ def build_chassis_jeep():
         mat_name="Mat_Chrome",
         closed_caps=False,
     )
+    roll_diag = create_tube(
+        "RollCageBrace",
+        [(-0.46, 0.78, 1.10), (0.0, 1.08, 0.80), (0.46, 0.78, 1.10)],
+        0.030,
+        segments=8,
+        mat_name="Mat_Chrome",
+        closed_caps=False,
+    )
 
     body = join_objects([tub_main, hood, rear_deck], "Body")
-    accent = join_objects(arches, "Accent")
-    frame = join_objects([grille, step_l, step_r, skid], "Frame")
-    chrome = join_objects([bullbar, rollhoop], "Chrome")
+    accent = join_objects(arches + [tow_l, tow_r], "Accent")
+    frame = join_objects([hood_slat_l, hood_slat_r, grille, step_l, step_r, skid], "Frame")
+    chrome = join_objects([bullbar, rollhoop, roll_diag], "Chrome")
     ensure_uvs(body)
+    ensure_uvs(hood_louver)
     ensure_uvs(accent)
     ensure_uvs(frame)
     ensure_uvs(chrome)
@@ -851,20 +905,25 @@ def build_chassis_cruiser():
         )
         intakes.append(intake)
 
-    # Front wing & sidepod trim
+    # Front wing, aero bargeboards & sidepod trim
     front_wing = create_beveled_box("FrontWing", (1.68, 0.34, 0.08), center=(0.0, -1.46, 0.14), bevel=0.025, mat_name="Mat_Accent")
     wing_end_l = create_beveled_box("WingEndL", (0.06, 0.42, 0.20), center=(-0.84, -1.46, 0.20), bevel=0.018, mat_name="Mat_Accent")
     wing_end_r = create_beveled_box("WingEndR", (0.06, 0.42, 0.20), center=(0.84, -1.46, 0.20), bevel=0.018, mat_name="Mat_Accent")
+    barge_l = create_beveled_box("AeroPodL", (0.06, 0.46, 0.22), center=(-0.60, -0.78, 0.26), bevel=0.016, mat_name="Mat_Accent", rot=(0.0, 0.0, -0.22))
+    barge_r = create_beveled_box("AeroPodR", (0.06, 0.46, 0.22), center=(0.60, -0.78, 0.26), bevel=0.016, mat_name="Mat_Accent", rot=(0.0, 0.0, 0.22))
 
     stripe = create_beveled_box("CenterStripe", (0.24, 2.25, 0.07), center=(0.0, -0.30, 0.63), bevel=0.02, mat_name="Mat_Stripe", rot=(-0.10, 0, 0))
+    airbox = create_beveled_box("AirboxScoop", (0.26, 0.48, 0.24), center=(0.0, 0.72, 0.80), bevel=0.04, mat_name="Mat_Body")
+    t_cam = create_beveled_box("TCamPod", (0.34, 0.10, 0.055), center=(0.0, 0.64, 0.94), bevel=0.015, mat_name="Mat_Frame")
     floor_plank = create_beveled_box("FloorPlank", (1.38, 2.85, 0.09), center=(0.0, 0.05, 0.12), bevel=0.03, mat_name="Mat_Frame")
     diffuser = create_beveled_box("Diffuser", (0.96, 0.42, 0.16), center=(0.0, 1.42, 0.18), bevel=0.025, mat_name="Mat_Frame", rot=(0.24, 0, 0))
     roll_trim = create_tube("RollTrim", [(-0.24, 0.48, 0.62), (0.0, 0.62, 0.86), (0.24, 0.48, 0.62)], 0.032, segments=10, mat_name="Mat_Chrome", closed_caps=False)
 
-    body = join_objects([mono_hull] + sidepods, "Body")
-    accent = join_objects([front_wing, wing_end_l, wing_end_r], "Accent")
-    frame = join_objects(intakes + [floor_plank, diffuser], "Frame")
+    body = join_objects([mono_hull, airbox] + sidepods, "Body")
+    accent = join_objects([front_wing, wing_end_l, wing_end_r, barge_l, barge_r], "Accent")
+    frame = join_objects(intakes + [t_cam, floor_plank, diffuser], "Frame")
     ensure_uvs(body)
+    ensure_uvs(stripe)
     ensure_uvs(accent)
     ensure_uvs(frame)
     ensure_uvs(roll_trim)
@@ -909,15 +968,21 @@ def build_chassis_rocket():
 
     stripe = create_beveled_box("RocketStripe", (0.20, 2.30, 0.06), center=(0.0, -0.45, 0.68), bevel=0.02, mat_name="Mat_Stripe", rot=(-0.06, 0, 0))
     coaming = create_beveled_box("CockpitCoaming", (0.76, 1.12, 0.18), center=(0.0, 0.12, 0.48), bevel=0.04, mat_name="Mat_Frame")
+    dorsal_intake = create_beveled_box("DorsalIntake", (0.14, 0.72, 0.22), center=(0.0, 1.04, 0.68), bevel=0.03, mat_name="Mat_Frame", rot=(-0.08, 0, 0))
     turbine_ring = create_lathe("TurbineRing", [(0.24, 1.54), (0.34, 1.54), (0.36, 1.70), (0.26, 1.70)], segments=20, axis="Y", mat_name="Mat_Chrome", closed_ring=True)
+    ab_core = create_lathe("AfterburnerCore", [(0.16, 1.56), (0.23, 1.56), (0.23, 1.68), (0.16, 1.68)], segments=18, axis="Y", mat_name="Mat_Afterburner", closed_ring=True)
     nose_collar = create_lathe("NoseCollar", [(0.14, -1.62), (0.20, -1.62), (0.23, -1.48), (0.17, -1.48)], segments=16, axis="Y", mat_name="Mat_Chrome", closed_ring=True)
 
     body = join_objects([fuselage] + wings, "Body")
     accent = join_objects(strakes, "Accent")
+    frame = join_objects([coaming, dorsal_intake], "Frame")
     chrome = join_objects([turbine_ring, nose_collar], "Chrome")
     ensure_uvs(body)
+    ensure_uvs(stripe)
     ensure_uvs(accent)
+    ensure_uvs(frame)
     ensure_uvs(chrome)
+    ensure_uvs(ab_core)
     ground_scene_meshes(0.0)
 
 
@@ -983,16 +1048,29 @@ def build_chassis_limo():
     splitter = create_beveled_box("FrontSplitter", (1.68, 0.46, 0.08), center=(0.0, -1.72, 0.12), bevel=0.025, mat_name="Mat_Frame")
     floor = create_beveled_box("Undertray", (1.58, 3.45, 0.10), center=(0.0, 0.0, 0.12), bevel=0.03, mat_name="Mat_Frame")
     diffuser = create_beveled_box("RearDiffuser", (1.36, 0.36, 0.14), center=(0.0, 1.76, 0.16), bevel=0.025, mat_name="Mat_Frame", rot=(0.20, 0, 0))
+    hood_vent = create_beveled_box("HoodVent", (0.58, 0.36, 0.05), center=(0.0, -1.16, 0.66), bevel=0.014, mat_name="Mat_Frame", rot=(-0.10, 0, 0))
 
     stripe_l = create_beveled_box("StripeL", (0.14, 3.25, 0.05), center=(-0.18, -0.05, 0.73), bevel=0.015, mat_name="Mat_Stripe")
     stripe_r = create_beveled_box("StripeR", (0.14, 3.25, 0.05), center=(0.18, -0.05, 0.73), bevel=0.015, mat_name="Mat_Stripe")
 
     flank_l = create_beveled_box("FlankVentL", (0.10, 1.45, 0.18), center=(-0.89, 0.10, 0.44), bevel=0.025, mat_name="Mat_Accent")
     flank_r = create_beveled_box("FlankVentR", (0.10, 1.45, 0.18), center=(0.89, 0.10, 0.44), bevel=0.025, mat_name="Mat_Accent")
+    gill_parts = []
+    for side in (-1, 1):
+        for g in range(3):
+            gill = create_beveled_box(
+                f"FlankGill_{side}_{g}",
+                size=(0.05, 0.16, 0.14),
+                center=(side * 0.92, -0.22 + g * 0.28, 0.44),
+                bevel=0.01,
+                mat_name="Mat_Frame",
+                rot=(0.0, 0.0, side * 0.16),
+            )
+            gill_parts.append(gill)
     belt_l = create_tube("BeltL", [(-0.86, -1.25, 0.64), (-0.88, 0.0, 0.66), (-0.82, 1.35, 0.64)], 0.024, segments=8, mat_name="Mat_Chrome")
     belt_r = create_tube("BeltR", [(0.86, -1.25, 0.64), (0.88, 0.0, 0.66), (0.82, 1.35, 0.64)], 0.024, segments=8, mat_name="Mat_Chrome")
 
-    frame = join_objects([splitter, floor, diffuser], "Frame")
+    frame = join_objects([splitter, floor, diffuser, hood_vent] + gill_parts, "Frame")
     stripe = join_objects([stripe_l, stripe_r], "Stripe")
     accent = join_objects([flank_l, flank_r], "Accent")
     chrome = join_objects([belt_l, belt_r], "Chrome")
@@ -1116,9 +1194,10 @@ def build_spoiler_aero():
 
 
 def build_exhaust_twin():
-    # Dual curved header pipes sweeping up into twin flared chrome/titanium exhaust tips
+    # Dual curved header pipes sweeping up into twin flared chrome/titanium exhaust tips with inner afterburner rings
     parts_frame = []
     parts_chrome = []
+    parts_ab = []
     for side in (-1, 1):
         hdr = create_tube(
             f"Header_{side}",
@@ -1134,13 +1213,23 @@ def build_exhaust_twin():
             segments=14,
             mat_name="Mat_Chrome",
         )
+        ab_ring = create_tube(
+            f"Afterburner_{side}",
+            [(side * 0.20, 0.37, 0.368), (side * 0.20, 0.472, 0.434)],
+            [0.042, 0.048],
+            segments=12,
+            mat_name="Mat_Afterburner",
+        )
         parts_frame.append(hdr)
         parts_chrome.append(tip)
+        parts_ab.append(ab_ring)
 
     headers = join_objects(parts_frame, "Headers")
     tips = join_objects(parts_chrome, "Tips")
+    afterburners = join_objects(parts_ab, "Afterburners")
     ensure_uvs(headers)
     ensure_uvs(tips)
+    ensure_uvs(afterburners)
     ground_scene_meshes(0.0)
 
 
@@ -1519,6 +1608,282 @@ def build_trophy_cup():
 
 
 # ==============================================================================
+# 5. ARTICULATED SUSPENSION & ALIVE TRACKSIDE HERO PROPS
+# ==============================================================================
+
+def build_suspension_coil():
+    # Articulated coil-over strut assembly (height 1.0m along Blender +Z / glTF +Y)
+    # Bottom mount centered at z=0.0, top reservoir mount at z=1.0 for clean live Y-compression scaling
+    lower_clevis = create_beveled_box("LowerClevis", (0.14, 0.14, 0.10), center=(0.0, 0.0, 0.05), bevel=0.02, mat_name="Mat_Frame")
+    lower_perch = create_lathe("LowerPerch", [(0.04, 0.12), (0.125, 0.12), (0.125, 0.16), (0.04, 0.16)], segments=16, axis="Z", mat_name="Mat_Chrome")
+    piston = create_lathe("DamperPiston", [(0.0, 0.08), (0.036, 0.08), (0.036, 0.90), (0.0, 0.90)], segments=16, axis="Z", mat_name="Mat_Chrome", closed_ring=False)
+    upper_body = create_lathe("UpperBody", [(0.055, 0.56), (0.068, 0.56), (0.068, 0.88), (0.055, 0.88)], segments=16, axis="Z", mat_name="Mat_Frame")
+    upper_cap = create_lathe("UpperCap", [(0.0, 0.86), (0.125, 0.86), (0.125, 0.94), (0.085, 1.00), (0.0, 1.00)], segments=16, axis="Z", mat_name="Mat_Accent", closed_ring=False)
+
+    # Continuous 5.5-turn helical coil spring around damper
+    pts = []
+    n_pts = 80
+    turns = 5.5
+    z0, z1 = 0.16, 0.84
+    coil_r = 0.102
+    for i in range(n_pts):
+        t = i / (n_pts - 1)
+        ang = turns * 2.0 * math.pi * t
+        z = z0 + (z1 - z0) * t
+        pts.append((math.cos(ang) * coil_r, math.sin(ang) * coil_r, z))
+    coil = create_tube("CoilSpring", pts, 0.024, segments=10, mat_name="Mat_Spring", closed_caps=True)
+
+    chrome = join_objects([lower_perch, piston], "Chrome")
+    frame = join_objects([lower_clevis, upper_body], "Frame")
+    ensure_uvs(chrome)
+    ensure_uvs(frame)
+    ensure_uvs(upper_cap)
+    ensure_uvs(coil)
+    ground_scene_meshes(0.0)
+
+
+def build_grandstand_crowd():
+    # Pixar stadium grandstand (~5.6m wide X, ~3.0m deep Y, ~3.8m tall Z), front faces Blender -Y / glTF +Z
+    step0 = create_beveled_box("Step0", (5.40, 2.70, 0.42), center=(0.0, 0.15, 0.21), bevel=0.04, mat_name="Mat_Stone")
+    step1 = create_beveled_box("Step1", (5.36, 1.85, 0.44), center=(0.0, 0.55, 0.64), bevel=0.04, mat_name="Mat_Stone")
+    step2 = create_beveled_box("Step2", (5.32, 1.00, 0.44), center=(0.0, 0.96, 1.08), bevel=0.04, mat_name="Mat_Stone")
+    stone = join_objects([step0, step1, step2], "Bleachers")
+
+    # Steel pillars, roof trusses, safety rail
+    frame_parts = []
+    for sx in (-2.55, 0.0, 2.55):
+        col = create_beveled_box(f"Post_{sx}", (0.16, 0.18, 3.45), center=(sx, 1.32, 1.725), bevel=0.02, mat_name="Mat_Frame")
+        beam = create_beveled_box(f"RoofArm_{sx}", (0.14, 2.85, 0.16), center=(sx, 0.15, 3.42), bevel=0.02, mat_name="Mat_Frame", rot=(0.08, 0.0, 0.0))
+        frame_parts.extend([col, beam])
+    rail = create_tube("FrontRail", [(-2.62, -1.08, 0.72), (2.62, -1.08, 0.72)], 0.036, segments=8, mat_name="Mat_Chrome")
+    frame = join_objects(frame_parts, "SteelFrame")
+
+    # Cheerful striped stadium awning
+    canopy = create_beveled_box("Canopy", (5.75, 2.95, 0.14), center=(0.0, 0.10, 3.55), bevel=0.04, mat_name="Mat_Body", rot=(0.08, 0.0, 0.0))
+    valance = create_beveled_box("CanopyTrim", (5.78, 0.22, 0.30), center=(0.0, -1.32, 3.30), bevel=0.03, mat_name="Mat_Accent")
+    stripe_banner = create_beveled_box("CanopyStripe", (4.80, 0.12, 0.16), center=(0.0, -1.40, 3.32), bevel=0.02, mat_name="Mat_Stripe")
+
+    # Stylized spectator fans across two tiers + waving pennants
+    fan_buckets = {"Mat_Body": [canopy], "Mat_Accent": [valance], "Mat_Gold": [], "Mat_Rainbow_B": [], "Mat_Rainbow_G": [], "Mat_Stripe": [stripe_banner]}
+    fan_colors = ["Mat_Accent", "Mat_Rainbow_B", "Mat_Gold", "Mat_Rainbow_G", "Mat_Body"]
+    rows = [
+        (-0.55, 0.68),
+        (0.45, 1.12),
+    ]
+    for r_idx, (ry, rz) in enumerate(rows):
+        for c in range(5):
+            fx = -2.0 + c * 1.0 + (0.18 if r_idx == 1 else -0.10)
+            c_mat = fan_colors[(c + r_idx * 2) % len(fan_colors)]
+            torso = create_beveled_box(f"Fan_{r_idx}_{c}", (0.42, 0.36, 0.56), center=(fx, ry, rz + 0.28), bevel=0.06, segments=2, mat_name=c_mat)
+            fan_buckets[c_mat].append(torso)
+            # Smiling toy cap/helmet
+            cap = create_beveled_box(f"FanCap_{r_idx}_{c}", (0.34, 0.34, 0.22), center=(fx, ry - 0.02, rz + 0.64), bevel=0.06, mat_name="Mat_Stripe")
+            fan_buckets["Mat_Stripe"].append(cap)
+            if (c + r_idx) % 2 == 0:
+                flag = create_beveled_box(f"Flag_{r_idx}_{c}", (0.38, 0.06, 0.24), center=(fx + 0.28, ry - 0.10, rz + 0.88), bevel=0.012, mat_name="Mat_Gold", rot=(0.0, 0.22, 0.0))
+                fan_buckets["Mat_Gold"].append(flag)
+
+    ensure_uvs(stone)
+    ensure_uvs(frame)
+    ensure_uvs(rail)
+    for k, objs in fan_buckets.items():
+        if objs:
+            joined = join_objects(objs, f"Grandstand_{k}")
+            ensure_uvs(joined)
+    ground_scene_meshes(0.0)
+
+
+def build_hot_air_balloon():
+    # Classic Pixar striped hot-air balloon (height ~5.8m, envelope radius ~1.88m)
+    basket_box = create_beveled_box("Basket", (1.02, 1.02, 0.78), center=(0.0, 0.0, 0.40), bevel=0.06, segments=2, mat_name="Mat_Wood")
+    basket_rim = create_beveled_box("BasketRim", (1.12, 1.12, 0.14), center=(0.0, 0.0, 0.80), bevel=0.04, segments=2, mat_name="Mat_Cushion")
+
+    # 4 corner suspension ropes & chrome burner assembly
+    ropes = []
+    for sx in (-0.42, 0.42):
+        for sy in (-0.42, 0.42):
+            rope = create_tube(f"Rope_{sx}_{sy}", [(sx, sy, 0.82), (sx * 0.88, sy * 0.88, 1.62)], 0.020, segments=6, mat_name="Mat_Chrome")
+            ropes.append(rope)
+    burner_ring = create_lathe("BurnerRing", [(0.24, 1.46), (0.30, 1.46), (0.30, 1.54), (0.24, 1.54)], segments=16, axis="Z", mat_name="Mat_Chrome", closed_ring=True)
+    chrome = join_objects(ropes + [burner_ring], "Rigging")
+    burner_flame = create_lathe("BurnerFlame", [(0.0, 1.42), (0.14, 1.56), (0.09, 1.78), (0.0, 1.92)], segments=12, axis="Z", mat_name="Mat_Afterburner", closed_ring=False)
+
+    # Plump sculpted envelope base (Mat_Stripe)
+    env_prof = [
+        (0.32, 1.58),
+        (0.56, 1.92),
+        (1.08, 2.48),
+        (1.60, 3.12),
+        (1.86, 3.78),
+        (1.88, 4.35),
+        (1.66, 4.92),
+        (1.16, 5.38),
+        (0.52, 5.66),
+        (0.0, 5.74),
+    ]
+    envelope = create_lathe("EnvelopeBase", env_prof, segments=24, axis="Z", mat_name="Mat_Stripe", closed_ring=False)
+
+    # 8 protruding sculpted meridian color stripes along envelope
+    stripe_mats = ["Mat_Body", "Mat_Rainbow_B", "Mat_Gold", "Mat_Accent"]
+    stripe_groups = {m: [] for m in stripe_mats}
+    for g in range(8):
+        ang = (2.0 * math.pi * g) / 8.0
+        ca, sa = math.cos(ang), math.sin(ang)
+        pts = []
+        rads = []
+        for r_e, z_e in env_prof[:-1]:
+            pts.append((ca * (r_e + 0.02), sa * (r_e + 0.02), z_e))
+            rads.append(max(0.065, r_e * 0.14))
+        rib = create_tube(f"Gore_{g}", pts, rads, segments=8, mat_name=stripe_mats[g % len(stripe_mats)], closed_caps=True)
+        stripe_groups[stripe_mats[g % len(stripe_mats)]].append(rib)
+
+    belt = create_lathe("EquatorialBelt", [(1.87, 3.92), (1.94, 3.96), (1.94, 4.18), (1.87, 4.22)], segments=24, axis="Z", mat_name="Mat_Gold", closed_ring=True)
+    stripe_groups["Mat_Gold"].append(belt)
+
+    ensure_uvs(basket_box)
+    ensure_uvs(basket_rim)
+    ensure_uvs(chrome)
+    ensure_uvs(burner_flame)
+    ensure_uvs(envelope)
+    for k, objs in stripe_groups.items():
+        if objs:
+            j = join_objects(objs, f"Balloon_{k}")
+            ensure_uvs(j)
+    ground_scene_meshes(0.0)
+
+
+def build_rainbow_arch_prop():
+    # Iconic 6-band Toy-Box Rainbow Arch spanning X = -6.8..+6.8m resting on fluffy marshmallow clouds
+    cloud_parts = []
+    cloud_puffs = [
+        (-7.3, 0.0, 0.72, 1.35, 1.15, 0.78),
+        (-8.2, 0.25, 0.58, 1.05, 0.95, 0.65),
+        (-6.2, -0.25, 0.56, 1.05, 0.95, 0.62),
+        (-7.2, 0.0, 1.32, 1.05, 0.90, 0.68),
+        (7.3, 0.0, 0.72, 1.35, 1.15, 0.78),
+        (8.2, 0.25, 0.58, 1.05, 0.95, 0.65),
+        (6.2, -0.25, 0.56, 1.05, 0.95, 0.62),
+        (7.2, 0.0, 1.32, 1.05, 0.90, 0.68),
+    ]
+    for idx, (cx, cy, cz, sx, sy, sz) in enumerate(cloud_puffs):
+        bm = bmesh.new()
+        bmesh.ops.create_icosphere(bm, subdivisions=2, radius=1.0)
+        bmesh.ops.scale(bm, vec=(sx, sy, sz), verts=bm.verts)
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+        puff = make_mesh_object(f"CloudPuff_{idx}", bm, mat_name="Mat_Stripe", location=(cx, cy, cz), smooth=True)
+        cloud_parts.append(puff)
+    clouds = join_objects(cloud_parts, "CloudBases")
+    ensure_uvs(clouds)
+
+    # Gold cloud medallions facing oncoming racers
+    med_l = create_lathe("MedL", [(0.0, -0.95), (0.48, -0.95), (0.52, -1.08), (0.0, -1.08)], segments=12, axis="Y", mat_name="Mat_Gold", closed_ring=False)
+    med_l.location = (-7.3, 0.0, 0.78)
+    med_r = create_lathe("MedR", [(0.0, -0.95), (0.48, -0.95), (0.52, -1.08), (0.0, -1.08)], segments=12, axis="Y", mat_name="Mat_Gold", closed_ring=False)
+    med_r.location = (7.3, 0.0, 0.78)
+    medallions = join_objects([med_l, med_r], "CloudMedallions")
+    ensure_uvs(medallions)
+
+    # 6 glowing rainbow bands arcing over X
+    bands = [
+        ("Mat_Rainbow_R", 7.80, 7.65),
+        ("Mat_Rainbow_O", 7.52, 7.37),
+        ("Mat_Rainbow_Y", 7.24, 7.09),
+        ("Mat_Rainbow_G", 6.96, 6.81),
+        ("Mat_Rainbow_B", 6.68, 6.53),
+        ("Mat_Rainbow_P", 6.40, 6.25),
+    ]
+    for b_mat, rx, rz in bands:
+        pts = []
+        n_seg = 28
+        for i in range(n_seg):
+            ang = math.pi * (i / (n_seg - 1))
+            px = math.cos(ang) * rx
+            pz = 0.72 + math.sin(ang) * rz
+            pts.append((px, 0.0, pz))
+        arch_tube = create_tube(f"Rainbow_{b_mat}", pts, 0.145, segments=10, mat_name=b_mat, closed_caps=True)
+        ensure_uvs(arch_tube)
+    ground_scene_meshes(0.0)
+
+
+def build_waterfall_cliff():
+    # Dramatic cliffside waterfall (~7.5m wide X, ~4.8m deep Y, ~9.8m tall Z), cascade flows toward Blender -Y / glTF +Z
+    cliff_specs = [
+        ("CliffCoreL", (2.6, 3.4, 9.4), (-2.1, 0.5, 4.7), (0.0, 0.0, 0.08)),
+        ("CliffCoreR", (2.6, 3.4, 9.2), (2.1, 0.5, 4.6), (0.0, 0.0, -0.08)),
+        ("CliffBack", (4.6, 2.4, 9.6), (0.0, 1.3, 4.8), (0.0, 0.0, 0.0)),
+        ("CliffButtressL", (1.6, 2.2, 5.4), (-2.7, -0.6, 2.7), (-0.06, 0.05, 0.18)),
+        ("CliffButtressR", (1.6, 2.2, 5.8), (2.7, -0.6, 2.9), (-0.06, -0.05, -0.18)),
+    ]
+    rock_parts = [create_beveled_box(n, s, center=c, bevel=0.32, segments=2, mat_name="Mat_Rock", rot=r) for n, s, c, r in cliff_specs]
+    cliff = join_objects(rock_parts, "CliffMassif")
+    ensure_uvs(cliff)
+
+    # Stepped rock ledges & pool basin stones
+    stone_parts = [
+        create_beveled_box("BasinRimL", (1.4, 2.0, 0.9), center=(-2.2, -1.6, 0.45), bevel=0.22, mat_name="Mat_Stone", rot=(0, 0, 0.25)),
+        create_beveled_box("BasinRimR", (1.4, 2.0, 0.9), center=(2.2, -1.6, 0.45), bevel=0.22, mat_name="Mat_Stone", rot=(0, 0, -0.25)),
+        create_beveled_box("TopNotchSill", (2.7, 1.2, 1.0), center=(0.0, 0.1, 8.7), bevel=0.20, mat_name="Mat_Stone"),
+    ]
+    stones = join_objects(stone_parts, "StoneLedges")
+    ensure_uvs(stones)
+
+    # Mossy cap overhangs
+    moss_parts = [
+        create_beveled_box("MossL", (2.8, 3.6, 0.55), center=(-2.1, 0.4, 9.45), bevel=0.18, mat_name="Mat_Canopy", rot=(0.05, -0.04, 0.08)),
+        create_beveled_box("MossR", (2.8, 3.6, 0.55), center=(2.1, 0.4, 9.25), bevel=0.18, mat_name="Mat_Canopy", rot=(0.05, 0.04, -0.08)),
+        create_beveled_box("MossBack", (3.6, 2.0, 0.50), center=(0.0, 1.5, 9.55), bevel=0.18, mat_name="Mat_Canopy"),
+    ]
+    moss = join_objects(moss_parts, "MossCanopy")
+    ensure_uvs(moss)
+
+    # Continuous curved waterfall chute (Mat_Water) + splash pool disc (v runs 0->1 for animated UV scroll)
+    chute_sections = []
+    curve_pts = [
+        (0.35, 9.25, 1.15),
+        (-0.20, 9.15, 1.22),
+        (-0.85, 8.45, 1.26),
+        (-1.32, 6.80, 1.32),
+        (-1.60, 4.40, 1.40),
+        (-1.82, 2.00, 1.48),
+        (-2.02, 0.42, 1.62),
+        (-2.60, 0.18, 2.25),
+    ]
+    for cy, cz, hw in curve_pts:
+        ring = [
+            (-hw, cy, cz),
+            (-hw * 0.5, cy - 0.10, cz),
+            (0.0, cy - 0.14, cz),
+            (hw * 0.5, cy - 0.10, cz),
+            (hw, cy, cz),
+            (hw, cy + 0.24, cz),
+            (0.0, cy + 0.18, cz),
+            (-hw, cy + 0.24, cz),
+        ]
+        chute_sections.append(ring)
+    chute = create_loft("WaterfallChute", chute_sections, mat_name="Mat_Water", closed_caps=True)
+    pool = create_lathe("SplashPool", [(0.0, 0.04), (2.55, 0.04), (2.65, 0.16), (0.0, 0.16)], segments=20, axis="Z", mat_name="Mat_Water", closed_ring=False)
+    pool.location = (0.0, -2.05, 0.0)
+    water = join_objects([chute, pool], "WaterCascade")
+    ensure_uvs(water)
+
+    # Frothy white splash foam clouds around base (Mat_Stripe)
+    foam_parts = []
+    for i in range(7):
+        ang = -0.95 + (1.90 * i) / 6.0
+        fx = math.sin(ang) * 1.95
+        fy = -1.95 - math.cos(ang) * 0.55
+        bm = bmesh.new()
+        bmesh.ops.create_icosphere(bm, subdivisions=2, radius=1.0)
+        bmesh.ops.scale(bm, vec=(0.68, 0.58, 0.34), verts=bm.verts)
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+        puff = make_mesh_object(f"Foam_{i}", bm, mat_name="Mat_Stripe", location=(fx, fy, 0.26), smooth=True)
+        foam_parts.append(puff)
+    foam = join_objects(foam_parts, "SplashFoam")
+    ensure_uvs(foam)
+    ground_scene_meshes(0.0)
+
+
+# ==============================================================================
 # DISPATCH & OPTIMIZATION
 # ==============================================================================
 
@@ -1549,6 +1914,11 @@ BUILDERS = {
     "barrier_curb": build_barrier_curb,
     "ramp_wedge": build_ramp_wedge,
     "trophy_cup": build_trophy_cup,
+    "suspension_coil": build_suspension_coil,
+    "grandstand_crowd": build_grandstand_crowd,
+    "hot_air_balloon": build_hot_air_balloon,
+    "rainbow_arch_prop": build_rainbow_arch_prop,
+    "waterfall_cliff": build_waterfall_cliff,
 }
 
 
@@ -1572,7 +1942,7 @@ def export_and_optimize(key, raw_path, out_path):
         raw_path,
         out_path,
         "--compress",
-        "quantize",
+        "meshopt",
         "--flatten",
         "false",
         "--join",

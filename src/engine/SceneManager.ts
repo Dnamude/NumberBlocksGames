@@ -1,8 +1,5 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import * as PP from 'postprocessing';
 import {
   AtmosphereTheme,
   DesktopQualityTier,
@@ -75,8 +72,8 @@ export class SceneManager {
 
   private envRT: THREE.WebGLRenderTarget | null = null;
   private readonly hdriEnvCache = new Map<AtmosphereTheme, THREE.WebGLRenderTarget>();
-  private composer: EffectComposer | null = null;
-  private bloomPass: UnrealBloomPass | null = null;
+  private composer: PP.EffectComposer | null = null;
+  private bloomEffect: PP.BloomEffect | null = null;
   private ultraPipeline: UltraGraphicsPipeline | null = null;
   private targetBloomStrength = 0.22;
   private currentTheme: AtmosphereTheme = 'morning';
@@ -528,43 +525,47 @@ export class SceneManager {
 
   private initPostProcessing(width: number, height: number): void {
     try {
-      const composerDpr = Math.min(window.devicePixelRatio || 1, 1.5);
-      const isWebGL2 = this.renderer.capabilities.isWebGL2;
-      const rt = new THREE.WebGLRenderTarget(
-        Math.max(1, Math.floor(width * composerDpr)),
-        Math.max(1, Math.floor(height * composerDpr)),
-        {
-          type: THREE.HalfFloatType,
-          samples: isWebGL2 ? 2 : 0,
-        }
-      );
+      const composer = new PP.EffectComposer(this.renderer, {
+        frameBufferType: THREE.HalfFloatType,
+      });
 
-      const composer = new EffectComposer(this.renderer, rt);
-      composer.setPixelRatio(composerDpr);
-      composer.setSize(width, height);
-
-      const renderPass = new RenderPass(this.scene, this.camera);
+      const renderPass = new PP.RenderPass(this.scene, this.camera);
       composer.addPass(renderPass);
 
-      const bloomW = Math.max(1, Math.floor(width * 0.35));
-      const bloomH = Math.max(1, Math.floor(height * 0.35));
-      const bloomPass = new UnrealBloomPass(
-        new THREE.Vector2(bloomW, bloomH),
-        0.22,
-        0.32,
-        1.28
+      const smaaEffect = new PP.SMAAEffect({
+        preset: PP.SMAAPreset.HIGH,
+      });
+      const bloomEffect = new PP.BloomEffect({
+        mipmapBlur: true,
+        luminanceThreshold: 1.12,
+        intensity: 0.34,
+        radius: 0.58,
+      });
+      const toneMappingEffect = new PP.ToneMappingEffect({
+        mode: PP.ToneMappingMode.AGX,
+      });
+      const vignetteEffect = new PP.VignetteEffect({
+        offset: 0.32,
+        darkness: 0.24,
+      });
+
+      const effectPass = new PP.EffectPass(
+        this.camera,
+        smaaEffect,
+        bloomEffect,
+        toneMappingEffect,
+        vignetteEffect
       );
-      composer.addPass(bloomPass);
+      composer.addPass(effectPass);
+      composer.setSize(width, height, false);
 
-      const outputPass = new OutputPass();
-      composer.addPass(outputPass);
-
+      this.renderer.toneMapping = THREE.NoToneMapping;
       this.composer = composer;
-      this.bloomPass = bloomPass;
-      this.bloomPass.setSize(bloomW, bloomH);
+      this.bloomEffect = bloomEffect;
     } catch {
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
       this.composer = null;
-      this.bloomPass = null;
+      this.bloomEffect = null;
     }
   }
 
@@ -1386,10 +1387,10 @@ export class SceneManager {
             : 0.20;
       const shaftColor = this.currentTheme === 'sunset' ? '#FFAE63' : '#FFE8AD';
       this.ultraPipeline.setSunScreen(uvX, uvY, baseShaft * offscreenFade, shaftColor);
-    } else if (this.bloomPass) {
-      this.bloomPass.strength = THREE.MathUtils.lerp(
-        this.bloomPass.strength,
-        this.targetBloomStrength,
+    } else if (this.bloomEffect) {
+      this.bloomEffect.intensity = THREE.MathUtils.lerp(
+        this.bloomEffect.intensity,
+        this.targetBloomStrength * 1.45,
         bloomAlpha
       );
     }
@@ -1804,15 +1805,8 @@ export class SceneManager {
       this.ultraPipeline.resize(width, height);
       return;
     }
-    const composerDpr = Math.min(window.devicePixelRatio || 1, 1.5);
     if (this.composer) {
-      this.composer.setPixelRatio(composerDpr);
-      this.composer.setSize(width, height);
-    }
-    if (this.bloomPass) {
-      const bloomW = Math.max(1, Math.floor(width * 0.35));
-      const bloomH = Math.max(1, Math.floor(height * 0.35));
-      this.bloomPass.setSize(bloomW, bloomH);
+      this.composer.setSize(width, height, false);
     }
   }
 
@@ -1829,7 +1823,7 @@ export class SceneManager {
     if (this.composer) {
       this.composer.dispose();
       this.composer = null;
-      this.bloomPass = null;
+      this.bloomEffect = null;
     }
 
     this.scene.environment = null;

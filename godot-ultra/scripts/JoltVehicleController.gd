@@ -53,6 +53,7 @@ var ai_home_lane: float = 0.0
 var ai_target_lane: float = 0.0
 var ai_speed_factor: float = 1.0
 var ai_lane_timer: float = 1.2
+var _ai_behavior: RacerAIBehavior = null
 
 # Suspension telemetry
 var suspension_telemetry: Dictionary = {
@@ -425,12 +426,6 @@ func step_physics(
 	var target_speed: float = base_cruise * speed_mult
 	if not is_player:
 		target_speed *= ai_speed_factor
-		if player_vehicle != null:
-			var gap: float = player_vehicle.track_s - track_s
-			if gap > 24.0:
-				target_speed *= 1.12
-			elif gap < -26.0:
-				target_speed *= 0.88
 	if boost_timer > 0.0:
 		target_speed += boost_bonus_mps
 	if is_slipstreaming:
@@ -499,6 +494,12 @@ func step_physics(
 		_visual_anim_state = "sneeze"
 	elif bump_slow_timer > 0.0:
 		_visual_anim_state = "bump"
+	elif is_airborne:
+		_visual_anim_state = "airborne"
+	elif _visual_boosting:
+		_visual_anim_state = "boost"
+	elif _was_drifting:
+		_visual_anim_state = "drift"
 	else:
 		_visual_anim_state = "racing"
 
@@ -598,31 +599,17 @@ func _compute_ai_command(
 	all_vehicles: Array,
 	player_vehicle: JoltVehicleController
 ) -> Dictionary:
-	ai_lane_timer -= dt
-	if ai_lane_timer <= 0.0:
-		ai_lane_timer = randf_range(1.1, 2.5)
-		var max_off: float = maxf(2.0, road_half_w - 2.6)
-		ai_home_lane = randf_range(-max_off, max_off)
+	if _ai_behavior == null:
+		_ai_behavior = RacerAIBehavior.new()
+		_ai_behavior.configure(racer_id)
+		add_child(_ai_behavior)
 
-	var desired_lane: float = clampf(ai_home_lane - curvature * 4.5, -(road_half_w - 2.4), road_half_w - 2.4)
-
-	if player_vehicle != null and not is_friendly_helper:
-		var ds_p: float = player_vehicle.track_s - track_s
-		var dl_p: float = player_vehicle.track_lane - track_lane
-		if absf(ds_p) < 5.5 and absf(dl_p) < 4.4:
-			var push_side: float = -1.0 if dl_p >= 0.0 else 1.0
-			desired_lane = clampf(player_vehicle.track_lane + push_side * 4.8, -(road_half_w - 2.2), road_half_w - 2.2)
-
-	for v in all_vehicles:
-		if v == self or not is_instance_valid(v):
-			continue
-		var other := v as JoltVehicleController
-		if other == null or other.is_player:
-			continue
-		var ds_o: float = other.track_s - track_s
-		var dl_o: float = other.track_lane - track_lane
-		if absf(ds_o) < 4.5 and absf(dl_o) < 2.8:
-			desired_lane += (-1.0 if dl_o >= 0.0 else 1.0) * 2.2
+	var has_hazard: bool = false
+	var hazard_dist: float = 999.0
+	var hazard_lane: float = 0.0
+	var has_boost: bool = false
+	var boost_dist: float = 999.0
+	var boost_lane: float = 0.0
 
 	if track != null:
 		var feats: Variant = track.get("features")
@@ -634,19 +621,66 @@ func _compute_ai_command(
 				if bool(fd.get("triggered", false)):
 					continue
 				var ftype: String = str(fd.get("type", ""))
+				var f_s: float = float(fd.get("z", fd.get("s", 0.0)))
+				var ahead: float = f_s - track_s
+				if ahead <= 0.5 or ahead > 34.0:
+					continue
+				var f_lane: float = float(fd.get("laneX", fd.get("lane_x", 0.0))) * (road_half_w - 1.5)
 				if ftype in ["rock", "mud-puddle", "double-dipper"]:
-					var f_s: float = float(fd.get("z", fd.get("s", 0.0)))
-					var ahead: float = f_s - track_s
-					if ahead > 1.0 and ahead < 24.0:
-						var f_lane: float = float(fd.get("laneX", fd.get("lane_x", 0.0))) * (road_half_w - 1.5)
-						if absf(f_lane - desired_lane) < 2.6:
-							desired_lane += (-3.4 if f_lane >= 0.0 else 3.4)
+					if ahead < hazard_dist:
+						has_hazard = true
+						hazard_dist = ahead
+						hazard_lane = f_lane
+				elif ftype in ["ramp", "boost", "add-gate", "combine"]:
+					if ahead < boost_dist:
+						has_boost = true
+						boost_dist = ahead
+						boost_lane = f_lane
 
-	desired_lane = clampf(desired_lane, -(road_half_w - 2.2), road_half_w - 2.2)
-	ai_target_lane = lerpf(ai_target_lane, desired_lane, 1.0 - exp(-4.5 * dt))
-	var lane_err: float = ai_target_lane - track_lane
-	var steer_cmd: float = clampf(lane_err * 0.28, -0.88, 0.88)
-	return {"steer": steer_cmd, "speed_mult": 1.0}
+	var has_player: bool = player_vehicle != null and is_instance_valid(player_vehicle)
+	var player_gap: float = (player_vehicle.track_s - track_s) if has_player else 0.0
+	var player_lane: float = player_vehicle.track_lane if has_player else 0.0
+	var player_alongside: bool = has_player and absf(player_gap) < 5.5 and absf(player_lane - track_lane) < 4.4
+	var player_close: bool = has_player and absf(player_gap) < 8.5
+
+	var rival_ahead_close: bool = false
+	var best_rival_dist: float = 16.0
+	var ahead_lane: float = 0.0
+	for v in all_vehicles:
+		if v == self or not is_instance_valid(v):
+			continue
+		var other := v as JoltVehicleController
+		if other == null or other.is_player:
+			continue
+		var ds_o: float = other.track_s - track_s
+		var dl_o: float = other.track_lane - track_lane
+		if ds_o > 0.5 and ds_o < best_rival_dist and absf(dl_o) < 2.8:
+			best_rival_dist = ds_o
+			rival_ahead_close = true
+			ahead_lane = other.track_lane
+
+	var sensors: Dictionary = {
+		"current_lane": track_lane,
+		"road_half_w": road_half_w,
+		"curvature": curvature,
+		"has_hazard": has_hazard,
+		"hazard_dist": hazard_dist,
+		"hazard_lane": hazard_lane,
+		"has_boost": has_boost,
+		"boost_dist": boost_dist,
+		"boost_lane": boost_lane,
+		"has_player": has_player,
+		"player_gap": player_gap,
+		"player_lane": player_lane,
+		"player_alongside": player_alongside,
+		"player_close": player_close,
+		"rival_ahead_close": rival_ahead_close,
+		"ahead_lane": ahead_lane,
+		"is_helper": is_friendly_helper,
+	}
+	var out: Dictionary = _ai_behavior.evaluate(dt, sensors)
+	ai_target_lane = _ai_behavior.smoothed_lane
+	return out
 
 
 func _update_slipstream(dt: float, all_vehicles: Array) -> void:

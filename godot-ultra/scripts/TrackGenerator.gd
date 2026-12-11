@@ -36,6 +36,11 @@ var _checker_tex: ImageTexture
 var _hazard_tex: ImageTexture
 var _chevron_tex: ImageTexture
 
+var _anim_balloons: Array[Dictionary] = []
+var _anim_grandstands: Array[Dictionary] = []
+var _anim_waterfalls: Array[Dictionary] = []
+var _terrain_shader_mat: ShaderMaterial = null
+
 const BLOB_COLORS := [
 	"#FF5252", "#FF9800", "#FFEB3B", "#4CAF50",
 	"#29B6F6", "#7E57C2", "#EC407A",
@@ -72,6 +77,29 @@ func _process(delta: float) -> void:
 		var phase: float = float(cloud.get("phase", 0.0))
 		cnode.position.y = base_y + sin(_anim_time * 0.7 + phase) * 0.9
 
+	for b_entry in _anim_balloons:
+		var bn: Node3D = b_entry.get("node", null)
+		if not is_instance_valid(bn):
+			continue
+		var b_pos: Vector3 = b_entry.get("base_pos", bn.position) as Vector3
+		var b_ph: float = float(b_entry.get("phase", 0.0))
+		bn.position = b_pos + Vector3(sin(_anim_time * 0.26 + b_ph) * 1.6, sin(_anim_time * 0.68 + b_ph) * 1.35, cos(_anim_time * 0.22 + b_ph) * 1.4)
+		bn.rotation.y += delta * 0.14
+
+	for g_entry in _anim_grandstands:
+		var gn: Node3D = g_entry.get("node", null)
+		if not is_instance_valid(gn):
+			continue
+		var g_ph: float = float(g_entry.get("phase", 0.0))
+		var base_sy: float = float(g_entry.get("base_sy", 1.0))
+		gn.scale.y = base_sy * (1.0 + absf(sin(_anim_time * 5.0 + g_ph)) * 0.028)
+
+	for wf in _anim_waterfalls:
+		var wm: StandardMaterial3D = wf.get("mat", null)
+		if is_instance_valid(wm):
+			var w_ph: float = float(wf.get("phase", 0.0))
+			wm.emission_energy_multiplier = 0.45 + 0.28 * sin(_anim_time * 4.5 + w_ph)
+
 func clear_track() -> void:
 	features.clear()
 	cones.clear()
@@ -80,6 +108,10 @@ func clear_track() -> void:
 	_animated_badges.clear()
 	_windmills.clear()
 	_cloud_islands.clear()
+	_anim_balloons.clear()
+	_anim_grandstands.clear()
+	_anim_waterfalls.clear()
+	_terrain_shader_mat = null
 	_finish_trophy = null
 	_cones_multimesh = null
 	_collision_body = null
@@ -351,10 +383,67 @@ func hide_cone(idx: int) -> void:
 			var hidden_xform := Transform3D(Basis.from_scale(Vector3.ZERO), Vector3(0.0, -1000.0, 0.0))
 			_cones_multimesh.multimesh.set_instance_transform(idx, hidden_xform)
 
+func _exit_tree() -> void:
+	clear_track()
+	_pbr_cache.clear()
+	_glb_parts_cache.clear()
+	_road_albedo_tex = null
+	_checker_tex = null
+	_hazard_tex = null
+	_chevron_tex = null
+
+
 func set_weather(weather: String) -> void:
+	var is_wet: bool = (weather == "sunshower" or weather == "rain")
+	var wet_val: float = 0.88 if is_wet else 0.0
 	if is_instance_valid(_road_shader_mat):
-		var is_wet: bool = (weather == "sunshower" or weather == "rain")
-		_road_shader_mat.set_shader_parameter("wetness", 0.88 if is_wet else 0.0)
+		_road_shader_mat.set_shader_parameter("wetness", wet_val)
+	if is_instance_valid(_terrain_shader_mat):
+		_terrain_shader_mat.set_shader_parameter("wetness", wet_val)
+
+
+func _get_terrain_shader_material(is_canyon: bool, is_alpine: bool) -> Material:
+	if is_instance_valid(_terrain_shader_mat):
+		_terrain_shader_mat.set_shader_parameter("is_canyon", 1.0 if is_canyon else 0.0)
+		_terrain_shader_mat.set_shader_parameter("is_alpine", 1.0 if is_alpine else 0.0)
+		return _terrain_shader_mat
+
+	var sh_path := "res://shaders/terrain_multisplat_pbr.gdshader"
+	if ResourceLoader.exists(sh_path):
+		var sh := load(sh_path) as Shader
+		if sh != null:
+			var smat := ShaderMaterial.new()
+			smat.shader = sh
+			var g_alb: Texture2D = _get_pbr_tex("grass", "albedo")
+			var g_nrm: Texture2D = _get_pbr_tex("grass", "normal")
+			var g_rgh: Texture2D = _get_pbr_tex("grass", "roughness")
+			var r_alb: Texture2D = _get_pbr_tex("rock", "albedo")
+			var r_nrm: Texture2D = _get_pbr_tex("rock", "normal")
+			var r_rgh: Texture2D = _get_pbr_tex("rock", "roughness")
+			var s_alb: Texture2D = _get_pbr_tex("stone", "albedo")
+			if g_alb != null: smat.set_shader_parameter("grass_albedo", g_alb)
+			if g_nrm != null: smat.set_shader_parameter("grass_normal", g_nrm)
+			if g_rgh != null: smat.set_shader_parameter("grass_rough", g_rgh)
+			if r_alb != null: smat.set_shader_parameter("rock_albedo", r_alb)
+			if r_nrm != null: smat.set_shader_parameter("rock_normal", r_nrm)
+			if r_rgh != null: smat.set_shader_parameter("rock_rough", r_rgh)
+			if s_alb != null: smat.set_shader_parameter("stone_albedo", s_alb)
+			smat.set_shader_parameter("is_canyon", 1.0 if is_canyon else 0.0)
+			smat.set_shader_parameter("is_alpine", 1.0 if is_alpine else 0.0)
+			smat.set_shader_parameter("snow_height", 24.0)
+			var w_str: String = str(_options.get("weather", "clear"))
+			smat.set_shader_parameter("wetness", 0.88 if (w_str == "sunshower" or w_str == "rain") else 0.0)
+			_terrain_shader_mat = smat
+			return smat
+
+	var fb := StandardMaterial3D.new()
+	fb.vertex_color_use_as_albedo = true
+	fb.roughness = 0.88
+	var alb_fb: Texture2D = _get_pbr_tex("rock" if is_canyon else "grass", "albedo")
+	if alb_fb != null:
+		fb.albedo_texture = alb_fb
+	return fb
+
 
 func set_gantry_light(stage: String) -> void:
 	var red_mat: StandardMaterial3D = _gantry_lights.get("red", null)
@@ -617,6 +706,8 @@ func _build_road_and_biome() -> void:
 
 	# 3. Jolt 3D Road & Guardrail Static Physics
 	_build_road_collision(samples)
+	if course_layout != "coaster":
+		_build_guardrails(samples, step)
 
 	# 4. Biome-specific terrain / canyon / sky viaduct
 	if course_layout == "coaster":
@@ -691,35 +782,223 @@ func _build_curb_mesh(
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
 	var red := Color("#E53935")
-	var white := Color("#FFFFFF")
+	var white := Color("#F8FAFC")
+	var road_is_inner: bool = absf(inner_off) <= absf(outer_off)
+	var r_off: float = inner_off if road_is_inner else outer_off
+	var e_off: float = outer_off if road_is_inner else inner_off
+	var r_y: float = inner_y if road_is_inner else outer_y
+	var e_y: float = outer_y if road_is_inner else inner_y
+	var top_y: float = maxf(r_y, e_y) + 0.15
+	var skirt_y: float = minf(r_y, e_y) - 0.18
+
+	var offsets := [
+		r_off,
+		lerpf(r_off, e_off, 0.28),
+		lerpf(r_off, e_off, 0.86),
+		e_off,
+	]
+	var heights := [
+		r_y - 0.02,
+		top_y,
+		top_y - 0.01,
+		skirt_y,
+	]
+	# Order cross-section strictly min_off -> max_off along track `right` so +Y/-outside normals stay CW.
+	if e_off < r_off:
+		offsets.reverse()
+		heights.reverse()
+
 	var segs: int = samples.size() - 1
 	for i in range(segs):
 		var s0: Dictionary = samples[i]
 		var s1: Dictionary = samples[i + 1]
-		var p0_l: Vector3 = s0["position"] + s0["right"] * inner_off + s0["up"] * inner_y
-		var p0_r: Vector3 = s0["position"] + s0["right"] * outer_off + s0["up"] * outer_y
-		var p1_l: Vector3 = s1["position"] + s1["right"] * inner_off + s1["up"] * inner_y
-		var p1_r: Vector3 = s1["position"] + s1["right"] * outer_off + s1["up"] * outer_y
-
 		var is_red: bool = int(floor((float(i) * step) / 4.0)) % 2 == 0
 		var col: Color = red if is_red else white
 
-		st.set_color(col)
-		st.add_vertex(p0_l)
-		st.set_color(col)
-		st.add_vertex(p1_l)
-		st.set_color(col)
-		st.add_vertex(p1_r)
+		for j in range(3):
+			var o_a: float = offsets[j]
+			var o_b: float = offsets[j + 1]
+			var y_a: float = heights[j]
+			var y_b: float = heights[j + 1]
+			var c_a: Color = col if (j == 1 or j == 2) else col.darkened(0.08)
+			var c_b: Color = col if (j == 0 or j == 1) else col.darkened(0.16)
+			if e_off < r_off:
+				c_a = col if (j == 1 or j == 2) else col.darkened(0.16)
+				c_b = col if (j == 0 or j == 1) else col.darkened(0.08)
 
-		st.set_color(col)
-		st.add_vertex(p0_l)
-		st.set_color(col)
-		st.add_vertex(p1_r)
-		st.set_color(col)
-		st.add_vertex(p0_r)
+			var p0_a: Vector3 = s0["position"] + s0["right"] * o_a + s0["up"] * y_a
+			var p0_b: Vector3 = s0["position"] + s0["right"] * o_b + s0["up"] * y_b
+			var p1_a: Vector3 = s1["position"] + s1["right"] * o_a + s1["up"] * y_a
+			var p1_b: Vector3 = s1["position"] + s1["right"] * o_b + s1["up"] * y_b
+
+			st.set_color(c_a)
+			st.add_vertex(p0_a)
+			st.set_color(c_a)
+			st.add_vertex(p1_a)
+			st.set_color(c_b)
+			st.add_vertex(p1_b)
+
+			st.set_color(c_a)
+			st.add_vertex(p0_a)
+			st.set_color(c_b)
+			st.add_vertex(p1_b)
+			st.set_color(c_b)
+			st.add_vertex(p0_b)
 
 	st.generate_normals()
 	return st.commit()
+
+func _build_guardrails(samples: Array[Dictionary], step: float) -> void:
+	var rail_mat := StandardMaterial3D.new()
+	rail_mat.albedo_color = Color("#CBD5E1")
+	rail_mat.metallic = 0.84
+	rail_mat.roughness = 0.28
+	rail_mat.specular_mode = BaseMaterial3D.SPECULAR_SCHLICK_GGX
+
+	var post_mat := StandardMaterial3D.new()
+	post_mat.albedo_color = Color("#475569")
+	post_mat.metallic = 0.72
+	post_mat.roughness = 0.44
+
+	var refl_amber := StandardMaterial3D.new()
+	refl_amber.albedo_color = Color("#FFA726")
+	refl_amber.emission_enabled = true
+	refl_amber.emission = Color("#FF8F00")
+	refl_amber.emission_energy_multiplier = 1.65
+	refl_amber.roughness = 0.18
+
+	var refl_white := StandardMaterial3D.new()
+	refl_white.albedo_color = Color("#F8FAFC")
+	refl_white.emission_enabled = true
+	refl_white.emission = Color("#E2E8F0")
+	refl_white.emission_energy_multiplier = 1.35
+	refl_white.roughness = 0.18
+
+	var river_s: float = track_length * 0.3
+	var rail_group := Node3D.new()
+	rail_group.name = "Guardrails"
+	_track_root.add_child(rail_group)
+
+	# W-beam cross-section profile around lateral offset `road_half_width + 1.32`:
+	# (lat_delta_from_center, height_y), wound CCW around solid section on right side
+	var in_d: float = road_half_width + 1.24
+	var mid_d: float = road_half_width + 1.29
+	var out_d: float = road_half_width + 1.39
+	var prof_lat: Array[float] = [in_d, mid_d, in_d, mid_d, in_d, out_d, out_d]
+	var prof_y: Array[float] = [0.40, 0.48, 0.57, 0.66, 0.74, 0.74, 0.40]
+	var p_count: int = prof_lat.size()
+
+	var post_xforms: Array[Transform3D] = []
+	var refl_xforms_r: Array[Transform3D] = []
+	var refl_xforms_l: Array[Transform3D] = []
+
+	for side in [-1, 1]:
+		var side_f: float = float(side)
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+		for i in range(samples.size() - 1):
+			var s_mid: float = (float(i) + 0.5) * step
+			if course_layout == "classic" and absf(s_mid - river_s) < 11.5:
+				continue
+
+			var s0: Dictionary = samples[i]
+			var s1: Dictionary = samples[i + 1]
+			var u0: float = float(i) * step * 0.5
+			var u1: float = float(i + 1) * step * 0.5
+
+			for k in range(p_count):
+				var kn: int = (k + 1) % p_count
+				var a0: Vector3 = s0["position"] + s0["right"] * (side_f * prof_lat[k]) + s0["up"] * prof_y[k]
+				var b0: Vector3 = s0["position"] + s0["right"] * (side_f * prof_lat[kn]) + s0["up"] * prof_y[kn]
+				var a1: Vector3 = s1["position"] + s1["right"] * (side_f * prof_lat[k]) + s1["up"] * prof_y[k]
+				var b1: Vector3 = s1["position"] + s1["right"] * (side_f * prof_lat[kn]) + s1["up"] * prof_y[kn]
+				var vk: float = float(k) / float(p_count)
+				var vkn: float = float(k + 1) / float(p_count)
+
+				if side > 0:
+					st.set_uv(Vector2(u0, vk))
+					st.add_vertex(a0)
+					st.set_uv(Vector2(u1, vk))
+					st.add_vertex(a1)
+					st.set_uv(Vector2(u1, vkn))
+					st.add_vertex(b1)
+
+					st.set_uv(Vector2(u0, vk))
+					st.add_vertex(a0)
+					st.set_uv(Vector2(u1, vkn))
+					st.add_vertex(b1)
+					st.set_uv(Vector2(u0, vkn))
+					st.add_vertex(b0)
+				else:
+					st.set_uv(Vector2(u0, vk))
+					st.add_vertex(a0)
+					st.set_uv(Vector2(u1, vkn))
+					st.add_vertex(b1)
+					st.set_uv(Vector2(u1, vk))
+					st.add_vertex(a1)
+
+					st.set_uv(Vector2(u0, vk))
+					st.add_vertex(a0)
+					st.set_uv(Vector2(u0, vkn))
+					st.add_vertex(b0)
+					st.set_uv(Vector2(u1, vkn))
+					st.add_vertex(b1)
+
+			if i % 2 == 0:
+				var post_pos: Vector3 = s0["position"] + s0["right"] * (side_f * (out_d + 0.06)) + s0["up"] * 0.24
+				var b := Basis(s0["right"], s0["up"], -s0["tangent"]).orthonormalized()
+				post_xforms.append(Transform3D(b, post_pos))
+
+			if i % 5 == 0:
+				var refl_pos: Vector3 = s0["position"] + s0["right"] * (side_f * (in_d - 0.03)) + s0["up"] * 0.57
+				var rb := Basis(s0["right"], s0["up"], -s0["tangent"]).orthonormalized()
+				if side > 0:
+					refl_xforms_r.append(Transform3D(rb, refl_pos))
+				else:
+					refl_xforms_l.append(Transform3D(rb, refl_pos))
+
+		st.generate_normals()
+		var rail_mesh := MeshInstance3D.new()
+		rail_mesh.name = "WBeamRail_%s" % ("R" if side > 0 else "L")
+		rail_mesh.mesh = st.commit()
+		rail_mesh.material_override = rail_mat
+		rail_mesh.gi_mode = GeometryInstance3D.GI_MODE_STATIC
+		rail_group.add_child(rail_mesh)
+
+	if not post_xforms.is_empty():
+		var post_m := BoxMesh.new()
+		post_m.size = Vector3(0.14, 1.15, 0.16)
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = post_m
+		mm.instance_count = post_xforms.size()
+		for idx in range(post_xforms.size()):
+			mm.set_instance_transform(idx, post_xforms[idx])
+		var mmi := MultiMeshInstance3D.new()
+		mmi.name = "GuardrailPosts"
+		mmi.multimesh = mm
+		mmi.material_override = post_mat
+		mmi.gi_mode = GeometryInstance3D.GI_MODE_STATIC
+		rail_group.add_child(mmi)
+
+	for pair in [[refl_xforms_r, refl_amber, "ReflectorsR"], [refl_xforms_l, refl_white, "ReflectorsL"]]:
+		var xfs: Array = pair[0]
+		if xfs.is_empty():
+			continue
+		var r_m := BoxMesh.new()
+		r_m.size = Vector3(0.05, 0.09, 0.22)
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = r_m
+		mm.instance_count = xfs.size()
+		for idx in range(xfs.size()):
+			mm.set_instance_transform(idx, xfs[idx])
+		var mmi := MultiMeshInstance3D.new()
+		mmi.name = pair[2]
+		mmi.multimesh = mm
+		mmi.material_override = pair[1]
+		rail_group.add_child(mmi)
 
 func _build_road_collision(samples: Array[Dictionary]) -> void:
 	var faces := PackedVector3Array()
@@ -791,40 +1070,24 @@ func _build_road_collision(samples: Array[Dictionary]) -> void:
 	_collision_body.add_child(col_shape)
 
 func _build_valley_terrain(samples: Array[Dictionary], step: float, is_canyon: bool) -> void:
-	var terr_mat := StandardMaterial3D.new()
-	terr_mat.vertex_color_use_as_albedo = true
-	terr_mat.roughness = 0.90
-	terr_mat.metallic = 0.0
-	var pbr_key := "rock" if is_canyon else "grass"
-	var alb: Texture2D = _get_pbr_tex(pbr_key, "albedo")
-	var nrm: Texture2D = _get_pbr_tex(pbr_key, "normal")
-	var rgh: Texture2D = _get_pbr_tex(pbr_key, "roughness")
-	if alb != null:
-		terr_mat.albedo_texture = alb
-	if nrm != null:
-		terr_mat.normal_enabled = true
-		terr_mat.normal_texture = nrm
-		terr_mat.normal_scale = 0.65
-	if rgh != null:
-		terr_mat.roughness_texture = rgh
+	var terr_mat: Material = _get_terrain_shader_material(is_canyon, course_layout == "classic")
 
 	var lat_offsets: Array[float] = [
 		road_half_width + 1.15,
-		road_half_width + 7.5,
-		road_half_width + 18.0,
-		50.0,
-		92.0,
-		155.0,
-		235.0,
+		road_half_width + 5.2,
+		road_half_width + 12.5,
+		road_half_width + 24.0,
+		48.0,
+		78.0,
+		118.0,
+		168.0,
+		222.0,
+		280.0,
 	]
+	var base_heights: Array[float] = [-0.14, -0.22, 0.75, 2.6, 6.4, 12.0, 18.5, 25.0, 31.0, 38.0]
+	var ridge_amps: Array[float] = [0.0, 0.35, 1.1, 2.2, 4.2, 6.8, 9.5, 12.5, 15.0, 18.0]
 	var cols: int = lat_offsets.size()
 	var rows: int = samples.size()
-
-	var palette: Array[Color] = []
-	if is_canyon:
-		palette.assign([Color("#E08E6D"), Color("#D27754"), Color("#BF6241"), Color("#A65035"), Color("#8F4733")])
-	else:
-		palette.assign([Color("#80DB68"), Color("#64C250"), Color("#4BA83E"), Color("#459A4D"), Color("#5AA682")])
 
 	for side_sign in [-1, 1]:
 		var st := SurfaceTool.new()
@@ -849,45 +1112,33 @@ func _build_valley_terrain(samples: Array[Dictionary], step: float, is_canyon: b
 				var abs_lat: float = lat_offsets[c]
 				var extrude_dir: Vector3 = side_right
 				if c >= 2:
-					var h_blend: float = clampf(float(c - 1) / 3.0, 0.0, 1.0)
+					var h_blend: float = clampf(float(c - 1) / 4.0, 0.0, 1.0)
 					extrude_dir = side_right.lerp(world_out, h_blend).normalized()
 				var p: Vector3 = smp["position"] + extrude_dir * abs_lat
 
-				var hill_y: float = -0.08
-				if c == 1:
-					hill_y = -0.22 + sin(s_val * 0.04 + float(side_sign)) * 0.35
-				elif c == 2:
-					hill_y = 1.4 + sin(s_val * 0.032 + float(side_sign) * 1.4) * 1.5
-				elif c == 3:
-					hill_y = 5.2 + sin(s_val * 0.024 + float(side_sign) * 2.1) * 2.8
-				elif c == 4:
-					hill_y = 11.0 + sin(s_val * 0.018 + float(side_sign) * 0.7) * 4.5
-				elif c == 5:
-					hill_y = 16.5 + sin(s_val * 0.014 + float(side_sign) * 1.9) * 6.0
-				elif c == 6:
-					hill_y = 22.0 + sin(s_val * 0.011 + float(side_sign) * 2.6) * 7.5
-
+				var fbm: float = (
+					sin(p.x * 0.022 + p.z * 0.017) * 0.55
+					+ sin(p.x * 0.049 - p.z * 0.043 + float(side_sign) * 1.4) * 0.28
+					+ cos(p.x * 0.095 + p.z * 0.088) * 0.17
+				)
+				var hill_y: float = base_heights[c] + fbm * ridge_amps[c]
 				if is_canyon and c >= 3:
-					hill_y *= 1.45
+					# Stepped red-rock terraces further from canyon track
+					var terrace: float = roundf((hill_y) / 6.0) * 1.8
+					hill_y = hill_y * 1.48 + terrace * 0.35
 
 				if c >= 1:
 					var clr: Dictionary = _get_road_clearance_xz(p.x, p.z)
-					var hill_fade: float = smoothstep(2.5, 12.0, clr["edge_clearance"])
+					var hill_fade: float = smoothstep(2.5, 13.0, clr["edge_clearance"])
 					p.y += hill_y * hill_fade
 					if clr["edge_clearance"] < 2.2:
 						p.y = minf(p.y, clr["road_y"] - 0.85)
 				else:
 					p.y += hill_y
 
-				var base_c: Color = palette[mini(c, palette.size() - 1)]
-				if c == 5:
-					base_c = palette[3].lerp(palette[4], 0.5)
-				var wave: float = sin(s_val * 0.06 + float(c)) * 0.035
-				var final_c := Color(
-					clampf(base_c.r + wave, 0.0, 1.0),
-					clampf(base_c.g + wave, 0.0, 1.0),
-					clampf(base_c.b + wave, 0.0, 1.0)
-				)
+				# Encode COLOR.r = shoulder mask (0 at curb edge -> 1 out in valley) for terrain_multisplat_pbr
+				var shoulder_r: float = 0.0 if c == 0 else (0.38 if c == 1 else 1.0)
+				var final_c := Color(shoulder_r, 1.0, 1.0, 1.0)
 				var idx: int = r * cols + c
 				grid_pts[idx] = p
 				grid_cols[idx] = final_c
@@ -900,7 +1151,6 @@ func _build_valley_terrain(samples: Array[Dictionary], step: float, is_canyon: b
 				var d: int = (r + 1) * cols + c
 				var e: int = d + 1
 				if side_sign == 1:
-					# Clockwise looking from +Y
 					_st_tri_colored(st, grid_pts, grid_cols, grid_uvs, a, d, b)
 					_st_tri_colored(st, grid_pts, grid_cols, grid_uvs, b, d, e)
 				else:
@@ -929,17 +1179,102 @@ func _st_tri_colored(
 		st.set_uv(uvs[idx])
 		st.add_vertex(pts[idx])
 
-func _build_alpine_mountains() -> void:
-	var rock_mat := StandardMaterial3D.new()
-	rock_mat.albedo_color = Color("#78909C")
-	rock_mat.roughness = 0.86
-	var alb: Texture2D = _get_pbr_tex("rock", "albedo")
-	if alb != null:
-		rock_mat.albedo_texture = alb
+func _build_sculpted_peak_mesh(
+	base_r: float,
+	height: float,
+	radial_segs: int,
+	rings: int,
+	seed_val: float,
+	is_mesa: bool
+) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
-	var snow_mat := StandardMaterial3D.new()
-	snow_mat.albedo_color = Color("#F8FAFC")
-	snow_mat.roughness = 0.55
+	var ring_pts: Array = []
+	var ring_cols: Array = []
+	for r_idx in range(rings + 1):
+		var t: float = float(r_idx) / float(rings)
+		var y: float = t * height
+		var base_profile: float
+		if is_mesa:
+			if t < 0.28:
+				base_profile = lerpf(1.0, 0.72, t / 0.28)
+			elif t < 0.56:
+				base_profile = lerpf(0.72, 0.68, (t - 0.28) / 0.28)
+			elif t < 0.74:
+				base_profile = lerpf(0.68, 0.54, (t - 0.56) / 0.18)
+			else:
+				base_profile = lerpf(0.54, 0.48, (t - 0.74) / 0.26)
+		else:
+			base_profile = pow(maxf(0.0, 1.0 - t * 0.96), 0.82) * lerpf(1.06, 0.14, t)
+
+		var row_v: Array[Vector3] = []
+		var row_c: Array[Color] = []
+		for k in range(radial_segs):
+			var ang: float = (float(k) / float(radial_segs)) * TAU
+			var twist: float = ang + (t * 0.55 if not is_mesa else sin(t * 9.0) * 0.10)
+			var flute: float = (
+				sin(twist * 3.0 + seed_val) * 0.18
+				+ sin(twist * 5.0 - seed_val * 1.37) * 0.12
+				+ cos(twist * 7.0 + t * 4.2 + seed_val * 0.6) * 0.08
+			)
+			var rad: float = maxf(1.2, base_r * base_profile * (1.0 + flute))
+			var pt := Vector3(cos(ang) * rad, y, sin(ang) * rad)
+			if is_mesa:
+				pt.y += sin(ang * 4.0 + seed_val) * 0.65 * (1.0 - t * 0.4)
+			else:
+				pt.y += sin(ang * 2.0 + seed_val) * height * 0.06 * sin(t * PI)
+			row_v.append(pt)
+			# COLOR.r >= 1.0 disables road-shoulder gravel mix in terrain_multisplat_pbr
+			var ao_tint: float = clampf(0.84 + flute * 0.45 + t * 0.12, 0.72, 1.0)
+			row_c.append(Color(1.0, ao_tint, ao_tint, 1.0))
+		ring_pts.append(row_v)
+		ring_cols.append(row_c)
+
+	for r_idx in range(rings):
+		for k in range(radial_segs):
+			var kn: int = (k + 1) % radial_segs
+			var a: Vector3 = ring_pts[r_idx][k]
+			var b: Vector3 = ring_pts[r_idx][kn]
+			var c: Vector3 = ring_pts[r_idx + 1][k]
+			var d: Vector3 = ring_pts[r_idx + 1][kn]
+			var ca: Color = ring_cols[r_idx][k]
+			var cb: Color = ring_cols[r_idx][kn]
+			var cc: Color = ring_cols[r_idx + 1][k]
+			var cd: Color = ring_cols[r_idx + 1][kn]
+
+			st.set_color(ca)
+			st.add_vertex(a)
+			st.set_color(cb)
+			st.add_vertex(b)
+			st.set_color(cc)
+			st.add_vertex(c)
+
+			st.set_color(cb)
+			st.add_vertex(b)
+			st.set_color(cd)
+			st.add_vertex(d)
+			st.set_color(cc)
+			st.add_vertex(c)
+
+	# Cap peak / plateau cleanly facing +Y
+	var top_center := Vector3(0.0, height + (0.2 if is_mesa else 2.2), 0.0)
+	var top_col := Color(1.0, 1.0, 1.0, 1.0)
+	var top_ring: Array = ring_pts[rings]
+	for k in range(radial_segs):
+		var kn: int = (k + 1) % radial_segs
+		st.set_color(top_col)
+		st.add_vertex(top_center)
+		st.set_color(ring_cols[rings][k])
+		st.add_vertex(top_ring[k])
+		st.set_color(ring_cols[rings][kn])
+		st.add_vertex(top_ring[kn])
+
+	st.generate_normals()
+	return st.commit()
+
+func _build_alpine_mountains() -> void:
+	var peak_mat: Material = _get_terrain_shader_material(false, true)
 
 	var mountain_group := Node3D.new()
 	mountain_group.name = "AlpineMountains"
@@ -950,49 +1285,26 @@ func _build_alpine_mountains() -> void:
 		var s: float = lerpf(40.0, track_length - 40.0, float(i) / float(count - 1))
 		var smp: Dictionary = sample_at(s)
 		for side in [-1, 1]:
-			var dist: float = 125.0 + float((i * 29 + (11 if side > 0 else 3)) % 65)
+			var dist: float = 128.0 + float((i * 29 + (11 if side > 0 else 3)) % 68)
 			var pos: Vector3 = smp["position"] + smp["right"] * (float(side) * dist)
-			pos.y -= 8.0
-			var height: float = 55.0 + float((i * 17) % 45)
-			var radius: float = 34.0 + float((i * 13) % 22)
+			if _get_road_clearance_xz(pos.x, pos.z)["edge_clearance"] < 34.0:
+				continue
+			pos.y -= 10.0
+			var height: float = 58.0 + float((i * 17 + (7 if side > 0 else 0)) % 48)
+			var radius: float = 38.0 + float((i * 13) % 24)
+			var seed_v: float = float(i * 3 + (1 if side > 0 else 2)) * 1.37
 
 			var peak := MeshInstance3D.new()
-			var cone := CylinderMesh.new()
-			cone.top_radius = 1.5
-			cone.bottom_radius = radius
-			cone.height = height
-			cone.radial_segments = 7
-			peak.mesh = cone
-			peak.material_override = rock_mat
-			peak.position = pos + Vector3(0.0, height * 0.5, 0.0)
-			peak.rotation.y = float(i) * 0.9
+			peak.name = "AlpinePeak_%d_%s" % [i, "R" if side > 0 else "L"]
+			peak.mesh = _build_sculpted_peak_mesh(radius, height, 14, 7, seed_v, false)
+			peak.material_override = peak_mat
+			peak.position = pos
+			peak.rotation.y = seed_v
 			peak.gi_mode = GeometryInstance3D.GI_MODE_STATIC
 			mountain_group.add_child(peak)
 
-			var cap := MeshInstance3D.new()
-			var cap_cone := CylinderMesh.new()
-			cap_cone.top_radius = 0.6
-			cap_cone.bottom_radius = radius * 0.34
-			cap_cone.height = height * 0.34
-			cap_cone.radial_segments = 7
-			cap.mesh = cap_cone
-			cap.material_override = snow_mat
-			cap.position = pos + Vector3(0.0, height * 0.84, 0.0)
-			cap.rotation.y = float(i) * 0.9
-			cap.gi_mode = GeometryInstance3D.GI_MODE_STATIC
-			mountain_group.add_child(cap)
-
 func _build_canyon_walls_and_mesas(samples: Array[Dictionary]) -> void:
-	var mesa_mat := StandardMaterial3D.new()
-	mesa_mat.albedo_color = Color("#D97757")
-	mesa_mat.roughness = 0.88
-	var alb: Texture2D = _get_pbr_tex("rock", "albedo")
-	var nrm: Texture2D = _get_pbr_tex("rock", "normal")
-	if alb != null:
-		mesa_mat.albedo_texture = alb
-	if nrm != null:
-		mesa_mat.normal_enabled = true
-		mesa_mat.normal_texture = nrm
+	var mesa_mat: Material = _get_terrain_shader_material(true, false)
 
 	var band_mat := StandardMaterial3D.new()
 	band_mat.albedo_color = Color("#F4A261")
@@ -1002,44 +1314,28 @@ func _build_canyon_walls_and_mesas(samples: Array[Dictionary]) -> void:
 	canyon_group.name = "RedRockCanyon"
 	_track_root.add_child(canyon_group)
 
-	# Sandstone Mesas flanking Switchback GP
+	# Sculpted Multi-Tier Sandstone Mesas flanking Switchback GP
 	var mesa_count := 18
 	for i in range(mesa_count):
 		var s: float = lerpf(85.0, track_length - 85.0, float(i) / float(mesa_count - 1))
 		var smp: Dictionary = sample_at(s)
 		var side: int = -1 if i % 2 == 0 else 1
-		var lat: float = road_half_width + 38.0 + float((i * 19) % 34)
+		var lat: float = road_half_width + 42.0 + float((i * 19) % 36)
 		var pos: Vector3 = smp["position"] + smp["right"] * (float(side) * lat)
-		if _get_road_clearance_xz(pos.x, pos.z)["edge_clearance"] < 24.0:
+		if _get_road_clearance_xz(pos.x, pos.z)["edge_clearance"] < 26.0:
 			continue
-		var h: float = 28.0 + float((i * 11) % 26)
-		var r_bot: float = 16.0 + float((i * 7) % 12)
+		var h: float = 30.0 + float((i * 11) % 28)
+		var r_bot: float = 19.0 + float((i * 7) % 13)
+		var seed_v: float = float(i) * 1.91 + float(side)
 
 		var mesa := MeshInstance3D.new()
-		var cyl := CylinderMesh.new()
-		cyl.top_radius = r_bot * 0.72
-		cyl.bottom_radius = r_bot
-		cyl.height = h
-		cyl.radial_segments = 8
-		mesa.mesh = cyl
+		mesa.name = "SandstoneMesa_%d" % i
+		mesa.mesh = _build_sculpted_peak_mesh(r_bot, h, 14, 7, seed_v, true)
 		mesa.material_override = mesa_mat
-		mesa.position = pos + Vector3(0.0, h * 0.45, 0.0)
+		mesa.position = pos - Vector3(0.0, 2.5, 0.0)
 		mesa.rotation.y = float(i) * 0.7
 		mesa.gi_mode = GeometryInstance3D.GI_MODE_STATIC
 		canyon_group.add_child(mesa)
-
-		var cap := MeshInstance3D.new()
-		var cap_cyl := CylinderMesh.new()
-		cap_cyl.top_radius = r_bot * 0.74
-		cap_cyl.bottom_radius = r_bot * 0.78
-		cap_cyl.height = 4.2
-		cap_cyl.radial_segments = 8
-		cap.mesh = cap_cyl
-		cap.material_override = band_mat
-		cap.position = pos + Vector3(0.0, h * 0.72, 0.0)
-		cap.rotation.y = float(i) * 0.7
-		cap.gi_mode = GeometryInstance3D.GI_MODE_STATIC
-		canyon_group.add_child(cap)
 
 	# Instanced barrier_curb.glb apex walls along sharp GP curves
 	var curb_parts: Array[Dictionary] = _get_glb_parts("barrier_curb")
@@ -1721,6 +2017,189 @@ func _build_scenic_props() -> void:
 			mill.position = pos
 			mill.rotation.y = -0.52 if int(wp["side"]) == 1 else 0.52
 			_track_root.add_child(mill)
+
+	_build_alive_hero_props(river_s)
+
+func _build_alive_hero_props(river_s: float) -> void:
+	var hero_group := Node3D.new()
+	hero_group.name = "AliveHeroProps"
+	_track_root.add_child(hero_group)
+
+	# 1. Floating Pixar Hot Air Balloons drifting high across all courses
+	var balloon_specs := [
+		{"frac": 0.16, "side": 1, "lat": 42.0, "alt": 22.0, "scale": 2.4},
+		{"frac": 0.38, "side": -1, "lat": 48.0, "alt": 26.0, "scale": 2.8},
+		{"frac": 0.62, "side": 1, "lat": 38.0, "alt": 19.0, "scale": 2.2},
+		{"frac": 0.82, "side": -1, "lat": 52.0, "alt": 25.0, "scale": 2.6},
+	]
+	for idx in range(balloon_specs.size()):
+		var bs: Dictionary = balloon_specs[idx]
+		var smp: Dictionary = sample_at(track_length * float(bs["frac"]))
+		var b_node := _instantiate_glb_model("hot_air_balloon")
+		if b_node == null:
+			continue
+		var pos: Vector3 = smp["position"] + smp["right"] * (float(bs["side"]) * (road_half_width + float(bs["lat"])))
+		pos.y += float(bs["alt"])
+		var sc: float = float(bs["scale"])
+		b_node.position = pos
+		b_node.scale = Vector3.ONE * sc
+		b_node.rotation.y = float(idx) * 1.4
+		hero_group.add_child(b_node)
+		_anim_balloons.append({
+			"node": b_node,
+			"base_pos": pos,
+			"phase": float(idx) * 1.73,
+		})
+
+	# 2. Towering Rainbow Arch soaring across the scenic vista (classic & coaster)
+	if course_layout != "grand-prix":
+		var arch_fracs := [0.24]
+		if course_layout == "coaster":
+			arch_fracs.append(0.68)
+		for af_idx in range(arch_fracs.size()):
+			var s_arch: float = clampf(track_length * float(arch_fracs[af_idx]), 35.0, track_length - 35.0)
+			if course_layout == "classic" and absf(s_arch - river_s) < 16.0:
+				s_arch += 18.0
+			var smp: Dictionary = sample_at(s_arch)
+			var arch := _instantiate_glb_model("rainbow_arch_prop")
+			if arch != null:
+				# Inner clear half-span in GLB is ~5.8m; scale cleanly beyond guardrails
+				var span_scale: float = maxf(2.05, (road_half_width + 3.2) / 5.6)
+				arch.scale = Vector3(span_scale, span_scale * 0.92, span_scale)
+				_orient_to_track(arch, smp)
+				arch.position = smp["position"] - Vector3(0.0, 0.35, 0.0)
+				hero_group.add_child(arch)
+
+	if course_layout == "coaster":
+		return
+
+	# 3. Cheering Stadium Grandstands along key spectator zones
+	var stand_specs := [
+		{"frac": 0.055, "side": -1, "lat": road_half_width + 9.2, "scale": 2.4},
+		{"frac": 0.48, "side": 1, "lat": road_half_width + 9.6, "scale": 2.6},
+		{"frac": 0.87, "side": -1, "lat": road_half_width + 9.4, "scale": 2.5},
+	]
+	for g_idx in range(stand_specs.size()):
+		var gs: Dictionary = stand_specs[g_idx]
+		var s_val: float = track_length * float(gs["frac"])
+		if course_layout == "classic" and absf(s_val - river_s) < 14.0:
+			continue
+		var smp: Dictionary = sample_at(s_val)
+		var g_pos: Vector3 = smp["position"] + smp["right"] * (float(gs["side"]) * float(gs["lat"]))
+		if _get_road_clearance_xz(g_pos.x, g_pos.z)["edge_clearance"] < 5.5:
+			continue
+		var stand := _instantiate_glb_model("grandstand_crowd")
+		if stand == null:
+			continue
+		var sc: float = float(gs["scale"])
+		var s_pos := g_pos - Vector3(0.0, 0.15, 0.0)
+		var road_target := Vector3(smp["position"].x, s_pos.y, smp["position"].z)
+		if s_pos.distance_squared_to(road_target) > 0.25:
+			stand.look_at_from_position(s_pos, road_target, Vector3.UP)
+			stand.rotate_y(PI)
+		else:
+			stand.position = s_pos
+		stand.scale = Vector3.ONE * sc
+		hero_group.add_child(stand)
+		_anim_grandstands.append({
+			"node": stand,
+			"base_sy": sc,
+			"phase": float(g_idx) * 1.9,
+		})
+
+	# 4. Cliffside Cascading Waterfalls + Shimmering Foam & Mist Plumes
+	var wf_specs: Array = []
+	if course_layout == "classic":
+		wf_specs = [
+			{"s": river_s - 6.0, "side": 1, "lat": road_half_width + 19.5, "scale": 2.3},
+			{"s": track_length * 0.74, "side": -1, "lat": road_half_width + 21.0, "scale": 2.5},
+		]
+	else:
+		wf_specs = [
+			{"s": track_length * 0.56, "side": 1, "lat": road_half_width + 23.0, "scale": 2.4},
+		]
+
+	for w_idx in range(wf_specs.size()):
+		var ws: Dictionary = wf_specs[w_idx]
+		var smp: Dictionary = sample_at(float(ws["s"]))
+		var w_pos: Vector3 = smp["position"] + smp["right"] * (float(ws["side"]) * float(ws["lat"]))
+		if _get_road_clearance_xz(w_pos.x, w_pos.z)["edge_clearance"] < 9.0:
+			continue
+		var wf_node := _instantiate_glb_model("waterfall_cliff")
+		if wf_node == null:
+			continue
+		var sc: float = float(ws["scale"])
+		var wf_pos := w_pos - Vector3(0.0, 0.45, 0.0)
+		var target_pt := Vector3(smp["position"].x, wf_pos.y, smp["position"].z)
+		if wf_pos.distance_squared_to(target_pt) > 0.25:
+			wf_node.look_at_from_position(wf_pos, target_pt, Vector3.UP)
+			wf_node.rotate_y(PI)
+		else:
+			wf_node.position = wf_pos
+		wf_node.scale = Vector3.ONE * sc
+		hero_group.add_child(wf_node)
+
+		var water_mat := StandardMaterial3D.new()
+		water_mat.albedo_color = Color("#38BDF8")
+		water_mat.roughness = 0.08
+		water_mat.metallic = 0.06
+		water_mat.emission_enabled = true
+		water_mat.emission = Color("#7DD3FC")
+		water_mat.emission_energy_multiplier = 0.48
+		_apply_water_override_recursive(wf_node, water_mat)
+		_anim_waterfalls.append({"mat": water_mat, "phase": float(w_idx) * 2.1})
+
+		var mist := _create_waterfall_mist_particles()
+		var fwd_toward_track: Vector3 = (target_pt - wf_node.position).normalized()
+		mist.position = wf_node.position + fwd_toward_track * (2.6 * sc) + Vector3(0.0, 1.0, 0.0)
+		hero_group.add_child(mist)
+
+func _apply_water_override_recursive(node: Node, water_mat: Material) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if "Water" in mi.name or "Splash" in mi.name or "Chute" in mi.name:
+			mi.material_override = water_mat
+		elif mi.mesh != null:
+			for s_i in range(mi.mesh.get_surface_count()):
+				var sm: Material = mi.mesh.surface_get_material(s_i)
+				if sm != null and "Water" in sm.resource_name:
+					mi.set_surface_override_material(s_i, water_mat)
+	for child in node.get_children():
+		_apply_water_override_recursive(child, water_mat)
+
+func _create_waterfall_mist_particles() -> GPUParticles3D:
+	var p := GPUParticles3D.new()
+	p.name = "WaterfallMist"
+	p.amount = 28
+	p.lifetime = 1.65
+	p.preprocess = 0.8
+	p.visibility_aabb = AABB(Vector3(-6.0, -2.0, -6.0), Vector3(12.0, 10.0, 12.0))
+
+	var pm := ParticleProcessMaterial.new()
+	pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+	pm.emission_box_extents = Vector3(2.8, 0.4, 1.6)
+	pm.direction = Vector3(0.0, 1.0, 0.0)
+	pm.spread = 32.0
+	pm.initial_velocity_min = 1.8
+	pm.initial_velocity_max = 3.6
+	pm.gravity = Vector3(0.0, -0.8, 0.0)
+	pm.scale_min = 1.2
+	pm.scale_max = 2.6
+	pm.color = Color(0.88, 0.96, 1.0, 0.42)
+	p.process_material = pm
+
+	var sphere := SphereMesh.new()
+	sphere.radius = 0.42
+	sphere.height = 0.72
+	sphere.radial_segments = 8
+	sphere.rings = 4
+	var mist_mat := StandardMaterial3D.new()
+	mist_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mist_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mist_mat.albedo_color = Color(0.90, 0.97, 1.0, 0.34)
+	sphere.material = mist_mat
+	p.draw_pass_1 = sphere
+	return p
 
 func _build_instanced_trees(river_s: float) -> void:
 	var tree_start_s: float = 30.0

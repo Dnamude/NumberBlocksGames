@@ -136,6 +136,8 @@ interface WheelSuspensionRecord {
   isFront: boolean;
   sideSign: number;
   currentOffset: number;
+  strut?: THREE.Object3D;
+  strutBaseScaleY?: number;
 }
 
 interface WheelConfig {
@@ -407,6 +409,8 @@ export class RallyKartRig {
   private octoLegs: OctoLegEntry[] = [];
   private sneezePipes: THREE.Group[] = [];
   private rocketFlames: THREE.Mesh[] = [];
+  private boostAfterburners: THREE.Mesh[] = [];
+  private boostAfterburnerGroup: THREE.Group | null = null;
 
   private wheelDistance = 0;
   private pedalAngle = 0;
@@ -821,6 +825,8 @@ export class RallyKartRig {
     this.octoLegs = [];
     this.sneezePipes = [];
     this.rocketFlames = [];
+    this.boostAfterburners = [];
+    this.boostAfterburnerGroup = null;
     this.jesterTailFin = null;
     this.luckyStarFlag = null;
     this.rainbowArch = null;
@@ -901,6 +907,47 @@ export class RallyKartRig {
         this.buildCarTwenty(mats);
         break;
     }
+
+    const afterburnerGroup = new THREE.Group();
+    afterburnerGroup.visible = false;
+    const outerABMat = new THREE.MeshBasicMaterial({
+      color: '#38BDF8',
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const coreABMat = new THREE.MeshBasicMaterial({
+      color: '#FEF08A',
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    for (const side of [-1, 1]) {
+      const nozzle = new THREE.Group();
+      nozzle.position.set(side * 0.34, 0.44, -1.55);
+
+      const outerCone = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.95, 14), outerABMat);
+      outerCone.rotation.x = -Math.PI / 2;
+      outerCone.position.z = -0.42;
+      outerCone.userData.skipAO = true;
+      nozzle.add(outerCone);
+      this.boostAfterburners.push(outerCone);
+
+      const coreCone = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.68, 12), coreABMat);
+      coreCone.rotation.x = -Math.PI / 2;
+      coreCone.position.z = -0.3;
+      coreCone.userData.skipAO = true;
+      nozzle.add(coreCone);
+      this.boostAfterburners.push(coreCone);
+
+      afterburnerGroup.add(nozzle);
+    }
+    this.chassisGroup.add(afterburnerGroup);
+    this.boostAfterburnerGroup = afterburnerGroup;
 
     this.captureFlashMaterials();
     this.applyNightLightsState();
@@ -1152,6 +1199,38 @@ export class RallyKartRig {
       wheelPivot.add(axleStrut);
     }
 
+    let strutObj: THREE.Object3D | undefined;
+    let strutBaseScaleY: number | undefined;
+    if (!cfg.centerMounted) {
+      const coilClone = AssetLibrary.getModelClone('suspension_coil', {
+        Mat_Frame: mats.darkFrame,
+        Mat_Chrome: mats.chrome,
+        Mat_Accent: mats.accent,
+        Mat_Spring: mats.accent,
+      });
+      if (coilClone) {
+        const bounds = getModelBounds('suspension_coil');
+        const sy = 0.42 / Math.max(0.25, bounds?.size.y ?? 1.0);
+        const sxz = 0.82;
+        coilClone.scale.set(sxz, sy, sxz);
+        coilClone.position.set(cfg.x - sideSign * 0.24, cfg.y + 0.04, cfg.z);
+        coilClone.rotation.z = sideSign * 0.22;
+        tagTransparentMeshesSkipAO(coilClone);
+        this.chassisGroup.add(coilClone);
+        strutObj = coilClone;
+        strutBaseScaleY = sy;
+      } else {
+        const strutGeom = new THREE.CylinderGeometry(0.055, 0.055, 0.42, 10);
+        strutGeom.translate(0, 0.21, 0);
+        const fallbackStrut = new THREE.Mesh(strutGeom, mats.accent);
+        fallbackStrut.position.set(cfg.x - sideSign * 0.24, cfg.y + 0.04, cfg.z);
+        fallbackStrut.rotation.z = sideSign * 0.22;
+        this.chassisGroup.add(fallbackStrut);
+        strutObj = fallbackStrut;
+        strutBaseScaleY = 1.0;
+      }
+    }
+
     this.wheelsGroup.add(wheelPivot);
     this.wheels.push(wheelPivot);
     this.wheelHighlightMats.push({
@@ -1168,6 +1247,8 @@ export class RallyKartRig {
       isFront: cfg.isFront,
       sideSign,
       currentOffset: 0,
+      strut: strutObj,
+      strutBaseScaleY,
     });
     if (cfg.isFront) {
       this.frontWheelSteerPivots.push(wheelPivot);
@@ -3905,6 +3986,10 @@ export class RallyKartRig {
       }
       rec.currentOffset += (targetOffset - rec.currentOffset) * suspLerp;
       rec.pivot.position.y = rec.restY + rec.currentOffset;
+      if (rec.strut && rec.strutBaseScaleY !== undefined) {
+        rec.strut.scale.y =
+          rec.strutBaseScaleY * THREE.MathUtils.clamp(1.0 - rec.currentOffset * 2.2, 0.52, 1.32);
+      }
     }
 
     // Front wheel steering pivot & steering wheel / handlebars rotation
@@ -4075,9 +4160,24 @@ export class RallyKartRig {
     }
     for (let i = 0; i < this.rocketFlames.length; i++) {
       const flame = this.rocketFlames[i];
-      const baseLen = 0.65 + speedNorm * 0.95 + (animState === 'celebrate' ? 0.35 : 0);
+      const baseLen =
+        0.65 +
+        speedNorm * 0.95 +
+        (animState === 'boost' ? 0.65 : animState === 'celebrate' ? 0.35 : 0);
       const flicker = 0.85 + Math.sin(time * 28 + i * 1.7) * 0.26;
       flame.scale.set(1, baseLen * flicker, 1);
+    }
+
+    if (this.boostAfterburnerGroup) {
+      const boosting = animState === 'boost';
+      this.boostAfterburnerGroup.visible = boosting;
+      if (boosting) {
+        for (let i = 0; i < this.boostAfterburners.length; i++) {
+          const cone = this.boostAfterburners[i];
+          const flicker = 1 + Math.sin(time * 36 + i * 1.9) * 0.22;
+          cone.scale.set(1 + (flicker - 1) * 0.35, flicker, 1 + (flicker - 1) * 0.35);
+        }
+      }
     }
 
     // Springy pop-in scale animation on driver swap + happy hop squash/stretch + transform elastic bounce

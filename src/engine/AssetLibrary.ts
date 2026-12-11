@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import type { AtmosphereTheme, ModelKey, PbrSurfaceKey } from '../types/game';
 
@@ -36,6 +37,11 @@ const MODEL_KEYS: readonly ModelKey[] = [
   'barrier_curb',
   'ramp_wedge',
   'trophy_cup',
+  'suspension_coil',
+  'grandstand_crowd',
+  'hot_air_balloon',
+  'rainbow_arch_prop',
+  'waterfall_cliff',
 ];
 
 const PBR_SURFACES: readonly PbrSurfaceKey[] = ['asphalt', 'grass', 'rock', 'wood', 'stone'];
@@ -106,6 +112,10 @@ class AssetLibraryImpl {
   private readonly gltfLoader = new GLTFLoader();
   private readonly textureLoader = new THREE.TextureLoader();
   private readonly rgbeLoader = new RGBELoader();
+
+  constructor() {
+    this.gltfLoader.setMeshoptDecoder(MeshoptDecoder);
+  }
 
   private readonly models = new Map<ModelKey, THREE.Group>();
   private readonly pbrSets = new Map<PbrSurfaceKey, PbrTextureSet>();

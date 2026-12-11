@@ -170,6 +170,7 @@ var _hud_power_bar: ProgressBar
 var _hud_drift_pill: PanelContainer
 var _hud_drift_lbl: Label
 var _minimap: MinimapWidget
+var _speed_lines: SpeedLinesOverlay
 
 # Animated colored-tile Math Drama Banner
 var _drama_banner: PanelContainer
@@ -596,10 +597,15 @@ func update_race_hud(data: Dictionary) -> void:
 
 	_hud_progress_bar.value = clampf(float(data.get("progress", 0.0)) * 100.0, 0.0, 100.0)
 
-	var spd_i: int = roundi(float(data.get("speed_kmh", 0.0)))
+	var spd_f: float = float(data.get("speed_kmh", 0.0))
+	var spd_i: int = roundi(spd_f)
 	if spd_i != _last_hud_speed:
 		_last_hud_speed = spd_i
 		_hud_speed_lbl.text = "%d km/h" % spd_i
+	if is_instance_valid(_speed_lines):
+		var boost_on: bool = bool(data.get("boost_active", false))
+		var target_lines: float = 0.95 if boost_on else clampf((spd_f - 88.0) / 36.0, 0.0, 0.55)
+		_speed_lines.set_boost_intensity(target_lines, clampf(float(data.get("dt", 0.016)), 0.001, 0.05))
 
 	var p_charge: float = clampf(float(data.get("power_charge", 0.0)), 0.0, 1.0)
 	_hud_power_bar.value = p_charge * 100.0
@@ -1586,6 +1592,9 @@ func _build_race_hud() -> void:
 	_race_hud.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_race_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(_race_hud)
+
+	_speed_lines = SpeedLinesOverlay.new()
+	_race_hud.add_child(_speed_lines)
 
 	# Top-Left: Crisp White Player Card + Stars Pill + Power Pill
 	var tl_vb := VBoxContainer.new()
@@ -2728,3 +2737,45 @@ func _to_color(val) -> Color:
 	if val is String:
 		return Color(val as String)
 	return Color("#FFFFFF")
+
+
+class SpeedLinesOverlay:
+	extends Control
+
+	var intensity: float = 0.0
+	var _phase: float = 0.0
+
+	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		set_anchors_preset(Control.PRESET_FULL_RECT)
+		visible = false
+
+	func set_boost_intensity(target: float, dt: float) -> void:
+		intensity = lerpf(intensity, clampf(target, 0.0, 1.0), 1.0 - exp(-10.0 * maxf(0.001, dt)))
+		if intensity < 0.02:
+			visible = false
+			return
+		visible = true
+		_phase += dt * 16.0
+		queue_redraw()
+
+	func _draw() -> void:
+		if intensity < 0.02:
+			return
+		var sz: Vector2 = size
+		if sz.x < 32.0 or sz.y < 32.0:
+			return
+		var center := sz * 0.5
+		var max_r: float = center.length()
+		var n_streaks: int = 28
+		for i in range(n_streaks):
+			var ang: float = (TAU * float(i)) / float(n_streaks) + sin(float(i) * 1.7 + _phase * 0.35) * 0.06
+			var dir := Vector2(cos(ang), sin(ang))
+			var pulse: float = 0.55 + 0.45 * sin(_phase * 1.3 + float(i) * 2.3)
+			var inner_r: float = max_r * lerpf(0.62, 0.44, intensity) + pulse * max_r * 0.06
+			var outer_r: float = max_r * 1.04
+			var perp := Vector2(-dir.y, dir.x) * (1.8 + 2.8 * intensity * pulse)
+			var col := Color(0.85, 0.96, 1.0, intensity * 0.36 * pulse) if (i % 2 == 0) else Color(0.32, 0.86, 1.0, intensity * 0.32 * pulse)
+			var p_in: Vector2 = center + dir * inner_r
+			var p_out: Vector2 = center + dir * outer_r
+			draw_colored_polygon(PackedVector2Array([p_in, p_out - perp, p_out + perp]), col)

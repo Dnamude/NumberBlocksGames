@@ -192,6 +192,11 @@ export class RallyTrack {
   private gpBarriersGroup: THREE.Group | null = null;
   private hasSculptedBarriers = false;
   private gpBarrierTransforms: THREE.Matrix4[] = [];
+  private aliveHeroPropsGroup: THREE.Group | null = null;
+  private hasAliveHeroProps = false;
+  private animBalloons: Array<{ mesh: THREE.Object3D; basePos: THREE.Vector3; phase: number }> = [];
+  private animGrandstands: Array<{ mesh: THREE.Object3D; baseScaleY: number; phase: number }> = [];
+  private animWaterfallMats: Array<{ mat: THREE.MeshStandardMaterial; phase: number }> = [];
   private riverS = 0;
 
   private centerMinS = -40;
@@ -401,6 +406,10 @@ export class RallyTrack {
       });
       this.gpBarriersGroup.clear();
       this.populateGrandPrixBarriers();
+    }
+
+    if (!this.hasAliveHeroProps) {
+      this.buildAliveHeroProps(this.riverS);
     }
   }
 
@@ -2009,6 +2018,184 @@ export class RallyTrack {
       container.add(bleacher);
       this.group.add(container);
       this.addContactShadow(sample, mb.side * lat, 5.2, 0.15);
+    }
+
+    this.buildAliveHeroProps(riverS);
+  }
+
+  private buildAliveHeroProps(riverS: number): void {
+    if (!AssetLibrary.getModelScene('hot_air_balloon')) {
+      return;
+    }
+    this.hasAliveHeroProps = true;
+    this.animBalloons = [];
+    this.animGrandstands = [];
+    this.animWaterfallMats = [];
+
+    if (!this.aliveHeroPropsGroup) {
+      this.aliveHeroPropsGroup = new THREE.Group();
+      this.group.add(this.aliveHeroPropsGroup);
+    } else {
+      this.aliveHeroPropsGroup.clear();
+    }
+    const heroGroup = this.aliveHeroPropsGroup;
+
+    // 1. Drifting Hot Air Balloons high in the valley vista across all courses
+    const balloonSpecs: Array<{ frac: number; side: -1 | 1; lat: number; alt: number; scale: number }> = [
+      { frac: 0.16, side: 1, lat: 42, alt: 22, scale: 2.4 },
+      { frac: 0.38, side: -1, lat: 48, alt: 26, scale: 2.8 },
+      { frac: 0.62, side: 1, lat: 38, alt: 19, scale: 2.2 },
+      { frac: 0.82, side: -1, lat: 52, alt: 25, scale: 2.6 },
+    ];
+    for (let idx = 0; idx < balloonSpecs.length; idx++) {
+      const bs = balloonSpecs[idx];
+      const smp = this.sampleAt(this.length * bs.frac);
+      const bNode = AssetLibrary.getModelClone('hot_air_balloon');
+      if (!bNode) continue;
+      const pos = smp.position
+        .clone()
+        .addScaledVector(smp.right, bs.side * (this.roadHalfWidth + bs.lat));
+      pos.y += bs.alt;
+      bNode.position.copy(pos);
+      bNode.scale.setScalar(bs.scale);
+      bNode.rotation.y = idx * 1.4;
+      heroGroup.add(bNode);
+      this.animBalloons.push({
+        mesh: bNode,
+        basePos: pos,
+        phase: idx * 1.73,
+      });
+    }
+
+    // 2. Sculpted Cloud-Anchored Rainbow Arch GLB on classic & coaster routes
+    if (this.courseLayout !== 'grand-prix') {
+      const archFracs = this.courseLayout === 'coaster' ? [0.30, 0.64] : [0.30];
+      for (const frac of archFracs) {
+        let sArch = THREE.MathUtils.clamp(this.length * frac, 35, this.length - 35);
+        if (this.courseLayout === 'classic' && Math.abs(sArch - riverS) < 16) {
+          sArch += 18;
+        }
+        const smp = this.sampleAt(sArch);
+        const arch = AssetLibrary.getModelClone('rainbow_arch_prop');
+        if (!arch) continue;
+        const spanScale = Math.max(2.05, (this.roadHalfWidth + 3.2) / 5.6);
+        arch.scale.set(spanScale, spanScale * 0.92, spanScale);
+        this.orientToTrack(arch, smp);
+        arch.position.copy(smp.position);
+        arch.position.y -= 0.35;
+        heroGroup.add(arch);
+      }
+    }
+
+    if (this.courseLayout === 'coaster') {
+      return;
+    }
+
+    // 3. Sculpted Stadium Grandstands with animated cheering stands
+    const standSpecs: Array<{ frac: number; side: -1 | 1; lat: number; scale: number }> = [
+      { frac: 0.055, side: -1, lat: this.roadHalfWidth + 9.2, scale: 2.4 },
+      { frac: 0.48, side: 1, lat: this.roadHalfWidth + 9.6, scale: 2.6 },
+      { frac: 0.87, side: -1, lat: this.roadHalfWidth + 9.4, scale: 2.5 },
+    ];
+    for (let gIdx = 0; gIdx < standSpecs.length; gIdx++) {
+      const gs = standSpecs[gIdx];
+      const sVal = this.length * gs.frac;
+      if (this.courseLayout === 'classic' && Math.abs(sVal - riverS) < 14) {
+        continue;
+      }
+      const smp = this.sampleAt(sVal);
+      const gPos = smp.position.clone().addScaledVector(smp.right, gs.side * gs.lat);
+      const clr = this.getRoadClearanceXZ(gPos.x, gPos.z);
+      if (clr.edgeClearance < 5.5) continue;
+
+      const stand = AssetLibrary.getModelClone('grandstand_crowd');
+      if (!stand) continue;
+      stand.position.set(gPos.x, gPos.y - 0.15, gPos.z);
+      stand.scale.setScalar(gs.scale);
+      stand.lookAt(smp.position.x, stand.position.y, smp.position.z);
+      stand.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) obj.castShadow = true;
+      });
+      heroGroup.add(stand);
+      this.animGrandstands.push({
+        mesh: stand,
+        baseScaleY: gs.scale,
+        phase: gIdx * 1.9,
+      });
+    }
+
+    // 4. Sculpted Cliffside Waterfalls with pulsing shimmer water & plunge mist
+    const wfSpecs =
+      this.courseLayout === 'classic'
+        ? [
+            { s: Math.max(40, riverS - 14), side: 1 as const, lat: this.roadHalfWidth + 20.5, scale: 2.3 },
+            { s: this.length * 0.74, side: -1 as const, lat: this.roadHalfWidth + 21.0, scale: 2.5 },
+          ]
+        : [{ s: this.length * 0.56, side: 1 as const, lat: this.roadHalfWidth + 23.0, scale: 2.4 }];
+
+    const mistGeom = new THREE.SphereGeometry(1.4, 10, 8);
+    const mistMat = new THREE.MeshBasicMaterial({
+      color: '#E0F7FA',
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+    });
+    this.extraDisposableGeometries.push(mistGeom);
+    this.extraDisposableMaterials.push(mistMat);
+
+    for (let wIdx = 0; wIdx < wfSpecs.length; wIdx++) {
+      const ws = wfSpecs[wIdx];
+      const smp = this.sampleAt(ws.s);
+      const wPos = smp.position.clone().addScaledVector(smp.right, ws.side * ws.lat);
+      if (this.getRoadClearanceXZ(wPos.x, wPos.z).edgeClearance < 9.0) {
+        continue;
+      }
+      const waterMat = new THREE.MeshStandardMaterial({
+        color: '#38BDF8',
+        roughness: 0.08,
+        metalness: 0.06,
+        emissive: '#7DD3FC',
+        emissiveIntensity: 0.52,
+      });
+      const wf = AssetLibrary.getModelClone('waterfall_cliff', {
+        Mat_Water: waterMat,
+      });
+      if (!wf) {
+        waterMat.dispose();
+        continue;
+      }
+      this.extraDisposableMaterials.push(waterMat);
+      wf.position.set(wPos.x, wPos.y - 0.45, wPos.z);
+      wf.scale.setScalar(ws.scale);
+      wf.lookAt(smp.position.x, wf.position.y, smp.position.z);
+      wf.traverse((obj) => {
+        if (
+          obj instanceof THREE.Mesh &&
+          (obj.name.includes('Water') || obj.name.includes('Splash') || obj.name.includes('Chute'))
+        ) {
+          obj.material = waterMat;
+        }
+      });
+      heroGroup.add(wf);
+      this.animWaterfallMats.push({ mat: waterMat, phase: wIdx * 2.1 });
+
+      const fwd = new THREE.Vector3(smp.position.x - wf.position.x, 0, smp.position.z - wf.position.z).normalize();
+      for (let m = 0; m < 2; m++) {
+        const mist = new THREE.Mesh(mistGeom, mistMat);
+        mist.position
+          .copy(wf.position)
+          .addScaledVector(fwd, 2.5 * ws.scale)
+          .addScaledVector(smp.right, (m === 0 ? -1.4 : 1.4) * ws.scale);
+        mist.position.y += 1.0;
+        mist.scale.set(1.2, 0.72, 1.2);
+        mist.userData.skipAO = true;
+        heroGroup.add(mist);
+        this.waterfallMistSpheres.push({
+          mesh: mist,
+          baseScale: m === 0 ? 1.1 : 0.9,
+          phase: wIdx * 2.4 + m * 1.6,
+        });
+      }
     }
   }
 
@@ -5974,6 +6161,22 @@ export class RallyTrack {
       const pulse = m.baseScale + Math.sin(time * 2.8 + m.phase) * 0.16;
       m.mesh.scale.set(pulse * 1.35, pulse * 0.75, pulse * 1.35);
     }
+
+    // Animate drifting hot air balloons, cheering hero grandstands, and waterfall cliff glow
+    for (const b of this.animBalloons) {
+      b.mesh.position.set(
+        b.basePos.x + Math.sin(time * 0.26 + b.phase) * 1.6,
+        b.basePos.y + Math.sin(time * 0.68 + b.phase) * 1.35,
+        b.basePos.z + Math.cos(time * 0.22 + b.phase) * 1.4
+      );
+      b.mesh.rotation.y += dt * 0.14;
+    }
+    for (const g of this.animGrandstands) {
+      g.mesh.scale.y = g.baseScaleY * (1 + Math.abs(Math.sin(time * 5.0 + g.phase)) * 0.028);
+    }
+    for (const wf of this.animWaterfallMats) {
+      wf.mat.emissiveIntensity = 0.45 + Math.sin(time * 4.5 + wf.phase) * 0.28;
+    }
   }
 
   public dispose(): void {
@@ -6089,5 +6292,9 @@ export class RallyTrack {
     this.windmills = [];
     this.animatedBadges = [];
     this.spectators = [];
+    this.aliveHeroPropsGroup = null;
+    this.animBalloons = [];
+    this.animGrandstands = [];
+    this.animWaterfallMats = [];
   }
 }

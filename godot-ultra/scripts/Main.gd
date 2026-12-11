@@ -25,6 +25,18 @@ var _racers_root: Node3D
 var _blobs_root: Node3D
 var _cam1: Camera3D
 var _cam2: Camera3D
+var _pcam_host: PhantomCameraHost
+var _pcam_title: PhantomCamera3D
+var _pcam_garage: PhantomCamera3D
+var _pcam_chase_p1: PhantomCamera3D
+var _pcam_drama: PhantomCamera3D
+var _pcam_podium: PhantomCamera3D
+var _pcam_photo: PhantomCamera3D
+var _pcam_chase_noise: PhantomCameraNoise3D
+var _cam_trauma: float = 0.0
+var _passby_cooldowns: Dictionary = {}
+var _p1_trail: KartTrailRibbon = null
+var _p2_trail: KartTrailRibbon = null
 
 var _screen: String = "title"
 var _mode: String = "rally-math"
@@ -178,6 +190,38 @@ func _build_scene_hierarchy() -> void:
 	_cam1.current = true
 	_world_root.add_child(_cam1)
 
+	_pcam_host = PhantomCameraHost.new()
+	_pcam_host.name = "PhantomCameraHost"
+	_pcam_host.process_mode = Node.PROCESS_MODE_ALWAYS
+	_cam1.add_child(_pcam_host)
+
+	_pcam_title = _create_pcam("PCamTitle", 0.65, PhantomCameraTween.TransitionType.CUBIC, PhantomCameraTween.EaseType.EASE_IN_OUT)
+	_pcam_title.tween_on_load = false
+	_pcam_garage = _create_pcam("PCamGarage", 0.55, PhantomCameraTween.TransitionType.CUBIC, PhantomCameraTween.EaseType.EASE_OUT)
+	_pcam_chase_p1 = _create_pcam("PCamChaseP1", 0.45, PhantomCameraTween.TransitionType.CUBIC, PhantomCameraTween.EaseType.EASE_OUT)
+	_pcam_drama = _create_pcam("PCamDrama", 0.28, PhantomCameraTween.TransitionType.QUINT, PhantomCameraTween.EaseType.EASE_OUT, true)
+	_pcam_podium = _create_pcam("PCamPodium", 0.75, PhantomCameraTween.TransitionType.CUBIC, PhantomCameraTween.EaseType.EASE_IN_OUT)
+	_pcam_photo = _create_pcam("PCamPhoto", 0.22, PhantomCameraTween.TransitionType.CUBIC, PhantomCameraTween.EaseType.EASE_OUT, true)
+
+	_pcam_chase_noise = PhantomCameraNoise3D.new()
+	_pcam_chase_noise.amplitude = 4.2
+	_pcam_chase_noise.frequency = 0.42
+	_pcam_chase_noise.rotational_noise = true
+	_pcam_chase_noise.positional_noise = false
+	_pcam_chase_noise.rotational_multiplier_x = 0.45
+	_pcam_chase_noise.rotational_multiplier_y = 0.28
+	_pcam_chase_noise.rotational_multiplier_z = 0.62
+	_pcam_chase_p1.set_noise(_pcam_chase_noise)
+	_pcam_chase_noise.set_trauma(0.0)
+
+	_p1_trail = KartTrailRibbon.new()
+	_p1_trail.name = "P1TrailRibbon"
+	_world_root.add_child(_p1_trail)
+
+	_p2_trail = KartTrailRibbon.new()
+	_p2_trail.name = "P2TrailRibbon"
+	_world_root.add_child(_p2_trail)
+
 	# 2P Split-Screen right viewport (disabled in 1P mode so it costs ZERO GPU time!)
 	_vp2_container = SubViewportContainer.new()
 	_vp2_container.name = "VP2Container"
@@ -204,6 +248,7 @@ func _build_scene_hierarchy() -> void:
 	_audio = AudioDirector.new()
 	_audio.name = "AudioDirector"
 	add_child(_audio)
+	_audio.attach_3d_audio_parent(_world_root)
 
 	_garage = GarageController.new()
 	_garage.name = "GarageController"
@@ -213,7 +258,7 @@ func _build_scene_hierarchy() -> void:
 	_drama = DramaDirector.new()
 	_drama.name = "DramaDirector"
 	add_child(_drama)
-	_drama.setup(_world_root, _cam1, _env_director, _audio)
+	_drama.setup(_world_root, _cam1, _env_director, _audio, _pcam_drama)
 	_drama.drama_started.connect(_on_drama_started)
 	_drama.drama_transformed.connect(_on_drama_transformed)
 	_drama.drama_finished.connect(_on_drama_finished)
@@ -221,6 +266,41 @@ func _build_scene_hierarchy() -> void:
 	_hud = HUD.new()
 	_hud.name = "HUD"
 	add_child(_hud)
+
+
+func _create_pcam(
+	p_name: String,
+	dur: float,
+	trans: int,
+	ease_t: int,
+	always_proc: bool = false
+) -> PhantomCamera3D:
+	var pcam := PhantomCamera3D.new()
+	pcam.name = p_name
+	if pcam.priority != 0:
+		pcam.priority = 0
+	if always_proc:
+		pcam.process_mode = Node.PROCESS_MODE_ALWAYS
+	var res := Camera3DResource.new()
+	res.fov = 56.0
+	res.near = 0.08
+	res.far = 900.0
+	pcam.set_camera_3d_resource(res)
+	var tw := PhantomCameraTween.new()
+	tw.duration = dur
+	tw.transition = trans as PhantomCameraTween.TransitionType
+	tw.ease = ease_t as PhantomCameraTween.EaseType
+	pcam.tween_resource = tw
+	_world_root.add_child(pcam)
+	return pcam
+
+
+func _set_active_pcam(target: PhantomCamera3D, active_prio: int = 20) -> void:
+	for p in [_pcam_title, _pcam_garage, _pcam_chase_p1, _pcam_podium, _pcam_photo]:
+		if is_instance_valid(p) and p != target and p.priority != 0:
+			p.priority = 0
+	if is_instance_valid(target) and target.priority != active_prio:
+		target.priority = active_prio
 
 
 func _connect_hud_signals() -> void:
@@ -249,7 +329,10 @@ func _connect_hud_signals() -> void:
 	_hud.photo_mode_toggled.connect(_set_photo_mode)
 	_hud.photo_params_changed.connect(func(fov: float, bokeh: float) -> void:
 		_photo_fov = fov
-		_cam1.fov = fov
+		if is_instance_valid(_pcam_photo):
+			_pcam_photo.set_fov(fov)
+		else:
+			_cam1.fov = fov
 		_env_director.set_dof_drama(bokeh > 0.01, 6.0, bokeh)
 	)
 	_hud.photo_capture_pressed.connect(_save_photo_png)
@@ -311,6 +394,14 @@ func _apply_environment_settings() -> void:
 
 func _clear_race_entities() -> void:
 	_drama.abort()
+	_cam_trauma = 0.0
+	_passby_cooldowns.clear()
+	if is_instance_valid(_pcam_chase_noise):
+		_pcam_chase_noise.set_trauma(0.0)
+	if is_instance_valid(_p1_trail):
+		_p1_trail.clear_trails()
+	if is_instance_valid(_p2_trail):
+		_p2_trail.clear_trails()
 	for v in _all_vehicles:
 		if is_instance_valid(v):
 			v.queue_free()
@@ -346,6 +437,13 @@ func _enter_title() -> void:
 	_env_director.setup(str(s.get("atmosphere_theme", "morning")), str(s.get("course_layout", "grand-prix")), str(s.get("weather", "clear")), quality, false)
 	_rebuild_title_showcase(s)
 
+	if is_instance_valid(_pcam_title):
+		var grid_mid: Vector3 = _track_gen.get_world_position(33.0, 0.0, 0.0)
+		var eye: Vector3 = grid_mid + Vector3(sin(_title_cam_time * 0.28) * 1.4, 9.4 + sin(_title_cam_time * 0.45) * 0.14, -31.5 + cos(_title_cam_time * 0.28) * 0.6)
+		_pcam_title.global_transform = Transform3D(Basis.looking_at((grid_mid + Vector3(0.0, 0.85, 8.0)) - eye, Vector3.UP), eye)
+		_pcam_title.set_fov(50.0)
+	_set_active_pcam(_pcam_title)
+
 	_hud.selected_racer = _selected_racer
 	_hud.show_screen("title")
 
@@ -380,6 +478,10 @@ func _enter_garage() -> void:
 	_vp2_container.visible = false
 	_garage.set_active_preview(true)
 	_garage.select_racer(_selected_racer, true)
+	if is_instance_valid(_pcam_garage):
+		_pcam_garage.global_transform = _garage.get_camera_transform()
+		_pcam_garage.set_fov(52.0)
+	_set_active_pcam(_pcam_garage)
 	var g_spec: Dictionary = _gd().get_spec(_selected_racer) if _gd() != null else {}
 	_hud.update_garage_info(_selected_racer, g_spec)
 	_hud.set_garage_tour_status("")
@@ -502,6 +604,12 @@ func _start_race() -> void:
 	_screen = "countdown"
 	_countdown_timer = 0.0
 	_countdown_stage = -1
+	_cam_trauma = 0.0
+	if is_instance_valid(_pcam_chase_noise):
+		_pcam_chase_noise.set_trauma(0.0)
+	_set_active_pcam(_pcam_chase_p1)
+	if is_instance_valid(_player1):
+		_follow_kart_cam(_cam1, _player1, 0.0, 0)
 	_hud.show_screen("countdown")
 	_audio.set_music_mode("race")
 	_audio.play_catchphrase(_selected_racer)
@@ -586,15 +694,23 @@ func _process(dt: float) -> void:
 		_title_cam_time += dt
 		var grid_mid: Vector3 = _track_gen.get_world_position(33.0, 0.0, 0.0)
 		var eye: Vector3 = grid_mid + Vector3(sin(_title_cam_time * 0.28) * 1.4, 9.4 + sin(_title_cam_time * 0.45) * 0.14, -31.5 + cos(_title_cam_time * 0.28) * 0.6)
-		_cam1.fov = 50.0
-		_cam1.look_at_from_position(eye, grid_mid + Vector3(0.0, 0.85, 8.0), Vector3.UP)
+		var look_t: Vector3 = grid_mid + Vector3(0.0, 0.85, 8.0)
+		if is_instance_valid(_pcam_title):
+			_pcam_title.global_transform = Transform3D(Basis.looking_at(look_t - eye, Vector3.UP), eye)
+			_pcam_title.set_fov(50.0)
+		else:
+			_cam1.fov = 50.0
+			_cam1.look_at_from_position(eye, look_t, Vector3.UP)
 		for i in range(_title_karts.size()):
 			if is_instance_valid(_title_karts[i]):
 				_title_karts[i].update_visuals(dt, 0.0, 0.0, {}, false, "celebrate" if i == 6 else "idle")
 		_env_director.update_follow_light(grid_mid, dt)
 	elif _screen == "garage":
 		_garage.update_garage(dt)
-		_cam1.global_transform = _garage.get_camera_transform()
+		if is_instance_valid(_pcam_garage):
+			_pcam_garage.global_transform = _garage.get_camera_transform()
+		else:
+			_cam1.global_transform = _garage.get_camera_transform()
 		_env_director.update_follow_light(GarageController.GARAGE_ORIGIN, dt)
 	elif _screen == "countdown":
 		_update_countdown(dt)
@@ -605,6 +721,7 @@ func _process(dt: float) -> void:
 		if not _paused:
 			_race_time += dt
 			_update_race_gameplay(dt)
+			_update_kart_trails(dt)
 		_update_follow_cameras(dt)
 		if is_instance_valid(_player1):
 			_env_director.update_follow_light(_player1.global_position, dt)
@@ -615,7 +732,11 @@ func _process(dt: float) -> void:
 		if is_instance_valid(_player1):
 			var ppos: Vector3 = _player1.global_position
 			var eye: Vector3 = ppos + Vector3(sin(_title_cam_time * 0.8) * 5.4, 2.5, cos(_title_cam_time * 0.8) * 5.4)
-			_cam1.look_at_from_position(eye, ppos + Vector3(0.0, 1.1, 0.0), Vector3.UP)
+			var look_p: Vector3 = ppos + Vector3(0.0, 1.1, 0.0)
+			if is_instance_valid(_pcam_podium):
+				_pcam_podium.global_transform = Transform3D(Basis.looking_at(look_p - eye, Vector3.UP), eye)
+			else:
+				_cam1.look_at_from_position(eye, look_p, Vector3.UP)
 			_player1.kart_visual.update_visuals(dt, 0.0, 0.0, {}, false, "celebrate")
 
 
@@ -730,21 +851,34 @@ func _update_race_gameplay(dt: float) -> void:
 	for idx in range(contenders.size()):
 		contenders[idx].race_place = idx + 1
 
-	# Engine audio
+	# Engine audio + adaptive AudioStreamSynchronized intensity + 3D Doppler pass-bys
 	if is_instance_valid(_player1):
+		var p1_boost_on: bool = _player1.boost_timer > 0.0 or _player1.is_slipstreaming
+		var track_prog: float = clampf(_player1.track_s / maxf(1.0, _track_gen.track_length - 44.0), 0.0, 1.0)
 		_audio.update_engine(
 			_player1.current_speed_mps,
-			_player1.boost_timer > 0.0,
+			p1_boost_on,
 			_player1.is_airborne,
 			_player1.lateral_slip,
 			true
 		)
+		if _audio.has_method("set_race_intensity"):
+			_audio.set_race_intensity(p1_boost_on, track_prog > 0.75, _audio.is_voice_playing())
 
-		# Update HUD
 		var rivals_xz: Array[Vector2] = []
+		var now_sec: float = float(Time.get_ticks_msec()) * 0.001
 		for v in _all_vehicles:
 			if is_instance_valid(v) and v != _player1 and v != _player2:
 				rivals_xz.append(Vector2(v.global_position.x, v.global_position.z))
+				var d_sq: float = v.global_position.distance_squared_to(_player1.global_position)
+				var rel_s: float = absf(v.current_speed_mps - _player1.current_speed_mps)
+				if d_sq < 56.0 and rel_s > 3.2:
+					var vid: int = v.get_instance_id()
+					var prev_t: float = float(_passby_cooldowns.get(vid, -10.0))
+					if now_sec - prev_t > 2.2:
+						_passby_cooldowns[vid] = now_sec
+						if _audio.has_method("play_passby_whoosh"):
+							_audio.play_passby_whoosh(v.global_position, clampf(rel_s / 10.0, 0.5, 1.4))
 		var p2_xz := Vector2(_player2.global_position.x, _player2.global_position.z) if is_instance_valid(_player2) else Vector2.ZERO
 		_hud.update_race_hud({
 			"p1_id": _player1.racer_id,
@@ -756,8 +890,10 @@ func _update_race_gameplay(dt: float) -> void:
 			"total_racers": contenders.size(),
 			"stars": _stars_earned,
 			"commentary": _commentary,
-			"progress": clampf(_player1.track_s / maxf(1.0, _track_gen.track_length - 44.0), 0.0, 1.0),
+			"progress": track_prog,
 			"speed_kmh": _player1.current_speed_mps * 3.6,
+			"boost_active": p1_boost_on,
+			"dt": dt,
 			"power_charge": _player1.power_charge,
 			"drift_tier": _player1.drift_tier,
 			"p1_xz": Vector2(_player1.global_position.x, _player1.global_position.z),
@@ -895,6 +1031,7 @@ func _check_features_for_player(p: JoltVehicleController) -> void:
 					_commentary = "%d − %d = %d!" % [old_r, fval, new_r]
 					JoltVehicleController.spawn_jolt_debris(_world_root, p.global_position, p.linear_velocity, Color("#78909C"), 5)
 					if p == _player1:
+						_cam_trauma = minf(0.85, _cam_trauma + 0.56)
 						_rumble_controllers(0.45, 0.72, 0.22)
 					_drama.trigger_math_drama({
 						"target_vehicle": p, "left": old_r, "op": "-", "right": fval, "result": new_r,
@@ -913,6 +1050,7 @@ func _check_features_for_player(p: JoltVehicleController) -> void:
 				_audio.play_sfx("jump")
 				_audio.play_voice("super_jump", false)
 				if p == _player1:
+					_cam_trauma = minf(0.85, _cam_trauma + 0.30)
 					_rumble_controllers(0.55, 0.35, 0.18)
 				_commentary = "Mega Ramp Launch!"
 
@@ -922,6 +1060,7 @@ func _check_features_for_player(p: JoltVehicleController) -> void:
 				_audio.play_sfx("bump")
 				_audio.play_voice("mud_splash", false)
 				if p == _player1:
+					_cam_trauma = minf(0.85, _cam_trauma + 0.34)
 					_rumble_controllers(0.35, 0.45, 0.16)
 				_commentary = "Splish splash mud puddle!"
 
@@ -1090,6 +1229,14 @@ func _finish_race() -> void:
 	_player1.finished = true
 	_player1.celebrate_timer = 5.0
 	_screen = "podium"
+	if is_instance_valid(_p1_trail):
+		_p1_trail.clear_trails()
+	if is_instance_valid(_p2_trail):
+		_p2_trail.clear_trails()
+	_cam_trauma = 0.0
+	if is_instance_valid(_pcam_chase_noise):
+		_pcam_chase_noise.set_trauma(0.0)
+	_set_active_pcam(_pcam_podium)
 	_audio.set_music_mode("podium")
 	_audio.update_engine(0.0, false, false, 0.0, false)
 	_audio.play_sfx("victory")
@@ -1141,9 +1288,36 @@ func _finish_race() -> void:
 	})
 
 
+func _update_kart_trails(dt: float) -> void:
+	if is_instance_valid(_p1_trail) and is_instance_valid(_player1) and is_instance_valid(_player1.kart_visual):
+		var pts: Array[Vector3] = _player1.kart_visual.get_rear_wheel_world_positions()
+		var samp: Dictionary = _track_gen.sample_at(_player1.track_s)
+		var up_v: Vector3 = samp.get("up", Vector3.UP) as Vector3
+		var skid_on: bool = _player1.is_grounded and (_player1.drift_tier > 0 or _player1.lateral_slip > 0.22)
+		var boost_on: bool = _player1.boost_timer > 0.0 or _player1.is_slipstreaming
+		var b_col := Color("#29B6F6")
+		if _player1.drift_tier >= 3:
+			b_col = Color("#E040FB")
+		elif _player1.drift_tier == 2:
+			b_col = Color("#FF9100")
+		_p1_trail.push_sample(pts[0], pts[1], up_v, skid_on, boost_on, b_col, dt)
+
+	if is_instance_valid(_p2_trail):
+		if _player2 != null and is_instance_valid(_player2) and _vp2_container.visible and is_instance_valid(_player2.kart_visual):
+			var pts2: Array[Vector3] = _player2.kart_visual.get_rear_wheel_world_positions()
+			var samp2: Dictionary = _track_gen.sample_at(_player2.track_s)
+			var up2: Vector3 = samp2.get("up", Vector3.UP) as Vector3
+			var skid2: bool = _player2.is_grounded and (_player2.drift_tier > 0 or _player2.lateral_slip > 0.22)
+			var boost2: bool = _player2.boost_timer > 0.0 or _player2.is_slipstreaming
+			_p2_trail.push_sample(pts2[0], pts2[1], up2, skid2, boost2, Color("#38BDF8"), dt)
+
+
 func _update_follow_cameras(dt: float) -> void:
 	if _post_drama_blend > 0.0:
 		_post_drama_blend = maxf(0.0, _post_drama_blend - dt)
+	if is_instance_valid(_pcam_chase_noise):
+		_cam_trauma = maxf(0.0, _cam_trauma - dt * 1.45)
+		_pcam_chase_noise.set_trauma(clampf(_cam_trauma, 0.0, 0.85))
 	if not _drama.is_camera_hijacked() and is_instance_valid(_player1):
 		_follow_kart_cam(_cam1, _player1, dt, 0)
 	if _player2 != null and is_instance_valid(_player2) and _vp2_container.visible:
@@ -1153,23 +1327,45 @@ func _update_follow_cameras(dt: float) -> void:
 func _follow_kart_cam(cam: Camera3D, veh: JoltVehicleController, dt: float, cam_idx: int) -> void:
 	var samp: Dictionary = _track_gen.sample_at(veh.track_s)
 	var tan_v: Vector3 = (samp.tangent as Vector3).normalized()
+	var right_v: Vector3 = (samp.get("right", Vector3.RIGHT) as Vector3).normalized()
 	var up_v: Vector3 = Vector3.UP
-	var boost_pull: float = 0.85 if veh.boost_timer > 0.0 else 0.0
-	var target_fov: float = 63.0 if veh.boost_timer > 0.0 else 55.0
+	var boost_on: bool = veh.boost_timer > 0.0 or veh.is_slipstreaming
+	var boost_pull: float = 0.95 if boost_on else 0.0
+	var target_fov: float = 65.0 if boost_on else 55.0
+
+	var steer_val: float = veh.kart_visual._smoothed_steer if is_instance_valid(veh.kart_visual) else 0.0
+	var look_ahead_lat: float = clampf(steer_val * 1.45 - float(samp.get("curvature", 0.0)) * 6.0, -2.2, 2.2)
 
 	# Read Godot 4.7 interpolated visual transform so 60Hz Jolt + 120Hz ProMotion = ZERO stutter!
 	var veh_pos: Vector3 = veh.get_global_transform_interpolated().origin if veh.has_method("get_global_transform_interpolated") else veh.global_position
-	var desired_pos: Vector3 = veh_pos - tan_v * (7.4 + boost_pull) + up_v * 3.55
-	var desired_look: Vector3 = veh_pos + tan_v * 5.6 + up_v * 1.18
+	var desired_pos: Vector3 = veh_pos - tan_v * (7.4 + boost_pull) + up_v * 3.55 - right_v * (look_ahead_lat * 0.28)
+	var desired_look: Vector3 = veh_pos + tan_v * 5.8 + up_v * 1.18 + right_v * (look_ahead_lat * 0.65)
 
 	var smooth_speed: float = 6.2 if (cam_idx == 0 and _post_drama_blend > 0.0) else 10.5
-	var pos_alpha: float = 1.0 - exp(-smooth_speed * dt)
-	var look_alpha: float = 1.0 - exp(-12.0 * dt)
-	var fov_alpha: float = 1.0 - exp(-6.5 * dt)
-
-	cam.fov = lerpf(cam.fov, target_fov, fov_alpha)
+	var pos_alpha: float = 1.0 - exp(-smooth_speed * maxf(0.001, dt))
+	var look_alpha: float = 1.0 - exp(-12.0 * maxf(0.001, dt))
+	var fov_alpha: float = 1.0 - exp(-6.5 * maxf(0.001, dt))
 
 	var initialized: bool = _cam1_look_init if cam_idx == 0 else _cam2_look_init
+	if cam_idx == 0 and is_instance_valid(_pcam_chase_p1):
+		var cur_fov: float = lerpf(_pcam_chase_p1.get_fov(), target_fov, fov_alpha)
+		_pcam_chase_p1.set_fov(cur_fov)
+		var cur_pos: Vector3 = _pcam_chase_p1.global_position
+		if dt <= 0.0 or not initialized or cur_pos.distance_to(desired_pos) > 36.0:
+			cur_pos = desired_pos
+			_cam1_look_smooth = desired_look
+			_cam1_look_init = true
+		else:
+			cur_pos = cur_pos.lerp(desired_pos, pos_alpha)
+			_cam1_look_smooth = _cam1_look_smooth.lerp(desired_look, look_alpha)
+		var fwd_cam: Vector3 = (_cam1_look_smooth - cur_pos).normalized() if cur_pos.distance_squared_to(_cam1_look_smooth) > 0.05 else tan_v
+		var cam_b := Basis.looking_at(fwd_cam, Vector3.UP)
+		var bank_roll: float = clampf(-steer_val * 0.042, -0.055, 0.055)
+		cam_b = cam_b.rotated(fwd_cam, bank_roll)
+		_pcam_chase_p1.global_transform = Transform3D(cam_b, cur_pos)
+		return
+
+	cam.fov = lerpf(cam.fov, target_fov, fov_alpha)
 	if dt <= 0.0 or not initialized or cam.global_position.distance_to(desired_pos) > 36.0:
 		cam.global_position = desired_pos
 		if cam_idx == 0:
@@ -1204,7 +1400,11 @@ func _update_photo_camera(dt: float) -> void:
 
 	var target: Vector3 = _player1.global_position + Vector3(0, 1.1, 0)
 	var eye: Vector3 = target + Vector3(sin(_photo_yaw) * cos(_photo_pitch) * 5.6, sin(_photo_pitch) * 5.6 + 0.5, cos(_photo_yaw) * cos(_photo_pitch) * 5.6)
-	_cam1.look_at_from_position(eye, target, Vector3.UP)
+	if is_instance_valid(_pcam_photo):
+		_pcam_photo.global_transform = Transform3D(Basis.looking_at(target - eye, Vector3.UP), eye)
+		_pcam_photo.set_fov(_photo_fov)
+	else:
+		_cam1.look_at_from_position(eye, target, Vector3.UP)
 
 
 func _set_paused(paused: bool) -> void:
@@ -1222,8 +1422,15 @@ func _set_photo_mode(enabled: bool) -> void:
 	_screen = "photo" if enabled else "playing"
 	_hud.show_screen(_screen)
 	if enabled:
+		if is_instance_valid(_player1) and is_instance_valid(_pcam_photo):
+			var target: Vector3 = _player1.global_position + Vector3(0, 1.1, 0)
+			var eye: Vector3 = target + Vector3(sin(_photo_yaw) * cos(_photo_pitch) * 5.6, sin(_photo_pitch) * 5.6 + 0.5, cos(_photo_yaw) * cos(_photo_pitch) * 5.6)
+			_pcam_photo.global_transform = Transform3D(Basis.looking_at(target - eye, Vector3.UP), eye)
+			_pcam_photo.set_fov(_photo_fov)
+		_set_active_pcam(_pcam_photo, 60)
 		_env_director.set_dof_drama(true, 6.0, 0.14)
 	else:
+		_set_active_pcam(_pcam_chase_p1, 20)
 		_env_director.set_dof_drama(false)
 
 
@@ -1724,6 +1931,7 @@ func _on_drama_finished() -> void:
 func _on_vehicle_active_power(veh: JoltVehicleController, label: String) -> void:
 	_audio.play_sfx("ability")
 	if veh == _player1:
+		_cam_trauma = minf(0.85, _cam_trauma + 0.34)
 		_rumble_controllers(0.55, 0.40, 0.18)
 		_commentary = "⚡ %s!" % label
 		_hud.show_drama_banner("⚡ %s!" % label, "Active Car Power!", Color("#F59E0B"))
@@ -1732,6 +1940,7 @@ func _on_vehicle_active_power(veh: JoltVehicleController, label: String) -> void
 func _on_vehicle_drift_boost(veh: JoltVehicleController, tier: int) -> void:
 	_audio.play_sfx("boost")
 	if veh == _player1:
+		_cam_trauma = minf(0.85, _cam_trauma + 0.18 + float(tier) * 0.08)
 		_rumble_controllers(0.35 + float(tier) * 0.12, 0.30, 0.14)
 		_commentary = "Mini-Turbo Level %d!" % tier
 
@@ -1950,6 +2159,10 @@ func _run_perf_benchmark(qa_dir: String = "") -> void:
 		await _run_qa_capture(qa_dir)
 		return
 
+	if is_instance_valid(_audio):
+		_audio.shutdown()
+	await get_tree().process_frame
+	await get_tree().process_frame
 	get_tree().quit(0)
 
 
@@ -2012,6 +2225,10 @@ func _run_qa_capture(out_dir: String) -> void:
 		_save_root_png(out_dir.path_join("06_drama_fly_off.png"))
 
 	print("QA_CAPTURE_COMPLETE:", out_dir)
+	if is_instance_valid(_audio):
+		_audio.shutdown()
+	await get_tree().process_frame
+	await get_tree().process_frame
 	get_tree().quit(0)
 
 

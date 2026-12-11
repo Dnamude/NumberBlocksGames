@@ -44,15 +44,20 @@ async function syncModelsDequantized(srcDir, destDir) {
   let io = null;
   let dequantizeFn = null;
   try {
-    const [{ NodeIO }, { ALL_EXTENSIONS }, { dequantize }] = await Promise.all([
+    const [{ NodeIO }, { ALL_EXTENSIONS }, { dequantize }, meshoptMod] = await Promise.all([
       import('@gltf-transform/core'),
       import('@gltf-transform/extensions'),
       import('@gltf-transform/functions'),
+      import('meshoptimizer'),
     ]);
-    io = new NodeIO().registerExtensions(ALL_EXTENSIONS);
+    const MeshoptDecoder = meshoptMod.MeshoptDecoder;
+    await MeshoptDecoder.ready;
+    io = new NodeIO()
+      .registerExtensions(ALL_EXTENSIONS)
+      .registerDependencies({ 'meshopt.decoder': MeshoptDecoder });
     dequantizeFn = dequantize;
-  } catch {
-    console.warn('[sync-godot-assets] @gltf-transform unavailable; falling back to direct GLB copy.');
+  } catch (err) {
+    console.warn('[sync-godot-assets] @gltf-transform / meshoptimizer unavailable; falling back to direct GLB copy.', err?.message || err);
   }
 
   let count = 0;
@@ -64,6 +69,11 @@ async function syncModelsDequantized(srcDir, destDir) {
 
     if (io && dequantizeFn) {
       const doc = await io.read(srcPath);
+      for (const ext of doc.getRoot().listExtensionsUsed()) {
+        if (ext.extensionName === 'EXT_meshopt_compression') {
+          ext.dispose();
+        }
+      }
       await doc.transform(dequantizeFn());
       await io.write(destPath, doc);
     } else {

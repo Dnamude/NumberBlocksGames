@@ -28,6 +28,9 @@ export default defineConfig({
           if (id.includes('node_modules/three') || id.includes('node_modules\\three')) {
             return 'three';
           }
+          if (id.includes('node_modules/postprocessing') || id.includes('node_modules\\postprocessing')) {
+            return 'postprocessing';
+          }
           if (id.includes('@dimforge/rapier3d-compat')) {
             return 'rapier';
           }

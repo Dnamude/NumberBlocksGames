@@ -18,6 +18,7 @@ signal drama_finished()
 
 var _world_root: Node3D = null
 var _hero_cam: Camera3D = null
+var _pcam_drama: PhantomCamera3D = null
 var _env_director: WorldEnvironmentDirector = null
 var _audio: AudioDirector = null
 
@@ -84,10 +85,12 @@ func setup(
 	world_root: Node3D,
 	hero_cam: Camera3D,
 	env_director: WorldEnvironmentDirector,
-	audio: AudioDirector
+	audio: AudioDirector,
+	pcam_drama: PhantomCamera3D = null
 ) -> void:
 	_world_root = world_root
 	_hero_cam = hero_cam
+	_pcam_drama = pcam_drama
 	_env_director = env_director
 	_audio = audio
 
@@ -185,6 +188,8 @@ func abort() -> void:
 	_clear_drama_nodes()
 	_active = false
 	_hijack_camera = false
+	if is_instance_valid(_pcam_drama) and _pcam_drama.priority != 0:
+		_pcam_drama.priority = 0
 	Engine.time_scale = 1.0
 	if is_instance_valid(_env_director):
 		_env_director.set_dof_drama(false)
@@ -282,7 +287,9 @@ func trigger_math_drama(payload: Dictionary) -> void:
 		_spawn_impact_burst(_drama_color, true)
 
 	# Immediately place hero camera & flying actors on frame 0 so nothing ever flashes at (0,0,0)!
-	if _hijack_camera and is_instance_valid(_hero_cam):
+	if _hijack_camera:
+		if is_instance_valid(_pcam_drama) and _pcam_drama.priority != 50:
+			_pcam_drama.priority = 50
 		_update_hero_camera(0.0)
 	_update_actors(0.0, 0.0)
 
@@ -377,9 +384,14 @@ func _update_hero_camera(progress: float) -> void:
 		- right_v * (_cam_side * 1.15)
 		+ fwd * 0.30
 	)
-	_hero_cam.global_position = pos + cam_offset
-	_hero_cam.look_at(look_target, Vector3.UP)
-	_hero_cam.fov = lerpf(55.0, 50.0, sin(progress * PI))
+	var cam_pos: Vector3 = pos + cam_offset
+	var cam_fov: float = lerpf(55.0, 48.0, sin(progress * PI))
+	if is_instance_valid(_pcam_drama):
+		_pcam_drama.global_transform = Transform3D(Basis.looking_at(look_target - cam_pos, Vector3.UP), cam_pos)
+		_pcam_drama.set_fov(cam_fov)
+	elif is_instance_valid(_hero_cam):
+		_hero_cam.look_at_from_position(cam_pos, look_target, Vector3.UP)
+		_hero_cam.fov = cam_fov
 
 
 func _spawn_drama_actors(
@@ -734,6 +746,8 @@ func _finish_drama() -> void:
 	_clear_drama_nodes()
 	_active = false
 	_hijack_camera = false
+	if is_instance_valid(_pcam_drama) and _pcam_drama.priority != 0:
+		_pcam_drama.priority = 0
 	Engine.time_scale = 1.0
 	if is_instance_valid(_env_director):
 		_env_director.set_dof_drama(false)

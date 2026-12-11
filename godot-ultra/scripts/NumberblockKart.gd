@@ -22,8 +22,13 @@ var _headlights: Array[SpotLight3D] = []
 var _taillight_mats: Array[StandardMaterial3D] = []
 var _drift_particles_l: GPUParticles3D
 var _drift_particles_r: GPUParticles3D
+var _drift_smoke_l: GPUParticles3D
+var _drift_smoke_r: GPUParticles3D
 var _drift_mat: StandardMaterial3D
 var _turbo_particles: GPUParticles3D
+var _afterburner_cones: Array[MeshInstance3D] = []
+var _afterburner_mat: StandardMaterial3D
+var _suspension_struts: Array[Dictionary] = []
 var _underglow_mesh: MeshInstance3D
 var _underglow_mat: StandardMaterial3D
 
@@ -183,6 +188,19 @@ func set_boost_visual(boosting: bool, dt: float = 0.016) -> void:
 	if is_instance_valid(_turbo_particles):
 		_turbo_particles.emitting = _turbo_pulse > 0.12
 
+	var ab_on: bool = _turbo_pulse > 0.08
+	for c_i in range(_afterburner_cones.size()):
+		var cone: MeshInstance3D = _afterburner_cones[c_i]
+		if not is_instance_valid(cone):
+			continue
+		cone.visible = ab_on
+		if ab_on:
+			var pulse_w: float = 0.90 + 0.14 * sin(Time.get_ticks_msec() * 0.025 + float(c_i) * 1.5)
+			cone.scale = Vector3(pulse_w * (0.72 + 0.44 * _turbo_pulse), 0.55 + 0.85 * _turbo_pulse, pulse_w * (0.72 + 0.44 * _turbo_pulse))
+	if is_instance_valid(_afterburner_mat):
+		_afterburner_mat.albedo_color.a = _turbo_pulse * 0.82
+		_afterburner_mat.emission_energy_multiplier = 2.2 + _turbo_pulse * 2.6
+
 	if is_instance_valid(_underglow_mesh) and is_instance_valid(_underglow_mat):
 		var show_ug: bool = _turbo_pulse > 0.08 or _night_lights_on
 		_underglow_mesh.visible = show_ug
@@ -211,6 +229,10 @@ func set_drift_visual(tier: int, slipping: bool) -> void:
 		_drift_particles_l.emitting = active and tier > 0
 	if is_instance_valid(_drift_particles_r):
 		_drift_particles_r.emitting = active and tier > 0
+	if is_instance_valid(_drift_smoke_l):
+		_drift_smoke_l.emitting = active
+	if is_instance_valid(_drift_smoke_r):
+		_drift_smoke_r.emitting = active
 
 
 func highlight_wheel(idx: int) -> void:
@@ -286,6 +308,22 @@ func update_visuals(
 			comp = -0.09
 		wp.position.y = lerpf(wp.position.y, _wheel_rest_y[i] + clampf(comp, -0.14, 0.14), damp_fast)
 
+	# Animate visible 3D coil-over suspension struts in sync with wheel travel
+	for strut in _suspension_struts:
+		var sp_node: Node3D = strut.get("node") as Node3D
+		if not is_instance_valid(sp_node):
+			continue
+		var base_h: float = float(strut.get("base_h", 0.48))
+		var is_f: bool = bool(strut.get("is_front", true))
+		var side_s: float = float(strut.get("side", 1.0))
+		var s_comp: float = -0.12 if is_airborne else 0.0
+		if not is_airborne and not compressions.is_empty():
+			var s_idx: int = (0 if is_f else 2) + (1 if side_s > 0.0 else 0)
+			if s_idx < compressions.size():
+				s_comp = float(compressions[s_idx])
+		var target_sy: float = base_h * clampf(1.0 - s_comp * 1.45, 0.66, 1.24)
+		sp_node.scale.y = lerpf(sp_node.scale.y, target_sy, damp_fast)
+
 	# Juicy Pixar squash-and-stretch transform animation!
 	var scale_vec := Vector3.ONE
 	var recoil_pitch: float = 0.0
@@ -325,6 +363,11 @@ func _clear_all() -> void:
 	_wheel_side_signs.clear()
 	_wheel_radii.clear()
 	_wheel_rim_mats.clear()
+	_suspension_struts.clear()
+	_afterburner_cones.clear()
+	_afterburner_mat = null
+	_drift_smoke_l = null
+	_drift_smoke_r = null
 	_headlights.clear()
 	_taillight_mats.clear()
 	driver = null
@@ -643,6 +686,37 @@ func _add_wheel(cfg: Dictionary, wheel_key: String, mats: Dictionary) -> void:
 	if is_front:
 		_wheel_front_pivots.append(pivot)
 
+	# Articulated coil-over suspension strut on up to 4 corner wheels for visible compression bounce
+	if not is_center and _suspension_struts.size() < 4:
+		var spring_path := "res://assets/models/suspension_coil.glb"
+		if ResourceLoader.exists(spring_path):
+			var sp_packed := _load_model_packed(spring_path)
+			if sp_packed != null:
+				var sp_inst := sp_packed.instantiate() as Node3D
+				if sp_inst != null:
+					var sp_mats: Dictionary = mats.duplicate()
+					var spring_mat := StandardMaterial3D.new()
+					var body_mat: StandardMaterial3D = mats.get("Mat_Body", null) as StandardMaterial3D
+					spring_mat.albedo_color = body_mat.albedo_color.lightened(0.18) if body_mat != null else Color("#29B6F6")
+					spring_mat.metallic = 0.72
+					spring_mat.roughness = 0.22
+					spring_mat.clearcoat_enabled = true
+					spring_mat.clearcoat = 0.85
+					sp_mats["Mat_Spring"] = spring_mat
+					_apply_materials_recursive(sp_inst, sp_mats)
+					var strut_base_h: float = 0.48
+					var inner_x: float = pos.x - signf(pos.x) * 0.14
+					sp_inst.position = Vector3(inner_x, pos.y + 0.04, pos.z)
+					sp_inst.rotation.z = -signf(pos.x) * 0.26
+					sp_inst.scale = Vector3(0.75, strut_base_h, 0.75)
+					_wheels_root.add_child(sp_inst)
+					_suspension_struts.append({
+						"node": sp_inst,
+						"base_h": strut_base_h,
+						"is_front": is_front,
+						"side": signf(pos.x),
+					})
+
 
 func _build_shield() -> void:
 	_shield_mesh = MeshInstance3D.new()
@@ -717,6 +791,42 @@ func _build_particles(kart_c: Color) -> void:
 	_drift_particles_r.position = Vector3(0.78, 0.14, -0.82)
 	add_child(_drift_particles_r)
 
+	# Soft translucent tire smoke puffs on drift / lateral slip
+	var smoke_mat := StandardMaterial3D.new()
+	smoke_mat.albedo_color = Color(0.92, 0.95, 1.0, 0.34)
+	smoke_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	smoke_mat.roughness = 0.95
+	var smoke_mesh := SphereMesh.new()
+	smoke_mesh.radius = 0.14
+	smoke_mesh.height = 0.24
+	smoke_mesh.material = smoke_mat
+	var smoke_proc := ParticleProcessMaterial.new()
+	smoke_proc.direction = Vector3(0.0, 0.55, -1.0)
+	smoke_proc.spread = 32.0
+	smoke_proc.initial_velocity_min = 1.8
+	smoke_proc.initial_velocity_max = 4.2
+	smoke_proc.gravity = Vector3(0.0, 1.4, 0.0)
+	smoke_proc.scale_min = 0.55
+	smoke_proc.scale_max = 1.45
+
+	_drift_smoke_l = GPUParticles3D.new()
+	_drift_smoke_l.amount = 12
+	_drift_smoke_l.lifetime = 0.34
+	_drift_smoke_l.emitting = false
+	_drift_smoke_l.process_material = smoke_proc
+	_drift_smoke_l.draw_pass_1 = smoke_mesh
+	_drift_smoke_l.position = Vector3(-0.80, 0.16, -0.86)
+	add_child(_drift_smoke_l)
+
+	_drift_smoke_r = GPUParticles3D.new()
+	_drift_smoke_r.amount = 12
+	_drift_smoke_r.lifetime = 0.34
+	_drift_smoke_r.emitting = false
+	_drift_smoke_r.process_material = smoke_proc
+	_drift_smoke_r.draw_pass_1 = smoke_mesh
+	_drift_smoke_r.position = Vector3(0.80, 0.16, -0.86)
+	add_child(_drift_smoke_r)
+
 	# Sleek additive turbo exhaust glow
 	var flame_mat := StandardMaterial3D.new()
 	flame_mat.albedo_color = Color(1.0, 0.65, 0.15, 0.75)
@@ -749,6 +859,33 @@ func _build_particles(kart_c: Color) -> void:
 	_turbo_particles.draw_pass_1 = flame_mesh
 	_turbo_particles.position = Vector3(0.0, 0.42, -1.42)
 	add_child(_turbo_particles)
+
+	# Twin translucent HDR afterburner cones behind rear exhaust outlets
+	_afterburner_mat = StandardMaterial3D.new()
+	_afterburner_mat.albedo_color = Color(0.28, 0.82, 1.0, 0.78)
+	_afterburner_mat.emission_enabled = true
+	_afterburner_mat.emission = kart_c.lerp(Color("#29B6F6"), 0.65)
+	_afterburner_mat.emission_energy_multiplier = 3.4
+	_afterburner_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_afterburner_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_afterburner_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_afterburner_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+
+	var cone_m := CylinderMesh.new()
+	cone_m.top_radius = 0.012
+	cone_m.bottom_radius = 0.11
+	cone_m.height = 0.72
+	cone_m.radial_segments = 14
+	for side_x in [-0.24, 0.24]:
+		var cone := MeshInstance3D.new()
+		cone.mesh = cone_m
+		cone.material_override = _afterburner_mat
+		cone.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		cone.rotation.x = -PI * 0.5
+		cone.position = Vector3(side_x, 0.46, -1.62)
+		cone.visible = false
+		add_child(cone)
+		_afterburner_cones.append(cone)
 
 
 func _create_car_materials(kart_c: Color, stripe_c: Color, accent_c: Color) -> Dictionary:
@@ -892,7 +1029,7 @@ static func prewarm_assets() -> void:
 		"chassis_cruiser", "chassis_rocket", "chassis_limo", "chassis_skate_deck",
 		"wheel_mono", "wheel_sport", "wheel_offroad", "wheel_f1",
 		"seat_bucket", "steering_gt", "handlebar_rally", "spoiler_aero",
-		"exhaust_twin", "headlight_round", "headlight_square",
+		"exhaust_twin", "headlight_round", "headlight_square", "suspension_coil",
 	]
 	for k in keys:
 		var path: String = "res://assets/models/%s.glb" % k
@@ -900,6 +1037,29 @@ static func prewarm_assets() -> void:
 			var packed := _load_model_packed(path)
 			if packed != null:
 				_get_model_bounds(path, packed)
+
+
+func get_rear_wheel_world_positions() -> Array[Vector3]:
+	var left_pos: Vector3 = to_global(Vector3(-0.78, 0.04, -0.82))
+	var right_pos: Vector3 = to_global(Vector3(0.78, 0.04, -0.82))
+	var best_l_z: float = 999.0
+	var best_r_z: float = 999.0
+	for i in range(_wheel_pivots.size()):
+		if i >= _wheel_is_front.size() or _wheel_is_front[i]:
+			continue
+		var wp: Node3D = _wheel_pivots[i]
+		if not is_instance_valid(wp):
+			continue
+		var r: float = _wheel_radii[i] if i < _wheel_radii.size() else 0.32
+		var bottom_local: Vector3 = wp.position - Vector3(0.0, r, 0.0)
+		var side: float = _wheel_side_signs[i] if i < _wheel_side_signs.size() else 0.0
+		if side <= 0.0 and wp.position.z < best_l_z:
+			best_l_z = wp.position.z
+			left_pos = to_global(bottom_local)
+		if side >= 0.0 and wp.position.z < best_r_z:
+			best_r_z = wp.position.z
+			right_pos = to_global(bottom_local)
+	return [left_pos, right_pos]
 
 
 static func clear_caches() -> void:

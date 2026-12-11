@@ -8,7 +8,15 @@ import {
   createNumberlingSprite,
 } from '../utils/textures';
 
-export type NumberblockAnimState = 'idle' | 'racing' | 'celebrate' | 'sneeze' | 'bump';
+export type NumberblockAnimState =
+  | 'idle'
+  | 'racing'
+  | 'celebrate'
+  | 'sneeze'
+  | 'bump'
+  | 'drift'
+  | 'airborne'
+  | 'boost';
 
 let cachedBlockSeamAoTexture: THREE.CanvasTexture | null = null;
 
@@ -1745,6 +1753,18 @@ export class NumberblockRig {
       } else if (animState === 'racing') {
         yOff = -s * 0.018;
         rotZ = brow.side === 0 ? 0.06 : brow.baseRotZ - brow.side * 0.22;
+      } else if (animState === 'drift') {
+        yOff = -s * 0.026;
+        rotZ =
+          brow.side === 0
+            ? 0.08
+            : brow.baseRotZ - brow.side * 0.28 + Math.sign(this.smoothedSteerLook) * 0.06;
+      } else if (animState === 'airborne') {
+        yOff = s * 0.068 + Math.sin(t * 9.0) * s * 0.012;
+        rotZ = brow.side === 0 ? 0.14 : brow.baseRotZ + brow.side * 0.22;
+      } else if (animState === 'boost') {
+        yOff = -s * 0.032;
+        rotZ = brow.side === 0 ? 0.1 : brow.baseRotZ - brow.side * 0.34;
       } else if (animState === 'bump') {
         yOff = s * 0.065;
         rotZ = brow.side === 0 ? 0.12 : brow.baseRotZ + brow.side * 0.24;
@@ -1759,7 +1779,7 @@ export class NumberblockRig {
       brow.mesh.rotation.z = rotZ;
     }
 
-    // Expressive Mouth scaling & shape ("O" mouth on bump/sneeze, eager grin on racing, cheering smile on celebrate)
+    // Expressive Mouth scaling & shape ("O" mouth on bump/sneeze, eager grin on racing/drift, cheer on airborne/boost/celebrate)
     if (this.mouthGroup && this.smileMesh && this.oMouthMesh && this.tongueMesh) {
       if (animState === 'bump') {
         this.smileMesh.visible = false;
@@ -1778,6 +1798,23 @@ export class NumberblockRig {
         this.oMouthMesh.visible = false;
         const cheer = 1 + Math.abs(Math.sin(t * 7.5)) * 0.12;
         this.mouthGroup.scale.set(1.24 * cheer, 1.28 * cheer, 1);
+      } else if (animState === 'airborne') {
+        this.smileMesh.visible = true;
+        this.tongueMesh.visible = true;
+        this.oMouthMesh.visible = false;
+        const whoop = 1 + Math.sin(t * 10) * 0.1;
+        this.mouthGroup.scale.set(1.2 * whoop, 1.32 * whoop, 1);
+      } else if (animState === 'boost') {
+        this.smileMesh.visible = true;
+        this.tongueMesh.visible = true;
+        this.oMouthMesh.visible = false;
+        const roar = 1 + Math.abs(Math.sin(t * 16)) * 0.1;
+        this.mouthGroup.scale.set(1.32 * roar, 1.24 * roar, 1);
+      } else if (animState === 'drift') {
+        this.smileMesh.visible = true;
+        this.tongueMesh.visible = true;
+        this.oMouthMesh.visible = false;
+        this.mouthGroup.scale.set(1.18, 0.98, 1);
       } else if (animState === 'racing') {
         this.smileMesh.visible = true;
         this.tongueMesh.visible = true;
@@ -1827,6 +1864,47 @@ export class NumberblockRig {
       rightLegRotX = -0.28 - pedalWave * 0.34;
       leftLegY = this.blockSize * 0.1 + Math.max(0, pedalWave) * this.blockSize * 0.035;
       rightLegY = this.blockSize * 0.1 + Math.max(0, -pedalWave) * this.blockSize * 0.035;
+    } else if (animState === 'drift') {
+      const leanSign = THREE.MathUtils.clamp(-this.smoothedSteerLook * 0.9, -1, 1);
+      bobY = Math.sin(t * 18) * 0.015 * this.blockSize;
+      rotX = 0.14;
+      rotZ = leanSign * 0.18;
+      squashY = 0.96;
+      squashX = 1.03;
+      this.leftArm.rotation.x = -0.68 - leanSign * 0.18;
+      this.rightArm.rotation.x = -0.68 + leanSign * 0.18;
+      this.leftArm.rotation.z = -0.32 + leanSign * 0.14;
+      this.rightArm.rotation.z = 0.32 + leanSign * 0.14;
+      const pedalWave = Math.sin(t * 16);
+      leftLegRotX = -0.32 + pedalWave * 0.28;
+      rightLegRotX = -0.32 - pedalWave * 0.28;
+    } else if (animState === 'airborne') {
+      bobY = Math.sin(t * 6.5) * 0.06 * this.blockSize;
+      rotX = -0.14;
+      rotZ = THREE.MathUtils.clamp(-this.smoothedSteerLook * 0.12, -0.14, 0.14);
+      squashY = 1.06;
+      squashX = 0.96;
+      this.leftArm.rotation.z = 0.92 + Math.sin(t * 11) * 0.22;
+      this.rightArm.rotation.z = -0.92 - Math.sin(t * 11) * 0.22;
+      this.leftArm.rotation.x = -0.35 + Math.sin(t * 9) * 0.12;
+      this.rightArm.rotation.x = -0.35 - Math.sin(t * 9) * 0.12;
+      leftLegRotX = -0.38 + Math.sin(t * 10) * 0.24;
+      rightLegRotX = -0.38 - Math.sin(t * 10) * 0.24;
+    } else if (animState === 'boost') {
+      bobY = Math.sin(t * 22) * 0.018 * this.blockSize;
+      rotX = 0.18;
+      rotZ = THREE.MathUtils.clamp(-this.smoothedSteerLook * 0.1, -0.12, 0.12);
+      squashY = 0.94;
+      squashX = 1.04;
+      this.leftArm.rotation.x = -0.78 + Math.sin(t * 20) * 0.08;
+      this.rightArm.rotation.x = -0.78 - Math.sin(t * 20) * 0.08;
+      this.leftArm.rotation.z = -0.16;
+      this.rightArm.rotation.z = 0.16;
+      const pedalFast = Math.sin(t * 22);
+      leftLegRotX = -0.36 + pedalFast * 0.38;
+      rightLegRotX = -0.36 - pedalFast * 0.38;
+      leftLegY = this.blockSize * 0.1 + Math.max(0, pedalFast) * this.blockSize * 0.04;
+      rightLegY = this.blockSize * 0.1 + Math.max(0, -pedalFast) * this.blockSize * 0.04;
     } else if (animState === 'celebrate') {
       const bounce = Math.abs(Math.sin(t * 7.5));
       bobY = bounce * 0.22 * this.blockSize;
@@ -1873,7 +1951,14 @@ export class NumberblockRig {
 
     // Octoblock tentacle wiggle
     for (const tent of this.tentacles) {
-      const waveFreq = animState === 'racing' ? 11 : animState === 'celebrate' ? 14 : 5;
+      const waveFreq =
+        animState === 'boost'
+          ? 18
+          : animState === 'airborne' || animState === 'celebrate'
+            ? 14
+            : animState === 'racing' || animState === 'drift'
+              ? 11
+              : 5;
       const phase = tent.index * 0.75 + (tent.side > 0 ? 0 : Math.PI * 0.5);
       tent.pivot.rotation.z = Math.sin(t * waveFreq + phase) * 0.24 * tent.side;
       tent.pivot.rotation.y = Math.cos(t * waveFreq * 0.8 + phase) * 0.16;
@@ -1883,7 +1968,14 @@ export class NumberblockRig {
     for (let i = 0; i < this.speedBoltWings.length; i++) {
       const wing = this.speedBoltWings[i];
       const side = i === 0 ? -1 : 1;
-      const freq = animState === 'racing' ? 16 : animState === 'celebrate' ? 18 : 6;
+      const freq =
+        animState === 'boost'
+          ? 24
+          : animState === 'airborne' || animState === 'celebrate'
+            ? 18
+            : animState === 'racing' || animState === 'drift'
+              ? 16
+              : 6;
       wing.rotation.y = side * Math.sin(t * freq) * 0.18;
       wing.rotation.z = side * Math.cos(t * freq) * 0.08;
     }
@@ -1891,7 +1983,14 @@ export class NumberblockRig {
     // Ten's rocket booster flame flicker
     for (let i = 0; i < this.rocketFlames.length; i++) {
       const flame = this.rocketFlames[i];
-      const baseScale = animState === 'racing' ? 1.35 : animState === 'celebrate' ? 1.55 : 0.7;
+      const baseScale =
+        animState === 'boost'
+          ? 1.85
+          : animState === 'celebrate' || animState === 'airborne'
+            ? 1.55
+            : animState === 'racing' || animState === 'drift'
+              ? 1.35
+              : 0.7;
       const flicker = 0.85 + Math.sin(t * 26 + i * 1.4) * 0.25;
       flame.scale.set(1, baseScale * flicker, 1);
     }

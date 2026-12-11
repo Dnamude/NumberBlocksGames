@@ -212,6 +212,7 @@ export class GameSimulation {
   private slipstreamBoostTimer = 0;
   private isSlipstreaming = false;
   private lastCrowdCheerTime = -10;
+  private lastAiRelS = new Map<string, number>();
   private hitConeIndices = new Set<number>();
 
   // Neon's Choreographed Bullet-Time Math Drama Director
@@ -529,6 +530,7 @@ export class GameSimulation {
     this.garageCamLookAtY = 1.05 + driverHeight * 0.36 - portraitFactor * 0.15;
     this.sound.updateKartMotion(0, false, false);
     this.sound.setFinalStretch(false);
+    this.sound.setBoostIntensity(false);
     this.sound.speakCharacter(
       this.selectedRacer,
       NUMBERBLOCK_SPECS[this.selectedRacer].catchphrase,
@@ -838,6 +840,7 @@ export class GameSimulation {
     this.waterSprayTimer = 0;
     this.slipstreamEmitTimer = 0;
     this.lastCrowdCheerTime = -10;
+    this.lastAiRelS.clear();
     this.hitConeIndices.clear();
 
     this.countProgress = 0;
@@ -893,6 +896,7 @@ export class GameSimulation {
     this.desktopHud?.setVisible(true);
     this.sound.updateKartMotion(0, false, false);
     this.sound.setFinalStretch(false);
+    this.sound.setBoostIntensity(false);
     this.sound.startMusic('race');
 
     this.syncHudImmediate();
@@ -1415,6 +1419,7 @@ export class GameSimulation {
     this.gamepad.dispose();
     this.sound.updateKartMotion(0, false, false);
     this.sound.setFinalStretch(false);
+    this.sound.setBoostIntensity(false);
 
     if (this.rafId !== null) {
       window.cancelAnimationFrame(this.rafId);
@@ -1476,6 +1481,7 @@ export class GameSimulation {
     this.sceneManager.setCinemaParams(0, 12, 0);
     this.sound.updateKartMotion(0, false, false);
     this.sound.setFinalStretch(false);
+    this.sound.setBoostIntensity(false);
     this.sound.startMusic('menu');
 
     this.particles.clear();
@@ -2882,10 +2888,20 @@ export class GameSimulation {
 
     // Note: in RallyKartRig, positive steerAngle visually turns wheels/lean toward +X (left),
     // while positive effectiveSteer moves along +sample.right (screen-right, -X). Pass -effectiveSteer!
+    const isBoostActive = this.boostTimer > 0 || this.slipstreamBoostTimer > 0;
+    const isSlidingOrHardTurn =
+      (Math.abs(effectiveSteer) > 0.35 ||
+        this.playerLateralSlip > 0.34 ||
+        isActivelyDrifting) &&
+      !isAirborne &&
+      !this.activeDrama;
+
     let animState: NumberblockAnimState = 'racing';
     if (this.sneezeAnimTimer > 0) animState = 'sneeze';
     else if (this.bumpAnimTimer > 0) animState = 'bump';
-    else if (this.boostTimer > 0.8) animState = 'celebrate';
+    else if (isAirborne) animState = 'airborne';
+    else if (isBoostActive) animState = 'boost';
+    else if (isSlidingOrHardTurn) animState = 'drift';
 
     this.playerKart.update(
       simDt,
@@ -2898,7 +2914,6 @@ export class GameSimulation {
     );
 
     // Emit glowing boost trail every ~0.06s while boosting, and wheel dust on the road
-    const isBoostActive = this.boostTimer > 0 || this.slipstreamBoostTimer > 0;
     if (isBoostActive) {
       this.boostTrailTimer += simDt;
       if (this.boostTrailTimer >= 0.06) {
@@ -2963,18 +2978,43 @@ export class GameSimulation {
           -0.45,
           0.45
         );
+        const aiAnimState: NumberblockAnimState =
+          ai.yOffset > 0.25
+            ? 'airborne'
+            : ai.boostTimer > 0
+              ? 'boost'
+              : Math.abs(steerVisual) > 0.28
+                ? 'drift'
+                : 'racing';
         ai.kart.update(
           simDt,
           this.elapsedTime + ai.phase,
           ai.currentSpeed,
           steerVisual,
           ai.yOffset > 0.1,
-          'racing',
+          aiAnimState,
           ai.yOffset
         );
       }
     }
     if (!this.activeDrama) {
+      for (const ai of this.aiRacers) {
+        const relS = ai.s - this.playerS;
+        const prevRelS = this.lastAiRelS.get(ai.physicsId);
+        this.lastAiRelS.set(ai.physicsId, relS);
+        if (
+          prevRelS !== undefined &&
+          prevRelS * relS <= 0 &&
+          Math.abs(ai.laneX - this.playerLane) < 7.2
+        ) {
+          const relSpeed = Math.abs(this.playerSpeed - ai.currentSpeed);
+          if (relSpeed > 3.2) {
+            const pan = THREE.MathUtils.clamp((ai.laneX - this.playerLane) / 5.0, -0.9, 0.9);
+            const intensity = THREE.MathUtils.clamp(relSpeed / 14, 0.45, 1.2);
+            this.sound.playPassByWhoosh(pan, intensity);
+          }
+        }
+      }
       this.evaluateAiBumpAddition(physicsCollidedAiIds);
     }
 
@@ -3010,10 +3050,6 @@ export class GameSimulation {
 
     // Camera follow (or Neon's Bullet-Time Drama Camera Director!) & live pedal-kart audio
     const sample = this.track.sampleAt(this.playerS);
-    const isSlidingOrHardTurn =
-      (Math.abs(effectiveSteer) > 0.35 || this.playerLateralSlip > 0.34) &&
-      !isAirborne &&
-      !this.activeDrama;
     this.tireTrails.update(
       simDt,
       this.playerKart.group.position,
@@ -3043,6 +3079,7 @@ export class GameSimulation {
       isBoostActive && !this.activeDrama,
       this.activeDrama ? 0 : effectiveLateralSlip
     );
+    this.sound.setBoostIntensity(isBoostActive && !this.activeDrama);
     this.sound.setFinalStretch(trackProgress > 0.78);
 
     if (this.activeDrama) {
@@ -4746,22 +4783,38 @@ export class GameSimulation {
         }
       }
 
+      let hazardAvoidLane: number | null = null;
+      let rampSeekLane: number | null = null;
       for (const f of this.track.features) {
-        if (f.type === 'rock') {
+        if (f.type === 'rock' || (ai.countsInStandings && f.type === 'mud-puddle')) {
           const ds = f.z - ai.s;
           if (ds > 0 && ds < 22) {
-            const rockLane = f.laneX * roadHalf;
-            if (Math.abs(ai.laneX - rockLane) < 3.2) {
-              desiredLane = rockLane >= 0 ? -5.0 : 5.0;
+            const hazardLane = f.laneX * roadHalf;
+            if (Math.abs(ai.laneX - hazardLane) < 3.4) {
+              hazardAvoidLane = hazardLane >= 0 ? -5.0 : 5.0;
             }
           }
         } else if (f.type === 'ramp') {
+          const dsAhead = f.z - ai.s;
+          if (
+            ai.countsInStandings &&
+            dsAhead >= 4 &&
+            dsAhead < 26 &&
+            Math.abs(ai.laneX - f.laneX * roadHalf) < 5.5
+          ) {
+            rampSeekLane = f.laneX * roadHalf;
+          }
           const ds = Math.abs(f.z - ai.s);
           if (ds < 2.2 && ai.yOffset <= 0.15 && Math.abs(ai.laneX - f.laneX * roadHalf) < 2.5) {
             this.physicsWorld.jumpKart(ai.physicsId, 14.5);
             ai.boostTimer = 1.2;
           }
         }
+      }
+      if (hazardAvoidLane !== null) {
+        desiredLane = hazardAvoidLane;
+      } else if (rampSeekLane !== null) {
+        desiredLane = rampSeekLane;
       }
 
       ai.targetLaneX = THREE.MathUtils.clamp(desiredLane, -maxLane, maxLane);
@@ -4903,22 +4956,38 @@ export class GameSimulation {
         }
       }
 
+      let hazardAvoidLane: number | null = null;
+      let rampSeekLane: number | null = null;
       for (const f of this.track.features) {
-        if (f.type === 'rock') {
+        if (f.type === 'rock' || (ai.countsInStandings && f.type === 'mud-puddle')) {
           const ds = f.z - ai.s;
           if (ds > 0 && ds < 22) {
-            const rockLane = f.laneX * roadHalf;
-            if (Math.abs(ai.laneX - rockLane) < 3.2) {
-              desiredLane = rockLane >= 0 ? -5.0 : 5.0;
+            const hazardLane = f.laneX * roadHalf;
+            if (Math.abs(ai.laneX - hazardLane) < 3.4) {
+              hazardAvoidLane = hazardLane >= 0 ? -5.0 : 5.0;
             }
           }
         } else if (f.type === 'ramp') {
+          const dsAhead = f.z - ai.s;
+          if (
+            ai.countsInStandings &&
+            dsAhead >= 4 &&
+            dsAhead < 26 &&
+            Math.abs(ai.laneX - f.laneX * roadHalf) < 5.5
+          ) {
+            rampSeekLane = f.laneX * roadHalf;
+          }
           const ds = Math.abs(f.z - ai.s);
           if (ds < 2.2 && ai.yOffset <= 0.05 && Math.abs(ai.laneX - f.laneX * roadHalf) < 2.5) {
             ai.vy = 14.5;
             ai.boostTimer = 1.2;
           }
         }
+      }
+      if (hazardAvoidLane !== null) {
+        desiredLane = hazardAvoidLane;
+      } else if (rampSeekLane !== null) {
+        desiredLane = rampSeekLane;
       }
 
       ai.targetLaneX = THREE.MathUtils.clamp(desiredLane, -maxLane, maxLane);
@@ -4941,13 +5010,21 @@ export class GameSimulation {
       ai.kart.group.userData.suspensionTelemetry = this.neutralTelemetry;
 
       const steerVisual = THREE.MathUtils.clamp(-latVel * 0.06, -0.45, 0.45);
+      const aiAnimState: NumberblockAnimState =
+        ai.yOffset > 0.25
+          ? 'airborne'
+          : ai.boostTimer > 0
+            ? 'boost'
+            : Math.abs(steerVisual) > 0.28
+              ? 'drift'
+              : 'racing';
       ai.kart.update(
         dt,
         this.elapsedTime + ai.phase,
         ai.currentSpeed,
         steerVisual,
         ai.yOffset > 0.1,
-        'racing',
+        aiAnimState,
         ai.yOffset
       );
     }
@@ -4963,6 +5040,7 @@ export class GameSimulation {
     this.desktopHud?.setVisible(false);
     this.sceneManager.setCinemaParams(0, 12, 0);
     this.ui.hideForkBanner();
+    this.sound.setBoostIntensity(false);
     this.pitStopSolved = false;
     this.screen = 'pitstop';
 
@@ -5330,6 +5408,7 @@ export class GameSimulation {
 
     this.sound.updateKartMotion(0, false, false);
     this.sound.setFinalStretch(false);
+    this.sound.setBoostIntensity(false);
     this.sound.startMusic('podium');
     this.sound.playFinishFanfare();
     this.sound.playCrowdCheer();

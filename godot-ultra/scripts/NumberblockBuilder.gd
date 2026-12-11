@@ -49,6 +49,8 @@ var _eyelids: Array[MeshInstance3D] = []
 var _pupils: Array[Dictionary] = [] # {node: MeshInstance3D, base_x: float}
 var _mouth_smile: Node3D
 var _mouth_open: Node3D
+var _mouth_grin: Node3D
+var _brows: Array[Dictionary] = []
 var _tentacles: Array[Dictionary] = [] # {pivot: Node3D, side: float, index: int}
 var _speed_wings: Array[Node3D] = []
 
@@ -149,8 +151,38 @@ func get_array_layouts() -> Array[Vector2i]:
 
 
 func set_anim_state(state: String) -> void:
+	if anim_state == state:
+		return
 	anim_state = state
 	_update_mouth_expression()
+	_update_brow_pose(_steer_look)
+
+
+func _update_brow_pose(steer_norm: float) -> void:
+	for b in _brows:
+		var node: MeshInstance3D = b.get("node") as MeshInstance3D
+		if not is_instance_valid(node):
+			continue
+		var base_y: float = float(b.get("base_y", node.position.y))
+		var base_rot: float = float(b.get("base_rot", 0.0))
+		var side: float = float(b.get("side", 0.0))
+		var dy: float = 0.0
+		var drot: float = 0.0
+		match anim_state:
+			"airborne", "bump", "sneeze":
+				dy = block_size * 0.070
+				drot = side * 0.24
+			"boost":
+				dy = -block_size * 0.024
+				drot = -side * 0.26
+			"drift":
+				dy = -block_size * 0.015
+				drot = -side * 0.16 + steer_norm * 0.14
+			"celebrate":
+				dy = block_size * 0.042
+				drot = side * 0.14
+		node.position.y = lerpf(node.position.y, base_y + dy, 0.28)
+		node.rotation.z = lerpf(node.rotation.z, base_rot + drot, 0.28)
 
 
 func highlight_block(idx: int) -> void:
@@ -200,12 +232,16 @@ func update_anim(dt: float, speed_norm: float = 0.0, steer_norm: float = 0.0) ->
 		lid_scale_y = lerpf(0.05, 1.02, b_t)
 	elif anim_state == "sneeze":
 		lid_scale_y = 0.85
+	elif anim_state == "boost":
+		lid_scale_y = 0.18
 	elif anim_state == "celebrate":
 		lid_scale_y = 0.12
 
 	for lid in _eyelids:
 		if is_instance_valid(lid):
 			lid.scale.y = lid_scale_y
+
+	_update_brow_pose(_steer_look)
 
 	# Eye steer tracking
 	for entry in _pupils:
@@ -222,6 +258,18 @@ func update_anim(dt: float, speed_norm: float = 0.0, steer_norm: float = 0.0) ->
 		if anim_state == "racing":
 			bounce_y = absf(sin(_phase * 1.4)) * block_size * 0.08 * (0.35 + speed_norm)
 			tilt_x = 0.06 * speed_norm
+		elif anim_state == "drift":
+			bounce_y = absf(sin(_phase * 1.6)) * block_size * 0.06
+			tilt_x = 0.04
+			tilt_z = -_steer_look * 0.24
+		elif anim_state == "boost":
+			bounce_y = absf(sin(_phase * 2.0)) * block_size * 0.05
+			tilt_x = -0.11
+			tilt_z = -_steer_look * 0.14
+		elif anim_state == "airborne":
+			bounce_y = sin(_phase * 1.5) * block_size * 0.06 + block_size * 0.08
+			tilt_x = -0.14
+			tilt_z = -_steer_look * 0.10
 		elif anim_state == "celebrate":
 			bounce_y = absf(sin(_phase * 2.2)) * block_size * 0.24
 			tilt_z = sin(_phase * 1.1) * 0.12
@@ -245,10 +293,15 @@ func update_anim(dt: float, speed_norm: float = 0.0, steer_norm: float = 0.0) ->
 			_right_arm.rotation.z = lerpf(_right_arm.rotation.z, -2.35 - sin(_phase * 3.0) * 0.28, clampf(dt * 14.0, 0.0, 1.0))
 			_left_arm.rotation.x = 0.15
 			_right_arm.rotation.x = 0.15
+		elif anim_state == "airborne":
+			_left_arm.rotation.z = lerpf(_left_arm.rotation.z, 1.95 + sin(_phase * 2.2) * 0.18, clampf(dt * 14.0, 0.0, 1.0))
+			_right_arm.rotation.z = lerpf(_right_arm.rotation.z, -1.95 - sin(_phase * 2.2) * 0.18, clampf(dt * 14.0, 0.0, 1.0))
+			_left_arm.rotation.x = 0.22
+			_right_arm.rotation.x = 0.22
 		elif anim_state == "bump":
 			_left_arm.rotation.z = 1.65 + sin(_phase * 8.0) * 0.4
 			_right_arm.rotation.z = -1.65 - sin(_phase * 8.0) * 0.4
-		elif anim_state == "racing":
+		elif anim_state in ["racing", "drift", "boost"]:
 			# Hands reaching forward toward steering wheel / handlebars!
 			_left_arm.rotation.z = 0.36
 			_right_arm.rotation.z = -0.36
@@ -260,9 +313,9 @@ func update_anim(dt: float, speed_norm: float = 0.0, steer_norm: float = 0.0) ->
 			_left_arm.rotation.x = sin(_phase * 0.8) * 0.08
 			_right_arm.rotation.x = -sin(_phase * 0.8) * 0.08
 
-	# Legs (pedaling motion when racing)
+	# Legs (pedaling motion when racing/boosting/drifting)
 	if is_instance_valid(_left_leg) and is_instance_valid(_right_leg):
-		if anim_state == "racing":
+		if anim_state in ["racing", "drift", "boost"]:
 			_left_leg.rotation.x = sin(_phase * 2.1) * 0.48
 			_right_leg.rotation.x = -sin(_phase * 2.1) * 0.48
 		elif anim_state == "celebrate":
@@ -468,6 +521,8 @@ func _rebuild() -> void:
 
 
 func _build_face(id: int, cols: int, primary_color: Color) -> void:
+	_brows.clear()
+	_mouth_grin = null
 	var s: float = block_size
 	var white_mat := _make_glossy_mat(Color("#FFFFFF"), 0.14, 0.7)
 	var pupil_mat := _make_glossy_mat(Color("#1A1E29"), 0.08, 0.85)
@@ -506,14 +561,17 @@ func _build_face(id: int, cols: int, primary_color: Color) -> void:
 		var brow := _make_box_mesh(Vector3(s * 0.32, s * 0.065, s * 0.045), brow_mat)
 		brow.position = Vector3(0.0, s * 0.31, s * 0.025)
 		_face_root.add_child(brow)
+		_brows.append({"node": brow, "base_y": brow.position.y, "base_rot": 0.0, "side": 0.0})
 	else:
 		var b_spread: float = s * (0.38 if cols >= 3 else 0.24)
 		var b_thick: float = s * (0.095 if id == 4 else 0.052)
 		for side in [-1.0, 1.0]:
 			var brow := _make_box_mesh(Vector3(s * 0.24, b_thick, s * 0.045), brow_mat)
 			brow.position = Vector3(side * b_spread, s * 0.28, s * 0.025)
-			brow.rotation.z = side * (-0.08 if id == 4 else 0.12)
+			var b_rot: float = side * (-0.08 if id == 4 else 0.12)
+			brow.rotation.z = b_rot
 			_face_root.add_child(brow)
+			_brows.append({"node": brow, "base_y": brow.position.y, "base_rot": b_rot, "side": side})
 
 	# Smile mouth (made of small glossy capsules along an arc)
 	var smile_r: float = s * (0.145 if id == 1 else (0.20 if cols >= 3 else 0.155))
@@ -538,7 +596,7 @@ func _build_face(id: int, cols: int, primary_color: Color) -> void:
 	tongue.position = Vector3(0.0, -smile_r * 0.56, s * 0.012)
 	_mouth_smile.add_child(tongue)
 
-	# Open / surprised / cheering mouth
+	# Open / surprised / airborne O-mouth
 	_mouth_open = Node3D.new()
 	_mouth_open.position = Vector3(0.0, smile_y - s * 0.04, s * 0.022)
 	_face_root.add_child(_mouth_open)
@@ -550,6 +608,23 @@ func _build_face(id: int, cols: int, primary_color: Color) -> void:
 	open_tongue.position = Vector3(0.0, -s * 0.036, s * 0.022)
 	_mouth_open.add_child(open_tongue)
 	_mouth_open.visible = false
+
+	# Wide ecstatic grin mouth (for boost / drift / celebrate)
+	_mouth_grin = Node3D.new()
+	_mouth_grin.position = Vector3(0.0, smile_y - s * 0.02, s * 0.022)
+	_face_root.add_child(_mouth_grin)
+	var grin_w: float = smile_r * 1.18
+	var grin_backing := _make_sphere_mesh(s * 0.085, mouth_mat)
+	grin_backing.scale = Vector3(1.65, 0.85, 0.36)
+	_mouth_grin.add_child(grin_backing)
+	var grin_teeth := _make_box_mesh(Vector3(grin_w * 1.15, s * 0.048, s * 0.032), white_mat)
+	grin_teeth.position = Vector3(0.0, s * 0.026, s * 0.018)
+	_mouth_grin.add_child(grin_teeth)
+	var grin_tongue := _make_sphere_mesh(s * 0.052, tongue_mat)
+	grin_tongue.scale = Vector3(1.25, 0.6, 0.45)
+	grin_tongue.position = Vector3(0.0, -s * 0.032, s * 0.020)
+	_mouth_grin.add_child(grin_tongue)
+	_mouth_grin.visible = false
 
 	# Rosy cheeks
 	var cheek_color: Color = Color("#FF8A80") if (id == 1 or id == 8) else Color("#FF7EB6")
@@ -620,9 +695,12 @@ func _add_eye_assembly(
 func _update_mouth_expression() -> void:
 	if _mouth_smile == null or _mouth_open == null:
 		return
-	var show_open: bool = anim_state in ["celebrate", "bump", "sneeze"]
-	_mouth_smile.visible = not show_open
+	var show_open: bool = anim_state in ["bump", "sneeze", "airborne"]
+	var show_grin: bool = anim_state in ["celebrate", "boost", "drift"] and _mouth_grin != null
 	_mouth_open.visible = show_open
+	if _mouth_grin != null:
+		_mouth_grin.visible = show_grin and not show_open
+	_mouth_smile.visible = not show_open and not show_grin
 
 
 func _build_accessory(

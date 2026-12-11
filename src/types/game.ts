@@ -324,7 +324,12 @@ export type ModelKey =
   | 'arch_pillar'
   | 'barrier_curb'
   | 'ramp_wedge'
-  | 'trophy_cup';
+  | 'trophy_cup'
+  | 'suspension_coil'
+  | 'grandstand_crowd'
+  | 'hot_air_balloon'
+  | 'rainbow_arch_prop'
+  | 'waterfall_cliff';
 
 export type PbrSurfaceKey = 'asphalt' | 'grass' | 'rock' | 'wood' | 'stone';
 

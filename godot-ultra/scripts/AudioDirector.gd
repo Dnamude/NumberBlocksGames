@@ -10,17 +10,32 @@ var _voice_queue: Array[String] = []
 var _voice_player: AudioStreamPlayer
 
 var _engine_player: AudioStreamPlayer
+var _engine_hi_player: AudioStreamPlayer
+var _screech_player: AudioStreamPlayer
 var _engine_wav: AudioStreamWAV
+var _engine_hi_wav: AudioStreamWAV
+var _screech_wav: AudioStreamWAV
 
 var _music_player: AudioStreamPlayer
 var _music_tracks: Dictionary = {}
+var _race_sync_stream: AudioStreamSynchronized = null
 var _music_mode: String = "menu"
 var _music_duck: float = 1.0
 var _music_target_duck: float = 1.0
+var _stem_boost: float = 0.0
+var _stem_target_boost: float = 0.0
+var _stem_final: float = 0.0
+var _stem_target_final: float = 0.0
+var _stem_voice_duck: float = 1.0
+var _stem_target_voice_duck: float = 1.0
 
 var _sfx_players: Array[AudioStreamPlayer] = []
 var _sfx_pool_idx: int = 0
 var _sfx_cache: Dictionary = {}
+var _whoosh_pool: Array[AudioStreamPlayer3D] = []
+var _whoosh_idx: int = 0
+var _whoosh_wav: AudioStreamWAV = null
+var _audio_world_parent: Node3D = null
 
 var _eng_speed: float = 0.0
 var _eng_boost: bool = false
@@ -39,6 +54,58 @@ func _ready() -> void:
 	set_music_mode("menu")
 
 
+func _exit_tree() -> void:
+	shutdown()
+
+
+func shutdown() -> void:
+	set_process(false)
+	for player in [_voice_player, _engine_player, _engine_hi_player, _screech_player, _music_player]:
+		if is_instance_valid(player):
+			player.stop()
+			player.stream = null
+	for p in _sfx_players:
+		if is_instance_valid(p):
+			p.stop()
+			p.stream = null
+	for wp in _whoosh_pool:
+		if is_instance_valid(wp):
+			wp.stop()
+			wp.stream = null
+			wp.queue_free()
+	_whoosh_pool.clear()
+	if _race_sync_stream != null:
+		for i in range(_race_sync_stream.stream_count):
+			_race_sync_stream.set_sync_stream(i, null)
+		_race_sync_stream.stream_count = 0
+		_race_sync_stream = null
+	_voice_queue.clear()
+	_music_tracks.clear()
+	_sfx_cache.clear()
+	_voice_clips.clear()
+
+
+func attach_3d_audio_parent(world_root: Node3D) -> void:
+	if _audio_world_parent == world_root and not _whoosh_pool.is_empty():
+		return
+	for wp in _whoosh_pool:
+		if is_instance_valid(wp):
+			wp.queue_free()
+	_whoosh_pool.clear()
+	_audio_world_parent = world_root
+	if not is_instance_valid(world_root):
+		return
+	for i in range(4):
+		var p3d := AudioStreamPlayer3D.new()
+		p3d.name = "PassbyWhoosh3D_%d" % i
+		p3d.doppler_tracking = AudioStreamPlayer3D.DOPPLER_TRACKING_PHYSICS_STEP
+		p3d.unit_size = 7.0
+		p3d.max_distance = 52.0
+		p3d.volume_db = -3.0
+		world_root.add_child(p3d)
+		_whoosh_pool.append(p3d)
+
+
 func _setup_players() -> void:
 	_voice_player = AudioStreamPlayer.new()
 	_voice_player.name = "VoicePlayer"
@@ -46,11 +113,21 @@ func _setup_players() -> void:
 	add_child(_voice_player)
 	_voice_player.finished.connect(_on_voice_finished)
 
-	# Pre-baked seamless looping kart engine player (0.0% per-frame GDScript CPU!)
+	# Dual-layer seamless looping kart engine + bandpass tire screech
 	_engine_player = AudioStreamPlayer.new()
 	_engine_player.name = "EnginePlayer"
 	_engine_player.volume_db = -18.0
 	add_child(_engine_player)
+
+	_engine_hi_player = AudioStreamPlayer.new()
+	_engine_hi_player.name = "EngineHiPlayer"
+	_engine_hi_player.volume_db = -28.0
+	add_child(_engine_hi_player)
+
+	_screech_player = AudioStreamPlayer.new()
+	_screech_player.name = "TireScreechPlayer"
+	_screech_player.volume_db = -40.0
+	add_child(_screech_player)
 
 	# Pre-baked seamless looping music player (0.0% per-frame GDScript CPU!)
 	_music_player = AudioStreamPlayer.new()
@@ -91,7 +168,12 @@ func _load_voice_manifest() -> void:
 
 
 func _process(dt: float) -> void:
-	_music_duck = lerpf(_music_duck, _music_target_duck, 1.0 - exp(-9.0 * dt))
+	var alpha: float = 1.0 - exp(-9.0 * maxf(0.001, dt))
+	_music_duck = lerpf(_music_duck, _music_target_duck, alpha)
+	_stem_boost = lerpf(_stem_boost, _stem_target_boost, alpha)
+	_stem_final = lerpf(_stem_final, _stem_target_final, alpha)
+	_stem_voice_duck = lerpf(_stem_voice_duck, _stem_target_voice_duck, alpha)
+
 	if is_instance_valid(_music_player):
 		var music_ok: bool = _is_music_enabled() and _music_mode != "silent"
 		if not music_ok:
@@ -99,14 +181,43 @@ func _process(dt: float) -> void:
 				_music_player.stop()
 		else:
 			if not _music_player.playing and _music_tracks.has(_music_mode):
-				_music_player.stream = _music_tracks[_music_mode] as AudioStreamWAV
+				_music_player.stream = _music_tracks[_music_mode] as AudioStream
 				_music_player.play()
-			_music_player.volume_db = linear_to_db(maxf(0.02, 0.25 * _music_duck))
+			_music_player.volume_db = linear_to_db(maxf(0.02, 0.28 * _music_duck))
+			if _music_mode == "race" and _race_sync_stream != null and _race_sync_stream.stream_count >= 4:
+				_race_sync_stream.set_sync_stream_volume(0, linear_to_db(0.90))
+				_race_sync_stream.set_sync_stream_volume(1, linear_to_db(clampf(0.86 * _stem_voice_duck, 0.16, 1.0)))
+				_race_sync_stream.set_sync_stream_volume(2, linear_to_db(clampf(0.06 + _stem_boost * 0.90, 0.001, 1.0)))
+				_race_sync_stream.set_sync_stream_volume(3, linear_to_db(clampf(0.02 + _stem_final * 0.85, 0.001, 1.0)))
 	_fill_engine_audio()
 
 
 func set_drama_duck(ducked: bool) -> void:
 	_music_target_duck = 0.22 if ducked else 1.0
+
+
+func is_voice_playing() -> bool:
+	return is_instance_valid(_voice_player) and _voice_player.playing
+
+
+func set_race_intensity(boost_active: bool, final_stretch: bool, voice_speaking: bool) -> void:
+	_stem_target_boost = 1.0 if boost_active else 0.0
+	_stem_target_final = 1.0 if final_stretch else 0.0
+	_stem_target_voice_duck = 0.35 if voice_speaking else 1.0
+
+
+func play_passby_whoosh(world_pos: Vector3, intensity: float = 1.0) -> void:
+	if not _is_sfx_enabled() or _whoosh_pool.is_empty() or _whoosh_wav == null:
+		return
+	var p3d: AudioStreamPlayer3D = _whoosh_pool[_whoosh_idx]
+	_whoosh_idx = (_whoosh_idx + 1) % _whoosh_pool.size()
+	if not is_instance_valid(p3d):
+		return
+	p3d.global_position = world_pos
+	p3d.stream = _whoosh_wav
+	p3d.pitch_scale = clampf(0.85 + intensity * 0.35, 0.78, 1.38)
+	p3d.volume_db = linear_to_db(clampf(0.32 * intensity, 0.12, 0.65))
+	p3d.play()
 
 
 func set_music_mode(mode: String) -> void:
@@ -119,7 +230,7 @@ func set_music_mode(mode: String) -> void:
 		_music_player.stop()
 		return
 	if _music_tracks.has(mode):
-		_music_player.stream = _music_tracks[mode] as AudioStreamWAV
+		_music_player.stream = _music_tracks[mode] as AudioStream
 		_music_player.play()
 
 
@@ -227,62 +338,208 @@ func play_sfx(kind: String) -> void:
 
 func _prebake_engine() -> void:
 	var sr: int = 16000
-	var base_freq: float = 80.0 # exact integer cycles in 0.5s -> 40 cycles (100% clickless seamless loop!)
+	var base_freq: float = 80.0
 	var dur: float = 0.5
 	var n: int = int(round(dur * float(sr)))
 	var data := PackedByteArray()
 	data.resize(n * 2)
+	var data_hi := PackedByteArray()
+	data_hi.resize(n * 2)
+	var data_sc := PackedByteArray()
+	data_sc.resize(n * 2)
 	for i in range(n):
 		var ph: float = float(i) / float(sr)
-		var v: float = sin(ph * TAU * base_freq) * 0.52 + sin(ph * TAU * base_freq * 2.0) * 0.28 + sin(ph * TAU * base_freq * 3.0) * 0.12
+		var v: float = sin(ph * TAU * base_freq) * 0.56 + sin(ph * TAU * base_freq * 2.0) * 0.28 + sin(ph * TAU * base_freq * 3.0) * 0.10
 		var pcm: int = clampi(int(round(v * 0.42 * 32767.0)), -32767, 32767)
 		data[i * 2] = pcm & 0xFF
 		data[i * 2 + 1] = (pcm >> 8) & 0xFF
+
+		var v_hi: float = sin(ph * TAU * base_freq * 2.0) * 0.48 + sin(ph * TAU * base_freq * 4.0) * 0.34 + sin(ph * TAU * base_freq * 6.0) * 0.16
+		var pcm_hi: int = clampi(int(round(v_hi * 0.36 * 32767.0)), -32767, 32767)
+		data_hi[i * 2] = pcm_hi & 0xFF
+		data_hi[i * 2 + 1] = (pcm_hi >> 8) & 0xFF
+
+		var chirp: float = sin(ph * TAU * 780.0) * 0.45 + sin(ph * TAU * 1190.0) * 0.32 + sin(ph * TAU * 1610.0) * 0.20
+		var trem: float = 0.72 + 0.28 * sin(ph * TAU * 22.0)
+		var pcm_sc: int = clampi(int(round(chirp * trem * 0.24 * 32767.0)), -32767, 32767)
+		data_sc[i * 2] = pcm_sc & 0xFF
+		data_sc[i * 2 + 1] = (pcm_sc >> 8) & 0xFF
+
+	_engine_wav = _wrap_loop_wav(data, sr, n)
+	_engine_hi_wav = _wrap_loop_wav(data_hi, sr, n)
+	_screech_wav = _wrap_loop_wav(data_sc, sr, n)
+	if is_instance_valid(_engine_player):
+		_engine_player.stream = _engine_wav
+	if is_instance_valid(_engine_hi_player):
+		_engine_hi_player.stream = _engine_hi_wav
+	if is_instance_valid(_screech_player):
+		_screech_player.stream = _screech_wav
+
+	# Pre-bake air-whoosh WAV for 3D Doppler pass-bys
+	var w_dur: float = 0.45
+	var w_n: int = int(round(w_dur * float(sr)))
+	var w_data := PackedByteArray()
+	w_data.resize(w_n * 2)
+	var phase_w: float = 0.0
+	for i in range(w_n):
+		var u: float = float(i) / float(w_n)
+		var f_w: float = lerpf(420.0, 155.0, u)
+		phase_w += f_w / float(sr)
+		var env_w: float = sin(u * PI)
+		var hiss: float = sin(float(i) * 0.61) * 0.35 + sin(phase_w * TAU) * 0.65
+		var iv: int = clampi(int(hiss * env_w * 0.42 * 32767.0), -32767, 32767)
+		w_data[i * 2] = iv & 0xFF
+		w_data[i * 2 + 1] = (iv >> 8) & 0xFF
+	var ww := AudioStreamWAV.new()
+	ww.format = AudioStreamWAV.FORMAT_16_BITS
+	ww.mix_rate = sr
+	ww.data = w_data
+	_whoosh_wav = ww
+
+
+func _wrap_loop_wav(data: PackedByteArray, sr: int, n_samples: int) -> AudioStreamWAV:
 	var wav := AudioStreamWAV.new()
 	wav.format = AudioStreamWAV.FORMAT_16_BITS
 	wav.mix_rate = sr
 	wav.stereo = false
 	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
 	wav.loop_begin = 0
-	wav.loop_end = n
+	wav.loop_end = n_samples
 	wav.data = data
-	_engine_wav = wav
-	if is_instance_valid(_engine_player):
-		_engine_player.stream = _engine_wav
+	return wav
 
 
 func _fill_engine_audio() -> void:
 	var sfx_ok: bool = _is_sfx_enabled() and _eng_active
 	if not sfx_ok:
-		if _engine_player.playing:
-			_engine_player.stop()
+		for pl in [_engine_player, _engine_hi_player, _screech_player]:
+			if is_instance_valid(pl) and pl.playing:
+				pl.stop()
 		return
 	if _engine_wav == null:
 		return
 	if not _engine_player.playing:
 		_engine_player.stream = _engine_wav
 		_engine_player.play()
+	if is_instance_valid(_engine_hi_player) and not _engine_hi_player.playing:
+		_engine_hi_player.stream = _engine_hi_wav
+		_engine_hi_player.play()
+
 	var target_freq: float = 48.0 + _eng_speed * 3.1
 	if _eng_boost:
 		target_freq *= 1.32
 	if _eng_airborne:
 		target_freq *= 1.15
-	_engine_player.pitch_scale = clampf(target_freq / 80.0, 0.55, 2.6)
-	var amp: float = clampf(0.08 + (_eng_speed / 35.0) * 0.18 + _eng_slip * 0.08, 0.05, 0.32)
+	var p_scale: float = clampf(target_freq / 80.0, 0.55, 2.6)
+	_engine_player.pitch_scale = p_scale
+	var amp: float = clampf(0.08 + (_eng_speed / 35.0) * 0.16, 0.05, 0.28)
 	_engine_player.volume_db = linear_to_db(amp)
+
+	if is_instance_valid(_engine_hi_player):
+		_engine_hi_player.pitch_scale = p_scale * 1.12
+		var hi_amp: float = clampf((_eng_speed / 34.0) * 0.14 + (0.08 if _eng_boost else 0.0), 0.005, 0.24)
+		_engine_hi_player.volume_db = linear_to_db(hi_amp)
+
+	if is_instance_valid(_screech_player):
+		var want_screech: bool = _eng_slip > 0.20 and not _eng_airborne and _eng_speed > 5.0
+		if want_screech:
+			if not _screech_player.playing:
+				_screech_player.stream = _screech_wav
+				_screech_player.play()
+			_screech_player.pitch_scale = lerpf(0.88, 1.24, _eng_slip)
+			_screech_player.volume_db = linear_to_db(clampf((_eng_slip - 0.18) * 0.20, 0.01, 0.18))
+		elif _screech_player.playing:
+			_screech_player.stop()
 
 
 func _prebake_music() -> void:
 	_music_tracks["menu"] = _make_music_loop_wav(104.0, [392.0, 523.25, 659.25, 523.25, 440.0, 523.25, 587.33, 493.88])
-	_music_tracks["race"] = _make_music_loop_wav(128.0, [523.25, 659.25, 783.99, 659.25, 880.0, 783.99, 659.25, 587.33])
 	_music_tracks["podium"] = _make_music_loop_wav(118.0, [523.25, 659.25, 783.99, 1046.5, 880.0, 1046.5, 783.99, 1046.5])
+	_race_sync_stream = _build_synchronized_race_stems()
+	_music_tracks["race"] = _race_sync_stream
+
+
+func _build_synchronized_race_stems() -> AudioStreamSynchronized:
+	var sr: int = 16000
+	var bpm: float = 128.0
+	var beat_sec: float = 60.0 / bpm
+	var half_beat: float = beat_sec * 0.5
+	var total_steps: int = 16
+	var dur: float = float(total_steps) * half_beat
+	var total_samples: int = int(round(dur * float(sr)))
+	var bass_notes: Array[float] = [130.81, 130.81, 174.61, 196.0]
+	var melody_notes: Array[float] = [523.25, 659.25, 783.99, 659.25, 880.0, 783.99, 659.25, 587.33]
+	var brass_notes: Array[float] = [261.63, 329.63, 392.0, 349.23]
+	var final_arp: Array[float] = [1046.5, 1318.5, 1567.98, 1318.5]
+
+	var d0 := PackedByteArray()
+	var d1 := PackedByteArray()
+	var d2 := PackedByteArray()
+	var d3 := PackedByteArray()
+	d0.resize(total_samples * 2)
+	d1.resize(total_samples * 2)
+	d2.resize(total_samples * 2)
+	d3.resize(total_samples * 2)
+
+	for i in range(total_samples):
+		var t: float = float(i) / float(sr)
+		var beat_pos: float = t / half_beat
+		var step: int = int(floor(beat_pos))
+		var frac: float = beat_pos - float(step)
+
+		# Stem 0: Bass + crisp beat kick/hi-hat
+		var bass_f: float = bass_notes[(step / 4) % bass_notes.size()]
+		var env_b: float = exp(-fmod(beat_pos, 2.0) * 3.0)
+		var kick_t: float = fmod(beat_pos, 2.0)
+		var kick: float = sin(clampf(1.0 - kick_t, 0.0, 1.0) * 14.0 * TAU) * exp(-kick_t * 11.0) * 0.35
+		var s0: float = clampf((sin(t * bass_f * TAU) * env_b * 0.62 + kick) * 0.42, -0.95, 0.95)
+
+		# Stem 1: Bright Toy-Box Lead Melody
+		var mel_f: float = melody_notes[step % melody_notes.size()]
+		var env_m: float = exp(-frac * 5.0)
+		var mel_wave: float = sin(t * mel_f * TAU) * 0.65 + sin(t * mel_f * 2.0 * TAU) * 0.22
+		var s1: float = clampf(mel_wave * env_m * 0.36, -0.95, 0.95)
+
+		# Stem 2: Turbo Brass Punch (Boost Layer)
+		var br_f: float = brass_notes[(step / 2) % brass_notes.size()]
+		var env_br: float = exp(-fmod(beat_pos, 1.0) * 4.0)
+		var br_wave: float = sin(t * br_f * TAU) * 0.5 + sin(t * br_f * 1.5 * TAU) * 0.32 + sin(t * br_f * 2.0 * TAU) * 0.22
+		var s2: float = clampf(br_wave * env_br * 0.34, -0.95, 0.95)
+
+		# Stem 3: Final Stretch Double-Time Sparkle Arpeggio
+		var sub_step: int = int(floor(beat_pos * 2.0))
+		var sub_frac: float = fmod(beat_pos * 2.0, 1.0)
+		var fa_f: float = final_arp[sub_step % final_arp.size()]
+		var env_f: float = exp(-sub_frac * 6.5)
+		var s3: float = clampf(sin(t * fa_f * TAU) * env_f * 0.30, -0.95, 0.95)
+
+		var iv0: int = clampi(int(s0 * 32767.0), -32768, 32767)
+		var iv1: int = clampi(int(s1 * 32767.0), -32768, 32767)
+		var iv2: int = clampi(int(s2 * 32767.0), -32768, 32767)
+		var iv3: int = clampi(int(s3 * 32767.0), -32768, 32767)
+		d0[i * 2] = iv0 & 0xFF; d0[i * 2 + 1] = (iv0 >> 8) & 0xFF
+		d1[i * 2] = iv1 & 0xFF; d1[i * 2 + 1] = (iv1 >> 8) & 0xFF
+		d2[i * 2] = iv2 & 0xFF; d2[i * 2 + 1] = (iv2 >> 8) & 0xFF
+		d3[i * 2] = iv3 & 0xFF; d3[i * 2 + 1] = (iv3 >> 8) & 0xFF
+
+	var sync := AudioStreamSynchronized.new()
+	sync.stream_count = 4
+	sync.set_sync_stream(0, _wrap_loop_wav(d0, sr, total_samples))
+	sync.set_sync_stream(1, _wrap_loop_wav(d1, sr, total_samples))
+	sync.set_sync_stream(2, _wrap_loop_wav(d2, sr, total_samples))
+	sync.set_sync_stream(3, _wrap_loop_wav(d3, sr, total_samples))
+	sync.set_sync_stream_volume(0, linear_to_db(0.90))
+	sync.set_sync_stream_volume(1, linear_to_db(0.86))
+	sync.set_sync_stream_volume(2, linear_to_db(0.06))
+	sync.set_sync_stream_volume(3, linear_to_db(0.02))
+	return sync
 
 
 func _make_music_loop_wav(bpm: float, melody_notes: Array) -> AudioStreamWAV:
 	var sr: int = 16000
 	var beat_sec: float = 60.0 / bpm
 	var half_beat: float = beat_sec * 0.5
-	var total_steps: int = 16 # 2 full 8-step bars -> seamless loop!
+	var total_steps: int = 16
 	var dur: float = float(total_steps) * half_beat
 	var total_samples: int = int(round(dur * float(sr)))
 	var bass_notes: Array[float] = [130.81, 130.81, 174.61, 196.0]
@@ -304,16 +561,7 @@ func _make_music_loop_wav(bpm: float, melody_notes: Array) -> AudioStreamWAV:
 		var iv: int = clampi(int(s_val * 32767.0), -32768, 32767)
 		data[i * 2] = iv & 0xFF
 		data[i * 2 + 1] = (iv >> 8) & 0xFF
-
-	var wav := AudioStreamWAV.new()
-	wav.format = AudioStreamWAV.FORMAT_16_BITS
-	wav.mix_rate = sr
-	wav.stereo = false
-	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
-	wav.loop_begin = 0
-	wav.loop_end = total_samples
-	wav.data = data
-	return wav
+	return _wrap_loop_wav(data, sr, total_samples)
 
 
 func _prebake_sfx() -> void:
