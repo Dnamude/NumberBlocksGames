@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { COURSE_LAYOUT_SPECS, NUMBERBLOCK_SPECS } from '../data/numberblocks';
+import { isSoftwareGpuDetected } from '../platform/capabilities';
 import {
   CountArchBehavior,
   CountTargetSetting,
@@ -81,6 +82,96 @@ const BLOB_COLORS = [
   '#EC407A',
 ];
 
+let cachedBlobBodyGeom: THREE.SphereGeometry | null = null;
+let cachedBlobEarGeom: THREE.SphereGeometry | null = null;
+const blobFaceMatCache = new Map<string, THREE.MeshStandardMaterial>();
+const blobEarMatCache = new Map<string, THREE.MeshStandardMaterial>();
+
+function getSharedBlobBodyGeometry(): THREE.SphereGeometry {
+  if (!cachedBlobBodyGeom) {
+    cachedBlobBodyGeom = new THREE.SphereGeometry(0.72, 12, 10);
+    cachedBlobBodyGeom.userData.sharedAsset = true;
+  }
+  return cachedBlobBodyGeom;
+}
+
+function getSharedBlobEarGeometry(): THREE.SphereGeometry {
+  if (!cachedBlobEarGeom) {
+    cachedBlobEarGeom = new THREE.SphereGeometry(0.22, 8, 6);
+    cachedBlobEarGeom.userData.sharedAsset = true;
+  }
+  return cachedBlobEarGeom;
+}
+
+function getSharedBlobFaceMaterial(colorHex: string): THREE.MeshStandardMaterial {
+  const key = colorHex.toUpperCase();
+  const cached = blobFaceMatCache.get(key);
+  if (cached) return cached;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = colorHex;
+    ctx.fillRect(0, 0, 128, 64);
+
+    for (const dx of [-7.5, 7.5]) {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.ellipse(64 + dx, 27, 4.2, 5.4, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#111111';
+      ctx.beginPath();
+      ctx.ellipse(64 + dx, 27.5, 2.2, 2.9, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(64 + dx - 0.8, 25.8, 0.85, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = 2.0;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(64, 34, 6.0, 0.2 * Math.PI, 0.8 * Math.PI);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData.sharedAsset = true;
+  tex.needsUpdate = true;
+
+  const mat = new THREE.MeshStandardMaterial({
+    color: '#FFFFFF',
+    map: tex,
+    roughness: 0.24,
+    metalness: 0.06,
+  });
+  mat.userData.sharedAsset = true;
+  blobFaceMatCache.set(key, mat);
+  return mat;
+}
+
+function getSharedBlobEarMaterial(colorHex: string): THREE.MeshStandardMaterial {
+  const key = colorHex.toUpperCase();
+  const cached = blobEarMatCache.get(key);
+  if (cached) return cached;
+
+  const mat = new THREE.MeshStandardMaterial({
+    color: colorHex,
+    roughness: 0.24,
+    metalness: 0.06,
+  });
+  mat.userData.sharedAsset = true;
+  blobEarMatCache.set(key, mat);
+  return mat;
+}
+
 interface ShadowDiscSpec {
   position: THREE.Vector3;
   radius: number;
@@ -161,7 +252,7 @@ export class RallyTrack {
     poleMat: THREE.MeshStandardMaterial;
     cordMat: THREE.MeshStandardMaterial;
     goldMat: THREE.MeshStandardMaterial;
-    flagMats: THREE.MeshStandardMaterial[];
+    flagInstMat: THREE.MeshStandardMaterial;
     poleGeom: THREE.CylinderGeometry;
     capGeom: THREE.SphereGeometry;
     flagGeom: THREE.ConeGeometry;
@@ -270,96 +361,98 @@ export class RallyTrack {
   public refreshPbrAndProps(): void {
     if (this.disposed) return;
 
-    const asphaltPbr = AssetLibrary.getPbrSet('asphalt');
-    if (asphaltPbr && this.roadMaterial && !this.roadMaterial.normalMap) {
-      const nTex = asphaltPbr.normal.clone();
-      nTex.userData.sharedAsset = false;
-      nTex.channel = 1;
-      nTex.wrapS = THREE.RepeatWrapping;
-      nTex.wrapT = THREE.RepeatWrapping;
-      nTex.needsUpdate = true;
+    if (!isSoftwareGpuDetected()) {
+      const asphaltPbr = AssetLibrary.getPbrSet('asphalt');
+      if (asphaltPbr && this.roadMaterial && !this.roadMaterial.normalMap) {
+        const nTex = asphaltPbr.normal.clone();
+        nTex.userData.sharedAsset = false;
+        nTex.channel = 1;
+        nTex.wrapS = THREE.RepeatWrapping;
+        nTex.wrapT = THREE.RepeatWrapping;
+        nTex.needsUpdate = true;
 
-      const rTex = asphaltPbr.roughness.clone();
-      rTex.userData.sharedAsset = false;
-      rTex.channel = 1;
-      rTex.wrapS = THREE.RepeatWrapping;
-      rTex.wrapT = THREE.RepeatWrapping;
-      rTex.needsUpdate = true;
+        const rTex = asphaltPbr.roughness.clone();
+        rTex.userData.sharedAsset = false;
+        rTex.channel = 1;
+        rTex.wrapS = THREE.RepeatWrapping;
+        rTex.wrapT = THREE.RepeatWrapping;
+        rTex.needsUpdate = true;
 
-      this.extraDisposableTextures.push(nTex, rTex);
-      if (this.roadMaterial.bumpMap && !AssetLibrary.isSharedAsset(this.roadMaterial.bumpMap)) {
-        this.extraDisposableTextures.push(this.roadMaterial.bumpMap);
-      }
-      this.roadMaterial.bumpMap = null;
-      this.roadMaterial.normalMap = nTex;
-      this.roadMaterial.normalScale.set(0.8, 0.8);
-      this.roadMaterial.roughnessMap = rTex;
-      this.roadMaterial.roughness = 0.92;
-      this.roadMaterial.needsUpdate = true;
-    }
-
-    if (this.courseLayout === 'classic') {
-      const grassPbr = AssetLibrary.getPbrSet('grass');
-      if (grassPbr && this.grassMaterial && !this.grassMaterial.normalMap) {
-        if (this.grassMaterial.map && !AssetLibrary.isSharedAsset(this.grassMaterial.map)) {
-          this.extraDisposableTextures.push(this.grassMaterial.map);
+        this.extraDisposableTextures.push(nTex, rTex);
+        if (this.roadMaterial.bumpMap && !AssetLibrary.isSharedAsset(this.roadMaterial.bumpMap)) {
+          this.extraDisposableTextures.push(this.roadMaterial.bumpMap);
         }
-        this.grassMaterial.map = grassPbr.albedo;
-        this.grassMaterial.normalMap = grassPbr.normal;
-        this.grassMaterial.normalScale.set(0.55, 0.55);
-        this.grassMaterial.roughnessMap = grassPbr.roughness;
-        this.grassMaterial.roughness = 0.9;
-        this.grassMaterial.needsUpdate = true;
+        this.roadMaterial.bumpMap = null;
+        this.roadMaterial.normalMap = nTex;
+        this.roadMaterial.normalScale.set(0.8, 0.8);
+        this.roadMaterial.roughnessMap = rTex;
+        this.roadMaterial.roughness = 0.92;
+        this.roadMaterial.needsUpdate = true;
       }
-    } else if (this.courseLayout === 'grand-prix') {
+
+      if (this.courseLayout === 'classic') {
+        const grassPbr = AssetLibrary.getPbrSet('grass');
+        if (grassPbr && this.grassMaterial && !this.grassMaterial.normalMap) {
+          if (this.grassMaterial.map && !AssetLibrary.isSharedAsset(this.grassMaterial.map)) {
+            this.extraDisposableTextures.push(this.grassMaterial.map);
+          }
+          this.grassMaterial.map = grassPbr.albedo;
+          this.grassMaterial.normalMap = grassPbr.normal;
+          this.grassMaterial.normalScale.set(0.55, 0.55);
+          this.grassMaterial.roughnessMap = grassPbr.roughness;
+          this.grassMaterial.roughness = 0.9;
+          this.grassMaterial.needsUpdate = true;
+        }
+      } else if (this.courseLayout === 'grand-prix') {
+        const rockPbr = AssetLibrary.getPbrSet('rock');
+        if (rockPbr && this.grassMaterial && !this.grassMaterial.normalMap) {
+          this.grassMaterial.normalMap = rockPbr.normal;
+          this.grassMaterial.normalScale.set(0.55, 0.55);
+          this.grassMaterial.roughnessMap = rockPbr.roughness;
+          this.grassMaterial.roughness = 0.92;
+          this.grassMaterial.needsUpdate = true;
+        }
+      }
+
       const rockPbr = AssetLibrary.getPbrSet('rock');
-      if (rockPbr && this.grassMaterial && !this.grassMaterial.normalMap) {
-        this.grassMaterial.normalMap = rockPbr.normal;
-        this.grassMaterial.normalScale.set(0.55, 0.55);
-        this.grassMaterial.roughnessMap = rockPbr.roughness;
-        this.grassMaterial.roughness = 0.92;
-        this.grassMaterial.needsUpdate = true;
+      if (rockPbr) {
+        for (const mat of this.cliffMaterials) {
+          if (mat.normalMap) continue;
+          mat.map = rockPbr.albedo;
+          mat.normalMap = rockPbr.normal;
+          mat.normalScale.set(0.75, 0.75);
+          mat.roughnessMap = rockPbr.roughness;
+          mat.flatShading = false;
+          mat.needsUpdate = true;
+        }
+        for (const mat of this.rockMaterials) {
+          if (mat.normalMap) continue;
+          mat.map = rockPbr.albedo;
+          mat.normalMap = rockPbr.normal;
+          mat.normalScale.set(0.75, 0.75);
+          mat.roughnessMap = rockPbr.roughness;
+          mat.flatShading = false;
+          mat.needsUpdate = true;
+        }
       }
-    }
 
-    const rockPbr = AssetLibrary.getPbrSet('rock');
-    if (rockPbr) {
-      for (const mat of this.cliffMaterials) {
-        if (mat.normalMap) continue;
-        mat.map = rockPbr.albedo;
-        mat.normalMap = rockPbr.normal;
-        mat.normalScale.set(0.75, 0.75);
-        mat.roughnessMap = rockPbr.roughness;
-        mat.flatShading = false;
-        mat.needsUpdate = true;
-      }
-      for (const mat of this.rockMaterials) {
-        if (mat.normalMap) continue;
-        mat.map = rockPbr.albedo;
-        mat.normalMap = rockPbr.normal;
-        mat.normalScale.set(0.75, 0.75);
-        mat.roughnessMap = rockPbr.roughness;
-        mat.flatShading = false;
-        mat.needsUpdate = true;
-      }
-    }
-
-    const woodPbr = AssetLibrary.getPbrSet('wood');
-    if (woodPbr) {
-      for (const mat of this.woodMaterials) {
-        if (mat.normalMap) continue;
-        mat.map = woodPbr.albedo;
-        mat.normalMap = woodPbr.normal;
-        mat.normalScale.set(0.65, 0.65);
-        mat.roughnessMap = woodPbr.roughness;
-        mat.needsUpdate = true;
-      }
-      for (const mat of this.rampDeckMaterials) {
-        if (mat.normalMap) continue;
-        mat.normalMap = woodPbr.normal;
-        mat.normalScale.set(0.55, 0.55);
-        mat.roughnessMap = woodPbr.roughness;
-        mat.needsUpdate = true;
+      const woodPbr = AssetLibrary.getPbrSet('wood');
+      if (woodPbr) {
+        for (const mat of this.woodMaterials) {
+          if (mat.normalMap) continue;
+          mat.map = woodPbr.albedo;
+          mat.normalMap = woodPbr.normal;
+          mat.normalScale.set(0.65, 0.65);
+          mat.roughnessMap = woodPbr.roughness;
+          mat.needsUpdate = true;
+        }
+        for (const mat of this.rampDeckMaterials) {
+          if (mat.normalMap) continue;
+          mat.normalMap = woodPbr.normal;
+          mat.normalScale.set(0.55, 0.55);
+          mat.roughnessMap = woodPbr.roughness;
+          mat.needsUpdate = true;
+        }
       }
     }
 
@@ -388,6 +481,7 @@ export class RallyTrack {
 
     if (
       !this.hasSculptedBarriers &&
+      !isSoftwareGpuDetected() &&
       this.gpBarriersGroup &&
       this.courseLayout === 'grand-prix' &&
       this.gpBarrierTransforms.length > 0 &&
@@ -691,16 +785,19 @@ export class RallyTrack {
     roadRoughnessTex.wrapT = THREE.RepeatWrapping;
     roadRoughnessTex.repeat.set(1, 1.4);
 
-    const roadBumpTex = createAsphaltBumpTexture();
-    roadBumpTex.wrapS = THREE.RepeatWrapping;
-    roadBumpTex.wrapT = THREE.RepeatWrapping;
-    roadBumpTex.repeat.set(3, 5);
+    const useBump = !isSoftwareGpuDetected();
+    let roadBumpTex: THREE.CanvasTexture | undefined;
+    if (useBump) {
+      roadBumpTex = createAsphaltBumpTexture();
+      roadBumpTex.wrapS = THREE.RepeatWrapping;
+      roadBumpTex.wrapT = THREE.RepeatWrapping;
+      roadBumpTex.repeat.set(3, 5);
+    }
 
     const roadMat = new THREE.MeshStandardMaterial({
       map: roadTex,
       roughnessMap: roadRoughnessTex,
-      bumpMap: roadBumpTex,
-      bumpScale: 0.04,
+      ...(roadBumpTex ? { bumpMap: roadBumpTex, bumpScale: 0.04 } : {}),
       roughness: 1.0,
       metalness: 0.05,
     });
@@ -1319,16 +1416,32 @@ export class RallyTrack {
     const pennantColors = ['#FF4B4B', '#FF9800', '#FFEB3B', '#4CAF50', '#29B6F6', '#AB47BC'];
     const pennantGeom = new THREE.ConeGeometry(0.55, 1.15, 3);
     const maxPennantIdx = Math.floor((span - 1.2) / 1.35);
+    const pennantIndices: number[] = [];
     for (let i = -maxPennantIdx; i <= maxPennantIdx; i++) {
       if (Math.abs(i) <= 2) continue;
-      const mat = new THREE.MeshStandardMaterial({
-        color: pennantColors[Math.abs(i) % pennantColors.length],
+      pennantIndices.push(i);
+    }
+    if (pennantIndices.length > 0) {
+      const whitePennantMat = new THREE.MeshStandardMaterial({
+        color: '#FFFFFF',
         roughness: 0.4,
       });
-      const pennant = new THREE.Mesh(pennantGeom, mat);
-      pennant.rotation.x = Math.PI;
-      pennant.position.set(i * 1.35, 9.5, 0);
-      gantry.add(pennant);
+      const pennantInst = new THREE.InstancedMesh(pennantGeom, whitePennantMat, pennantIndices.length);
+      const dummy = new THREE.Object3D();
+      const tint = new THREE.Color();
+      for (let k = 0; k < pennantIndices.length; k++) {
+        const idx = pennantIndices[k];
+        dummy.position.set(idx * 1.35, 9.5, 0);
+        dummy.rotation.set(Math.PI, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        pennantInst.setMatrixAt(k, dummy.matrix);
+        tint.set(pennantColors[Math.abs(idx) % pennantColors.length]);
+        pennantInst.setColorAt(k, tint);
+      }
+      pennantInst.instanceMatrix.needsUpdate = true;
+      if (pennantInst.instanceColor) pennantInst.instanceColor.needsUpdate = true;
+      gantry.add(pennantInst);
     }
 
     // Major Three's Red-and-Yellow Wooden Commentary Booth on the right sideline
@@ -1350,9 +1463,11 @@ export class RallyTrack {
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     });
-    const sideBarGeom = new THREE.PlaneGeometry(0.28, 2.2);
-    const frontBarGeom = new THREE.PlaneGeometry(3.2, 0.28);
+    const unitPlaneGeom = new THREE.PlaneGeometry(1, 1);
     const numDecalGeom = new THREE.PlaneGeometry(1.75, 1.75);
+    const barMatrices: THREE.Matrix4[] = [];
+    const barObj = new THREE.Object3D();
+    const m4 = new THREE.Matrix4();
 
     for (let slot = 0; slot < 10; slot++) {
       const gridS = 59 - slot * 5.0; // 59, 54, 49, 44, 39, 34, 29, 24, 19, 14
@@ -1363,20 +1478,21 @@ export class RallyTrack {
       this.orientToTrack(boxGroup, gSmp);
       boxGroup.position.addScaledVector(gSmp.right, laneX);
       boxGroup.position.addScaledVector(gSmp.up, 0.045);
+      boxGroup.updateMatrix();
 
-      // F1 U-bracket: front horizontal bar + left/right side arms
-      const frontBar = new THREE.Mesh(frontBarGeom, gridMat);
-      frontBar.rotation.x = -Math.PI / 2;
-      frontBar.position.set(0, 0, 1.45);
-      frontBar.userData.skipAO = true;
-      boxGroup.add(frontBar);
+      // F1 U-bracket: front horizontal bar + left/right side arms batched in world space
+      barObj.position.set(0, 0, 1.45);
+      barObj.rotation.set(-Math.PI / 2, 0, 0);
+      barObj.scale.set(3.2, 0.28, 1);
+      barObj.updateMatrix();
+      barMatrices.push(m4.multiplyMatrices(boxGroup.matrix, barObj.matrix).clone());
 
       for (const side of [-1, 1]) {
-        const sideBar = new THREE.Mesh(sideBarGeom, gridMat);
-        sideBar.rotation.x = -Math.PI / 2;
-        sideBar.position.set(side * 1.46, 0, 0.49);
-        sideBar.userData.skipAO = true;
-        boxGroup.add(sideBar);
+        barObj.position.set(side * 1.46, 0, 0.49);
+        barObj.rotation.set(-Math.PI / 2, 0, 0);
+        barObj.scale.set(0.28, 2.2, 1);
+        barObj.updateMatrix();
+        barMatrices.push(m4.multiplyMatrices(boxGroup.matrix, barObj.matrix).clone());
       }
 
       // Crisp P1..P10 painted slot label
@@ -1409,6 +1525,11 @@ export class RallyTrack {
       boxGroup.add(numDecal);
 
       this.group.add(boxGroup);
+    }
+
+    const barsInst = this.createInstancedBatch(unitPlaneGeom, gridMat, barMatrices, null, false, false);
+    if (barsInst) {
+      barsInst.userData.skipAO = true;
     }
   }
 
@@ -1601,6 +1722,13 @@ export class RallyTrack {
     });
 
     const towerFracs = [s - 62, s - 22];
+    const mastGeom = new THREE.CylinderGeometry(0.32, 0.52, 16.5, 12);
+    const bankFrameGeom = new THREE.BoxGeometry(4.6, 2.2, 0.75);
+    const lampGeom = new THREE.BoxGeometry(0.75, 0.65, 0.25);
+    const lampMatrices: THREE.Matrix4[] = [];
+    const lampLocalObj = new THREE.Object3D();
+    const lampMat4 = new THREE.Matrix4();
+
     for (const ts of towerFracs) {
       const tSample = this.sampleAt(ts);
       for (const side of [-1, 1]) {
@@ -1608,65 +1736,83 @@ export class RallyTrack {
         const pos = tSample.position.clone().addScaledVector(tSample.right, side * (this.roadHalfWidth + 10.5));
         tower.position.copy(pos);
         tower.rotation.y = Math.atan2(tSample.tangent.x, tSample.tangent.z) + (side === 1 ? -0.45 : 0.45);
+        tower.updateMatrix();
 
-        const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.52, 16.5, 12), poleSteelMat);
+        const mast = new THREE.Mesh(mastGeom, poleSteelMat);
         mast.position.y = 8.25;
         mast.castShadow = true;
         tower.add(mast);
 
-        const bankFrame = new THREE.Mesh(new THREE.BoxGeometry(4.6, 2.2, 0.75), stadiumHousingMat);
+        const bankFrame = new THREE.Mesh(bankFrameGeom, stadiumHousingMat);
         bankFrame.position.set(0, 16.4, 0);
         bankFrame.rotation.x = 0.28;
         tower.add(bankFrame);
 
         for (let lx = -1.5; lx <= 1.5; lx += 1.0) {
           for (let ly = -0.45; ly <= 0.45; ly += 0.9) {
-            const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.65, 0.25), stadiumLampMat);
-            lamp.position.set(lx, 16.4 + ly, -0.35);
-            lamp.rotation.x = 0.28;
-            tower.add(lamp);
+            lampLocalObj.position.set(lx, 16.4 + ly, -0.35);
+            lampLocalObj.rotation.set(0.28, 0, 0);
+            lampLocalObj.scale.setScalar(1);
+            lampLocalObj.updateMatrix();
+            lampMat4.multiplyMatrices(tower.matrix, lampLocalObj.matrix);
+            lampMatrices.push(lampMat4.clone());
           }
         }
         this.group.add(tower);
         this.addWorldContactShadow(pos, 1.5);
       }
     }
+    this.createInstancedBatch(lampGeom, stadiumLampMat, lampMatrices, null, false, false);
 
     // Colorful curbside Grand Prix banner flags along the final 80m before the finish arch
     const flagColors = ['#E53935', '#FB8C00', '#FDD835', '#43A047', '#29B6F6', '#AB47BC'];
-    const bannerMats = flagColors.map(
-      (col) =>
-        new THREE.MeshStandardMaterial({
-          color: col,
-          roughness: 0.38,
-          side: THREE.DoubleSide,
-        })
-    );
+    const whiteBannerMat = new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      roughness: 0.38,
+      side: THREE.DoubleSide,
+    });
     const flagPoleGeom = new THREE.CylinderGeometry(0.08, 0.1, 4.8, 8);
     const bannerClothGeom = new THREE.PlaneGeometry(1.15, 2.35);
+    const flagPoleMatrices: THREE.Matrix4[] = [];
+    const flagClothMatrices: THREE.Matrix4[] = [];
+    const flagClothColors: THREE.Color[] = [];
+    const flagAnchorObj = new THREE.Object3D();
+    const flagPartObj = new THREE.Object3D();
+    const flagMat4 = new THREE.Matrix4();
+
     for (let i = 0; i < 8; i++) {
       const fs = s - 78 + i * 10;
       const fSample = this.sampleAt(fs);
       for (const side of [-1, 1]) {
-        const flagGroup = new THREE.Group();
         const pos = fSample.position.clone().addScaledVector(fSample.right, side * (this.roadHalfWidth + 1.85));
-        flagGroup.position.copy(pos);
-        flagGroup.rotation.y = Math.atan2(fSample.tangent.x, fSample.tangent.z);
+        flagAnchorObj.position.copy(pos);
+        flagAnchorObj.rotation.set(0, Math.atan2(fSample.tangent.x, fSample.tangent.z), 0);
+        flagAnchorObj.scale.setScalar(1);
+        flagAnchorObj.updateMatrix();
 
-        const pole = new THREE.Mesh(flagPoleGeom, poleSteelMat);
-        pole.position.y = 2.4;
-        flagGroup.add(pole);
+        flagPartObj.position.set(0, 2.4, 0);
+        flagPartObj.rotation.set(0, 0, 0);
+        flagPartObj.scale.setScalar(1);
+        flagPartObj.updateMatrix();
+        flagPoleMatrices.push(flagMat4.multiplyMatrices(flagAnchorObj.matrix, flagPartObj.matrix).clone());
 
-        const cloth = new THREE.Mesh(
-          bannerClothGeom,
-          bannerMats[(i + (side > 0 ? 3 : 0)) % bannerMats.length]
-        );
-        cloth.position.set(side * -0.62, 3.45, 0);
-        flagGroup.add(cloth);
-
-        this.group.add(flagGroup);
+        flagPartObj.position.set(side * -0.62, 3.45, 0);
+        flagPartObj.rotation.set(0, 0, 0);
+        flagPartObj.scale.setScalar(1);
+        flagPartObj.updateMatrix();
+        flagClothMatrices.push(flagMat4.multiplyMatrices(flagAnchorObj.matrix, flagPartObj.matrix).clone());
+        flagClothColors.push(new THREE.Color(flagColors[(i + (side > 0 ? 3 : 0)) % flagColors.length]));
       }
     }
+    this.createInstancedBatch(flagPoleGeom, poleSteelMat, flagPoleMatrices, null, false, false);
+    this.createInstancedBatch(
+      bannerClothGeom,
+      whiteBannerMat,
+      flagClothMatrices,
+      flagClothColors,
+      false,
+      false
+    );
 
     // Golden Numberblock Rally Trophy on Podium Pedestal past the finish line
     const podiumSample = this.sampleAt(s + 22);
@@ -1776,7 +1922,7 @@ export class RallyTrack {
         row % 2 === 0 ? plankMat : stepMat
       );
       bench.position.set(0, 0.5 + row * 0.9, -row * 1.45);
-      bench.castShadow = true;
+      bench.castShadow = false;
       bench.receiveShadow = true;
       g.add(bench);
     }
@@ -1785,7 +1931,7 @@ export class RallyTrack {
       const row = i % 3;
       const col = Math.floor(i / 3);
       const colColor = BLOB_COLORS[i % BLOB_COLORS.length];
-      const blob = this.createNumberblobMesh(colColor, 0.65);
+      const blob = this.createNumberblobMesh(colColor, 0.65, true);
       const bx = -3.8 + col * 3.1 + (row % 2) * 0.8;
       const by = 0.8 + row * 0.9;
       const bz = -row * 1.45;
@@ -2024,6 +2170,10 @@ export class RallyTrack {
   }
 
   private buildAliveHeroProps(riverS: number): void {
+    if (isSoftwareGpuDetected()) {
+      this.hasAliveHeroProps = true;
+      return;
+    }
     if (!AssetLibrary.getModelScene('hot_air_balloon')) {
       return;
     }
@@ -2050,7 +2200,10 @@ export class RallyTrack {
     for (let idx = 0; idx < balloonSpecs.length; idx++) {
       const bs = balloonSpecs[idx];
       const smp = this.sampleAt(this.length * bs.frac);
-      const bNode = AssetLibrary.getModelClone('hot_air_balloon');
+      const bNode = AssetLibrary.getModelClone('hot_air_balloon', undefined, {
+        castShadow: false,
+        receiveShadow: true,
+      });
       if (!bNode) continue;
       const pos = smp.position
         .clone()
@@ -2076,7 +2229,10 @@ export class RallyTrack {
           sArch += 18;
         }
         const smp = this.sampleAt(sArch);
-        const arch = AssetLibrary.getModelClone('rainbow_arch_prop');
+        const arch = AssetLibrary.getModelClone('rainbow_arch_prop', undefined, {
+          castShadow: false,
+          receiveShadow: true,
+        });
         if (!arch) continue;
         const spanScale = Math.max(2.05, (this.roadHalfWidth + 3.2) / 5.6);
         arch.scale.set(spanScale, spanScale * 0.92, spanScale);
@@ -2108,14 +2264,14 @@ export class RallyTrack {
       const clr = this.getRoadClearanceXZ(gPos.x, gPos.z);
       if (clr.edgeClearance < 5.5) continue;
 
-      const stand = AssetLibrary.getModelClone('grandstand_crowd');
+      const stand = AssetLibrary.getModelClone('grandstand_crowd', undefined, {
+        castShadow: false,
+        receiveShadow: true,
+      });
       if (!stand) continue;
       stand.position.set(gPos.x, gPos.y - 0.15, gPos.z);
       stand.scale.setScalar(gs.scale);
       stand.lookAt(smp.position.x, stand.position.y, smp.position.z);
-      stand.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) obj.castShadow = true;
-      });
       heroGroup.add(stand);
       this.animGrandstands.push({
         mesh: stand,
@@ -2157,9 +2313,11 @@ export class RallyTrack {
         emissive: '#7DD3FC',
         emissiveIntensity: 0.52,
       });
-      const wf = AssetLibrary.getModelClone('waterfall_cliff', {
-        Mat_Water: waterMat,
-      });
+      const wf = AssetLibrary.getModelClone(
+        'waterfall_cliff',
+        { Mat_Water: waterMat },
+        { castShadow: false, receiveShadow: true }
+      );
       if (!wf) {
         waterMat.dispose();
         continue;
@@ -2385,23 +2543,23 @@ export class RallyTrack {
       });
       this.applyWindSwayMaterial(pineCanopyMat, 0.12);
 
-      this.createInstancedBatch(oakTrunkGeom, trunkMat, oakMatrices, null, true, false, targetGroup);
+      this.createInstancedBatch(oakTrunkGeom, trunkMat, oakMatrices, null, false, false, targetGroup);
       this.createInstancedBatch(
         oakCanopyGeom,
         oakCanopyMat,
         oakMatrices,
         oakCanopyColors,
-        true,
+        false,
         true,
         targetGroup
       );
-      this.createInstancedBatch(pineTrunkGeom, trunkMat, pineMatrices, null, true, false, targetGroup);
+      this.createInstancedBatch(pineTrunkGeom, trunkMat, pineMatrices, null, false, false, targetGroup);
       this.createInstancedBatch(
         pineCanopyGeom,
         pineCanopyMat,
         pineMatrices,
         pineCanopyColors,
-        true,
+        false,
         true,
         targetGroup
       );
@@ -2409,7 +2567,7 @@ export class RallyTrack {
     }
 
     const trunkGeom = new THREE.CylinderGeometry(0.8, 1.15, 1.0, 10);
-    this.createInstancedBatch(trunkGeom, trunkMat, trunkMatrices, null, true, false, targetGroup);
+    this.createInstancedBatch(trunkGeom, trunkMat, trunkMatrices, null, false, false, targetGroup);
 
     const canopyGeom = new THREE.SphereGeometry(1.0, 10, 8);
     const canopyMat = new THREE.MeshStandardMaterial({
@@ -2424,7 +2582,7 @@ export class RallyTrack {
       canopyMat,
       canopyMatrices,
       canopyColors,
-      true,
+      false,
       true,
       targetGroup
     );
@@ -2759,7 +2917,7 @@ export class RallyTrack {
       roughness: 0.45,
       metalness: 0.55,
     });
-    this.createInstancedBatch(postGeom, postMat, postMatrices, null, true, false);
+    this.createInstancedBatch(postGeom, postMat, postMatrices, null, false, false);
 
     const backGeom = new THREE.BoxGeometry(2.3, 1.72, 0.1);
     const backMat = new THREE.MeshStandardMaterial({
@@ -2767,7 +2925,7 @@ export class RallyTrack {
       roughness: 0.5,
       metalness: 0.25,
     });
-    this.createInstancedBatch(backGeom, backMat, backMatrices, null, true, false);
+    this.createInstancedBatch(backGeom, backMat, backMatrices, null, false, false);
 
     const faceGeom = new THREE.PlaneGeometry(2.14, 1.56);
     const faceMat = new THREE.MeshStandardMaterial({
@@ -3017,86 +3175,124 @@ export class RallyTrack {
     const bridgeLength = 26;
     const railX = this.roadHalfWidth + 1.35;
 
-    // Crosswise boardwalk wooden deck planks slightly proud along the outer shoulders
+    // Crosswise boardwalk wooden deck planks slightly proud along the outer shoulders (instanced)
     const plankCount = 18;
+    const plankGeom = new THREE.BoxGeometry(1.9, 0.22, 1.15);
+    const lightPlankMatrices: THREE.Matrix4[] = [];
+    const darkPlankMatrices: THREE.Matrix4[] = [];
+    const bridgeDummy = new THREE.Object3D();
+
     for (let i = 0; i < plankCount; i++) {
       const pz = THREE.MathUtils.lerp(-bridgeLength * 0.5, bridgeLength * 0.5, i / (plankCount - 1));
       for (const side of [-1, 1]) {
-        const shoulderPlank = new THREE.Mesh(
-          new THREE.BoxGeometry(1.9, 0.22, 1.15),
-          i % 2 === 0 ? woodMat : darkWoodMat
-        );
-        shoulderPlank.position.set(side * (this.roadHalfWidth + 0.65), 0.04, pz);
-        shoulderPlank.castShadow = true;
-        shoulderPlank.receiveShadow = true;
-        bridgeGroup.add(shoulderPlank);
+        bridgeDummy.position.set(side * (this.roadHalfWidth + 0.65), 0.04, pz);
+        bridgeDummy.rotation.set(0, 0, 0);
+        bridgeDummy.scale.setScalar(1);
+        bridgeDummy.updateMatrix();
+        if (i % 2 === 0) {
+          lightPlankMatrices.push(bridgeDummy.matrix.clone());
+        } else {
+          darkPlankMatrices.push(bridgeDummy.matrix.clone());
+        }
       }
     }
+    this.createInstancedBatch(plankGeom, woodMat, lightPlankMatrices, null, false, true, bridgeGroup);
+    this.createInstancedBatch(plankGeom, darkWoodMat, darkPlankMatrices, null, false, true, bridgeGroup);
 
     // Bridge support pilings dipping down into the sparkling river
+    const pilingGeom = new THREE.CylinderGeometry(0.42, 0.48, 3.2, 12);
+    const girderGeom = new THREE.BoxGeometry(0.55, 0.52, bridgeLength);
+    const handrailGeom = new THREE.BoxGeometry(0.32, 0.2, bridgeLength);
+    const postGeom = new THREE.BoxGeometry(0.36, 2.05, 0.36);
+    const capGeom = new THREE.SphereGeometry(0.24, 10, 8);
+    const staffGeom = new THREE.CylinderGeometry(0.055, 0.065, 2.5, 8);
+
+    const flagShape = new THREE.Shape();
+    flagShape.moveTo(0, 0.45);
+    flagShape.lineTo(1.25, 0.08);
+    flagShape.lineTo(0, -0.35);
+    flagShape.closePath();
+    const flagGeom = new THREE.ShapeGeometry(flagShape);
+
+    const pilingMatrices: THREE.Matrix4[] = [];
+    const girderMatrices: THREE.Matrix4[] = [];
+    const handrailMatrices: THREE.Matrix4[] = [];
+    const postMatrices: THREE.Matrix4[] = [];
+    const capMatrices: THREE.Matrix4[] = [];
+    const staffMatrices: THREE.Matrix4[] = [];
+    const redFlagMatrices: THREE.Matrix4[] = [];
+    const whiteFlagMatrices: THREE.Matrix4[] = [];
+
     for (const side of [-1, 1]) {
       for (const pz of [-9.5, -3.2, 3.2, 9.5]) {
-        const piling = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.42, 0.48, 3.2, 12),
-          darkWoodMat
-        );
-        piling.position.set(side * (this.roadHalfWidth + 0.9), -1.1, pz);
-        piling.castShadow = true;
-        bridgeGroup.add(piling);
+        bridgeDummy.position.set(side * (this.roadHalfWidth + 0.9), -1.1, pz);
+        bridgeDummy.rotation.set(0, 0, 0);
+        bridgeDummy.scale.setScalar(1);
+        bridgeDummy.updateMatrix();
+        pilingMatrices.push(bridgeDummy.matrix.clone());
       }
 
       // Heavy timber bridge side girders
-      const girder = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.52, bridgeLength), darkWoodMat);
-      girder.position.set(side * railX, 0.22, 0);
-      girder.castShadow = true;
-      bridgeGroup.add(girder);
+      bridgeDummy.position.set(side * railX, 0.22, 0);
+      bridgeDummy.rotation.set(0, 0, 0);
+      bridgeDummy.scale.setScalar(1);
+      bridgeDummy.updateMatrix();
+      girderMatrices.push(bridgeDummy.matrix.clone());
 
       // Top & mid wooden handrails
       for (const ry of [0.95, 1.68]) {
-        const handrail = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.2, bridgeLength), woodMat);
-        handrail.position.set(side * railX, ry, 0);
-        handrail.castShadow = true;
-        bridgeGroup.add(handrail);
+        bridgeDummy.position.set(side * railX, ry, 0);
+        bridgeDummy.rotation.set(0, 0, 0);
+        bridgeDummy.scale.setScalar(1);
+        bridgeDummy.updateMatrix();
+        handrailMatrices.push(bridgeDummy.matrix.clone());
       }
 
       // Bridge railing posts with alternating red & white festive triangular flags!
       const postCount = 9;
       for (let p = 0; p < postCount; p++) {
         const pz = THREE.MathUtils.lerp(-bridgeLength * 0.48, bridgeLength * 0.48, p / (postCount - 1));
-        const post = new THREE.Mesh(new THREE.BoxGeometry(0.36, 2.05, 0.36), darkWoodMat);
-        post.position.set(side * railX, 1.02, pz);
-        post.castShadow = true;
-        bridgeGroup.add(post);
+        bridgeDummy.position.set(side * railX, 1.02, pz);
+        bridgeDummy.rotation.set(0, 0, 0);
+        bridgeDummy.scale.setScalar(1);
+        bridgeDummy.updateMatrix();
+        postMatrices.push(bridgeDummy.matrix.clone());
 
-        const cap = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), goldCapMat);
-        cap.position.set(side * railX, 2.15, pz);
-        bridgeGroup.add(cap);
+        bridgeDummy.position.set(side * railX, 2.15, pz);
+        bridgeDummy.rotation.set(0, 0, 0);
+        bridgeDummy.scale.setScalar(1);
+        bridgeDummy.updateMatrix();
+        capMatrices.push(bridgeDummy.matrix.clone());
 
         // Tall flagstaff on every other post with crisp red/white bunting pennant
         if (p % 2 === 0) {
-          const staff = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.055, 0.065, 2.5, 8),
-            goldCapMat
-          );
-          staff.position.set(side * railX, 3.2, pz);
-          bridgeGroup.add(staff);
+          bridgeDummy.position.set(side * railX, 3.2, pz);
+          bridgeDummy.rotation.set(0, 0, 0);
+          bridgeDummy.scale.setScalar(1);
+          bridgeDummy.updateMatrix();
+          staffMatrices.push(bridgeDummy.matrix.clone());
 
-          const flagShape = new THREE.Shape();
-          flagShape.moveTo(0, 0.45);
-          flagShape.lineTo(1.25, 0.08);
-          flagShape.lineTo(0, -0.35);
-          flagShape.closePath();
-
-          const flag = new THREE.Mesh(
-            new THREE.ShapeGeometry(flagShape),
-            (p / 2) % 2 === 0 ? redFlagMat : whiteFlagMat
-          );
-          flag.position.set(side * railX, 3.95, pz);
-          flag.rotation.y = side === 1 ? Math.PI * 0.82 : -Math.PI * 0.18;
-          bridgeGroup.add(flag);
+          bridgeDummy.position.set(side * railX, 3.95, pz);
+          bridgeDummy.rotation.set(0, side === 1 ? Math.PI * 0.82 : -Math.PI * 0.18, 0);
+          bridgeDummy.scale.setScalar(1);
+          bridgeDummy.updateMatrix();
+          if ((p / 2) % 2 === 0) {
+            redFlagMatrices.push(bridgeDummy.matrix.clone());
+          } else {
+            whiteFlagMatrices.push(bridgeDummy.matrix.clone());
+          }
         }
       }
     }
+
+    this.createInstancedBatch(pilingGeom, darkWoodMat, pilingMatrices, null, false, false, bridgeGroup);
+    this.createInstancedBatch(girderGeom, darkWoodMat, girderMatrices, null, false, false, bridgeGroup);
+    this.createInstancedBatch(handrailGeom, woodMat, handrailMatrices, null, false, false, bridgeGroup);
+    this.createInstancedBatch(postGeom, darkWoodMat, postMatrices, null, false, false, bridgeGroup);
+    this.createInstancedBatch(capGeom, goldCapMat, capMatrices, null, false, false, bridgeGroup);
+    this.createInstancedBatch(staffGeom, goldCapMat, staffMatrices, null, false, false, bridgeGroup);
+    this.createInstancedBatch(flagGeom, redFlagMat, redFlagMatrices, null, false, false, bridgeGroup);
+    this.createInstancedBatch(flagGeom, whiteFlagMat, whiteFlagMatrices, null, false, false, bridgeGroup);
 
     this.group.add(bridgeGroup);
   }
@@ -3108,7 +3304,7 @@ export class RallyTrack {
     const lookTarget = new THREE.Vector3();
     const maxS = this.length - 85;
 
-    for (let s = 82; s <= maxS; s += 8) {
+    for (let s = 82; s <= maxS; s += 10) {
       if (Math.abs(s - riverS) < 20) continue;
       const ddx = this.getCurvatureAt(s);
       if (Math.abs(ddx) <= 0.0024) continue;
@@ -3143,7 +3339,7 @@ export class RallyTrack {
 
     const proto = AssetLibrary.getModelScene('barrier_curb');
     const bounds = getTrackModelBounds('barrier_curb');
-    if (proto && bounds) {
+    if (!isSoftwareGpuDetected() && proto && bounds) {
       this.hasSculptedBarriers = true;
       const sx = 0.85 / Math.max(0.15, bounds.size.x);
       const sy = 0.9 / Math.max(0.15, bounds.size.y);
@@ -3164,7 +3360,7 @@ export class RallyTrack {
           mat,
           subMatrices,
           null,
-          true,
+          false,
           true,
           this.gpBarriersGroup!
         );
@@ -3188,7 +3384,7 @@ export class RallyTrack {
       barrierMat,
       this.gpBarrierTransforms,
       colors,
-      true,
+      false,
       true,
       this.gpBarriersGroup
     );
@@ -3345,7 +3541,7 @@ export class RallyTrack {
     });
 
     const inst = new THREE.InstancedMesh(coneGeom, coneMat, capped.length);
-    inst.castShadow = true;
+    inst.castShadow = false;
     inst.receiveShadow = true;
 
     const dummy = new THREE.Object3D();
@@ -3466,7 +3662,6 @@ export class RallyTrack {
 
   private getBuntingResources() {
     if (!this.buntingResources) {
-      const palette = ['#FF5252', '#FFD54F', '#4FC3F7', '#66BB6A', '#BA68C8', '#FF9800'];
       this.buntingResources = {
         poleMat: new THREE.MeshStandardMaterial({
           color: '#FFFFFF',
@@ -3481,13 +3676,10 @@ export class RallyTrack {
           roughness: 0.28,
           metalness: 0.35,
         }),
-        flagMats: palette.map(
-          (color) =>
-            new THREE.MeshStandardMaterial({
-              color,
-              roughness: 0.38,
-            })
-        ),
+        flagInstMat: new THREE.MeshStandardMaterial({
+          color: '#FFFFFF',
+          roughness: 0.38,
+        }),
         poleGeom: new THREE.CylinderGeometry(0.28, 0.36, 9.4, 10),
         capGeom: new THREE.SphereGeometry(0.46, 10, 8),
         flagGeom: new THREE.ConeGeometry(0.46, 0.96, 3),
@@ -3526,6 +3718,15 @@ export class RallyTrack {
       pts.push(new THREE.Vector3(x, y, 0));
     }
 
+    const cordInst = new THREE.InstancedMesh(res.cordSegGeom, res.cordMat, segCount);
+    cordInst.castShadow = false;
+    const flagInst = new THREE.InstancedMesh(res.flagGeom, res.flagInstMat, segCount);
+    flagInst.castShadow = false;
+
+    const palette = ['#FF5252', '#FFD54F', '#4FC3F7', '#66BB6A', '#BA68C8', '#FF9800'];
+    const dummy = new THREE.Object3D();
+    const tint = new THREE.Color();
+
     for (let i = 0; i < segCount; i++) {
       const a = pts[i];
       const b = pts[i + 1];
@@ -3533,24 +3734,26 @@ export class RallyTrack {
       const dy = b.y - a.y;
       const len = Math.hypot(dx, dy);
 
-      const cord = new THREE.Mesh(res.cordSegGeom, res.cordMat);
-      cord.scale.y = len + 0.04;
-      cord.position.set((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, 0);
-      cord.rotation.z = Math.atan2(dy, dx) - Math.PI / 2;
-      cord.castShadow = false;
-      g.add(cord);
+      dummy.position.set((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, 0);
+      dummy.rotation.set(0, 0, Math.atan2(dy, dx) - Math.PI / 2);
+      dummy.scale.set(1, len + 0.04, 1);
+      dummy.updateMatrix();
+      cordInst.setMatrixAt(i, dummy.matrix);
 
       // Hang one cheerful triangular pennant from the midpoint of each cord segment
-      const flag = new THREE.Mesh(
-        res.flagGeom,
-        res.flagMats[i % res.flagMats.length]
-      );
-      flag.position.set((a.x + b.x) * 0.5, (a.y + b.y) * 0.5 - 0.5, 0);
-      flag.rotation.x = Math.PI;
-      flag.rotation.z = Math.atan2(dy, dx) * 0.45;
-      flag.castShadow = false;
-      g.add(flag);
+      dummy.position.set((a.x + b.x) * 0.5, (a.y + b.y) * 0.5 - 0.5, 0);
+      dummy.rotation.set(Math.PI, 0, Math.atan2(dy, dx) * 0.45);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      flagInst.setMatrixAt(i, dummy.matrix);
+      tint.set(palette[i % palette.length]);
+      flagInst.setColorAt(i, tint);
     }
+
+    cordInst.instanceMatrix.needsUpdate = true;
+    flagInst.instanceMatrix.needsUpdate = true;
+    if (flagInst.instanceColor) flagInst.instanceColor.needsUpdate = true;
+    g.add(cordInst, flagInst);
 
     return g;
   }
@@ -3577,34 +3780,27 @@ export class RallyTrack {
     return g;
   }
 
-  private createNumberblobMesh(colorHex: string, scale = 1): THREE.Group {
+  private createNumberblobMesh(colorHex: string, scale = 1, isSpectator = false): THREE.Group {
     const g = new THREE.Group();
-    const bodyMat = new THREE.MeshStandardMaterial({
-      color: colorHex,
-      roughness: 0.24,
-      metalness: 0.06,
-    });
-    const whiteMat = new THREE.MeshBasicMaterial({ color: '#FFFFFF' });
-    const pupilMat = new THREE.MeshBasicMaterial({ color: '#111111' });
-
-    const body = new THREE.Mesh(new THREE.SphereGeometry(0.72, 16, 14), bodyMat);
+    const body = new THREE.Mesh(
+      getSharedBlobBodyGeometry(),
+      getSharedBlobFaceMaterial(colorHex)
+    );
     body.scale.set(1.05, 0.92, 1.0);
     body.position.y = 0.66;
-    body.castShadow = true;
+    body.rotation.y = -Math.PI / 2;
+    body.castShadow = false;
+    body.receiveShadow = !isSpectator;
     g.add(body);
 
-    const earL = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), bodyMat);
-    earL.position.set(-0.46, 1.24, 0);
-    const earR = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), bodyMat);
-    earR.position.set(0.46, 1.24, 0);
-    g.add(earL, earR);
-
-    for (const side of [-1, 1]) {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 8), whiteMat);
-      eye.position.set(side * 0.24, 0.78, 0.6);
-      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), pupilMat);
-      pupil.position.set(side * 0.24, 0.78, 0.71);
-      g.add(eye, pupil);
+    if (!isSpectator) {
+      const earGeom = getSharedBlobEarGeometry();
+      const earMat = getSharedBlobEarMaterial(colorHex);
+      const earL = new THREE.Mesh(earGeom, earMat);
+      earL.position.set(-0.46, 1.24, 0);
+      const earR = new THREE.Mesh(earGeom, earMat);
+      earR.position.set(0.46, 1.24, 0);
+      g.add(earL, earR);
     }
 
     g.scale.setScalar(scale);
@@ -6208,9 +6404,7 @@ export class RallyTrack {
       materials.add(this.buntingResources.poleMat);
       materials.add(this.buntingResources.cordMat);
       materials.add(this.buntingResources.goldMat);
-      for (const m of this.buntingResources.flagMats) {
-        materials.add(m);
-      }
+      materials.add(this.buntingResources.flagInstMat);
     }
     if (this.windmillResources) {
       geometries.add(this.windmillResources.towerGeom);

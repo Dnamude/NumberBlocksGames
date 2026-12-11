@@ -322,6 +322,12 @@ func _connect_hud_signals() -> void:
 	_hud.garage_back_pressed.connect(_enter_title)
 	_hud.garage_dragged.connect(func(dx: float, dy: float) -> void: _garage.orbit_drag(dx, dy))
 	_hud.settings_changed.connect(_apply_environment_settings)
+	_hud.test_sound_pressed.connect(func() -> void:
+		if is_instance_valid(_audio):
+			_audio.play_test_sound()
+	)
+	if is_instance_valid(_audio):
+		_hud.set_voice_clip_status(_audio.get_loaded_voice_count())
 	_hud.active_power_clicked.connect(func() -> void:
 		if is_instance_valid(_player1) and _player1.power_charge >= 1.0:
 			_player1._activate_on_demand_power()
@@ -1782,7 +1788,13 @@ func _poll_controller_navigation(dt: float) -> void:
 		return
 
 	if is_instance_valid(_hud) and _hud.is_settings_open():
-		if b_just or start_just or back_just:
+		if l1_just:
+			_hud.cycle_settings_tab(-1)
+			_audio.play_sfx("click")
+		elif r1_just:
+			_hud.cycle_settings_tab(1)
+			_audio.play_sfx("click")
+		elif b_just or start_just or back_just:
 			_hud.close_settings_and_save()
 			_audio.play_sfx("click")
 		return

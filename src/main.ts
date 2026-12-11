@@ -192,12 +192,19 @@ function bootstrap(): void {
       sim?.celebratePodiumNumber(id);
     },
     onSettingsChange: (nextSettings) => {
+      sound.unlock();
       currentSettings = { ...nextSettings };
       saveSettings(currentSettings);
       sim?.updateSettings(currentSettings);
     },
     onFamilyVoiceChanged: () => {
       void sound.reloadFamilyVoices();
+    },
+    onTestSound: () => {
+      sound.playTestChime();
+    },
+    onUnlockAudio: () => {
+      sound.unlock();
     },
     onTouchInput: (patch) => {
       sound.unlock();
@@ -236,12 +243,14 @@ function bootstrap(): void {
     getSelectedRacer: () => sim?.getSelectedRacer() ?? 4,
   };
 
-  // Unlock Web Audio on first user interaction
+  // Unlock Web Audio on first user interaction across desktop, touch & Safari
   const unlockAudio = (): void => {
     sound.unlock();
   };
-  window.addEventListener('pointerdown', unlockAudio, { passive: true });
-  window.addEventListener('keydown', unlockAudio, { passive: true });
+  const unlockEvents = ['pointerdown', 'click', 'touchstart', 'touchend', 'keydown'] as const;
+  for (const evt of unlockEvents) {
+    window.addEventListener(evt, unlockAudio, { capture: true, passive: true });
+  }
 
   const toggleFullscreen = async (): Promise<void> => {
     const bridge = getDesktopBridge();
@@ -459,8 +468,9 @@ function bootstrap(): void {
     canvas.removeEventListener('pointermove', onCanvasPointerMove);
     canvas.removeEventListener('pointerup', onCanvasPointerEnd);
     canvas.removeEventListener('pointercancel', onCanvasPointerEnd);
-    window.removeEventListener('pointerdown', unlockAudio);
-    window.removeEventListener('keydown', unlockAudio);
+    for (const evt of unlockEvents) {
+      window.removeEventListener(evt, unlockAudio, { capture: true });
+    }
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('keyup', onKeyUp);
     window.removeEventListener('blur', onBlur);

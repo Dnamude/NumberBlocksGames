@@ -106,10 +106,24 @@ func attach_3d_audio_parent(world_root: Node3D) -> void:
 		_whoosh_pool.append(p3d)
 
 
+const FALLBACK_VOICE_KEYS: Array[String] = [
+	"num_1", "num_2", "num_3", "num_4", "num_5",
+	"num_6", "num_7", "num_8", "num_9", "num_10",
+	"op_plus", "op_minus", "op_equals",
+	"char_1_catchphrase", "char_2_catchphrase", "char_3_catchphrase", "char_4_catchphrase", "char_5_catchphrase",
+	"char_6_catchphrase", "char_7_catchphrase", "char_8_catchphrase", "char_9_catchphrase", "char_10_catchphrase",
+	"eq_10_minus_1_9", "eq_8_minus_2_6", "eq_7_minus_3_4", "eq_9_minus_3_6",
+	"eq_6_minus_3_3", "eq_3_plus_3_6", "eq_9_minus_1_8",
+	"countdown_ready", "countdown_go", "double_dipper_warn", "three_arguing",
+	"sneeze_nine", "mud_splash", "super_jump", "cheer_hooray",
+	"one_wins_trophy", "finish_celebrate", "pitstop_try_again",
+]
+
+
 func _setup_players() -> void:
 	_voice_player = AudioStreamPlayer.new()
 	_voice_player.name = "VoicePlayer"
-	_voice_player.volume_db = 1.5
+	_voice_player.volume_db = 2.5
 	add_child(_voice_player)
 	_voice_player.finished.connect(_on_voice_finished)
 
@@ -132,39 +146,59 @@ func _setup_players() -> void:
 	# Pre-baked seamless looping music player (0.0% per-frame GDScript CPU!)
 	_music_player = AudioStreamPlayer.new()
 	_music_player.name = "MusicPlayer"
-	_music_player.volume_db = -12.0
+	_music_player.volume_db = -6.0
 	add_child(_music_player)
 
 	# SFX polyphonic pool
 	for i in range(6):
 		var sp := AudioStreamPlayer.new()
 		sp.name = "SfxPlayer_%d" % i
-		sp.volume_db = -4.0
+		sp.volume_db = -1.0
 		add_child(sp)
 		_sfx_players.append(sp)
 
 
 func _load_voice_manifest() -> void:
 	var manifest_path := "res://assets/voices/manifest.json"
-	if not ResourceLoader.exists(manifest_path) and not FileAccess.file_exists(manifest_path):
-		return
-	var fa := FileAccess.open(manifest_path, FileAccess.READ)
-	if fa == null:
-		return
-	var parsed: Variant = JSON.parse_string(fa.get_as_text())
-	fa.close()
-	if not (parsed is Dictionary):
-		return
-	var clips: Variant = (parsed as Dictionary).get("clips", {})
-	if not (clips is Dictionary):
-		return
-	for key in (clips as Dictionary).keys():
-		var rel: String = str((clips as Dictionary)[key])
-		var full_path: String = "res://assets/voices/%s" % rel
-		if ResourceLoader.exists(full_path):
-			var stream := load(full_path) as AudioStream
-			if stream != null:
-				_voice_clips[str(key)] = stream
+	if ResourceLoader.exists(manifest_path) or FileAccess.file_exists(manifest_path):
+		var fa := FileAccess.open(manifest_path, FileAccess.READ)
+		if fa != null:
+			var parsed: Variant = JSON.parse_string(fa.get_as_text())
+			fa.close()
+			if parsed is Dictionary:
+				var clips: Variant = (parsed as Dictionary).get("clips", {})
+				if clips is Dictionary:
+					for key in (clips as Dictionary).keys():
+						var rel: String = str((clips as Dictionary)[key])
+						var full_path: String = "res://assets/voices/%s" % rel
+						if ResourceLoader.exists(full_path):
+							var stream := load(full_path) as AudioStream
+							if stream != null:
+								_voice_clips[str(key)] = stream
+
+	# Direct MP3 fallback guarantees all 41 voice lines load even if JSON is omitted
+	for k in FALLBACK_VOICE_KEYS:
+		if _voice_clips.has(k):
+			continue
+		var fb_path: String = "res://assets/voices/%s.mp3" % k
+		if ResourceLoader.exists(fb_path):
+			var fb_stream := load(fb_path) as AudioStream
+			if fb_stream != null:
+				_voice_clips[k] = fb_stream
+
+
+func get_loaded_voice_count() -> int:
+	return _voice_clips.size()
+
+
+func play_test_sound() -> void:
+	if not _sfx_players.is_empty() and _sfx_cache.has("countdown_go"):
+		var sp: AudioStreamPlayer = _sfx_players[0]
+		sp.stream = _sfx_cache["countdown_go"] as AudioStreamWAV
+		sp.pitch_scale = 1.0
+		sp.play()
+	if _voice_clips.has("cheer_hooray") and _is_voice_enabled():
+		play_voice("cheer_hooray", true)
 
 
 func _process(dt: float) -> void:
@@ -183,7 +217,7 @@ func _process(dt: float) -> void:
 			if not _music_player.playing and _music_tracks.has(_music_mode):
 				_music_player.stream = _music_tracks[_music_mode] as AudioStream
 				_music_player.play()
-			_music_player.volume_db = linear_to_db(maxf(0.02, 0.28 * _music_duck))
+			_music_player.volume_db = linear_to_db(maxf(0.02, 0.50 * _music_duck))
 			if _music_mode == "race" and _race_sync_stream != null and _race_sync_stream.stream_count >= 4:
 				_race_sync_stream.set_sync_stream_volume(0, linear_to_db(0.90))
 				_race_sync_stream.set_sync_stream_volume(1, linear_to_db(clampf(0.86 * _stem_voice_duck, 0.16, 1.0)))
@@ -432,12 +466,12 @@ func _fill_engine_audio() -> void:
 		target_freq *= 1.15
 	var p_scale: float = clampf(target_freq / 80.0, 0.55, 2.6)
 	_engine_player.pitch_scale = p_scale
-	var amp: float = clampf(0.08 + (_eng_speed / 35.0) * 0.16, 0.05, 0.28)
+	var amp: float = clampf(0.14 + (_eng_speed / 35.0) * 0.22, 0.08, 0.38)
 	_engine_player.volume_db = linear_to_db(amp)
 
 	if is_instance_valid(_engine_hi_player):
 		_engine_hi_player.pitch_scale = p_scale * 1.12
-		var hi_amp: float = clampf((_eng_speed / 34.0) * 0.14 + (0.08 if _eng_boost else 0.0), 0.005, 0.24)
+		var hi_amp: float = clampf((_eng_speed / 34.0) * 0.20 + (0.10 if _eng_boost else 0.0), 0.01, 0.30)
 		_engine_hi_player.volume_db = linear_to_db(hi_amp)
 
 	if is_instance_valid(_screech_player):

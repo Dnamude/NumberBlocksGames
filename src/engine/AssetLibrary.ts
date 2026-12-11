@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
+import { isSoftwareGpuDetected } from '../platform/capabilities';
 import type { AtmosphereTheme, ModelKey, PbrSurfaceKey } from '../types/game';
+import { getMaxTextureAnisotropy } from '../utils/textures';
 
 export interface PbrTextureSet {
   albedo: THREE.Texture;
@@ -85,7 +87,7 @@ function tagSharedTexture(tex: THREE.Texture, isColor: boolean): THREE.Texture {
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  tex.anisotropy = 8;
+  tex.anisotropy = isSoftwareGpuDetected() ? 1 : Math.min(8, getMaxTextureAnisotropy());
   tex.needsUpdate = true;
   return tex;
 }
@@ -146,11 +148,20 @@ class AssetLibraryImpl {
     }
 
     const isDesktop = typeof window !== 'undefined' && Boolean((window as unknown as { nbDesktop?: unknown }).nbDesktop);
-    const timeoutMs = isDesktop ? 4000 : 9000;
+    const isSoftware = isSoftwareGpuDetected();
+    const timeoutMs = isDesktop ? 4000 : 15000;
+    const swSkippedModels = new Set<ModelKey>([
+      'barrier_curb',
+      'grandstand_crowd',
+      'hot_air_balloon',
+      'rainbow_arch_prop',
+      'waterfall_cliff',
+    ]);
 
     const tasks: Promise<void>[] = [];
 
     for (const key of MODEL_KEYS) {
+      if (isSoftware && swSkippedModels.has(key)) continue;
       const url = resolvePublicAssetUrl(`models/${key}.glb`);
       tasks.push(
         withTimeout(this.gltfLoader.loadAsync(url), timeoutMs, `model:${key}`)
@@ -166,43 +177,45 @@ class AssetLibraryImpl {
       );
     }
 
-    for (const surface of PBR_SURFACES) {
-      tasks.push(
-        withTimeout(
-          Promise.all([
-            this.textureLoader.loadAsync(resolvePublicAssetUrl(`textures/pbr/${surface}/albedo.jpg`)),
-            this.textureLoader.loadAsync(resolvePublicAssetUrl(`textures/pbr/${surface}/normal.jpg`)),
-            this.textureLoader.loadAsync(resolvePublicAssetUrl(`textures/pbr/${surface}/roughness.jpg`)),
-          ]),
-          timeoutMs,
-          `pbr:${surface}`
-        )
-          .then(([albedo, normal, roughness]) => {
-            this.pbrSets.set(surface, {
-              albedo: tagSharedTexture(albedo, true),
-              normal: tagSharedTexture(normal, false),
-              roughness: tagSharedTexture(roughness, false),
-            });
-          })
-          .catch(() => {
-            // Graceful fallback to procedural canvas textures
-          })
-      );
-    }
+    if (!isSoftware) {
+      for (const surface of PBR_SURFACES) {
+        tasks.push(
+          withTimeout(
+            Promise.all([
+              this.textureLoader.loadAsync(resolvePublicAssetUrl(`textures/pbr/${surface}/albedo.jpg`)),
+              this.textureLoader.loadAsync(resolvePublicAssetUrl(`textures/pbr/${surface}/normal.jpg`)),
+              this.textureLoader.loadAsync(resolvePublicAssetUrl(`textures/pbr/${surface}/roughness.jpg`)),
+            ]),
+            timeoutMs,
+            `pbr:${surface}`
+          )
+            .then(([albedo, normal, roughness]) => {
+              this.pbrSets.set(surface, {
+                albedo: tagSharedTexture(albedo, true),
+                normal: tagSharedTexture(normal, false),
+                roughness: tagSharedTexture(roughness, false),
+              });
+            })
+            .catch(() => {
+              // Graceful fallback to procedural canvas textures
+            })
+        );
+      }
 
-    for (const theme of HDRI_THEMES) {
-      const url = resolvePublicAssetUrl(`hdri/${theme}.hdr`);
-      tasks.push(
-        withTimeout(this.rgbeLoader.loadAsync(url), timeoutMs, `hdri:${theme}`)
-          .then((tex) => {
-            tex.mapping = THREE.EquirectangularReflectionMapping;
-            tex.userData.sharedAsset = true;
-            this.hdris.set(theme, tex);
-          })
-          .catch(() => {
-            // Graceful fallback to procedural studio environment
-          })
-      );
+      for (const theme of HDRI_THEMES) {
+        const url = resolvePublicAssetUrl(`hdri/${theme}.hdr`);
+        tasks.push(
+          withTimeout(this.rgbeLoader.loadAsync(url), timeoutMs, `hdri:${theme}`)
+            .then((tex) => {
+              tex.mapping = THREE.EquirectangularReflectionMapping;
+              tex.userData.sharedAsset = true;
+              this.hdris.set(theme, tex);
+            })
+            .catch(() => {
+              // Graceful fallback to procedural studio environment
+            })
+        );
+      }
     }
 
     this.preloadPromise = Promise.allSettled(tasks).then(() => {
@@ -259,6 +272,22 @@ class AssetLibraryImpl {
           if (matMap[baseName]) {
             return matMap[baseName];
           }
+        }
+        if (isSoftwareGpuDetected() && srcMat instanceof THREE.MeshPhysicalMaterial) {
+          const std = new THREE.MeshStandardMaterial({
+            color: srcMat.color.clone(),
+            emissive: srcMat.emissive.clone(),
+            emissiveIntensity: srcMat.emissiveIntensity,
+            roughness: srcMat.roughness,
+            metalness: srcMat.metalness,
+            map: srcMat.map,
+            transparent: srcMat.transparent,
+            opacity: srcMat.opacity,
+            side: srcMat.side,
+            vertexColors: srcMat.vertexColors,
+          });
+          std.userData.sharedAsset = false;
+          return std;
         }
         const cloned = srcMat.clone();
         cloned.userData.sharedAsset = false;

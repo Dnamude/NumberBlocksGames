@@ -29,10 +29,11 @@ import {
   PodiumResult,
   StickerId,
 } from '../types/game';
-import { getDesktopBridge, IS_DESKTOP_EDITION } from '../platform/capabilities';
+import { getDesktopBridge, IS_DESKTOP_EDITION, isSoftwareGpuDetected } from '../platform/capabilities';
 import { GamepadController, GamepadSnapshot } from '../input/GamepadController';
 import { DesktopHud } from '../ui/DesktopHud';
 import { UIManager } from '../ui/UIManager';
+import { AssetLibrary } from './AssetLibrary';
 import { NumberblockAnimState } from './NumberblockMesh';
 import { ParticleSystem } from './ParticleSystem';
 import { createPoppedNumberblockActor, RallyKartRig } from './RallyKartMesh';
@@ -145,6 +146,7 @@ export class GameSimulation {
   private paused = false;
 
   private track: RallyTrack;
+  private trackDirty = false;
   private playerKart: RallyKartRig;
   private garageKart: RallyKartRig;
   private titleKarts: RallyKartRig[] = [];
@@ -214,6 +216,12 @@ export class GameSimulation {
   private lastCrowdCheerTime = -10;
   private lastAiRelS = new Map<string, number>();
   private hitConeIndices = new Set<number>();
+  private unbindAudioState: (() => void) | null = null;
+  private flyingConeBaseGeom: THREE.BoxGeometry | null = null;
+  private flyingConeBodyGeom: THREE.ConeGeometry | null = null;
+  private flyingConeCollarGeom: THREE.CylinderGeometry | null = null;
+  private flyingConeOrangeMat: THREE.MeshStandardMaterial | null = null;
+  private flyingConeWhiteMat: THREE.MeshStandardMaterial | null = null;
 
   // Neon's Choreographed Bullet-Time Math Drama Director
   private activeDrama: ActiveDramaSequence | null = null;
@@ -425,6 +433,9 @@ export class GameSimulation {
     this.ui.updateStickerBook(this.stickerStore.getUnlocked());
     this.ui.setConnectStadiaHidHandler(() => this.gamepad.connectWebHidStadia());
     this.ui.updateGamepadStatus(this.gamepad.getStatus());
+    this.unbindAudioState = this.sound.onAudioStateChange((blocked) => {
+      this.ui.setAudioBlocked(blocked);
+    });
 
     // Non-blocking WASM init so Rapier3D physics is ready before race start
     void VehiclePhysicsWorld.ensureInitialized();
@@ -445,7 +456,7 @@ export class GameSimulation {
       this.lastFrameTime = now;
       const dt = Math.min(Math.max(rawDt, 0.0001), 0.05);
 
-      this.update(dt);
+      this.update(dt, rawDt);
       this.sceneManager.render();
       this.rafId = window.requestAnimationFrame(loop);
     };
@@ -810,7 +821,10 @@ export class GameSimulation {
       this.selectedRacer = 8;
       this.ui.setSelectedRacer(8);
     }
-    this.rebuildTrack(this.mode, this.settings.maxCountTarget);
+    if (this.trackDirty) {
+      this.rebuildTrack(this.mode, this.settings.maxCountTarget);
+    }
+    this.trackDirty = true;
     this.track.setStartLightStage('off');
     this.track.group.visible = true;
     if (this.ultraWorld) this.ultraWorld.group.visible = true;
@@ -1426,6 +1440,9 @@ export class GameSimulation {
       this.rafId = null;
     }
 
+    this.unbindAudioState?.();
+    this.unbindAudioState = null;
+
     this.disposeTitleKarts();
     this.disposeAiRacers();
     this.clearPoppedActors();
@@ -1433,6 +1450,17 @@ export class GameSimulation {
     this.clearDramaFlights();
     this.physicsRaceReady = false;
     this.physicsWorld.dispose();
+
+    this.flyingConeBaseGeom?.dispose();
+    this.flyingConeBaseGeom = null;
+    this.flyingConeBodyGeom?.dispose();
+    this.flyingConeBodyGeom = null;
+    this.flyingConeCollarGeom?.dispose();
+    this.flyingConeCollarGeom = null;
+    this.flyingConeOrangeMat?.dispose();
+    this.flyingConeOrangeMat = null;
+    this.flyingConeWhiteMat?.dispose();
+    this.flyingConeWhiteMat = null;
 
     this.sceneManager.scene.remove(this.playerKart.group);
     this.playerKart.dispose();
@@ -1531,6 +1559,7 @@ export class GameSimulation {
       this.syncDesktopMinimapTrack();
     }
     this.syncBiomeAndWeather();
+    this.trackDirty = false;
   }
 
   private syncBiomeAndWeather(): void {
@@ -1544,7 +1573,7 @@ export class GameSimulation {
   private setupTitleLineup(): void {
     if (this.titleKarts.length === 0) {
       for (const id of CLASSIC_TEN_IDS) {
-        const kart = new RallyKartRig(id);
+        const kart = new RallyKartRig(id, 'grid');
         this.sceneManager.scene.add(kart.group);
         this.titleKarts.push(kart);
       }
@@ -1595,7 +1624,7 @@ export class GameSimulation {
       // Spawn exact roaming Numberblock 1 buddies spaced cleanly down the track
       const lanePattern = [-4.6, 4.6, -3.4, 3.6, -5.4, 5.4, -2.8, 2.8];
       for (let i = 0; i < roamingCount; i++) {
-        const kart = new RallyKartRig(1);
+        const kart = new RallyKartRig(1, 'grid');
         this.sceneManager.scene.add(kart.group);
         const startS = Math.min(this.track.length - 58, 52 + i * 32);
         const laneX = THREE.MathUtils.clamp(
@@ -1648,7 +1677,7 @@ export class GameSimulation {
 
     // Authentic 10-car Formula 1 staggered grid: rivals occupy P1..P9 ahead of player at P10 (s = 14)
     packIds.forEach((id, idx) => {
-      const kart = new RallyKartRig(id);
+      const kart = new RallyKartRig(id, 'grid');
       this.sceneManager.scene.add(kart.group);
 
       const slot = F1_GRID_SLOTS[idx];
@@ -1688,7 +1717,7 @@ export class GameSimulation {
     // Spawn extra friendly roaming Numberblock 1 karts past Turn 1 (excluded from 1st/10 standings!)
     const roamingLanes = [-6.4, 6.4, -5.6, 5.6, -7.2, 7.2, -4.8, 4.8];
     for (let i = 0; i < roamingCount; i++) {
-      const kart = new RallyKartRig(1);
+      const kart = new RallyKartRig(1, 'grid');
       this.sceneManager.scene.add(kart.group);
       const startS = Math.min(this.track.length - 62, 95 + i * 52);
       const laneX = THREE.MathUtils.clamp(
@@ -1750,10 +1779,18 @@ export class GameSimulation {
       '#FDD835',
     ];
 
+    const makeShowroomMat = (params: THREE.MeshPhysicalMaterialParameters): THREE.MeshStandardMaterial => {
+      if (!isSoftwareGpuDetected()) {
+        return new THREE.MeshPhysicalMaterial(params);
+      }
+      const { clearcoat: _c, clearcoatRoughness: _cr, ...std } = params;
+      return new THREE.MeshStandardMaterial(std);
+    };
+
     // Rich Pixar showroom base island (deep sky-royal blue for vivid white-block contrast!)
     const cloudDeck = new THREE.Mesh(
       new THREE.CylinderGeometry(9.2, 6.8, 1.15, 36),
-      new THREE.MeshPhysicalMaterial({
+      makeShowroomMat({
         color: '#1976D2',
         roughness: 0.36,
         clearcoat: 0.45,
@@ -1781,7 +1818,7 @@ export class GameSimulation {
     // Pedestal outer collar (rich cobalt navy)
     const collar = new THREE.Mesh(
       new THREE.CylinderGeometry(3.95, 4.35, 0.58, 36),
-      new THREE.MeshPhysicalMaterial({
+      makeShowroomMat({
         color: '#1E3A5F',
         clearcoat: 0.65,
         roughness: 0.24,
@@ -1795,7 +1832,7 @@ export class GameSimulation {
     // Turntable spinning disc (crisp matte racing-slate center so wheels & white blocks pop!)
     const topDisc = new THREE.Mesh(
       new THREE.CylinderGeometry(3.55, 3.65, 0.28, 36),
-      new THREE.MeshPhysicalMaterial({
+      makeShowroomMat({
         color: '#34495E',
         clearcoat: 0.55,
         clearcoatRoughness: 0.18,
@@ -1819,7 +1856,7 @@ export class GameSimulation {
         i * segAngle,
         segAngle * 0.88
       );
-      const wedgeMat = new THREE.MeshPhysicalMaterial({
+      const wedgeMat = makeShowroomMat({
         color: rainbowColors[i],
         clearcoat: 0.7,
         roughness: 0.22,
@@ -1833,7 +1870,7 @@ export class GameSimulation {
     // Center golden star ring (subtle selective HDR sheen)
     const starRing = new THREE.Mesh(
       new THREE.TorusGeometry(2.35, 0.09, 10, 40),
-      new THREE.MeshPhysicalMaterial({
+      makeShowroomMat({
         color: '#FFD54F',
         emissive: '#FFA000',
         emissiveIntensity: 0.85,
@@ -1855,7 +1892,7 @@ export class GameSimulation {
       const dist = 5.4 + (i % 2) * 1.1;
       const cube = new THREE.Mesh(
         floatGeom,
-        new THREE.MeshPhysicalMaterial({
+        makeShowroomMat({
           color: rainbowColors[i],
           clearcoat: 0.6,
           roughness: 0.25,
@@ -1876,7 +1913,7 @@ export class GameSimulation {
   // Main Simulation Update Loop
   // =========================================================================
 
-  private update(dt: number): void {
+  private update(dt: number, rawDt = dt): void {
     this.elapsedTime += dt;
 
     // Poll Google Stadia (USB-C / Bluetooth / WebHID) & universal gamepads across ALL screens
@@ -1895,7 +1932,7 @@ export class GameSimulation {
         this.updateGarage(dt);
         break;
       case 'countdown':
-        this.updateCountdown(dt);
+        this.updateCountdown(dt, rawDt);
         break;
       case 'playing':
         this.updatePlaying(dt, gp);
@@ -1947,8 +1984,15 @@ export class GameSimulation {
       return;
     }
 
-    // 2. Settings drawer open: B, Start, or Settings closes it (and auto-resumes if racing)
+    // 2. Settings drawer open: L1/R1 switches category tabs; B, Start, or Settings closes it
     if (this.ui.isSettingsOpen()) {
+      if (gp.prevCoursePressed) {
+        this.ui.cycleSettingsTab(-1);
+        this.sound.playUiClick();
+      } else if (gp.nextCoursePressed) {
+        this.ui.cycleSettingsTab(1);
+        this.sound.playUiClick();
+      }
       if (gp.backPressed || gp.pausePressed || gp.settingsPressed) {
         this.ui.closeSettingsDrawer();
         this.sound.playUiClick();
@@ -2162,7 +2206,7 @@ export class GameSimulation {
     this.sceneManager.updateEnvironment(dt, this.elapsedTime, GARAGE_ORIGIN);
   }
 
-  private updateCountdown(dt: number): void {
+  private updateCountdown(dt: number, rawDt = dt): void {
     if (this.isPhotoMode) {
       this.photoControls?.update();
       const focusDist = this.sceneManager.camera.position.distanceTo(this.playerKart.group.position);
@@ -2172,7 +2216,7 @@ export class GameSimulation {
     this.track.update(dt, this.elapsedTime);
 
     if (!this.paused) {
-      this.countdownElapsed += dt;
+      this.countdownElapsed += Math.min(Math.max(rawDt, 0.0001), 0.25);
       const stage = Math.floor(this.countdownElapsed / COUNTDOWN_STEP_SECONDS);
 
       if (stage !== this.countdownStage) {
@@ -4251,59 +4295,92 @@ export class GameSimulation {
     const cones = this.track.cones;
     if (!cones || cones.length === 0 || this.playerY > 1.5) return;
 
+    const roadHalf = this.track.roadHalfWidth;
     for (const cone of cones) {
       if (!cone.active || this.hitConeIndices.has(cone.index)) continue;
       if (Math.abs(this.playerS - cone.s) >= 1.8) continue;
-      if (Math.abs(this.playerLane - cone.laneX) >= 1.6) continue;
+      const coneLaneMeters = cone.laneX * roadHalf;
+      if (Math.abs(this.playerLane - coneLaneMeters) >= 1.6) continue;
 
       this.hitConeIndices.add(cone.index);
       if (this.track.hideCone(cone.index)) {
         this.sound.playConeBonk();
         this.gamepad.rumble(0.25, 0.35, 90);
-        this.spawnFlyingCone(cone.s, cone.laneX);
+        this.spawnFlyingCone(cone.s, coneLaneMeters);
       }
     }
   }
 
-  private spawnFlyingCone(s: number, laneX: number): void {
+  private spawnFlyingCone(s: number, laneMeters: number): void {
     const sample = this.track.sampleAt(s);
     const spawnPos = sample.position
       .clone()
-      .addScaledVector(sample.right, laneX)
+      .addScaledVector(sample.right, laneMeters)
       .addScaledVector(sample.up, 0.45);
 
+    if (!this.flyingConeOrangeMat) {
+      const m = isSoftwareGpuDetected()
+        ? new THREE.MeshStandardMaterial({
+            color: '#FF6D00',
+            roughness: 0.28,
+          })
+        : new THREE.MeshPhysicalMaterial({
+            color: '#FF6D00',
+            clearcoat: 0.65,
+            clearcoatRoughness: 0.2,
+            roughness: 0.28,
+          });
+      m.userData.sharedAsset = true;
+      this.flyingConeOrangeMat = m;
+    }
+    if (!this.flyingConeWhiteMat) {
+      const m = isSoftwareGpuDetected()
+        ? new THREE.MeshStandardMaterial({
+            color: '#FFFFFF',
+            roughness: 0.22,
+          })
+        : new THREE.MeshPhysicalMaterial({
+            color: '#FFFFFF',
+            clearcoat: 0.65,
+            roughness: 0.22,
+          });
+      m.userData.sharedAsset = true;
+      this.flyingConeWhiteMat = m;
+    }
+    if (!this.flyingConeBaseGeom) {
+      const g = new THREE.BoxGeometry(0.68, 0.1, 0.68);
+      g.userData.sharedAsset = true;
+      this.flyingConeBaseGeom = g;
+    }
+    if (!this.flyingConeBodyGeom) {
+      const g = new THREE.ConeGeometry(0.28, 0.85, 14);
+      g.userData.sharedAsset = true;
+      this.flyingConeBodyGeom = g;
+    }
+    if (!this.flyingConeCollarGeom) {
+      const g = new THREE.CylinderGeometry(0.16, 0.22, 0.22, 14);
+      g.userData.sharedAsset = true;
+      this.flyingConeCollarGeom = g;
+    }
+
     const coneGroup = new THREE.Group();
-    const orangeMat = new THREE.MeshPhysicalMaterial({
-      color: '#FF6D00',
-      clearcoat: 0.65,
-      clearcoatRoughness: 0.2,
-      roughness: 0.28,
-    });
-    const whiteMat = new THREE.MeshPhysicalMaterial({
-      color: '#FFFFFF',
-      clearcoat: 0.65,
-      roughness: 0.22,
-    });
 
-    const base = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.1, 0.68), orangeMat);
+    const base = new THREE.Mesh(this.flyingConeBaseGeom, this.flyingConeOrangeMat);
     base.position.y = -0.35;
-    base.castShadow = true;
+    base.castShadow = false;
 
-    const body = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.85, 14), orangeMat);
+    const body = new THREE.Mesh(this.flyingConeBodyGeom, this.flyingConeOrangeMat);
     body.position.y = 0.08;
-    body.castShadow = true;
+    body.castShadow = false;
 
-    const collar = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.16, 0.22, 0.22, 14),
-      whiteMat
-    );
+    const collar = new THREE.Mesh(this.flyingConeCollarGeom, this.flyingConeWhiteMat);
     collar.position.y = 0.06;
 
     coneGroup.add(base, body, collar);
     coneGroup.position.copy(spawnPos);
     this.sceneManager.scene.add(coneGroup);
 
-    const side = laneX >= this.playerLane ? 1 : -1;
+    const side = laneMeters >= this.playerLane ? 1 : -1;
     const vel = new THREE.Vector3()
       .copy(sample.right)
       .multiplyScalar(side * (5.2 + Math.random() * 4.2))
@@ -4572,18 +4649,26 @@ export class GameSimulation {
     const mats = new Set<THREE.Material>();
     root.traverse((obj) => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.Sprite) {
-        if ('geometry' in obj && obj.geometry instanceof THREE.BufferGeometry) {
+        if (
+          'geometry' in obj &&
+          obj.geometry instanceof THREE.BufferGeometry &&
+          !AssetLibrary.isSharedAsset(obj.geometry)
+        ) {
           geos.add(obj.geometry);
         }
         const matList = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (const m of matList) {
-          if (m) mats.add(m);
+          if (m && !AssetLibrary.isSharedAsset(m)) mats.add(m);
         }
       }
     });
     for (const g of geos) g.dispose();
     for (const m of mats) {
-      if ('map' in m && m.map instanceof THREE.Texture) {
+      if (
+        'map' in m &&
+        m.map instanceof THREE.Texture &&
+        !AssetLibrary.isSharedAsset(m.map)
+      ) {
         m.map.dispose();
       }
       m.dispose();
@@ -4619,13 +4704,19 @@ export class GameSimulation {
         .addScaledVector(sample.up, 0.95 + (i % 2) * 0.3);
 
       const group = new THREE.Group();
-      const geom = new RoundedBoxGeometry(0.52, 0.52, 0.52, 2, 0.08);
-      const mat = new THREE.MeshPhysicalMaterial({
-        color: colorHex,
-        clearcoat: 0.72,
-        clearcoatRoughness: 0.16,
-        roughness: 0.24,
-      });
+      const useSoftwareFallback = isSoftwareGpuDetected();
+      const geom = new RoundedBoxGeometry(0.52, 0.52, 0.52, useSoftwareFallback ? 1 : 2, 0.08);
+      const mat = useSoftwareFallback
+        ? new THREE.MeshStandardMaterial({
+            color: colorHex,
+            roughness: 0.24,
+          })
+        : new THREE.MeshPhysicalMaterial({
+            color: colorHex,
+            clearcoat: 0.72,
+            clearcoatRoughness: 0.16,
+            roughness: 0.24,
+          });
       const cube = new THREE.Mesh(geom, mat);
       cube.castShadow = true;
       group.add(cube);

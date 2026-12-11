@@ -76,15 +76,21 @@ void fragment() {
 	vec3 g_norm = texture(grass_normal, xz_grass).xyz;
 	float g_rough = clamp(texture(grass_rough, xz_grass).r * 0.92, 0.55, 0.96);
 
-	vec3 r_col = sample_triplanar_color(rock_albedo, world_pos, w_blend, rock_scale);
-	vec3 r_norm = sample_triplanar_color(rock_normal, world_pos, w_blend, rock_scale);
-	float r_rough = clamp(sample_triplanar_float(rock_rough, world_pos, w_blend, rock_scale), 0.52, 0.95);
+	vec3 r_col = g_col;
+	vec3 r_norm = g_norm;
+	float r_rough = g_rough;
 
 	vec3 s_col = texture(stone_albedo, xz_stone).rgb;
 
 	// Vertex color COLOR.r encodes shoulder-to-valley transition (0 at curb edge -> 1 outside)
 	float shoulder_mix = 1.0 - smoothstep(0.06, 0.68, COLOR.r);
 	float cliff_mask = 1.0 - smoothstep(0.50, 0.80, clamp(world_norm.y, -1.0, 1.0));
+
+	if (cliff_mask > 0.015 || is_canyon > 0.5) {
+		r_col = sample_triplanar_color(rock_albedo, world_pos, w_blend, rock_scale);
+		r_norm = sample_triplanar_color(rock_normal, world_pos, w_blend, rock_scale);
+		r_rough = clamp(sample_triplanar_float(rock_rough, world_pos, w_blend, rock_scale), 0.52, 0.95);
+	}
 
 	if (is_canyon > 0.5) {
 		float strata_wave = sin(world_pos.y * 0.85 + sin(world_pos.x * 0.035 + world_pos.z * 0.03) * 1.6);

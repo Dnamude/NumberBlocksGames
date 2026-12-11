@@ -293,12 +293,40 @@ export class SoundEngine {
   };
 
   private disposed = false;
+  private audioStateListeners = new Set<(blocked: boolean) => void>();
 
   constructor(settings: ParentSettings) {
     this.settings = { ...settings };
     this.bindSpeechVoices();
     void this.preloadVoiceManifest();
     void this.reloadFamilyVoices();
+  }
+
+  public isAudioBlocked(): boolean {
+    if (this.disposed) return false;
+    const anyAudioEnabled =
+      this.settings.musicEnabled || this.settings.sfxEnabled || this.settings.voiceEnabled;
+    if (!anyAudioEnabled) return false;
+    return !this.ctx || this.ctx.state !== 'running';
+  }
+
+  public onAudioStateChange(listener: (blocked: boolean) => void): () => void {
+    this.audioStateListeners.add(listener);
+    listener(this.isAudioBlocked());
+    return () => {
+      this.audioStateListeners.delete(listener);
+    };
+  }
+
+  private notifyAudioState(): void {
+    const blocked = this.isAudioBlocked();
+    for (const listener of this.audioStateListeners) {
+      try {
+        listener(blocked);
+      } catch {
+        // Ignore listener errors
+      }
+    }
   }
 
   public unlock(): void {
@@ -311,6 +339,7 @@ export class SoundEngine {
 
     const onReady = (): void => {
       if (this.disposed) return;
+      this.notifyAudioState();
       void this.preloadVoiceManifest();
       void this.decodePendingBuffers();
       if (this.musicShouldPlay && this.settings.musicEnabled && this.musicTimerId === null) {
@@ -318,7 +347,10 @@ export class SoundEngine {
       }
     };
 
-    if (ctx.state === 'suspended') {
+    // Prime Web Audio synchronously inside user gesture (critical for macOS/iOS Safari)
+    this.playSilentUnlockTick(ctx);
+
+    if (ctx.state !== 'running') {
       ctx
         .resume()
         .then(() => {
@@ -326,11 +358,45 @@ export class SoundEngine {
           onReady();
         })
         .catch(() => {
-          // Ignore autoplay restriction errors; next gesture will retry
+          this.notifyAudioState();
         });
     } else {
-      this.playSilentUnlockTick(ctx);
       onReady();
+    }
+  }
+
+  public playTestChime(): void {
+    if (this.disposed) return;
+    this.unlock();
+
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain) return;
+
+    const fireChime = (): void => {
+      if (this.disposed || !this.masterGain || ctx.state !== 'running') return;
+      const dest = this.sfxBus ?? this.masterGain;
+      const now = ctx.currentTime;
+      const notes = [523.25, 659.25, 783.99, 1046.5];
+      notes.forEach((hz, idx) => {
+        const t = now + idx * 0.065;
+        this.playMarimbaNote(ctx, dest, hz, t, 0.36, 0.34);
+        this.playGlockenspielNote(ctx, dest, hz * 2, t + 0.008, 0.32, 0.16);
+      });
+      if (this.settings.voiceEnabled) {
+        this.playClip('cheer_hooray', 'Sound is ready! Let us race!', 'announcer', 'high');
+      }
+      this.notifyAudioState();
+    };
+
+    if (ctx.state === 'running') {
+      fireChime();
+    } else {
+      ctx
+        .resume()
+        .then(() => fireChime())
+        .catch(() => {
+          this.notifyAudioState();
+        });
     }
   }
 
@@ -354,6 +420,8 @@ export class SoundEngine {
       this.stopActiveVoiceBuffers();
       this.cancelSpeech();
     }
+
+    this.notifyAudioState();
   }
 
   public startMusic(mode: MusicMode = 'menu'): void {
@@ -377,13 +445,18 @@ export class SoundEngine {
       return;
     }
 
-    const ctx = this.ensureContext();
-    if (!ctx) return;
+    // Wait for first user gesture before constructing AudioContext so browsers don't trap it in suspended state
+    const ctx = this.ctx;
+    if (!ctx) {
+      this.notifyAudioState();
+      return;
+    }
 
-    if (ctx.state === 'suspended') {
+    if (ctx.state !== 'running') {
       ctx
         .resume()
         .then(() => {
+          this.notifyAudioState();
           if (!this.disposed && this.musicShouldPlay && this.settings.musicEnabled) {
             this.beginScheduler(this.currentMusicMode);
           }
@@ -431,10 +504,10 @@ export class SoundEngine {
 
     const now = ctx.currentTime;
     const targetGain = active
-      ? 0.42 * 0.22
+      ? 0.62 * 0.24
       : this.speechDuckActive
-        ? 0.16
-        : 0.42;
+        ? 0.24
+        : 0.62;
     const targetFreq = active ? 420 : 18000;
     const timeConst = active ? 0.08 : 0.14;
 
@@ -528,8 +601,8 @@ export class SoundEngine {
     const airVolScale = isAirborne ? 0.56 : 1.0;
     const baseFreq = (48 + clampedSpeed * 46 + (isBoosting ? 18 : 0)) * airPitchLift;
     const chugHz = 5.5 + clampedSpeed * 8.5 + (isBoosting ? 3.0 : 0);
-    const filterHz = 190 + clampedSpeed * 280 + (isBoosting ? 150 : 0);
-    const targetPurr = (0.02 + Math.min(1, clampedSpeed) * 0.036) * airVolScale;
+    const filterHz = 210 + clampedSpeed * 310 + (isBoosting ? 160 : 0);
+    const targetPurr = (0.032 + Math.min(1, clampedSpeed) * 0.054) * airVolScale;
 
     rig.purrOsc.frequency.setTargetAtTime(baseFreq, now, 0.06);
     rig.chugLfo.frequency.setTargetAtTime(chugHz, now, 0.06);
@@ -537,14 +610,14 @@ export class SoundEngine {
     rig.purrGain.gain.setTargetAtTime(targetPurr, now, 0.06);
 
     // Layer 2: Soft sawtooth 2nd harmonic through dynamic lowpass
-    const harmCutoff = 175 + clampedSpeed * 440 + (isBoosting ? 240 : 0);
-    const targetHarm = (0.008 + Math.min(1, clampedSpeed) * 0.018 + (isBoosting ? 0.006 : 0)) * airVolScale;
+    const harmCutoff = 195 + clampedSpeed * 460 + (isBoosting ? 240 : 0);
+    const targetHarm = (0.012 + Math.min(1, clampedSpeed) * 0.026 + (isBoosting ? 0.008 : 0)) * airVolScale;
     rig.harmonicOsc.frequency.setTargetAtTime(baseFreq * 2.0, now, 0.06);
     rig.harmonicFilter.frequency.setTargetAtTime(harmCutoff, now, 0.06);
     rig.harmonicGain.gain.setTargetAtTime(targetHarm, now, 0.06);
 
     // Layer 3: Gentle sub-octave warmth (softened while airborne)
-    const targetSub = (0.012 + Math.min(1, clampedSpeed) * 0.018) * (isAirborne ? 0.3 : 1.0);
+    const targetSub = (0.018 + Math.min(1, clampedSpeed) * 0.026) * (isAirborne ? 0.35 : 1.0);
     rig.subOsc.frequency.setTargetAtTime(baseFreq * 0.5, now, 0.06);
     rig.subGain.gain.setTargetAtTime(targetSub, now, 0.06);
 
@@ -1439,9 +1512,11 @@ export class SoundEngine {
     this.geminiRawClips.clear();
     this.familyBuffers.clear();
     this.familyBlobs.clear();
+    this.audioStateListeners.clear();
 
     if (this.ctx) {
       try {
+        this.ctx.onstatechange = null;
         void this.ctx.close();
       } catch {
         // Ignore close errors
@@ -1474,22 +1549,22 @@ export class SoundEngine {
     try {
       const ctx = new AudioCtx();
       const compressor = ctx.createDynamicsCompressor();
-      compressor.threshold.setValueAtTime(-14, ctx.currentTime);
-      compressor.knee.setValueAtTime(18, ctx.currentTime);
-      compressor.ratio.setValueAtTime(4, ctx.currentTime);
+      compressor.threshold.setValueAtTime(-12, ctx.currentTime);
+      compressor.knee.setValueAtTime(16, ctx.currentTime);
+      compressor.ratio.setValueAtTime(3.5, ctx.currentTime);
       compressor.attack.setValueAtTime(0.005, ctx.currentTime);
       compressor.release.setValueAtTime(0.15, ctx.currentTime);
 
       const masterGain = ctx.createGain();
-      masterGain.gain.setValueAtTime(0.88, ctx.currentTime);
+      masterGain.gain.setValueAtTime(0.95, ctx.currentTime);
 
       const musicBus = ctx.createGain();
       musicBus.gain.setValueAtTime(
         this.dramaSlowMoActive
-          ? 0.42 * 0.22
+          ? 0.62 * 0.24
           : this.speechDuckActive
-            ? 0.16
-            : 0.42,
+            ? 0.24
+            : 0.62,
         ctx.currentTime
       );
 
@@ -1502,10 +1577,10 @@ export class SoundEngine {
       musicFilter.Q.setValueAtTime(0.85, ctx.currentTime);
 
       const sfxBus = ctx.createGain();
-      sfxBus.gain.setValueAtTime(0.85, ctx.currentTime);
+      sfxBus.gain.setValueAtTime(0.95, ctx.currentTime);
 
       const voiceBus = ctx.createGain();
-      voiceBus.gain.setValueAtTime(1.0, ctx.currentTime);
+      voiceBus.gain.setValueAtTime(1.18, ctx.currentTime);
 
       musicBus.connect(musicFilter);
       musicFilter.connect(masterGain);
@@ -1521,7 +1596,21 @@ export class SoundEngine {
       this.sfxBus = sfxBus;
       this.voiceBus = voiceBus;
 
+      ctx.onstatechange = (): void => {
+        if (this.disposed) return;
+        this.notifyAudioState();
+        if (
+          ctx.state === 'running' &&
+          this.musicShouldPlay &&
+          this.settings.musicEnabled &&
+          this.musicTimerId === null
+        ) {
+          this.beginScheduler(this.currentMusicMode);
+        }
+      };
+
       void this.decodePendingBuffers();
+      this.notifyAudioState();
       return ctx;
     } catch {
       return null;
@@ -1531,7 +1620,7 @@ export class SoundEngine {
   private getReadyContext(): AudioContext | null {
     const ctx = this.ensureContext();
     if (!ctx) return null;
-    if (ctx.state === 'suspended') {
+    if (ctx.state !== 'running') {
       ctx.resume().catch(() => {
         // Will resume on next user gesture
       });
@@ -1941,7 +2030,7 @@ export class SoundEngine {
     this.nextStepTime = ctx.currentTime + 0.04;
 
     const pattern = PATTERNS[mode];
-    const scheduleAheadTime = 0.14;
+    const scheduleAheadTime = 0.26;
 
     const tick = (): void => {
       if (
@@ -2350,9 +2439,9 @@ export class SoundEngine {
         if (this.dramaSlowMoActive) return;
         this.musicBus.gain.cancelScheduledValues(now);
         this.musicBus.gain.setValueAtTime(this.musicBus.gain.value, now);
-        this.musicBus.gain.setTargetAtTime(0.16, now, 0.06);
+        this.musicBus.gain.setTargetAtTime(0.24, now, 0.06);
       } else {
-        const targetGain = this.dramaSlowMoActive ? 0.14 : 0.42;
+        const targetGain = this.dramaSlowMoActive ? 0.62 * 0.24 : 0.62;
         this.musicBus.gain.cancelScheduledValues(now);
         this.musicBus.gain.setValueAtTime(this.musicBus.gain.value, now);
         this.musicBus.gain.setTargetAtTime(targetGain, now, 0.12);

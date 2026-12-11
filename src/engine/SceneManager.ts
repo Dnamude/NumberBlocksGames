@@ -5,6 +5,7 @@ import {
   DesktopQualityTier,
   detectSoftwareRenderer,
   IS_DESKTOP_EDITION,
+  setSoftwareGpuDetected,
 } from '../platform/capabilities';
 import type { CourseLayoutSetting, WeatherSetting } from '../types/game';
 import { setMaxTextureAnisotropy } from '../utils/textures';
@@ -12,7 +13,7 @@ import { AssetLibrary } from './AssetLibrary';
 import { UltraGraphicsPipeline } from './UltraGraphicsPipeline';
 
 interface CloudEntry {
-  group: THREE.Group;
+  scale: number;
   speed: number;
   baseY: number;
   phase: number;
@@ -48,6 +49,24 @@ interface RainDropEntry {
   scaleY: number;
 }
 
+function probeSoftwareGpu(): boolean {
+  if (typeof document === 'undefined') return false;
+  try {
+    const c = document.createElement('canvas');
+    c.width = 1;
+    c.height = 1;
+    const gl =
+      c.getContext('webgl2', { antialias: false }) ||
+      c.getContext('webgl', { antialias: false });
+    if (!gl) return false;
+    const isSw = detectSoftwareRenderer(gl);
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return isSw;
+  } catch {
+    return false;
+  }
+}
+
 export class SceneManager {
   public scene: THREE.Scene;
   public camera: THREE.PerspectiveCamera;
@@ -63,6 +82,10 @@ export class SceneManager {
   private mountainRings: MountainRingEntry[] = [];
   private clouds: CloudEntry[] = [];
   private cloudsGroup: THREE.Group;
+  private cloudPuffMesh: THREE.InstancedMesh | null = null;
+  private readonly cloudDummy = new THREE.Object3D();
+  private readonly cloudMat4 = new THREE.Matrix4();
+  private cloudPuffLocalMatrices: THREE.Matrix4[] = [];
   private balloons: BalloonEntry[] = [];
   private balloonsGroup: THREE.Group;
   private rainMesh: THREE.InstancedMesh | null = null;
@@ -118,28 +141,37 @@ export class SceneManager {
     this.camera = new THREE.PerspectiveCamera(initialFov, aspect, 0.3, 1400);
     this.camera.position.set(0, 64, -18);
 
+    const probedSoftware = probeSoftwareGpu();
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: true,
+      antialias: !probedSoftware,
       powerPreference: 'high-performance',
       preserveDrawingBuffer: IS_DESKTOP_EDITION,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    const gl = this.renderer.getContext();
+    this.isSoftwareGpu = detectSoftwareRenderer(gl) || probedSoftware;
+    setSoftwareGpuDetected(this.isSoftwareGpu);
+    this.desktopQuality = this.isSoftwareGpu ? 'balanced' : initialQuality;
+
+    this.renderer.setPixelRatio(this.getEffectivePixelRatio());
     this.renderer.setSize(width, height, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     // AgX preserves vivid Pixar toy-plastic chroma on bright yellow/red/blue Numberblocks without ACES hue shift!
     this.renderer.toneMapping = THREE.AgXToneMapping;
     this.renderer.toneMappingExposure = 1.02;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = this.isSoftwareGpu
+      ? THREE.BasicShadowMap
+      : THREE.PCFSoftShadowMap;
 
-    const gl = this.renderer.getContext();
-    this.isSoftwareGpu = detectSoftwareRenderer(gl);
-    this.desktopQuality = this.isSoftwareGpu ? 'balanced' : initialQuality;
-
-    if (IS_DESKTOP_EDITION) {
-      setMaxTextureAnisotropy(Math.min(16, this.renderer.capabilities.getMaxAnisotropy()));
-    }
+    const maxHwAniso = this.renderer.capabilities.getMaxAnisotropy();
+    setMaxTextureAnisotropy(
+      this.isSoftwareGpu
+        ? 1
+        : IS_DESKTOP_EDITION
+          ? Math.min(16, maxHwAniso)
+          : Math.min(4, maxHwAniso)
+    );
 
     // Procedural HDR Sunlit Numberland Studio Environment Map for rich clearcoat & chrome reflections
     this.envRT = this.createStudioEnvironmentMap();
@@ -150,7 +182,7 @@ export class SceneManager {
     this.hemiLight = new THREE.HemisphereLight('#7AD2FF', '#2E7D32', 0.62);
     this.scene.add(this.hemiLight);
 
-    const shadowRes = IS_DESKTOP_EDITION && !this.isSoftwareGpu ? 4096 : 2048;
+    const shadowRes = this.getShadowMapSize(this.desktopQuality);
     const shadowHalf = IS_DESKTOP_EDITION ? 44 : 34;
     this.sunLight = new THREE.DirectionalLight('#FFF3CC', 2.25);
     this.sunLight.position.copy(this.sunOffset);
@@ -221,10 +253,10 @@ export class SceneManager {
         );
       } catch {
         this.ultraPipeline = null;
-        this.initPostProcessing(width, height);
+        this.rebuildWebPostProcessing(width, height);
       }
     } else {
-      this.initPostProcessing(width, height);
+      this.rebuildWebPostProcessing(width, height);
     }
 
     SceneManager.activeInstances.add(this);
@@ -241,32 +273,28 @@ export class SceneManager {
     }
   }
 
+  private ensureHdriForTheme(theme: AtmosphereTheme): THREE.WebGLRenderTarget | null {
+    if (this.disposed || this.isSoftwareGpu) return null;
+    if (this.hdriEnvCache.has(theme)) {
+      return this.hdriEnvCache.get(theme) ?? null;
+    }
+    const hdrTex = AssetLibrary.getHdri(theme);
+    if (!hdrTex) return null;
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    try {
+      pmrem.compileEquirectangularShader();
+      const rt = pmrem.fromEquirectangular(hdrTex);
+      this.hdriEnvCache.set(theme, rt);
+      return rt;
+    } finally {
+      pmrem.dispose();
+    }
+  }
+
   public applyLoadedHdris(): void {
     if (this.disposed) return;
-
-    const themes: readonly AtmosphereTheme[] = ['morning', 'sunset', 'starlight'];
-    const pending: Array<{ theme: AtmosphereTheme; hdrTex: THREE.DataTexture }> = [];
-    for (const theme of themes) {
-      if (this.hdriEnvCache.has(theme)) continue;
-      const hdrTex = AssetLibrary.getHdri(theme);
-      if (hdrTex) {
-        pending.push({ theme, hdrTex });
-      }
-    }
-
-    if (pending.length > 0) {
-      const pmrem = new THREE.PMREMGenerator(this.renderer);
-      try {
-        pmrem.compileEquirectangularShader();
-        for (const item of pending) {
-          const rt = pmrem.fromEquirectangular(item.hdrTex);
-          this.hdriEnvCache.set(item.theme, rt);
-        }
-      } finally {
-        pmrem.dispose();
-      }
-    }
-
+    this.ensureHdriForTheme(this.currentTheme);
     this.setAtmosphereTheme(this.currentTheme);
   }
 
@@ -274,10 +302,54 @@ export class SceneManager {
     this.scene.fog = enabled ? this.raceFog : null;
   }
 
+  private getEffectivePixelRatio(): number {
+    const nativeDpr = window.devicePixelRatio || 1;
+    if (this.isSoftwareGpu) {
+      return 0.65;
+    }
+    if (IS_DESKTOP_EDITION) {
+      if (this.desktopQuality === 'ultra') return Math.min(nativeDpr, 2);
+      if (this.desktopQuality === 'high') return Math.min(nativeDpr, 1.5);
+      return Math.min(nativeDpr, 1.25);
+    }
+    if (this.desktopQuality === 'ultra') return Math.min(nativeDpr, 1.5);
+    if (this.desktopQuality === 'high') return Math.min(nativeDpr, 1.35);
+    return Math.min(nativeDpr, 1.0);
+  }
+
+  private getShadowMapSize(tier: DesktopQualityTier): number {
+    if (this.isSoftwareGpu) return 512;
+    if (IS_DESKTOP_EDITION) {
+      if (tier === 'ultra') return 4096;
+      if (tier === 'high') return 2048;
+      return 1024;
+    }
+    if (tier === 'ultra') return 2048;
+    if (tier === 'high') return 1536;
+    return 1024;
+  }
+
   public setDesktopQuality(tier: DesktopQualityTier): void {
-    const effectiveTier = this.isSoftwareGpu && tier === 'ultra' ? 'balanced' : tier;
+    const effectiveTier = this.isSoftwareGpu ? 'balanced' : tier;
     this.desktopQuality = effectiveTier;
-    this.ultraPipeline?.applyQualityTier(effectiveTier);
+
+    const width = Math.max(window.visualViewport?.width || window.innerWidth, 1);
+    const height = Math.max(window.visualViewport?.height || window.innerHeight, 1);
+    this.renderer.setPixelRatio(this.getEffectivePixelRatio());
+    this.renderer.setSize(width, height, false);
+
+    const nextShadowSize = this.getShadowMapSize(effectiveTier);
+    if (this.sunLight.shadow.mapSize.width !== nextShadowSize) {
+      this.sunLight.shadow.mapSize.set(nextShadowSize, nextShadowSize);
+      this.sunLight.shadow.map?.dispose();
+      this.sunLight.shadow.map = null;
+    }
+
+    if (this.ultraPipeline) {
+      this.ultraPipeline.applyQualityTier(effectiveTier);
+    } else {
+      this.rebuildWebPostProcessing(width, height);
+    }
   }
 
   public getDesktopQuality(): DesktopQualityTier {
@@ -324,7 +396,7 @@ export class SceneManager {
     const skyMat = this.skyDome.material as THREE.ShaderMaterial;
     const u = skyMat.uniforms;
 
-    const hdriRT = this.hdriEnvCache.get(theme);
+    const hdriRT = this.ensureHdriForTheme(theme);
     const hasHdri = Boolean(hdriRT);
     this.scene.environment = hdriRT ? hdriRT.texture : (this.envRT?.texture ?? null);
 
@@ -523,39 +595,59 @@ export class SceneManager {
     }
   }
 
-  private initPostProcessing(width: number, height: number): void {
+  private rebuildWebPostProcessing(width: number, height: number): void {
+    if (this.composer) {
+      this.composer.dispose();
+      this.composer = null;
+      this.bloomEffect = null;
+    }
+
+    if (this.desktopQuality === 'balanced' || this.isSoftwareGpu) {
+      this.renderer.toneMapping = THREE.AgXToneMapping;
+      this.renderer.toneMappingExposure = 1.02;
+      return;
+    }
+
     try {
+      const isWebGL2 = this.renderer.capabilities.isWebGL2;
       const composer = new PP.EffectComposer(this.renderer, {
         frameBufferType: THREE.HalfFloatType,
+        multisampling: isWebGL2 ? 2 : 0,
       });
 
       const renderPass = new PP.RenderPass(this.scene, this.camera);
       composer.addPass(renderPass);
 
-      const smaaEffect = new PP.SMAAEffect({
-        preset: PP.SMAAPreset.HIGH,
-      });
       const bloomEffect = new PP.BloomEffect({
         mipmapBlur: true,
-        luminanceThreshold: 1.12,
-        intensity: 0.34,
-        radius: 0.58,
+        resolutionScale: this.desktopQuality === 'ultra' ? 0.4 : 0.3,
+        levels: 3,
+        luminanceThreshold: 1.15,
+        intensity: 0.30,
+        radius: 0.52,
       });
       const toneMappingEffect = new PP.ToneMappingEffect({
         mode: PP.ToneMappingMode.AGX,
       });
       const vignetteEffect = new PP.VignetteEffect({
         offset: 0.32,
-        darkness: 0.24,
+        darkness: 0.22,
       });
 
-      const effectPass = new PP.EffectPass(
-        this.camera,
-        smaaEffect,
-        bloomEffect,
-        toneMappingEffect,
-        vignetteEffect
-      );
+      const effectPass = !isWebGL2
+        ? new PP.EffectPass(
+            this.camera,
+            new PP.SMAAEffect({ preset: PP.SMAAPreset.LOW }),
+            bloomEffect,
+            toneMappingEffect,
+            vignetteEffect
+          )
+        : new PP.EffectPass(
+            this.camera,
+            bloomEffect,
+            toneMappingEffect,
+            vignetteEffect
+          );
       composer.addPass(effectPass);
       composer.setSize(width, height, false);
 
@@ -563,7 +655,8 @@ export class SceneManager {
       this.composer = composer;
       this.bloomEffect = bloomEffect;
     } catch {
-      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMapping = THREE.AgXToneMapping;
+      this.renderer.toneMappingExposure = 1.02;
       this.composer = null;
       this.bloomEffect = null;
     }
@@ -1105,41 +1198,55 @@ export class SceneManager {
       metalness: 0.0,
     });
 
-    const puffGeom = new THREE.SphereGeometry(1, 14, 12);
+    const puffSpecs = [
+      { x: 0, y: 0.4, z: 0, sx: 4.5, sy: 3.1, sz: 3.4 },
+      { x: -3.6, y: -0.2, z: 0.4, sx: 3.3, sy: 2.4, sz: 2.8 },
+      { x: 3.7, y: -0.1, z: -0.3, sx: 3.5, sy: 2.5, sz: 2.9 },
+      { x: -1.6, y: 1.4, z: -0.5, sx: 2.8, sy: 2.3, sz: 2.5 },
+      { x: 1.8, y: 1.2, z: 0.5, sx: 2.7, sy: 2.1, sz: 2.4 },
+    ];
+    const localDummy = new THREE.Object3D();
+    this.cloudPuffLocalMatrices = puffSpecs.map((p) => {
+      localDummy.position.set(p.x, p.y, p.z);
+      localDummy.rotation.set(0, 0, 0);
+      localDummy.scale.set(p.sx, p.sy, p.sz);
+      localDummy.updateMatrix();
+      return localDummy.matrix.clone();
+    });
+
+    const puffGeom = new THREE.SphereGeometry(1, 10, 8);
+    const totalPuffs = count * puffSpecs.length;
+    const inst = new THREE.InstancedMesh(puffGeom, cloudMat, totalPuffs);
+    inst.frustumCulled = false;
+    inst.castShadow = false;
+    inst.receiveShadow = false;
+    inst.userData.skipAO = true;
+    this.cloudPuffMesh = inst;
+    this.cloudsGroup.add(inst);
 
     for (let i = 0; i < count; i++) {
-      const cloud = new THREE.Group();
-      const puffSpecs = [
-        { x: 0, y: 0.4, z: 0, sx: 4.5, sy: 3.1, sz: 3.4 },
-        { x: -3.6, y: -0.2, z: 0.4, sx: 3.3, sy: 2.4, sz: 2.8 },
-        { x: 3.7, y: -0.1, z: -0.3, sx: 3.5, sy: 2.5, sz: 2.9 },
-        { x: -1.6, y: 1.4, z: -0.5, sx: 2.8, sy: 2.3, sz: 2.5 },
-        { x: 1.8, y: 1.2, z: 0.5, sx: 2.7, sy: 2.1, sz: 2.4 },
-      ];
-
-      for (const p of puffSpecs) {
-        const puff = new THREE.Mesh(puffGeom, cloudMat);
-        puff.position.set(p.x, p.y, p.z);
-        puff.scale.set(p.sx, p.sy, p.sz);
-        cloud.add(puff);
-      }
-
       const scale = 1.8 + (i % 5) * 0.55;
-      cloud.scale.setScalar(scale);
-
       const angle = (i / count) * Math.PI * 2 + (i % 3) * 0.15;
       const radius = 150 + (i % 6) * 48;
       const baseY = 95 + (i % 4) * 16;
 
-      cloud.position.set(
+      this.cloudDummy.position.set(
         Math.cos(angle) * radius,
         baseY,
         Math.sin(angle) * radius + 120
       );
+      this.cloudDummy.rotation.set(0, 0, 0);
+      this.cloudDummy.scale.setScalar(scale);
+      this.cloudDummy.updateMatrix();
 
-      this.cloudsGroup.add(cloud);
+      const baseIdx = i * puffSpecs.length;
+      for (let p = 0; p < puffSpecs.length; p++) {
+        this.cloudMat4.multiplyMatrices(this.cloudDummy.matrix, this.cloudPuffLocalMatrices[p]);
+        inst.setMatrixAt(baseIdx + p, this.cloudMat4);
+      }
+
       this.clouds.push({
-        group: cloud,
+        scale,
         speed: 0.012 + (i % 4) * 0.004,
         baseY,
         phase: i * 1.1,
@@ -1147,6 +1254,7 @@ export class SceneManager {
         radius,
       });
     }
+    inst.instanceMatrix.needsUpdate = true;
   }
 
   private createBalloonTexture(
@@ -1441,14 +1549,26 @@ export class SceneManager {
     }
 
     // Gently drift clouds strictly high above and clear of the road
-    for (const c of this.clouds) {
-      c.angle += c.speed * dt;
-      const cloudRadius = Math.max(150, c.radius);
-      const cx = focusPos.x + Math.cos(c.angle) * cloudRadius;
-      const cz = focusPos.z + Math.sin(c.angle) * cloudRadius;
-      const cy = focusPos.y + 58 + ((c.phase * 9) % 45) + Math.sin(time * 0.45 + c.phase) * 1.8;
-      c.group.position.set(cx, cy, cz);
-      c.group.lookAt(focusPos.x, cy, focusPos.z);
+    if (this.cloudPuffMesh) {
+      const puffsPerCloud = this.cloudPuffLocalMatrices.length;
+      for (let i = 0; i < this.clouds.length; i++) {
+        const c = this.clouds[i];
+        c.angle += c.speed * dt;
+        const cloudRadius = Math.max(150, c.radius);
+        const cx = focusPos.x + Math.cos(c.angle) * cloudRadius;
+        const cz = focusPos.z + Math.sin(c.angle) * cloudRadius;
+        const cy = focusPos.y + 58 + ((c.phase * 9) % 45) + Math.sin(time * 0.45 + c.phase) * 1.8;
+        this.cloudDummy.position.set(cx, cy, cz);
+        this.cloudDummy.lookAt(focusPos.x, cy, focusPos.z);
+        this.cloudDummy.scale.setScalar(c.scale);
+        this.cloudDummy.updateMatrix();
+        const baseIdx = i * puffsPerCloud;
+        for (let p = 0; p < puffsPerCloud; p++) {
+          this.cloudMat4.multiplyMatrices(this.cloudDummy.matrix, this.cloudPuffLocalMatrices[p]);
+          this.cloudPuffMesh.setMatrixAt(baseIdx + p, this.cloudMat4);
+        }
+      }
+      this.cloudPuffMesh.instanceMatrix.needsUpdate = true;
     }
 
     // Lazily bob & drift colorful hot-air balloons strictly above and clear of the road
@@ -1793,7 +1913,7 @@ export class SceneManager {
     if (this.disposed) return;
     const width = Math.max(window.visualViewport?.width || window.innerWidth, 1);
     const height = Math.max(window.visualViewport?.height || window.innerHeight, 1);
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = this.getEffectivePixelRatio();
     this.camera.aspect = width / height;
     const portraitFactor = this.getPortraitFactor();
     const baseFov = 58 + portraitFactor * 14;
@@ -1858,6 +1978,9 @@ export class SceneManager {
       }
     });
 
+    this.cloudPuffMesh = null;
+    this.clouds = [];
+    this.cloudPuffLocalMatrices = [];
     this.rainMesh = null;
     this.rainDrops = [];
     this.mountainRings = [];

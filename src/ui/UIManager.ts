@@ -54,7 +54,11 @@ export interface UIHandlers {
   onTriggerPower?: () => void;
   onPauseToggle: () => void;
   onConnectStadiaHid?: () => Promise<{ ok: boolean; message: string }>;
+  onTestSound?: () => void;
+  onUnlockAudio?: () => void;
 }
+
+export type SettingsTabId = 'race' | 'math' | 'world' | 'sound' | 'controls';
 
 const TITLE_LETTER_COLORS = [
   '#E53935',
@@ -865,8 +869,15 @@ export class UIManager {
   private stickerGridEl!: HTMLElement;
   private unlockedStickers = new Set<StickerId>(new StickerStore().getUnlocked());
 
-  // Settings drawer elements
+  // Settings drawer & Audio pill elements
   private settingsBackdrop!: HTMLElement;
+  private settingsBodyEl!: HTMLElement;
+  private activeSettingsTab: SettingsTabId = 'race';
+  private settingsTabButtons = new Map<SettingsTabId, HTMLButtonElement>();
+  private settingsPanels = new Map<SettingsTabId, HTMLElement>();
+  private audioUnlockPillEl!: HTMLButtonElement;
+  private soundStatusPillEl!: HTMLElement;
+  private isAudioCurrentlyBlocked = false;
   private toggleMusic!: HTMLButtonElement;
   private toggleSfx!: HTMLButtonElement;
   private toggleVoice!: HTMLButtonElement;
@@ -951,6 +962,7 @@ export class UIManager {
     const dramaOverlay = this.buildDramaOverlay();
     const settingsBackdrop = this.buildSettingsDrawer();
     const stickerBackdrop = this.buildStickerModal();
+    const audioUnlockPill = this.buildAudioUnlockPill();
 
     // Countdown and Playing share the HUD container
     this.screens = {
@@ -971,7 +983,8 @@ export class UIManager {
       pitStopScreen,
       podiumScreen,
       stickerBackdrop,
-      settingsBackdrop
+      settingsBackdrop,
+      audioUnlockPill
     );
 
     this.setSelectedMode(this.selectedMode);
@@ -1976,6 +1989,80 @@ export class UIManager {
     }
   }
 
+  private buildAudioUnlockPill(): HTMLButtonElement {
+    const pill = el(
+      'button',
+      'nb-btn nb-btn--sun nb-audio-unlock-pill',
+      '🔇 Tap / Click for Sound'
+    ) as HTMLButtonElement;
+    pill.type = 'button';
+    pill.hidden = true;
+    pill.setAttribute('aria-label', 'Enable game audio and play test chime');
+    let lastTrigger = 0;
+    const triggerUnlockAndChime = (): void => {
+      const now = performance.now();
+      if (now - lastTrigger < 350) return;
+      lastTrigger = now;
+      this.handlers.onUnlockAudio?.();
+      this.handlers.onTestSound?.();
+    };
+    this.listen(pill, 'pointerdown', triggerUnlockAndChime);
+    this.listen(pill, 'click', triggerUnlockAndChime);
+    this.audioUnlockPillEl = pill;
+    return pill;
+  }
+
+  public setAudioBlocked(blocked: boolean): void {
+    this.isAudioCurrentlyBlocked = blocked;
+    if (this.audioUnlockPillEl) {
+      this.audioUnlockPillEl.hidden = !blocked;
+      this.audioUnlockPillEl.classList.toggle('is-visible', blocked);
+    }
+    this.refreshSoundStatusUi();
+  }
+
+  private refreshSoundStatusUi(): void {
+    if (!this.soundStatusPillEl) return;
+    const anyOn =
+      this.settings.musicEnabled ||
+      this.settings.sfxEnabled ||
+      this.settings.voiceEnabled;
+    if (!anyOn) {
+      this.soundStatusPillEl.textContent = 'All Audio Off';
+      this.soundStatusPillEl.className = 'nb-sound-status-pill is-off';
+    } else if (this.isAudioCurrentlyBlocked) {
+      this.soundStatusPillEl.textContent = 'Locked (Tap Test)';
+      this.soundStatusPillEl.className = 'nb-sound-status-pill is-blocked';
+    } else {
+      this.soundStatusPillEl.textContent = 'Sound Ready';
+      this.soundStatusPillEl.className = 'nb-sound-status-pill is-ok';
+    }
+  }
+
+  public setSettingsTab(tab: SettingsTabId): void {
+    this.activeSettingsTab = tab;
+    for (const [id, btn] of this.settingsTabButtons.entries()) {
+      const active = id === tab;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', String(active));
+    }
+    for (const [id, panel] of this.settingsPanels.entries()) {
+      const active = id === tab;
+      panel.classList.toggle('is-active', active);
+      panel.hidden = !active;
+    }
+    if (this.settingsBodyEl) {
+      this.settingsBodyEl.scrollTop = 0;
+    }
+  }
+
+  public cycleSettingsTab(delta: 1 | -1): void {
+    const order: SettingsTabId[] = ['race', 'math', 'world', 'sound', 'controls'];
+    const idx = Math.max(0, order.indexOf(this.activeSettingsTab));
+    const next = order[(idx + delta + order.length) % order.length];
+    this.setSettingsTab(next);
+  }
+
   private buildSettingsDrawer(): HTMLElement {
     this.settingsBackdrop = el('div', 'nb-settings-backdrop');
     this.settingsBackdrop.setAttribute('role', 'dialog');
@@ -1999,7 +2086,406 @@ export class UIManager {
     head.append(title, closeBtn);
     drawer.appendChild(head);
 
-    // Game Controller (Google Stadia / Xbox / PlayStation) Status & Direct USB/WebHID Link
+    // Sticky 5-tab category selector
+    const tabBar = el('div', 'nb-settings-tabs');
+    tabBar.setAttribute('role', 'tablist');
+    tabBar.setAttribute('aria-label', 'Settings Categories');
+
+    const tabs: Array<{ id: SettingsTabId; label: string }> = [
+      { id: 'race', label: 'Race' },
+      { id: 'math', label: 'Math' },
+      { id: 'world', label: 'World' },
+      { id: 'sound', label: 'Sound' },
+      { id: 'controls', label: 'Controls' },
+    ];
+
+    this.settingsBodyEl = el('div', 'nb-settings-body');
+
+    for (const t of tabs) {
+      const btn = el('button', 'nb-settings-tab-btn', t.label) as HTMLButtonElement;
+      btn.type = 'button';
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('data-settings-tab', t.id);
+      this.listen(btn, 'click', () => this.setSettingsTab(t.id));
+      this.settingsTabButtons.set(t.id, btn);
+      tabBar.appendChild(btn);
+
+      const panel = el('div', 'nb-settings-panel');
+      panel.setAttribute('role', 'tabpanel');
+      panel.setAttribute('data-settings-panel', t.id);
+      this.settingsPanels.set(t.id, panel);
+      this.settingsBodyEl.appendChild(panel);
+    }
+
+    drawer.append(tabBar, this.settingsBodyEl);
+
+    const racePanel = this.settingsPanels.get('race')!;
+    const mathPanel = this.settingsPanels.get('math')!;
+    const worldPanel = this.settingsPanels.get('world')!;
+    const soundPanel = this.settingsPanels.get('sound')!;
+    const controlsPanel = this.settingsPanels.get('controls')!;
+
+    // -----------------------------------------------------------------------
+    // TAB 1: RACE & DRIVING
+    // -----------------------------------------------------------------------
+    const speedRow = el('div', 'nb-setting-row');
+    const speedLabels = el('div', 'nb-setting-label-wrap');
+    speedLabels.append(
+      el('span', 'nb-setting-label', 'Car Speed'),
+      el('span', 'nb-setting-hint', 'Slower pace for counting & bumps')
+    );
+    const speedSegGroup = el('div', 'nb-segment-group nb-segment-group--3');
+    const speedOptions: Array<{ value: CarSpeedSetting; label: string }> = [
+      { value: 'slow', label: 'Slow' },
+      { value: 'normal', label: 'Normal' },
+      { value: 'fast', label: 'Fast' },
+    ];
+    for (const opt of speedOptions) {
+      const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
+      btn.type = 'button';
+      this.listen(btn, 'click', () =>
+        this.patchSetting({ carSpeed: opt.value })
+      );
+      this.segSpeedButtons.set(opt.value, btn);
+      speedSegGroup.appendChild(btn);
+    }
+    speedRow.append(speedLabels, speedSegGroup);
+    racePanel.appendChild(speedRow);
+
+    const lengthRow = el('div', 'nb-setting-row');
+    const lengthLabels = el('div', 'nb-setting-label-wrap');
+    lengthLabels.append(
+      el('span', 'nb-setting-label', 'Race Length'),
+      el('span', 'nb-setting-hint', 'Applies on next race')
+    );
+    const lengthSegGroup = el('div', 'nb-segment-group nb-segment-group--3');
+    const lengthOptions: Array<{ value: RaceLengthSetting; label: string }> = [
+      { value: 'short', label: 'Short' },
+      { value: 'medium', label: 'Medium' },
+      { value: 'long', label: 'Long' },
+    ];
+    for (const opt of lengthOptions) {
+      const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
+      btn.type = 'button';
+      this.listen(btn, 'click', () =>
+        this.patchSetting({ raceLength: opt.value })
+      );
+      this.segLengthButtons.set(opt.value, btn);
+      lengthSegGroup.appendChild(btn);
+    }
+    lengthRow.append(lengthLabels, lengthSegGroup);
+    racePanel.appendChild(lengthRow);
+
+    this.toggleAutoSteer = this.addToggleRow(
+      racePanel,
+      'Toddler Auto-Steer Assist',
+      'Gently guides kart along the road',
+      () =>
+        this.patchSetting({ autoSteerAssist: !this.settings.autoSteerAssist })
+    );
+    this.toggleRacerAbilities = this.addToggleRow(
+      racePanel,
+      'Car Powers & Abilities',
+      'Each Numberblock gets a unique power! Turn off for equal-speed racing',
+      () =>
+        this.patchSetting({
+          racerAbilities: !(this.settings.racerAbilities !== false),
+        })
+    );
+    this.toggleDramaticSlowMo = this.addToggleRow(
+      racePanel,
+      'Dramatic Math Slow-Mo',
+      'Cinematic slow-motion + voiceover on math',
+      () =>
+        this.patchSetting({ dramaticSlowMo: !this.settings.dramaticSlowMo })
+    );
+
+    // -----------------------------------------------------------------------
+    // TAB 2: MATH & LEARNING
+    // -----------------------------------------------------------------------
+    const goalRow = el('div', 'nb-setting-row');
+    const goalLabels = el('div', 'nb-setting-label-wrap');
+    goalLabels.append(
+      el('span', 'nb-setting-label', 'Count Goal'),
+      el('span', 'nb-setting-hint', 'For Count & Cruise mode')
+    );
+    const segGroup = el('div', 'nb-segment-group nb-segment-group--3');
+    this.segCount5 = el('button', 'nb-segment-btn', '1–5') as HTMLButtonElement;
+    this.segCount5.type = 'button';
+    this.segCount10 = el('button', 'nb-segment-btn', '1–10') as HTMLButtonElement;
+    this.segCount10.type = 'button';
+    this.segCount20 = el('button', 'nb-segment-btn', '1–20') as HTMLButtonElement;
+    this.segCount20.type = 'button';
+    this.listen(this.segCount5, 'click', () =>
+      this.patchSetting({ maxCountTarget: 5 })
+    );
+    this.listen(this.segCount10, 'click', () =>
+      this.patchSetting({ maxCountTarget: 10 })
+    );
+    this.listen(this.segCount20, 'click', () =>
+      this.patchSetting({ maxCountTarget: 20 })
+    );
+    segGroup.append(this.segCount5, this.segCount10, this.segCount20);
+    goalRow.append(goalLabels, segGroup);
+    mathPanel.appendChild(goalRow);
+
+    const archRow = el('div', 'nb-setting-row nb-setting-row--stacked');
+    const archLabels = el('div', 'nb-setting-label-wrap');
+    archLabels.append(
+      el('span', 'nb-setting-label', 'Counting Arches'),
+      el('span', 'nb-setting-hint', 'Choose if numbered arches appear or change your car')
+    );
+    const archSegGroup = el('div', 'nb-segment-group nb-segment-group--4');
+    const archOptions: Array<{ value: CountArchBehavior; label: string }> = [
+      { value: 'off', label: 'Off' },
+      { value: 'keep', label: 'Keep Car' },
+      { value: 'step-up', label: 'Grow Only' },
+      { value: 'transform', label: 'All Change' },
+    ];
+    for (const opt of archOptions) {
+      const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
+      btn.type = 'button';
+      this.listen(btn, 'click', () =>
+        this.patchSetting({ countArchBehavior: opt.value })
+      );
+      this.segArchButtons.set(opt.value, btn);
+      archSegGroup.appendChild(btn);
+    }
+    archRow.append(archLabels, archSegGroup);
+    mathPanel.appendChild(archRow);
+
+    const raceOpsRow = el('div', 'nb-setting-row nb-setting-row--stacked');
+    const raceOpsLabels = el('div', 'nb-setting-label-wrap');
+    raceOpsLabels.append(
+      el('span', 'nb-setting-label', 'Race Mode Math Ops'),
+      el('span', 'nb-setting-hint', 'Choose operations used on Rally Math gates')
+    );
+    const raceOpsSegGroup = el('div', 'nb-segment-group nb-segment-group--2');
+    const raceOpsSettingOptions: Array<{ value: RaceMathOpsSetting; label: string }> = [
+      { value: 'add-sub', label: '+ & − Only' },
+      { value: 'all-ops', label: '+ − × ÷ Mixed' },
+    ];
+    for (const opt of raceOpsSettingOptions) {
+      const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
+      btn.type = 'button';
+      this.listen(btn, 'click', () =>
+        this.patchSetting({ raceMathOps: opt.value })
+      );
+      this.segRaceOpsButtons.set(opt.value, btn);
+      raceOpsSegGroup.appendChild(btn);
+    }
+    raceOpsRow.append(raceOpsLabels, raceOpsSegGroup);
+    mathPanel.appendChild(raceOpsRow);
+
+    const magnetRow = el('div', 'nb-setting-row nb-setting-row--stacked');
+    const magnetHead = el('div', 'nb-setting-slider-head');
+    const magnetLabels = el('div', 'nb-setting-label-wrap');
+    const magnetLabel = el('span', 'nb-setting-label nb-setting-label--icon');
+    magnetLabel.append(
+      createMagnetSvg('nb-setting-inline-svg'),
+      el('span', undefined, 'Number Magnetism')
+    );
+    magnetLabels.append(
+      magnetLabel,
+      el(
+        'span',
+        'nb-setting-hint',
+        '0% = no magnetic pull (drive right to numbers); 100% = strong pull'
+      )
+    );
+    this.magnetBadgeEl = el('span', 'nb-setting-value-pill', 'Medium (70%)');
+    magnetHead.append(magnetLabels, this.magnetBadgeEl);
+
+    this.magnetSlider = document.createElement('input');
+    this.magnetSlider.type = 'range';
+    this.magnetSlider.min = '0';
+    this.magnetSlider.max = '100';
+    this.magnetSlider.step = '5';
+    this.magnetSlider.className = 'nb-setting-slider';
+    this.magnetSlider.setAttribute('aria-label', 'Number Magnetism Strength');
+    this.listen(this.magnetSlider, 'input', () => {
+      const val = Math.max(0, Math.min(100, Math.round(Number(this.magnetSlider.value))));
+      this.patchSetting({ numberMagnetStrength: val });
+    });
+    magnetRow.append(magnetHead, this.magnetSlider);
+    mathPanel.appendChild(magnetRow);
+
+    this.toggleSplitObstacles = this.addToggleRow(
+      mathPanel,
+      'Splitting Obstacles',
+      'Hazard boulders that break blocks off (always on in Rebuild Rally)',
+      () => this.patchSetting({ splitObstacles: !this.settings.splitObstacles })
+    );
+
+    const roamingRow = el('div', 'nb-setting-row nb-setting-row--stacked');
+    const roamingHead = el('div', 'nb-setting-slider-head');
+    const roamingLabels = el('div', 'nb-setting-label-wrap');
+    roamingLabels.append(
+      el('span', 'nb-setting-label', 'Roaming 1s on Road'),
+      el(
+        'span',
+        'nb-setting-hint',
+        'How many friendly roaming Numberblock 1s drive on the road'
+      )
+    );
+    this.roamingOnesBadgeEl = el('span', 'nb-setting-value-pill', '3');
+    roamingHead.append(roamingLabels, this.roamingOnesBadgeEl);
+
+    this.roamingOnesSlider = document.createElement('input');
+    this.roamingOnesSlider.type = 'range';
+    this.roamingOnesSlider.min = '0';
+    this.roamingOnesSlider.max = '8';
+    this.roamingOnesSlider.step = '1';
+    this.roamingOnesSlider.className = 'nb-setting-slider';
+    this.roamingOnesSlider.setAttribute('aria-label', 'Roaming Numberblock 1s Count');
+    this.listen(this.roamingOnesSlider, 'input', () => {
+      const val = Math.max(0, Math.min(8, Math.round(Number(this.roamingOnesSlider.value))));
+      this.patchSetting({ roamingOnesCount: val });
+    });
+    roamingRow.append(roamingHead, this.roamingOnesSlider);
+    mathPanel.appendChild(roamingRow);
+
+    this.togglePitStop = this.addToggleRow(
+      mathPanel,
+      'Pit-Stop Math Quizzes',
+      'Fun counting stops mid-race',
+      () => this.patchSetting({ pitStopQuizzes: !this.settings.pitStopQuizzes })
+    );
+
+    // -----------------------------------------------------------------------
+    // TAB 3: TRACK & WORLD
+    // -----------------------------------------------------------------------
+    const courseRow = el('div', 'nb-setting-row nb-setting-row--stacked');
+    const courseLabels = el('div', 'nb-setting-label-wrap');
+    courseLabels.append(
+      el('span', 'nb-setting-label', 'Course Track'),
+      el(
+        'span',
+        'nb-setting-hint',
+        'Mount Numberland, Switchback GP, or Sky Coaster Hills'
+      )
+    );
+    const courseSegGroup = el('div', 'nb-segment-group nb-segment-group--3');
+    const courseSettingOptions: Array<{ value: CourseLayoutSetting; label: string }> = [
+      { value: 'classic', label: 'Classic' },
+      { value: 'grand-prix', label: 'Grand Prix' },
+      { value: 'coaster', label: 'Coaster' },
+    ];
+    for (const opt of courseSettingOptions) {
+      const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
+      btn.type = 'button';
+      this.listen(btn, 'click', () =>
+        this.patchSetting({ courseLayout: opt.value })
+      );
+      this.segCourseButtons.set(opt.value, btn);
+      courseSegGroup.appendChild(btn);
+    }
+    courseRow.append(courseLabels, courseSegGroup);
+    worldPanel.appendChild(courseRow);
+
+    const atmosphereRow = el('div', 'nb-setting-row nb-setting-row--stacked');
+    const atmosphereLabels = el('div', 'nb-setting-label-wrap');
+    atmosphereLabels.append(
+      el('span', 'nb-setting-label', 'Atmosphere Theme'),
+      el('span', 'nb-setting-hint', 'Morning sun, golden Sunset, or Starlight GP')
+    );
+    const atmosphereSegGroup = el('div', 'nb-segment-group nb-segment-group--3');
+    const atmosphereOptions: Array<{ value: AtmosphereTheme; label: string }> = [
+      { value: 'morning', label: 'Morning' },
+      { value: 'sunset', label: 'Sunset' },
+      { value: 'starlight', label: 'Starlight' },
+    ];
+    for (const opt of atmosphereOptions) {
+      const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
+      btn.type = 'button';
+      this.listen(btn, 'click', () =>
+        this.patchSetting({ atmosphereTheme: opt.value })
+      );
+      this.segAtmosphereButtons.set(opt.value, btn);
+      atmosphereSegGroup.appendChild(btn);
+    }
+    atmosphereRow.append(atmosphereLabels, atmosphereSegGroup);
+    worldPanel.appendChild(atmosphereRow);
+
+    const weatherRow = el('div', 'nb-setting-row nb-setting-row--stacked');
+    const weatherLabels = el('div', 'nb-setting-label-wrap');
+    weatherLabels.append(
+      el('span', 'nb-setting-label', 'Track Weather'),
+      el('span', 'nb-setting-hint', 'Clear sunshine or wet sunshower road spray')
+    );
+    const weatherSegGroup = el('div', 'nb-segment-group nb-segment-group--2');
+    const weatherOptions: Array<{ value: WeatherSetting; label: string }> = [
+      { value: 'clear', label: 'Clear Sky' },
+      { value: 'sunshower', label: 'Sunshower Wet Road' },
+    ];
+    for (const opt of weatherOptions) {
+      const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
+      btn.type = 'button';
+      this.listen(btn, 'click', () =>
+        this.patchSetting({ weather: opt.value })
+      );
+      this.segWeatherButtons.set(opt.value, btn);
+      weatherSegGroup.appendChild(btn);
+    }
+    weatherRow.append(weatherLabels, weatherSegGroup);
+    worldPanel.appendChild(weatherRow);
+
+    // -----------------------------------------------------------------------
+    // TAB 4: SOUND & VOICES
+    // -----------------------------------------------------------------------
+    const soundCheckCard = el('div', 'nb-setting-row nb-setting-row--stacked nb-sound-test-card');
+    const soundCheckHead = el('div', 'nb-sound-test-head');
+    const soundCheckLabels = el('div', 'nb-setting-label-wrap');
+    soundCheckLabels.append(
+      el('span', 'nb-setting-label', 'Sound Check'),
+      el('span', 'nb-setting-hint', 'Unlock browser audio & verify speakers')
+    );
+    this.soundStatusPillEl = el('span', 'nb-sound-status-pill is-ok', 'Sound Ready');
+    soundCheckHead.append(soundCheckLabels, this.soundStatusPillEl);
+
+    const testSoundBtn = el(
+      'button',
+      'nb-btn nb-btn--sun nb-sound-test-btn',
+      '🔊 Test Sound'
+    ) as HTMLButtonElement;
+    testSoundBtn.type = 'button';
+    this.listen(testSoundBtn, 'click', () => {
+      this.handlers.onUnlockAudio?.();
+      this.handlers.onTestSound?.();
+    });
+    soundCheckCard.append(soundCheckHead, testSoundBtn);
+    soundPanel.appendChild(soundCheckCard);
+
+    this.toggleMusic = this.addToggleRow(
+      soundPanel,
+      'Music',
+      'Cheerful rally background tune',
+      () => this.patchSetting({ musicEnabled: !this.settings.musicEnabled })
+    );
+    this.toggleSfx = this.addToggleRow(
+      soundPanel,
+      'Sound Effects',
+      'Boings, chimes & kart zoom',
+      () => this.patchSetting({ sfxEnabled: !this.settings.sfxEnabled })
+    );
+    this.toggleVoice = this.addToggleRow(
+      soundPanel,
+      'Spoken Voice',
+      'Major Three & number counting',
+      () => this.patchSetting({ voiceEnabled: !this.settings.voiceEnabled })
+    );
+    this.toggleFamilyVoice = this.addToggleRow(
+      soundPanel,
+      'Use Family Voice Pack',
+      'Play recorded family voices first',
+      () =>
+        this.patchSetting({ useFamilyVoice: !this.settings.useFamilyVoice })
+    );
+    soundPanel.appendChild(this.buildFamilyVoiceStudio());
+
+    // -----------------------------------------------------------------------
+    // TAB 5: CONTROLS & DISPLAY
+    // -----------------------------------------------------------------------
     const gpCard = el('div', 'nb-setting-row nb-setting-row--stacked nb-gamepad-card');
     const gpHead = el('div', 'nb-gamepad-card-head');
     const gpLabels = el('div', 'nb-setting-label-wrap');
@@ -2017,7 +2503,7 @@ export class UIManager {
     this.gamepadLiveReadoutEl = el(
       'div',
       'nb-gamepad-readout',
-      'Menu: Stick/D-Pad Move • A Play • Y Garage • L1/R1 Track • B Back'
+      'Menu: Stick/D-Pad Move • A Play • Y Garage • L1/R1 Tabs/Track • B Back'
     );
 
     this.gamepadWebHidBtn = el(
@@ -2052,379 +2538,36 @@ export class UIManager {
       this.gamepadWebHidBtn,
       this.gamepadWebHidNoteEl
     );
-    drawer.appendChild(gpCard);
+    controlsPanel.appendChild(gpCard);
 
-    this.toggleMusic = this.addToggleRow(
-      drawer,
-      'Music',
-      'Cheerful rally background tune',
-      () => this.patchSetting({ musicEnabled: !this.settings.musicEnabled })
+    // Graphics Quality: Balanced | High | Ultra (Exposed on both Web & Desktop!)
+    const qualityRow = el('div', 'nb-setting-row nb-setting-row--stacked');
+    const qualityLabels = el('div', 'nb-setting-label-wrap');
+    qualityLabels.append(
+      el('span', 'nb-setting-label', 'Graphics Quality'),
+      el('span', 'nb-setting-hint', 'Balanced = fastest 60fps; High = crisp bloom; Ultra = max FX')
     );
-    this.toggleSfx = this.addToggleRow(
-      drawer,
-      'Sound Effects',
-      'Boings, chimes & kart zoom',
-      () => this.patchSetting({ sfxEnabled: !this.settings.sfxEnabled })
-    );
-    this.toggleVoice = this.addToggleRow(
-      drawer,
-      'Spoken Voice',
-      'Major Three & number counting',
-      () => this.patchSetting({ voiceEnabled: !this.settings.voiceEnabled })
-    );
-    this.toggleFamilyVoice = this.addToggleRow(
-      drawer,
-      'Use Family Voice Pack',
-      'Play recorded family voices first',
-      () =>
-        this.patchSetting({ useFamilyVoice: !this.settings.useFamilyVoice })
-    );
-
-    drawer.appendChild(this.buildFamilyVoiceStudio());
-
-    this.toggleAutoSteer = this.addToggleRow(
-      drawer,
-      'Toddler Auto-Steer Assist',
-      'Gently guides kart along the road',
-      () =>
-        this.patchSetting({ autoSteerAssist: !this.settings.autoSteerAssist })
-    );
-    this.togglePitStop = this.addToggleRow(
-      drawer,
-      'Pit-Stop Math Quizzes',
-      'Fun counting stops mid-race',
-      () => this.patchSetting({ pitStopQuizzes: !this.settings.pitStopQuizzes })
-    );
-    this.toggleDramaticSlowMo = this.addToggleRow(
-      drawer,
-      'Dramatic Math Slow-Mo',
-      'Cinematic slow-motion + voiceover on math',
-      () =>
-        this.patchSetting({ dramaticSlowMo: !this.settings.dramaticSlowMo })
-    );
-    // Number Magnetism Slider (0–100%, step 5)
-    const magnetRow = el('div', 'nb-setting-row nb-setting-row--stacked');
-    const magnetHead = el('div', 'nb-setting-slider-head');
-    const magnetLabels = el('div', 'nb-setting-label-wrap');
-    const magnetLabel = el('span', 'nb-setting-label nb-setting-label--icon');
-    magnetLabel.append(
-      createMagnetSvg('nb-setting-inline-svg'),
-      el('span', undefined, 'Number Magnetism')
-    );
-    magnetLabels.append(
-      magnetLabel,
-      el(
-        'span',
-        'nb-setting-hint',
-        '0% = no magnetic pull (drive right to numbers); 100% = strong pull'
-      )
-    );
-    this.magnetBadgeEl = el('span', 'nb-setting-value-pill', 'Medium (70%)');
-    magnetHead.append(magnetLabels, this.magnetBadgeEl);
-
-    this.magnetSlider = document.createElement('input');
-    this.magnetSlider.type = 'range';
-    this.magnetSlider.min = '0';
-    this.magnetSlider.max = '100';
-    this.magnetSlider.step = '5';
-    this.magnetSlider.className = 'nb-setting-slider';
-    this.magnetSlider.setAttribute('aria-label', 'Number Magnetism Strength');
-    this.listen(this.magnetSlider, 'input', () => {
-      const val = Math.max(0, Math.min(100, Math.round(Number(this.magnetSlider.value))));
-      this.patchSetting({ numberMagnetStrength: val });
-    });
-    magnetRow.append(magnetHead, this.magnetSlider);
-    drawer.appendChild(magnetRow);
-
-    // Car Speed: Slow | Normal | Fast
-    const speedRow = el('div', 'nb-setting-row');
-    const speedLabels = el('div', 'nb-setting-label-wrap');
-    speedLabels.append(
-      el('span', 'nb-setting-label', 'Car Speed'),
-      el('span', 'nb-setting-hint', 'Slower pace for counting & bumps')
-    );
-    const speedSegGroup = el('div', 'nb-segment-group nb-segment-group--3');
-    const speedOptions: Array<{ value: CarSpeedSetting; label: string }> = [
-      { value: 'slow', label: 'Slow' },
-      { value: 'normal', label: 'Normal' },
-      { value: 'fast', label: 'Fast' },
+    const qualitySegGroup = el('div', 'nb-segment-group nb-segment-group--3');
+    const qualityOptions: Array<{ value: DesktopQualityTier; label: string }> = [
+      { value: 'balanced', label: 'Balanced' },
+      { value: 'high', label: 'High' },
+      { value: 'ultra', label: 'Ultra' },
     ];
-    for (const opt of speedOptions) {
+    for (const opt of qualityOptions) {
       const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
       btn.type = 'button';
       this.listen(btn, 'click', () =>
-        this.patchSetting({ carSpeed: opt.value })
+        this.patchSetting({ desktopQuality: opt.value })
       );
-      this.segSpeedButtons.set(opt.value, btn);
-      speedSegGroup.appendChild(btn);
+      this.segQualityButtons.set(opt.value, btn);
+      qualitySegGroup.appendChild(btn);
     }
-    speedRow.append(speedLabels, speedSegGroup);
-    drawer.appendChild(speedRow);
-
-    // Race Length: Short | Medium | Long
-    const lengthRow = el('div', 'nb-setting-row');
-    const lengthLabels = el('div', 'nb-setting-label-wrap');
-    lengthLabels.append(
-      el('span', 'nb-setting-label', 'Race Length'),
-      el('span', 'nb-setting-hint', 'Applies on next race')
-    );
-    const lengthSegGroup = el('div', 'nb-segment-group nb-segment-group--3');
-    const lengthOptions: Array<{ value: RaceLengthSetting; label: string }> = [
-      { value: 'short', label: 'Short' },
-      { value: 'medium', label: 'Medium' },
-      { value: 'long', label: 'Long' },
-    ];
-    for (const opt of lengthOptions) {
-      const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
-      btn.type = 'button';
-      this.listen(btn, 'click', () =>
-        this.patchSetting({ raceLength: opt.value })
-      );
-      this.segLengthButtons.set(opt.value, btn);
-      lengthSegGroup.appendChild(btn);
-    }
-    lengthRow.append(lengthLabels, lengthSegGroup);
-    drawer.appendChild(lengthRow);
-
-    // Count Goal 1-5 vs 1-10 vs 1-20
-    const goalRow = el('div', 'nb-setting-row');
-    const goalLabels = el('div', 'nb-setting-label-wrap');
-    goalLabels.append(
-      el('span', 'nb-setting-label', 'Count Goal'),
-      el('span', 'nb-setting-hint', 'For Count & Cruise mode')
-    );
-    const segGroup = el('div', 'nb-segment-group nb-segment-group--3');
-    this.segCount5 = el('button', 'nb-segment-btn', '1–5') as HTMLButtonElement;
-    this.segCount5.type = 'button';
-    this.segCount10 = el(
-      'button',
-      'nb-segment-btn',
-      '1–10'
-    ) as HTMLButtonElement;
-    this.segCount10.type = 'button';
-    this.segCount20 = el(
-      'button',
-      'nb-segment-btn',
-      '1–20'
-    ) as HTMLButtonElement;
-    this.segCount20.type = 'button';
-    this.listen(this.segCount5, 'click', () =>
-      this.patchSetting({ maxCountTarget: 5 })
-    );
-    this.listen(this.segCount10, 'click', () =>
-      this.patchSetting({ maxCountTarget: 10 })
-    );
-    this.listen(this.segCount20, 'click', () =>
-      this.patchSetting({ maxCountTarget: 20 })
-    );
-    segGroup.append(this.segCount5, this.segCount10, this.segCount20);
-    goalRow.append(goalLabels, segGroup);
-    drawer.appendChild(goalRow);
-
-    // Counting Arches: Off | Keep Car | Grow Only | All Change
-    const archRow = el('div', 'nb-setting-row nb-setting-row--stacked');
-    const archLabels = el('div', 'nb-setting-label-wrap');
-    archLabels.append(
-      el('span', 'nb-setting-label', 'Counting Arches'),
-      el('span', 'nb-setting-hint', 'Choose if numbered arches appear or change your car')
-    );
-    const archSegGroup = el('div', 'nb-segment-group nb-segment-group--4');
-    const archOptions: Array<{ value: CountArchBehavior; label: string }> = [
-      { value: 'off', label: 'Off' },
-      { value: 'keep', label: 'Keep Car' },
-      { value: 'step-up', label: 'Grow Only' },
-      { value: 'transform', label: 'All Change' },
-    ];
-    for (const opt of archOptions) {
-      const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
-      btn.type = 'button';
-      this.listen(btn, 'click', () =>
-        this.patchSetting({ countArchBehavior: opt.value })
-      );
-      this.segArchButtons.set(opt.value, btn);
-      archSegGroup.appendChild(btn);
-    }
-    archRow.append(archLabels, archSegGroup);
-    drawer.appendChild(archRow);
-
-    // Race Mode Math Ops: + & − Only | + − × ÷ Mixed
-    const raceOpsRow = el('div', 'nb-setting-row nb-setting-row--stacked');
-    const raceOpsLabels = el('div', 'nb-setting-label-wrap');
-    raceOpsLabels.append(
-      el('span', 'nb-setting-label', 'Race Mode Math Ops'),
-      el('span', 'nb-setting-hint', 'Choose operations used on Rally Math gates')
-    );
-    const raceOpsSegGroup = el('div', 'nb-segment-group nb-segment-group--2');
-    const raceOpsSettingOptions: Array<{ value: RaceMathOpsSetting; label: string }> = [
-      { value: 'add-sub', label: '+ & − Only' },
-      { value: 'all-ops', label: '+ − × ÷ Mixed' },
-    ];
-    for (const opt of raceOpsSettingOptions) {
-      const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
-      btn.type = 'button';
-      this.listen(btn, 'click', () =>
-        this.patchSetting({ raceMathOps: opt.value })
-      );
-      this.segRaceOpsButtons.set(opt.value, btn);
-      raceOpsSegGroup.appendChild(btn);
-    }
-    raceOpsRow.append(raceOpsLabels, raceOpsSegGroup);
-    drawer.appendChild(raceOpsRow);
-
-    // Splitting Obstacles toggle
-    this.toggleSplitObstacles = this.addToggleRow(
-      drawer,
-      'Splitting Obstacles',
-      'Hazard boulders that break blocks off (always on in Rebuild Rally)',
-      () => this.patchSetting({ splitObstacles: !this.settings.splitObstacles })
-    );
-
-    // Car Powers & Abilities toggle
-    this.toggleRacerAbilities = this.addToggleRow(
-      drawer,
-      'Car Powers & Abilities',
-      'Each Numberblock gets a unique power! Turn off for equal-speed racing',
-      () =>
-        this.patchSetting({
-          racerAbilities: !(this.settings.racerAbilities !== false),
-        })
-    );
-
-    // Roaming 1s on Road Slider (0–8, step 1)
-    const roamingRow = el('div', 'nb-setting-row nb-setting-row--stacked');
-    const roamingHead = el('div', 'nb-setting-slider-head');
-    const roamingLabels = el('div', 'nb-setting-label-wrap');
-    roamingLabels.append(
-      el('span', 'nb-setting-label', 'Roaming 1s on Road'),
-      el(
-        'span',
-        'nb-setting-hint',
-        'How many friendly roaming Numberblock 1s drive on the road'
-      )
-    );
-    this.roamingOnesBadgeEl = el('span', 'nb-setting-value-pill', '3');
-    roamingHead.append(roamingLabels, this.roamingOnesBadgeEl);
-
-    this.roamingOnesSlider = document.createElement('input');
-    this.roamingOnesSlider.type = 'range';
-    this.roamingOnesSlider.min = '0';
-    this.roamingOnesSlider.max = '8';
-    this.roamingOnesSlider.step = '1';
-    this.roamingOnesSlider.className = 'nb-setting-slider';
-    this.roamingOnesSlider.setAttribute('aria-label', 'Roaming Numberblock 1s Count');
-    this.listen(this.roamingOnesSlider, 'input', () => {
-      const val = Math.max(0, Math.min(8, Math.round(Number(this.roamingOnesSlider.value))));
-      this.patchSetting({ roamingOnesCount: val });
-    });
-    roamingRow.append(roamingHead, this.roamingOnesSlider);
-    drawer.appendChild(roamingRow);
-
-    // Course Track: Classic | Grand Prix | Coaster
-    const courseRow = el('div', 'nb-setting-row nb-setting-row--stacked');
-    const courseLabels = el('div', 'nb-setting-label-wrap');
-    courseLabels.append(
-      el('span', 'nb-setting-label', 'Course Track'),
-      el(
-        'span',
-        'nb-setting-hint',
-        'Mount Numberland, Switchback GP, or Sky Coaster Hills'
-      )
-    );
-    const courseSegGroup = el('div', 'nb-segment-group nb-segment-group--3');
-    const courseSettingOptions: Array<{ value: CourseLayoutSetting; label: string }> = [
-      { value: 'classic', label: 'Classic' },
-      { value: 'grand-prix', label: 'Grand Prix' },
-      { value: 'coaster', label: 'Coaster' },
-    ];
-    for (const opt of courseSettingOptions) {
-      const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
-      btn.type = 'button';
-      this.listen(btn, 'click', () =>
-        this.patchSetting({ courseLayout: opt.value })
-      );
-      this.segCourseButtons.set(opt.value, btn);
-      courseSegGroup.appendChild(btn);
-    }
-    courseRow.append(courseLabels, courseSegGroup);
-    drawer.appendChild(courseRow);
-
-    // Atmosphere Theme: Morning | Sunset | Starlight (available on both Web & Desktop!)
-    const atmosphereRow = el('div', 'nb-setting-row nb-setting-row--stacked');
-    const atmosphereLabels = el('div', 'nb-setting-label-wrap');
-    atmosphereLabels.append(
-      el('span', 'nb-setting-label', 'Atmosphere Theme'),
-      el('span', 'nb-setting-hint', 'Morning sun, golden Sunset, or Starlight GP')
-    );
-    const atmosphereSegGroup = el('div', 'nb-segment-group nb-segment-group--3');
-    const atmosphereOptions: Array<{ value: AtmosphereTheme; label: string }> = [
-      { value: 'morning', label: 'Morning' },
-      { value: 'sunset', label: 'Sunset' },
-      { value: 'starlight', label: 'Starlight' },
-    ];
-    for (const opt of atmosphereOptions) {
-      const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
-      btn.type = 'button';
-      this.listen(btn, 'click', () =>
-        this.patchSetting({ atmosphereTheme: opt.value })
-      );
-      this.segAtmosphereButtons.set(opt.value, btn);
-      atmosphereSegGroup.appendChild(btn);
-    }
-    atmosphereRow.append(atmosphereLabels, atmosphereSegGroup);
-    drawer.appendChild(atmosphereRow);
-
-    // Track Weather: Clear Sky | Sunshower Wet Road
-    const weatherRow = el('div', 'nb-setting-row nb-setting-row--stacked');
-    const weatherLabels = el('div', 'nb-setting-label-wrap');
-    weatherLabels.append(
-      el('span', 'nb-setting-label', 'Track Weather'),
-      el('span', 'nb-setting-hint', 'Clear sunshine or wet sunshower road spray')
-    );
-    const weatherSegGroup = el('div', 'nb-segment-group nb-segment-group--2');
-    const weatherOptions: Array<{ value: WeatherSetting; label: string }> = [
-      { value: 'clear', label: 'Clear Sky' },
-      { value: 'sunshower', label: 'Sunshower Wet Road' },
-    ];
-    for (const opt of weatherOptions) {
-      const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
-      btn.type = 'button';
-      this.listen(btn, 'click', () =>
-        this.patchSetting({ weather: opt.value })
-      );
-      this.segWeatherButtons.set(opt.value, btn);
-      weatherSegGroup.appendChild(btn);
-    }
-    weatherRow.append(weatherLabels, weatherSegGroup);
-    drawer.appendChild(weatherRow);
+    qualityRow.append(qualityLabels, qualitySegGroup);
+    controlsPanel.appendChild(qualityRow);
 
     if (IS_DESKTOP_EDITION) {
-      // Graphics Quality: Ultra | High | Balanced
-      const qualityRow = el('div', 'nb-setting-row nb-setting-row--stacked');
-      const qualityLabels = el('div', 'nb-setting-label-wrap');
-      qualityLabels.append(
-        el('span', 'nb-setting-label', 'Graphics Quality'),
-        el('span', 'nb-setting-hint', 'Bloom, shadows & particle richness')
-      );
-      const qualitySegGroup = el('div', 'nb-segment-group nb-segment-group--3');
-      const qualityOptions: Array<{ value: DesktopQualityTier; label: string }> = [
-        { value: 'ultra', label: 'Ultra' },
-        { value: 'high', label: 'High' },
-        { value: 'balanced', label: 'Balanced' },
-      ];
-      for (const opt of qualityOptions) {
-        const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
-        btn.type = 'button';
-        this.listen(btn, 'click', () =>
-          this.patchSetting({ desktopQuality: opt.value })
-        );
-        this.segQualityButtons.set(opt.value, btn);
-        qualitySegGroup.appendChild(btn);
-      }
-      qualityRow.append(qualityLabels, qualitySegGroup);
-      drawer.appendChild(qualityRow);
-
       this.toggleDesktopTouchControls = this.addToggleRow(
-        drawer,
+        controlsPanel,
         'Show Touch Controls',
         'Show on-screen steering & jump buttons on desktop',
         () =>
@@ -2457,8 +2600,11 @@ export class UIManager {
         el('span', undefined, 'Download Desktop Ultra App')
       );
       downloadRow.append(dlLabels, dlLink);
-      drawer.appendChild(downloadRow);
+      controlsPanel.appendChild(downloadRow);
     }
+
+    this.setSettingsTab(this.activeSettingsTab);
+    this.refreshSoundStatusUi();
 
     this.settingsBackdrop.appendChild(drawer);
     return this.settingsBackdrop;
@@ -4316,10 +4462,13 @@ export class UIManager {
 
     this.updateGaragePowerCard();
 
-    const qualityTier: DesktopQualityTier = settings.desktopQuality ?? 'ultra';
+    const qualityTier: DesktopQualityTier =
+      settings.desktopQuality ?? (IS_DESKTOP_EDITION ? 'ultra' : 'high');
     for (const [qVal, btn] of this.segQualityButtons.entries()) {
       btn.classList.toggle('is-active', qualityTier === qVal);
     }
+
+    this.refreshSoundStatusUi();
 
     if (this.toggleDesktopTouchControls) {
       this.setToggleState(

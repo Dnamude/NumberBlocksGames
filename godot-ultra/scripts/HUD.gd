@@ -16,6 +16,7 @@ signal garage_array_shift_pressed()
 signal garage_back_pressed()
 signal garage_dragged(dx: float, dy: float)
 signal settings_changed()
+signal test_sound_pressed()
 signal active_power_clicked()
 signal photo_mode_toggled(enabled: bool)
 signal photo_params_changed(fov: float, bokeh: float)
@@ -130,8 +131,15 @@ var _course_pills: Dictionary = {} # id -> Button
 var _stickers_grid: GridContainer
 var _stickers_count_lbl: Label
 
-# Settings drawer segmented refreshers
+# Settings drawer segmented refreshers & 5-tab state
 var _settings_refreshers: Array[Callable] = []
+var _settings_scroll: ScrollContainer
+var _settings_active_tab: String = "race"
+var _settings_tab_btns: Dictionary = {}
+var _settings_tab_panels: Dictionary = {}
+var _settings_sound_status_lbl: Label
+var _settings_sound_pill: PanelContainer
+var _settings_voice_count: int = 0
 
 # Garage screen refs
 var _garage_drag_pad: Control
@@ -1917,21 +1925,125 @@ func _build_settings_drawer() -> void:
 	x_btn.pressed.connect(func() -> void: _close_settings_and_save())
 	hdr_hb.add_child(x_btn)
 
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	outer_vb.add_child(scroll)
+	# Sticky 5-Tab Navigation Bar (Race | Math | World | Sound | Controls)
+	const SETTINGS_TABS := [
+		["race", "Race"],
+		["math", "Math"],
+		["world", "World"],
+		["sound", "Sound"],
+		["controls", "Controls"],
+	]
+	var tab_track := PanelContainer.new()
+	tab_track.add_theme_stylebox_override("panel", _make_pill_flat(Color("#EEF4FB"), 16))
+	outer_vb.add_child(tab_track)
+
+	var tab_hb := HBoxContainer.new()
+	tab_hb.add_theme_constant_override("separation", 4)
+	tab_track.add_child(_pad_hv(tab_hb, 4, 4))
+
+	_settings_tab_btns.clear()
+	_settings_tab_panels.clear()
+	for td in SETTINGS_TABS:
+		var tab_id: String = str(td[0])
+		var tab_label: String = str(td[1])
+		var tb := Button.new()
+		tb.text = tab_label
+		tb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		tb.custom_minimum_size = Vector2(0, 36)
+		tb.focus_mode = Control.FOCUS_NONE
+		tb.add_theme_font_override("font", _font_display_med)
+		tb.add_theme_font_size_override("font_size", 12)
+		tb.pressed.connect(func() -> void: set_settings_tab(tab_id))
+		tab_hb.add_child(tb)
+		_settings_tab_btns[tab_id] = tb
+
+	_settings_scroll = ScrollContainer.new()
+	_settings_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_settings_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	outer_vb.add_child(_settings_scroll)
 
 	var list := VBoxContainer.new()
 	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	list.add_theme_constant_override("separation", 10)
-	scroll.add_child(list)
+	_settings_scroll.add_child(list)
 
-	# Game Controller (Google Stadia / Xbox / PlayStation) Live Status & Tester Card
+	var tab_panels_order: Array[String] = ["race", "math", "world", "sound", "controls"]
+	for tid in tab_panels_order:
+		var panel_vb := VBoxContainer.new()
+		panel_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		panel_vb.add_theme_constant_override("separation", 10)
+		list.add_child(panel_vb)
+		_settings_tab_panels[tid] = panel_vb
+
+	var race_list: VBoxContainer = _settings_tab_panels["race"] as VBoxContainer
+	var math_list: VBoxContainer = _settings_tab_panels["math"] as VBoxContainer
+	var world_list: VBoxContainer = _settings_tab_panels["world"] as VBoxContainer
+	var sound_list: VBoxContainer = _settings_tab_panels["sound"] as VBoxContainer
+	var controls_list: VBoxContainer = _settings_tab_panels["controls"] as VBoxContainer
+
+	# --- Tab 1: Race ---
+	_add_setting_segmented(race_list, "Car Speed", "Pick a comfortable racing pace", "car_speed", ["slow", "normal", "fast"], ["Slow", "Normal", "Fast"])
+	_add_setting_segmented(race_list, "Race Length", "Short sprints or epic mountain rallies", "race_length", ["short", "medium", "long"], ["Short", "Medium", "Long"])
+	_add_setting_slider(race_list, "Number Magnetism", "How strongly glowing numbers pull toward you", "number_magnet_strength", 0.0, 100.0, 5.0, "%")
+	_add_setting_toggle_seg(race_list, "Car Abilities & Powers", "Unique passive & active powers for each racer", "racer_abilities")
+	_add_setting_toggle_seg(race_list, "Dramatic Slow-Mo", "Cinematic slow-motion block fly-on & fly-off", "dramatic_slow_mo")
+
+	# --- Tab 2: Math ---
+	_add_setting_segmented(math_list, "Race Math Operations", "Choose addition/subtraction or all four ops", "race_math_ops", ["add-sub", "all-ops"], ["+ & − Only", "+ − × ÷ All"])
+	_add_setting_segmented(math_list, "Counting Arches", "How Count & Cruise arches change your racer", "count_arch_behavior", ["off", "keep", "step-up", "transform"], ["Off", "Keep", "Step-Up", "Transform"])
+	_add_setting_toggle_seg(math_list, "Split-Bumpers & Rocks", "Obstacles that pop off blocks on collision", "split_obstacles")
+	_add_setting_slider(math_list, "Roaming 1s on Road", "How many friendly roaming Numberblock 1s drive", "roaming_ones_count", 0.0, 8.0, 1.0, "")
+
+	# --- Tab 3: World ---
+	_add_setting_segmented(world_list, "Course Track", "Mount Numberland, Switchback GP, or Sky Coaster", "course_layout", ["classic", "grand-prix", "coaster"], ["Classic", "Grand Prix", "Coaster"])
+	_add_setting_segmented(world_list, "Atmosphere Theme", "Morning sun, golden Sunset, or Starlight GP", "atmosphere_theme", ["morning", "sunset", "starlight"], ["Morning", "Sunset", "Starlight"])
+	_add_setting_segmented(world_list, "Track Weather", "Clear sunshine or wet sunshower road spray", "weather", ["clear", "sunshower"], ["Clear Sky", "Sunshower Wet"])
+	_add_setting_segmented(world_list, "Graphics Quality", "Ultra = Full SDFGI + 4K Shadows + 4X MSAA (Default)", "quality_tier", ["balanced", "high", "ultra"], ["Balanced", "High", "Ultra (Max)"])
+	_add_setting_toggle_seg(world_list, "FPS & Stutter Counter", "Show live FPS, frame time, 1% low & stutter spikes", "show_fps_overlay")
+
+	# --- Tab 4: Sound ---
+	var sound_card := _add_setting_card_shell(
+		sound_list,
+		"Sound Check",
+		"Verify music, SFX chimes, and Numberblock voices anytime"
+	)
+	var sound_row := HBoxContainer.new()
+	sound_row.add_theme_constant_override("separation", 8)
+	sound_card.add_child(sound_row)
+
+	_settings_sound_pill = PanelContainer.new()
+	_settings_sound_pill.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_sound_pill.add_theme_stylebox_override("panel", _make_pill_flat(Color("#DCFCE7"), 12))
+	_settings_sound_status_lbl = Label.new()
+	_settings_sound_status_lbl.text = "Checking audio..."
+	_settings_sound_status_lbl.add_theme_font_override("font", _font_display_med)
+	_settings_sound_status_lbl.add_theme_font_size_override("font_size", 12)
+	_settings_sound_status_lbl.add_theme_color_override("font_color", Color("#166534"))
+	_settings_sound_pill.add_child(_pad_hv(_settings_sound_status_lbl, 10, 6))
+	sound_row.add_child(_settings_sound_pill)
+
+	var test_snd_btn := Button.new()
+	test_snd_btn.text = "🔊 Test Sound"
+	test_snd_btn.custom_minimum_size = Vector2(126, 34)
+	test_snd_btn.focus_mode = Control.FOCUS_NONE
+	test_snd_btn.add_theme_font_override("font", _font_display_med)
+	test_snd_btn.add_theme_font_size_override("font_size", 13)
+	test_snd_btn.add_theme_color_override("font_color", Color("#FFFFFF"))
+	test_snd_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#0EA5E9"), Color("#FFFFFF"), 14, 2, 4))
+	test_snd_btn.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#0284C7"), Color("#FFFFFF"), 14, 2, 4))
+	test_snd_btn.pressed.connect(func() -> void: test_sound_pressed.emit())
+	sound_row.add_child(test_snd_btn)
+	set_voice_clip_status(_settings_voice_count)
+
+	_add_setting_toggle_seg(sound_list, "Music", "Cheerful rally music", "music_enabled")
+	_add_setting_toggle_seg(sound_list, "Sound Effects", "Engine, boosts, pops & confetti SFX", "sfx_enabled")
+	_add_setting_toggle_seg(sound_list, "Character Voices", "Numberblock counting & catchphrases", "voice_enabled")
+
+	# --- Tab 5: Controls ---
 	var ctrl_vb := _add_setting_card_shell(
-		list,
+		controls_list,
 		"Game Controller (Stadia / Xbox / PS)",
-		"Plug in USB-C or pair via Bluetooth — works across all menus & racing!"
+		"Plug in USB-C or pair via Bluetooth — L1/R1 cycles settings tabs!"
 	)
 	_settings_ctrl_pill = PanelContainer.new()
 	_settings_ctrl_pill.add_theme_stylebox_override("panel", _make_pill_flat(Color("#E2E8F0"), 12))
@@ -1951,25 +2063,10 @@ func _build_settings_drawer() -> void:
 	_settings_ctrl_live_lbl.add_theme_color_override("font_color", Color("#334155"))
 	ctrl_vb.add_child(_settings_ctrl_live_lbl)
 
-	_add_setting_segmented(list, "Car Speed", "Pick a comfortable racing pace", "car_speed", ["slow", "normal", "fast"], ["Slow", "Normal", "Fast"])
-	_add_setting_segmented(list, "Race Length", "Short sprints or epic mountain rallies", "race_length", ["short", "medium", "long"], ["Short", "Medium", "Long"])
-	_add_setting_slider(list, "Number Magnetism", "How strongly glowing numbers pull toward you", "number_magnet_strength", 0.0, 100.0, 5.0, "%")
-	_add_setting_segmented(list, "Race Math Operations", "Choose addition/subtraction or all four ops", "race_math_ops", ["add-sub", "all-ops"], ["+ & − Only", "+ − × ÷ All"])
-	_add_setting_segmented(list, "Counting Arches", "How Count & Cruise arches change your racer", "count_arch_behavior", ["off", "keep", "step-up", "transform"], ["Off", "Keep", "Step-Up", "Transform"])
-	_add_setting_toggle_seg(list, "Split-Bumpers & Rocks", "Obstacles that pop off blocks on collision", "split_obstacles")
-	_add_setting_slider(list, "Roaming 1s on Road", "How many friendly roaming Numberblock 1s drive", "roaming_ones_count", 0.0, 8.0, 1.0, "")
-	_add_setting_toggle_seg(list, "Car Abilities & Powers", "Unique passive & active powers for each racer", "racer_abilities")
-	_add_setting_toggle_seg(list, "Dramatic Slow-Mo", "Cinematic slow-motion block fly-on & fly-off", "dramatic_slow_mo")
-	_add_setting_toggle_seg(list, "Auto-Steer Assist", "Gentle toddler-friendly lane centering", "auto_steer_assist")
-	_add_setting_segmented(list, "Course Track", "Mount Numberland, Switchback GP, or Sky Coaster", "course_layout", ["classic", "grand-prix", "coaster"], ["Classic", "Grand Prix", "Coaster"])
-	_add_setting_segmented(list, "Atmosphere Theme", "Morning sun, golden Sunset, or Starlight GP", "atmosphere_theme", ["morning", "sunset", "starlight"], ["Morning", "Sunset", "Starlight"])
-	_add_setting_segmented(list, "Track Weather", "Clear sunshine or wet sunshower road spray", "weather", ["clear", "sunshower"], ["Clear Sky", "Sunshower Wet"])
-	_add_setting_toggle_seg(list, "2-Player Split-Screen", "Local 2P side-by-side racing (WASD + Arrows)", "split_screen")
-	_add_setting_segmented(list, "Graphics Quality", "Ultra = Full SDFGI + 4K Shadows + 4X MSAA (Default)", "quality_tier", ["balanced", "high", "ultra"], ["Balanced", "High", "Ultra (Max)"])
-	_add_setting_toggle_seg(list, "FPS & Stutter Counter", "Show live FPS, frame time, 1% low & stutter spikes", "show_fps_overlay")
-	_add_setting_toggle_seg(list, "Music", "Cheerful rally music", "music_enabled")
-	_add_setting_toggle_seg(list, "Sound Effects", "Engine, boosts, pops & confetti SFX", "sfx_enabled")
-	_add_setting_toggle_seg(list, "Character Voices", "Numberblock counting & catchphrases", "voice_enabled")
+	_add_setting_toggle_seg(controls_list, "Auto-Steer Assist", "Gentle toddler-friendly lane centering", "auto_steer_assist")
+	_add_setting_toggle_seg(controls_list, "2-Player Split-Screen", "Local 2P side-by-side racing (WASD + Arrows)", "split_screen")
+
+	set_settings_tab(_settings_active_tab)
 
 	var done_b := Button.new()
 	done_b.text = "Done"
@@ -1982,6 +2079,46 @@ func _build_settings_drawer() -> void:
 	done_b.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#22C55E"), Color("#FFFFFF"), 18, 2, 5))
 	done_b.pressed.connect(func() -> void: _close_settings_and_save())
 	outer_vb.add_child(done_b)
+
+
+func set_settings_tab(tab_key: String) -> void:
+	const VALID_TABS: Array[String] = ["race", "math", "world", "sound", "controls"]
+	if not (tab_key in VALID_TABS):
+		tab_key = "race"
+	_settings_active_tab = tab_key
+	for k in _settings_tab_panels.keys():
+		var panel: Control = _settings_tab_panels[k] as Control
+		if is_instance_valid(panel):
+			panel.visible = (str(k) == tab_key)
+	for k in _settings_tab_btns.keys():
+		var btn: Button = _settings_tab_btns[k] as Button
+		if is_instance_valid(btn):
+			_style_segment_btn(btn, str(k) == tab_key)
+	if is_instance_valid(_settings_scroll):
+		_settings_scroll.scroll_vertical = 0
+
+
+func cycle_settings_tab(delta: int) -> void:
+	const ORDER: Array[String] = ["race", "math", "world", "sound", "controls"]
+	var idx: int = ORDER.find(_settings_active_tab)
+	if idx < 0:
+		idx = 0
+	var next_idx: int = (idx + delta + ORDER.size() * 4) % ORDER.size()
+	set_settings_tab(ORDER[next_idx])
+
+
+func set_voice_clip_status(count: int) -> void:
+	_settings_voice_count = maxi(0, count)
+	if not is_instance_valid(_settings_sound_status_lbl) or not is_instance_valid(_settings_sound_pill):
+		return
+	if _settings_voice_count > 0:
+		_settings_sound_status_lbl.text = "Ready · %d / 41 voices loaded" % _settings_voice_count
+		_settings_sound_status_lbl.add_theme_color_override("font_color", Color("#166534"))
+		_settings_sound_pill.add_theme_stylebox_override("panel", _make_pill_flat(Color("#DCFCE7"), 12))
+	else:
+		_settings_sound_status_lbl.text = "Synth SFX Ready · 0 voices"
+		_settings_sound_status_lbl.add_theme_color_override("font_color", Color("#92400E"))
+		_settings_sound_pill.add_theme_stylebox_override("panel", _make_pill_flat(Color("#FEF3C7"), 12))
 
 
 func _close_settings_and_save() -> void:

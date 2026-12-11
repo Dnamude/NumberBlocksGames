@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { NUMBERBLOCK_SPECS } from '../data/numberblocks';
+import { isSoftwareGpuDetected } from '../platform/capabilities';
 import { BlockOffset, NumberblockId, NumberblockLayoutOverride } from '../types/game';
 import {
   createBorderedBlockTexture,
@@ -96,6 +97,30 @@ export function applyPixarRimShader(mat: THREE.MeshPhysicalMaterial): void {
   mat.needsUpdate = true;
 }
 
+function makeToyMaterial(
+  params: THREE.MeshPhysicalMaterialParameters,
+  usePhysical: boolean
+): THREE.MeshStandardMaterial {
+  if (usePhysical) {
+    return new THREE.MeshPhysicalMaterial(params);
+  }
+  const {
+    clearcoat: _c,
+    clearcoatRoughness: _cr,
+    sheen: _s,
+    sheenRoughness: _sr,
+    sheenColor: _sc,
+    ior: _ior,
+    reflectivity: _ref,
+    iridescence: _ir,
+    iridescenceIOR: _irIor,
+    transmission: _tr,
+    thickness: _th,
+    ...stdParams
+  } = params;
+  return new THREE.MeshStandardMaterial(stdParams);
+}
+
 function createStarShape(outerRadius: number, innerRadius: number, points = 5): THREE.Shape {
   const shape = new THREE.Shape();
   const step = Math.PI / points;
@@ -174,16 +199,27 @@ export class NumberblockRig {
   private readonly disposableTextures: THREE.Texture[] = [];
   private readonly blockBaseColors: number[] = [];
   private highlightedIndex: number | null = null;
+  private readonly detailLevel: 'hero' | 'grid';
+
+  private usePhysical(): boolean {
+    return this.detailLevel === 'hero' && !isSoftwareGpuDetected();
+  }
+
+  private toyMat(params: THREE.MeshPhysicalMaterialParameters): THREE.MeshStandardMaterial {
+    return makeToyMaterial(params, this.usePhysical());
+  }
 
   constructor(
     id: NumberblockId,
     blockSize = 0.56,
-    layoutOverride?: NumberblockLayoutOverride
+    layoutOverride?: NumberblockLayoutOverride,
+    detailLevel: 'hero' | 'grid' = 'hero'
   ) {
     this.id = id;
     this.baseBlockSize = blockSize;
     this.blockSize = blockSize;
     this.phaseOffset = id * 0.93;
+    this.detailLevel = detailLevel;
 
     this.group = new THREE.Group();
     this.group.name = `numberblock-${id}`;
@@ -297,7 +333,15 @@ export class NumberblockRig {
     // Build glossy toy-plastic blocks with seam AO + Pixar studio Fresnel rim
     const cubeExtent = blockSize * 0.96;
     const cubeRadius = blockSize * 0.14;
-    const blockGeo = new RoundedBoxGeometry(cubeExtent, cubeExtent, cubeExtent, 4, cubeRadius);
+    const bevelSegments = this.detailLevel === 'grid' ? 1 : 2;
+    const usePhysical = this.detailLevel === 'hero' && !isSoftwareGpuDetected();
+    const blockGeo = new RoundedBoxGeometry(
+      cubeExtent,
+      cubeExtent,
+      cubeExtent,
+      bevelSegments,
+      cubeRadius
+    );
 
     for (const block of blocks) {
       let materialOrArray: THREE.Material | THREE.Material[];
@@ -306,74 +350,109 @@ export class NumberblockRig {
         const diceTex = createDiceFaceTexture(block.hasDiceDots, block.color);
         this.disposableTextures.push(diceTex);
 
-        const sideMat = new THREE.MeshPhysicalMaterial({
-          color: block.color,
-          aoMap: aoTex,
-          aoMapIntensity: 0.55,
-          clearcoat: 0.55,
-          clearcoatRoughness: 0.18,
-          roughness: 0.25,
-          metalness: 0.04,
-        });
-        applyPixarRimShader(sideMat);
+        let sideMat: THREE.Material;
+        let faceMat: THREE.Material;
+        if (usePhysical) {
+          const sidePhys = new THREE.MeshPhysicalMaterial({
+            color: block.color,
+            aoMap: aoTex,
+            aoMapIntensity: 0.55,
+            clearcoat: 0.55,
+            clearcoatRoughness: 0.18,
+            roughness: 0.25,
+            metalness: 0.04,
+          });
+          applyPixarRimShader(sidePhys);
 
-        const faceMat = new THREE.MeshPhysicalMaterial({
-          color: '#ffffff',
-          map: diceTex,
-          aoMap: aoTex,
-          aoMapIntensity: 0.55,
-          clearcoat: 0.55,
-          clearcoatRoughness: 0.18,
-          roughness: 0.25,
-          metalness: 0.04,
-        });
-        applyPixarRimShader(faceMat);
+          const facePhys = new THREE.MeshPhysicalMaterial({
+            color: '#ffffff',
+            map: diceTex,
+            aoMap: aoTex,
+            aoMapIntensity: 0.55,
+            clearcoat: 0.55,
+            clearcoatRoughness: 0.18,
+            roughness: 0.25,
+            metalness: 0.04,
+          });
+          applyPixarRimShader(facePhys);
 
-        const sideMatClone = sideMat.clone();
-        applyPixarRimShader(sideMatClone);
-        const sideMatClone2 = sideMat.clone();
-        applyPixarRimShader(sideMatClone2);
-        const sideMatClone3 = sideMat.clone();
-        applyPixarRimShader(sideMatClone3);
-        const faceMatClone = faceMat.clone();
-        applyPixarRimShader(faceMatClone);
+          sideMat = sidePhys;
+          faceMat = facePhys;
+        } else {
+          sideMat = new THREE.MeshStandardMaterial({
+            color: block.color,
+            aoMap: aoTex,
+            aoMapIntensity: 0.55,
+            roughness: 0.25,
+            metalness: 0.04,
+          });
+          faceMat = new THREE.MeshStandardMaterial({
+            color: '#ffffff',
+            map: diceTex,
+            aoMap: aoTex,
+            aoMapIntensity: 0.55,
+            roughness: 0.25,
+            metalness: 0.04,
+          });
+        }
 
         // RoundedBoxGeometry material groups: 0:+X, 1:-X, 2:+Y, 3:-Y, 4:+Z (front), 5:-Z (back)
         materialOrArray = [
           sideMat,
-          sideMatClone,
-          sideMatClone2,
-          sideMatClone3,
+          sideMat,
+          sideMat,
+          sideMat,
           faceMat,
-          faceMatClone,
+          faceMat,
         ];
       } else if (block.borderColor) {
         const borderTex = createBorderedBlockTexture(block.color, block.borderColor);
         this.disposableTextures.push(borderTex);
-        const mat = new THREE.MeshPhysicalMaterial({
-          color: '#ffffff',
-          map: borderTex,
-          aoMap: aoTex,
-          aoMapIntensity: 0.55,
-          clearcoat: 0.55,
-          clearcoatRoughness: 0.18,
-          roughness: 0.25,
-          metalness: 0.04,
-        });
-        applyPixarRimShader(mat);
-        materialOrArray = mat;
+        if (usePhysical) {
+          const mat = new THREE.MeshPhysicalMaterial({
+            color: '#ffffff',
+            map: borderTex,
+            aoMap: aoTex,
+            aoMapIntensity: 0.55,
+            clearcoat: 0.55,
+            clearcoatRoughness: 0.18,
+            roughness: 0.25,
+            metalness: 0.04,
+          });
+          applyPixarRimShader(mat);
+          materialOrArray = mat;
+        } else {
+          materialOrArray = new THREE.MeshStandardMaterial({
+            color: '#ffffff',
+            map: borderTex,
+            aoMap: aoTex,
+            aoMapIntensity: 0.55,
+            roughness: 0.25,
+            metalness: 0.04,
+          });
+        }
       } else {
-        const mat = new THREE.MeshPhysicalMaterial({
-          color: block.color,
-          aoMap: aoTex,
-          aoMapIntensity: 0.55,
-          clearcoat: 0.55,
-          clearcoatRoughness: 0.18,
-          roughness: 0.25,
-          metalness: 0.04,
-        });
-        applyPixarRimShader(mat);
-        materialOrArray = mat;
+        if (usePhysical) {
+          const mat = new THREE.MeshPhysicalMaterial({
+            color: block.color,
+            aoMap: aoTex,
+            aoMapIntensity: 0.55,
+            clearcoat: 0.55,
+            clearcoatRoughness: 0.18,
+            roughness: 0.25,
+            metalness: 0.04,
+          });
+          applyPixarRimShader(mat);
+          materialOrArray = mat;
+        } else {
+          materialOrArray = new THREE.MeshStandardMaterial({
+            color: block.color,
+            aoMap: aoTex,
+            aoMapIntensity: 0.55,
+            roughness: 0.25,
+            metalness: 0.04,
+          });
+        }
       }
 
       const mesh = new THREE.Mesh(blockGeo, materialOrArray);
@@ -512,12 +591,12 @@ export class NumberblockRig {
 
   private buildFace(id: NumberblockId, columns: number, primaryColor: string): void {
     const s = this.blockSize;
-    const whiteMat = new THREE.MeshPhysicalMaterial({
+    const whiteMat = this.toyMat({
       color: '#FFFFFF',
       clearcoat: 0.7,
       roughness: 0.14,
     });
-    const pupilMat = new THREE.MeshPhysicalMaterial({
+    const pupilMat = this.toyMat({
       color: '#1A1E29',
       clearcoat: 0.85,
       roughness: 0.1,
@@ -528,7 +607,7 @@ export class NumberblockRig {
       roughness: 0.4,
     });
     const lidColor = id === 10 ? '#E53935' : primaryColor;
-    const lidMat = new THREE.MeshPhysicalMaterial({
+    const lidMat = this.toyMat({
       color: lidColor,
       clearcoat: 0.45,
       roughness: 0.28,
@@ -640,7 +719,7 @@ export class NumberblockRig {
             : id === 10 || id === 1
               ? new THREE.Color('#9E1C1C')
               : new THREE.Color(primaryColor).lerp(new THREE.Color('#181C24'), 0.58);
-    const browMat = new THREE.MeshPhysicalMaterial({
+    const browMat = this.toyMat({
       color: browColor,
       clearcoat: 0.42,
       roughness: 0.28,
@@ -782,7 +861,7 @@ export class NumberblockRig {
     switch (accessory) {
       case 'glasses': {
         // Two's purple glasses frames bridging eyes
-        const purpleMat = new THREE.MeshPhysicalMaterial({
+        const purpleMat = this.toyMat({
           color: '#8E24AA',
           clearcoat: 0.65,
           roughness: 0.2,
@@ -817,12 +896,12 @@ export class NumberblockRig {
 
       case 'jester-hat': {
         // Three's iconic red 3-point jester crown hat + 3 red chest buttons
-        const redMat = new THREE.MeshPhysicalMaterial({
+        const redMat = this.toyMat({
           color: '#E53935',
           clearcoat: 0.6,
           roughness: 0.22,
         });
-        const goldBallMat = new THREE.MeshPhysicalMaterial({
+        const goldBallMat = this.toyMat({
           color: '#FFEB3B',
           clearcoat: 0.65,
           roughness: 0.2,
@@ -892,7 +971,7 @@ export class NumberblockRig {
           bevelSize: s * 0.008,
           bevelSegments: 2,
         });
-        const starMat = new THREE.MeshPhysicalMaterial({
+        const starMat = this.toyMat({
           color: '#E53935',
           clearcoat: 0.55,
           roughness: 0.22,
@@ -920,7 +999,7 @@ export class NumberblockRig {
           bevelSegments: 2,
         });
         starGeo.center();
-        const goldMat = new THREE.MeshPhysicalMaterial({
+        const goldMat = this.toyMat({
           color: '#FFD54F',
           emissive: '#FF8F00',
           emissiveIntensity: 0.18,
@@ -945,7 +1024,7 @@ export class NumberblockRig {
           bevelSize: s * 0.01,
           bevelSegments: 2,
         });
-        const maskMat = new THREE.MeshPhysicalMaterial({
+        const maskMat = this.toyMat({
           color: '#AD1457',
           clearcoat: 0.6,
           roughness: 0.2,
@@ -955,12 +1034,12 @@ export class NumberblockRig {
         this.faceGroup.add(mask);
 
         // 8 tentacles (4 per side)
-        const tentacleMat = new THREE.MeshPhysicalMaterial({
+        const tentacleMat = this.toyMat({
           color: '#EC407A',
           clearcoat: 0.55,
           roughness: 0.25,
         });
-        const tipMat = new THREE.MeshPhysicalMaterial({
+        const tipMat = this.toyMat({
           color: '#F48FB1',
           clearcoat: 0.6,
           roughness: 0.2,
@@ -1007,7 +1086,7 @@ export class NumberblockRig {
           bevelSize: s * 0.008,
           bevelSegments: 2,
         });
-        const redMat = new THREE.MeshPhysicalMaterial({
+        const redMat = this.toyMat({
           color: '#E53935',
           clearcoat: 0.65,
           roughness: 0.2,
@@ -1028,7 +1107,7 @@ export class NumberblockRig {
         this.faceGroup.add(bridge);
 
         // Mini rocket thrusters on back (-Z)
-        const silverMat = new THREE.MeshPhysicalMaterial({
+        const silverMat = this.toyMat({
           color: '#CFD8DC',
           metalness: 0.45,
           roughness: 0.25,
@@ -1072,7 +1151,7 @@ export class NumberblockRig {
 
       case 'soccer-fan': {
         // Eleven: sporty red headband + mini checkered soccer ball emblem!
-        const redBandMat = new THREE.MeshPhysicalMaterial({
+        const redBandMat = this.toyMat({
           color: '#E53935',
           clearcoat: 0.55,
           roughness: 0.24,
@@ -1087,7 +1166,7 @@ export class NumberblockRig {
         this.bodyGroup.add(headband);
 
         const ballTex = this.createSoccerBallTexture();
-        const ballMat = new THREE.MeshPhysicalMaterial({
+        const ballMat = this.toyMat({
           color: '#FFFFFF',
           map: ballTex,
           clearcoat: 0.75,
@@ -1102,7 +1181,7 @@ export class NumberblockRig {
 
       case 'super-rectangle': {
         // Twelve: golden glowing star medallion & super-rectangle array belt!
-        const goldGlowMat = new THREE.MeshPhysicalMaterial({
+        const goldGlowMat = this.toyMat({
           color: '#FFD54F',
           emissive: '#FFAB00',
           emissiveIntensity: 0.62,
@@ -1110,7 +1189,7 @@ export class NumberblockRig {
           roughness: 0.15,
           metalness: 0.35,
         });
-        const beltMat = new THREE.MeshPhysicalMaterial({
+        const beltMat = this.toyMat({
           color: '#FB8C00',
           clearcoat: 0.65,
           roughness: 0.22,
@@ -1152,13 +1231,13 @@ export class NumberblockRig {
 
       case 'skater-helmet': {
         // Fourteen: cool green-and-gold skate helmet!
-        const greenShellMat = new THREE.MeshPhysicalMaterial({
+        const greenShellMat = this.toyMat({
           color: '#43A047',
           clearcoat: 0.82,
           clearcoatRoughness: 0.12,
           roughness: 0.18,
         });
-        const goldTrimMat = new THREE.MeshPhysicalMaterial({
+        const goldTrimMat = this.toyMat({
           color: '#FFD54F',
           emissive: '#FF8F00',
           emissiveIntensity: 0.2,
@@ -1209,12 +1288,12 @@ export class NumberblockRig {
           bevelSize: s * 0.01,
           bevelSegments: 2,
         });
-        const agentBlueMat = new THREE.MeshPhysicalMaterial({
+        const agentBlueMat = this.toyMat({
           color: '#1565C0',
           clearcoat: 0.72,
           roughness: 0.18,
         });
-        const goldMat = new THREE.MeshPhysicalMaterial({
+        const goldMat = this.toyMat({
           color: '#FFD54F',
           emissive: '#FF8F00',
           emissiveIntensity: 0.35,
@@ -1243,12 +1322,12 @@ export class NumberblockRig {
 
       case 'big-square': {
         // Sixteen: festive purple-and-gold party square crown!
-        const purpleMat = new THREE.MeshPhysicalMaterial({
+        const purpleMat = this.toyMat({
           color: '#7E57C2',
           clearcoat: 0.65,
           roughness: 0.2,
         });
-        const goldMat = new THREE.MeshPhysicalMaterial({
+        const goldMat = this.toyMat({
           color: '#FFD54F',
           emissive: '#FFA000',
           emissiveIntensity: 0.3,
@@ -1301,12 +1380,12 @@ export class NumberblockRig {
 
       case 'painter-beret': {
         // Seventeen: tilted colorful artist beret!
-        const beretMat = new THREE.MeshPhysicalMaterial({
+        const beretMat = this.toyMat({
           color: '#EC407A',
           clearcoat: 0.45,
           roughness: 0.34,
         });
-        const bandMat = new THREE.MeshPhysicalMaterial({
+        const bandMat = this.toyMat({
           color: '#26A69A',
           clearcoat: 0.55,
           roughness: 0.25,
@@ -1344,7 +1423,7 @@ export class NumberblockRig {
           const ang = (d / dabColors.length) * Math.PI * 2 + 0.4;
           const dab = new THREE.Mesh(
             new THREE.SphereGeometry(s * 0.075, 8, 8),
-            new THREE.MeshPhysicalMaterial({ color: dabColors[d], clearcoat: 0.7, roughness: 0.2 })
+            this.toyMat({ color: dabColors[d], clearcoat: 0.7, roughness: 0.2 })
           );
           dab.scale.set(1, 0.45, 1);
           dab.position.set(
@@ -1379,7 +1458,7 @@ export class NumberblockRig {
         });
         boltGeo.center();
 
-        const yellowBoltMat = new THREE.MeshPhysicalMaterial({
+        const yellowBoltMat = this.toyMat({
           color: '#FFEA00',
           emissive: '#FFC400',
           emissiveIntensity: 0.55,
@@ -1406,17 +1485,17 @@ export class NumberblockRig {
 
       case 'crazy-shapes': {
         // Nineteen: playful tilted geometric star-hat!
-        const hatMat = new THREE.MeshPhysicalMaterial({
+        const hatMat = this.toyMat({
           color: '#EC407A',
           clearcoat: 0.68,
           roughness: 0.2,
         });
-        const tealMat = new THREE.MeshPhysicalMaterial({
+        const tealMat = this.toyMat({
           color: '#26C6DA',
           clearcoat: 0.72,
           roughness: 0.18,
         });
-        const goldMat = new THREE.MeshPhysicalMaterial({
+        const goldMat = this.toyMat({
           color: '#FFD54F',
           emissive: '#FFAB00',
           emissiveIntensity: 0.4,
@@ -1461,13 +1540,13 @@ export class NumberblockRig {
 
       case 'top-hat': {
         // Twenty: iconic black-and-orange glossy top hat + orange bow tie!
-        const blackGlossMat = new THREE.MeshPhysicalMaterial({
+        const blackGlossMat = this.toyMat({
           color: '#1A1E29',
           clearcoat: 0.85,
           clearcoatRoughness: 0.12,
           roughness: 0.16,
         });
-        const orangeMat = new THREE.MeshPhysicalMaterial({
+        const orangeMat = this.toyMat({
           color: '#FF7043',
           emissive: '#E65100',
           emissiveIntensity: 0.18,
@@ -1541,22 +1620,22 @@ export class NumberblockRig {
   ): { leftArm: THREE.Group; rightArm: THREE.Group } {
     const s = this.blockSize;
     const armColor = id === 7 ? '#29B6F6' : id === 10 ? '#E53935' : primaryColor;
-    const armMat = new THREE.MeshPhysicalMaterial({
+    const armMat = this.toyMat({
       color: armColor,
       clearcoat: 0.5,
       roughness: 0.26,
     });
-    const handMat = new THREE.MeshPhysicalMaterial({
+    const handMat = this.toyMat({
       color: id === 10 ? '#E53935' : armColor,
       clearcoat: 0.55,
       roughness: 0.22,
     });
-    const fiveGloveMat = new THREE.MeshPhysicalMaterial({
+    const fiveGloveMat = this.toyMat({
       color: '#1565C0',
       clearcoat: 0.65,
       roughness: 0.18,
     });
-    const cuffMat = new THREE.MeshPhysicalMaterial({
+    const cuffMat = this.toyMat({
       color: '#FFFFFF',
       clearcoat: 0.5,
       roughness: 0.25,
@@ -1621,12 +1700,12 @@ export class NumberblockRig {
     const s = this.blockSize;
     const legColor = id === 7 ? '#AB47BC' : id === 10 ? '#E53935' : primaryColor;
     const bootColor = id === 2 ? '#8E24AA' : id === 10 ? '#FFFFFF' : legColor;
-    const legMat = new THREE.MeshPhysicalMaterial({
+    const legMat = this.toyMat({
       color: legColor,
       clearcoat: 0.5,
       roughness: 0.26,
     });
-    const bootMat = new THREE.MeshPhysicalMaterial({
+    const bootMat = this.toyMat({
       color: bootColor,
       clearcoat: 0.65,
       roughness: 0.2,

@@ -57,6 +57,16 @@ export function detectSoftwareRenderer(
   }
 }
 
+let softwareGpuDetected = false;
+
+export function setSoftwareGpuDetected(detected: boolean): void {
+  softwareGpuDetected = detected;
+}
+
+export function isSoftwareGpuDetected(): boolean {
+  return softwareGpuDetected;
+}
+
 export function getDesktopBridge(): DesktopBridge | null {
   if (typeof window === 'undefined') return null;
   return window.nbDesktop ?? null;

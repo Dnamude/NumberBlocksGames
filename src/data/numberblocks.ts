@@ -1,3 +1,4 @@
+import { IS_DESKTOP_EDITION } from '../platform/capabilities';
 import {
   CarSpeedSetting,
   CourseLayoutSetting,
@@ -867,6 +868,6 @@ export const DEFAULT_PARENT_SETTINGS: ParentSettings = {
   racerAbilities: true,
   atmosphereTheme: 'morning',
   weather: 'clear',
-  desktopQuality: 'ultra',
+  desktopQuality: IS_DESKTOP_EDITION ? 'ultra' : 'high',
   showTouchControlsOnDesktop: false,
 };
