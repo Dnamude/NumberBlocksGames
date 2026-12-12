@@ -115,6 +115,22 @@ export const STICKER_CATALOG: StickerSpec[] = [
     color: '#26A69A',
     accentColor: '#00695C',
   },
+  {
+    id: 'numberland-explorer',
+    title: 'Numberland Explorer',
+    subtitle: 'Visited Numberland Island and befriended a Numberblock!',
+    badgeText: '🗺️',
+    color: '#29B6F6',
+    accentColor: '#0277BD',
+  },
+  {
+    id: 'quest-hero',
+    title: 'Quest Hero',
+    subtitle: 'Completed 5 Math RPG Quests across Numberland!',
+    badgeText: '👑',
+    color: '#AB47BC',
+    accentColor: '#6A1B9A',
+  },
 ];
 
 export const STICKER_MAP: Record<StickerId, StickerSpec> = STICKER_CATALOG.reduce(

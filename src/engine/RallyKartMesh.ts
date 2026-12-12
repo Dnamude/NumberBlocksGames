@@ -463,6 +463,7 @@ export class RallyKartRig {
   public readonly wheelsGroup: THREE.Group;
   public readonly driverMount: THREE.Group;
   public driverRig: NumberblockRig;
+  public driverOccupied = true;
   public readonly wheels: THREE.Group[] = [];
   public readonly steeringWheel: THREE.Group;
   public currentId: NumberblockId;
@@ -638,8 +639,14 @@ export class RallyKartRig {
     this.buildVehicleForId(id);
   }
 
+  public setDriverOccupied(occupied: boolean): void {
+    this.driverOccupied = occupied;
+    this.driverRig.root.visible = occupied;
+  }
+
   public setDriver(newId: NumberblockId): void {
     if (newId === this.currentId) {
+      this.driverRig.root.visible = this.driverOccupied;
       this.swapPopTimer = 0.35;
       return;
     }
@@ -655,6 +662,7 @@ export class RallyKartRig {
 
     // Build new driver + bespoke N-wheel car
     this.driverRig = new NumberblockRig(newId, getSmartDriverBlockSize(newId), undefined, this.detailLevel);
+    this.driverRig.root.visible = this.driverOccupied;
     this.buildVehicleForId(newId);
 
     // Trigger joyful springy pop-in animation
@@ -1019,6 +1027,7 @@ export class RallyKartRig {
 
     this.chassisGroup.add(this.steeringWheel);
     this.chassisGroup.add(this.driverMount);
+    this.driverRig.root.visible = this.driverOccupied;
     this.driverMount.add(this.driverRig.group);
 
     const mats = this.createSharedMaterials(id);
@@ -4219,9 +4228,10 @@ export class RallyKartRig {
       suspension ?? (this.group.userData.suspensionTelemetry as KartSuspensionTelemetry | undefined);
     const isPhysicsDriven = Boolean(tel?.isPhysicsDriven);
 
-    // Smooth steering & airborne transitions
+    // Smooth steering & airborne transitions (when unoccupied, smoothly center steering wheel)
     const steerLerp = 1 - Math.exp(-12 * clampedDt);
-    this.smoothedSteer += (steerAngle - this.smoothedSteer) * steerLerp;
+    const targetSteerAngle = this.driverOccupied ? steerAngle : 0;
+    this.smoothedSteer += (targetSteerAngle - this.smoothedSteer) * steerLerp;
 
     const airTarget = isAirborne ? 1 : 0;
     this.smoothedAirborne += (airTarget - this.smoothedAirborne) * (1 - Math.exp(-10 * clampedDt));
@@ -4268,8 +4278,9 @@ export class RallyKartRig {
       this.steeringWheel.rotation.z = -visualFrontSteer * 1.55;
     }
 
-    // Pedal crank spin proportional to speed
-    const pedalRate = Math.max(1.2, Math.abs(speed) * 0.65);
+    // Pedal crank spin proportional to speed (parked when unoccupied and stationary)
+    const isParkedUnoccupied = !this.driverOccupied && Math.abs(speed) < 0.15;
+    const pedalRate = isParkedUnoccupied ? 0 : Math.max(1.2, Math.abs(speed) * 0.65);
     this.pedalAngle += pedalRate * clampedDt;
     if (this.pedalCrankPivot) {
       this.pedalCrankPivot.rotation.x = this.pedalAngle;
@@ -4286,7 +4297,9 @@ export class RallyKartRig {
     const rawBounce =
       !isAirborne && speedNorm > 0.05
         ? Math.sin(time * (14 + speedNorm * 8)) * 0.022 * speedNorm
-        : Math.sin(time * 3.5) * 0.008;
+        : isParkedUnoccupied
+          ? Math.sin(time * 2.0) * 0.0015
+          : Math.sin(time * 3.5) * 0.008;
     const roadBounce = isPhysicsDriven ? rawBounce * 0.15 : rawBounce;
 
     const leanMultiplier = this.currentId <= 2 ? 1.35 : 1.0;
@@ -4424,9 +4437,11 @@ export class RallyKartRig {
     for (let i = 0; i < this.rocketFlames.length; i++) {
       const flame = this.rocketFlames[i];
       const baseLen =
-        0.65 +
-        speedNorm * 0.95 +
-        (animState === 'boost' ? 0.65 : animState === 'celebrate' ? 0.35 : 0);
+        !this.driverOccupied && speedNorm < 0.05
+          ? 0.25
+          : 0.65 +
+            speedNorm * 0.95 +
+            (animState === 'boost' ? 0.65 : animState === 'celebrate' ? 0.35 : 0);
       const flicker = 0.85 + Math.sin(time * 28 + i * 1.7) * 0.26;
       flame.scale.set(1, baseLen * flicker, 1);
     }
@@ -4479,9 +4494,11 @@ export class RallyKartRig {
     }
 
     // Delegate animation to driver NumberblockRig (forwarding steerAngle so pupils look into turns)
-    const resolvedAnim: NumberblockAnimState =
-      animState ?? (Math.abs(speed) > 1.5 ? 'racing' : 'idle');
-    this.driverRig.update(clampedDt, time, resolvedAnim, -steerAngle * 1.4);
+    if (this.driverOccupied) {
+      const resolvedAnim: NumberblockAnimState =
+        animState ?? (Math.abs(speed) > 1.5 ? 'racing' : 'idle');
+      this.driverRig.update(clampedDt, time, resolvedAnim, -steerAngle * 1.4);
+    }
   }
 
   private disposeObjectTree(root: THREE.Object3D): void {

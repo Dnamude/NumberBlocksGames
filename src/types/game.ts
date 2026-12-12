@@ -1,4 +1,11 @@
-export type GameMode = 'count-cruise' | 'rally-math' | 'times-share' | 'rebuild-rally';
+export type GameMode =
+  | 'count-cruise'
+  | 'rally-math'
+  | 'times-share'
+  | 'rebuild-rally'
+  | 'explore';
+
+export type EducationLevel = 'explorer-2-4' | 'builder-4-6' | 'master-6-8';
 
 export type GameScreen =
   | 'title'
@@ -141,6 +148,7 @@ export interface ParentSettings {
   weather: WeatherSetting;
   desktopQuality: DesktopQualityTier;
   showTouchControlsOnDesktop: boolean;
+  educationLevel: EducationLevel;
 }
 
 export interface MathEventPayload {
@@ -169,7 +177,9 @@ export type StickerId =
   | 'super-rectangle-twelve'
   | 'twenty-champion'
   | 'rebuild-hero'
-  | 'perfect-dodger';
+  | 'perfect-dodger'
+  | 'numberland-explorer'
+  | 'quest-hero';
 
 export interface StickerSpec {
   id: StickerId;
@@ -233,6 +243,7 @@ export interface HudState {
   activePowerReady?: boolean;
   slipstreamCharge?: number; // 0 to 1
   isSlipstreaming?: boolean;
+  exploreHud?: ExploreHudState | null;
 }
 
 export interface PodiumResult {
@@ -259,6 +270,13 @@ export interface InputState {
   power?: boolean;
   steerAnalog: number; // -1 to 1
   dragSteerX?: number | null; // normalized -1..1 target lane from 1-finger drag
+  forward?: boolean;
+  backward?: boolean;
+  moveAnalogY?: number; // -1 (back/down) to +1 (forward/up)
+  interact?: boolean;
+  summonKart?: boolean;
+  morphStep?: -1 | 0 | 1;
+  dragMoveY?: number | null;
 }
 
 export type TrackFeatureType =
@@ -342,3 +360,133 @@ export interface KartSuspensionTelemetry {
   isPhysicsDriven: boolean;
 }
 
+export type ExploreVisualKind =
+  | 'counting'
+  | 'subitize-dice'
+  | 'ten-frame'
+  | 'number-bond'
+  | 'equation-blocks'
+  | 'pattern'
+  | 'array-grid'
+  | 'fair-share'
+  | 'place-value';
+
+export type ExploreNpcId =
+  | 'npc-one'
+  | 'npc-three'
+  | 'npc-four'
+  | 'npc-five'
+  | 'npc-six'
+  | 'npc-seven'
+  | 'npc-ten'
+  | 'npc-twelve';
+
+export interface ExploreVisualModel {
+  kind: ExploreVisualKind;
+  leftNum?: number;
+  rightNum?: number;
+  targetNum?: number;
+  totalNum?: number;
+  parts?: number[];
+  patternSeq?: Array<number | null>;
+  rows?: number;
+  cols?: number;
+  highlightNum?: number;
+}
+
+export interface ExplorePuzzle {
+  id: string;
+  title: string;
+  npcId?: ExploreNpcId | 'chest' | 'morph';
+  speakerNumber: NumberblockId;
+  speakerName: string;
+  greeting: string;
+  prompt: string;
+  hint: string;
+  celebration: string;
+  xpReward: number;
+  starReward: number;
+  morphReward?: NumberblockId;
+  visual: ExploreVisualModel;
+  choices: number[];
+  correctChoice: number;
+  educationLevel: EducationLevel;
+  skillTag: string;
+}
+
+export interface ExploreNpcSpec {
+  id: ExploreNpcId;
+  numberId: NumberblockId;
+  name: string;
+  role: string;
+  biomeName: string;
+  worldX: number;
+  worldZ: number;
+  facingRad: number;
+  accentHex: string;
+}
+
+export interface ExploreMinimapMarker {
+  id: string;
+  kind: 'player' | 'kart' | 'npc' | 'chest' | 'morph' | 'blob' | 'fountain';
+  x: number;
+  z: number;
+  numberId?: NumberblockId;
+  label?: string;
+  completed?: boolean;
+  highlight?: boolean;
+}
+
+export interface ExplorePromptAction {
+  kind: 'hop-in' | 'hop-out' | 'talk-npc' | 'open-chest' | 'morph-pad' | 'fountain' | 'ramp';
+  targetId?: string;
+  label: string;
+  keyHint: string;
+}
+
+export interface ExploreQuestToast {
+  id: string;
+  title: string;
+  subtitle: string;
+  xp: number;
+  stars: number;
+  accentHex: string;
+}
+
+export interface ExploreHudState {
+  active: boolean;
+  onFoot: boolean;
+  playerNumberId: NumberblockId;
+  worldX: number;
+  worldZ: number;
+  headingRad: number;
+  speedKmh: number;
+  biomeName: string;
+  educationLevel: EducationLevel;
+  xp: number;
+  xpIntoLevel: number;
+  xpForNextLevel: number;
+  explorerLevel: number;
+  explorerRankTitle: string;
+  stars: number;
+  blobsCollected: number;
+  blobsTotal: number;
+  chestsOpened: number;
+  chestsTotal: number;
+  questsCompleted: number;
+  questsTotal: number;
+  befriendedNpcs: ExploreNpcId[];
+  completedQuestIds: string[];
+  openedChestIds: string[];
+  activePrompt: ExplorePromptAction | null;
+  activePuzzle: ExplorePuzzle | null;
+  puzzleAttempts: number;
+  puzzleSolved: boolean;
+  puzzleFeedback: string | null;
+  kartDistanceMeters: number;
+  kartParkedX: number;
+  kartParkedZ: number;
+  morphPadOpen: boolean;
+  markers: ExploreMinimapMarker[];
+  recentToast: ExploreQuestToast | null;
+}

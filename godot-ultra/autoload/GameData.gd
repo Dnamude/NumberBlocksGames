@@ -34,6 +34,7 @@ var settings: Dictionary = {
 	"quality_tier": "ultra",
 	"split_screen": false,
 	"show_fps_overlay": false,
+	"education_level": "builder-4-6",
 	"settings_version": 2,
 }
 
@@ -52,6 +53,8 @@ const STICKER_CATALOG := [
 	{"id": "rebuild-hero", "title": "Rebuild Hero", "desc": "Repair your Numberblock at a Pit-Stop!", "color": "#EC407A"},
 	{"id": "perfect-dodger", "title": "Perfect Dodger", "desc": "Pass a Rebuild Arch with zero damage!", "color": "#26A69A"},
 	{"id": "split-screen-team", "title": "Co-Op Team Turbo", "desc": "Race together in 2-Player Split-Screen!", "color": "#7E57C2"},
+	{"id": "numberland-explorer", "title": "Island Explorer", "desc": "Hop out of your kart and explore Numberland on foot!", "color": "#10B981"},
+	{"id": "quest-hero", "title": "Math Quest Hero", "desc": "Help 3 Numberblock friends on Numberland Island!", "color": "#F59E0B"},
 ]
 
 var stickers: Dictionary = {}

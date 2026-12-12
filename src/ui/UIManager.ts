@@ -20,6 +20,7 @@ import {
   CountArchBehavior,
   CourseLayoutSetting,
   DesktopQualityTier,
+  EducationLevel,
   GameMode,
   GameScreen,
   HudState,
@@ -34,6 +35,7 @@ import {
   StickerId,
   WeatherSetting,
 } from '../types/game';
+import { ExploreUI } from './ExploreUI';
 
 export interface UIHandlers {
   onSelectMode: (mode: GameMode) => void;
@@ -50,15 +52,32 @@ export interface UIHandlers {
   onPodiumTapNumber: (id: NumberblockId) => void;
   onSettingsChange: (settings: ParentSettings) => void;
   onFamilyVoiceChanged?: () => void;
+  onTestSound?: () => void;
+  onUnlockAudio?: () => void;
   onTouchInput: (patch: Partial<InputState>) => void;
   onTriggerPower?: () => void;
   onPauseToggle: () => void;
   onConnectStadiaHid?: () => Promise<{ ok: boolean; message: string }>;
-  onTestSound?: () => void;
-  onUnlockAudio?: () => void;
+  onExploreToggleVehicle?: () => void;
+  onExploreInteract?: () => void;
+  onExploreSummonKart?: () => void;
+  onExploreAnswerPuzzle?: (choice: number) => void;
+  onExploreClosePuzzle?: () => void;
+  onExploreMorphNumber?: (target: NumberblockId) => void;
+  onExploreCloseMorphPad?: () => void;
+  onExploreSetEducationLevel?: (level: EducationLevel) => void;
+  onExploreOpenGarage?: () => void;
 }
 
 export type SettingsTabId = 'race' | 'math' | 'world' | 'sound' | 'controls';
+
+const TITLE_MODE_ORDER: GameMode[] = [
+  'count-cruise',
+  'rally-math',
+  'times-share',
+  'rebuild-rally',
+  'explore',
+];
 
 const TITLE_LETTER_COLORS = [
   '#E53935',
@@ -562,6 +581,43 @@ function createShieldIcon(className?: string): SVGSVGElement {
   return svg;
 }
 
+function createExploreCompassIcon(className?: string): SVGSVGElement {
+  const svg = createSvgIcon('0 0 24 24', [
+    {
+      tag: 'circle',
+      attrs: {
+        cx: '12',
+        cy: '12',
+        r: '9',
+        fill: 'rgba(255,255,255,0.2)',
+        stroke: 'currentColor',
+        'stroke-width': '2.1',
+      },
+    },
+    {
+      tag: 'polygon',
+      attrs: {
+        points: '15.8,8.2 13.3,13.3 8.2,15.8 10.7,10.7',
+        fill: '#ffffff',
+        stroke: 'currentColor',
+        'stroke-width': '1.6',
+        'stroke-linejoin': 'round',
+      },
+    },
+    {
+      tag: 'circle',
+      attrs: {
+        cx: '12',
+        cy: '12',
+        r: '1.3',
+        fill: '#ffb300',
+      },
+    },
+  ]);
+  if (className) svg.setAttribute('class', className);
+  return svg;
+}
+
 function formatOrdinal(n: number): string {
   const mod100 = n % 100;
   if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
@@ -747,15 +803,20 @@ export class UIManager {
   private modeMathCard!: HTMLButtonElement;
   private modeTimesCard!: HTMLButtonElement;
   private modeRebuildCard!: HTMLButtonElement;
+  private modeExploreCard!: HTMLButtonElement;
   private modeMathDescEl!: HTMLElement;
   private titleRaceOpsWrap!: HTMLElement;
   private titleRaceOpsButtons = new Map<RaceMathOpsSetting, HTMLButtonElement>();
+  private titleEduBar!: HTMLElement;
+  private titleEduButtons = new Map<EducationLevel, HTMLButtonElement>();
   private titleCourseButtons = new Map<CourseLayoutSetting, HTMLButtonElement>();
   private titleRacerChipNum!: HTMLElement;
   private titleRacerChipLabel!: HTMLElement;
+  private playNowBtn!: HTMLButtonElement;
   private titleStickersCountEl!: HTMLElement;
   private titleGamepadBadgeEl!: HTMLElement;
   private hudDesktopHintEl!: HTMLElement;
+  private exploreUi!: ExploreUI;
 
   // Game Controller (Stadia / Xbox / PS) Settings Card elements
   private connectStadiaHidHandler:
@@ -901,6 +962,7 @@ export class UIManager {
   private segWeatherButtons = new Map<WeatherSetting, HTMLButtonElement>();
   private titleThemeButtons = new Map<AtmosphereTheme, HTMLButtonElement>();
   private segQualityButtons = new Map<DesktopQualityTier, HTMLButtonElement>();
+  private segEduButtons = new Map<EducationLevel, HTMLButtonElement>();
   private segCount5!: HTMLButtonElement;
   private segCount10!: HTMLButtonElement;
   private segCount20!: HTMLButtonElement;
@@ -986,6 +1048,16 @@ export class UIManager {
       settingsBackdrop,
       audioUnlockPill
     );
+
+    this.exploreUi = new ExploreUI(this.root, {
+      ...this.handlers,
+      onExploreOpenSettings: (alreadyPaused = false) => {
+        if (!alreadyPaused) {
+          this.handlers.onPauseToggle();
+        }
+        this.openSettingsDrawer();
+      },
+    });
 
     this.setSelectedMode(this.selectedMode);
     this.setSelectedRacer(this.selectedRacer);
@@ -1088,6 +1160,8 @@ export class UIManager {
     // Bottom Mode Cards + Play Actions
     const bottom = el('div', 'nb-title-bottom');
     const modeGrid = el('div', 'nb-mode-grid');
+    modeGrid.setAttribute('role', 'radiogroup');
+    modeGrid.setAttribute('aria-label', 'Game Modes');
 
     this.modeCruiseCard = this.createModeCard(
       'count-cruise',
@@ -1126,12 +1200,44 @@ export class UIManager {
       'nb-mode-icon--rebuild',
       'nb-mode-card--rebuild'
     );
+    this.modeExploreCard = this.createModeCard(
+      'explore',
+      'Explore Island',
+      'Ages 2–8',
+      'Hop out of your kart, walk around & learn math!',
+      createExploreCompassIcon('nb-mode-icon-svg'),
+      'nb-mode-icon--explore',
+      'nb-mode-card--explore'
+    );
     modeGrid.append(
       this.modeCruiseCard,
       this.modeMathCard,
       this.modeTimesCard,
-      this.modeRebuildCard
+      this.modeRebuildCard,
+      this.modeExploreCard
     );
+
+    this.listen(modeGrid, 'keydown', (e) => {
+      if (
+        e.key !== 'ArrowLeft' &&
+        e.key !== 'ArrowRight' &&
+        e.key !== 'ArrowUp' &&
+        e.key !== 'ArrowDown'
+      ) {
+        return;
+      }
+      e.preventDefault();
+      const delta = e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 1;
+      const next = this.cycleMode(delta);
+      const cardMap: Record<GameMode, HTMLButtonElement> = {
+        'count-cruise': this.modeCruiseCard,
+        'rally-math': this.modeMathCard,
+        'times-share': this.modeTimesCard,
+        'rebuild-rally': this.modeRebuildCard,
+        explore: this.modeExploreCard,
+      };
+      cardMap[next]?.focus();
+    });
 
     // Contextual Race Ops quick pill (visible only when Rally Math is selected)
     const raceOpsWrap = el('div', 'nb-title-race-ops');
@@ -1153,6 +1259,37 @@ export class UIManager {
     raceOpsWrap.append(raceOpsLabel, raceOpsGroup);
     this.titleRaceOpsWrap = raceOpsWrap;
 
+    // Compact Live Education Level Pill Selector
+    const eduBar = el('div', 'nb-title-edu-bar');
+    eduBar.setAttribute('role', 'group');
+    eduBar.setAttribute('aria-label', 'Explore Education Level');
+    const eduLabel = el('span', 'nb-title-edu-label', 'Math Level:');
+    const eduGroup = el('div', 'nb-title-edu-group');
+    const titleEduOptions: Array<{
+      value: EducationLevel;
+      fullLabel: string;
+      shortLabel: string;
+    }> = [
+      { value: 'explorer-2-4', fullLabel: 'Ages 2–4 Explorer', shortLabel: '2–4 Explorer' },
+      { value: 'builder-4-6', fullLabel: 'Ages 4–6 Builder', shortLabel: '4–6 Builder' },
+      { value: 'master-6-8', fullLabel: 'Ages 6–8 Master', shortLabel: '6–8 Master' },
+    ];
+    for (const opt of titleEduOptions) {
+      const btn = el('button', 'nb-title-edu-btn') as HTMLButtonElement;
+      btn.type = 'button';
+      btn.append(
+        el('span', 'nb-title-edu-full', opt.fullLabel),
+        el('span', 'nb-title-edu-short', opt.shortLabel)
+      );
+      this.listen(btn, 'click', () =>
+        this.patchSetting({ educationLevel: opt.value })
+      );
+      this.titleEduButtons.set(opt.value, btn);
+      eduGroup.appendChild(btn);
+    }
+    eduBar.append(eduLabel, eduGroup);
+    this.titleEduBar = eduBar;
+
     const actions = el('div', 'nb-title-actions');
 
     const pickRacerBtn = el(
@@ -1168,9 +1305,10 @@ export class UIManager {
     const playNowBtn = el(
       'button',
       'nb-btn nb-btn--green nb-btn-play-now',
-      'PLAY NOW!'
+      'Start Race!'
     ) as HTMLButtonElement;
     playNowBtn.type = 'button';
+    this.playNowBtn = playNowBtn;
     this.listen(playNowBtn, 'click', () => this.handlers.onStartRace());
 
     actions.append(pickRacerBtn, playNowBtn);
@@ -1232,10 +1370,12 @@ export class UIManager {
       }
 
       const pillsRow = el('div', 'nb-title-pills-row');
-      pillsRow.append(themeBar, courseBar);
+      pillsRow.append(themeBar, courseBar, eduBar);
       bottom.append(modeGrid, pillsRow, raceOpsWrap, actions);
     } else {
-      bottom.append(modeGrid, courseBar, raceOpsWrap, actions);
+      const pillsRow = el('div', 'nb-title-pills-row');
+      pillsRow.append(courseBar, eduBar);
+      bottom.append(modeGrid, pillsRow, raceOpsWrap, actions);
     }
     screen.append(top, bottom);
 
@@ -1254,6 +1394,8 @@ export class UIManager {
     const card = el('button', `nb-mode-card ${cardModifier}`) as HTMLButtonElement;
     card.type = 'button';
     card.dataset.mode = mode;
+    card.setAttribute('role', 'radio');
+    card.setAttribute('aria-checked', 'false');
 
     const icon = el('div', `nb-mode-icon ${iconClass}`);
     if (typeof iconContent === 'string') {
@@ -2203,6 +2345,30 @@ export class UIManager {
     // -----------------------------------------------------------------------
     // TAB 2: MATH & LEARNING
     // -----------------------------------------------------------------------
+    const eduRow = el('div', 'nb-setting-row nb-setting-row--stacked');
+    const eduLabels = el('div', 'nb-setting-label-wrap');
+    eduLabels.append(
+      el('span', 'nb-setting-label', 'Explore Math Level'),
+      el('span', 'nb-setting-hint', 'Adjusts quest & puzzle difficulty on Explore Island')
+    );
+    const eduSegGroup = el('div', 'nb-segment-group nb-segment-group--3');
+    const eduSettingOptions: Array<{ value: EducationLevel; label: string }> = [
+      { value: 'explorer-2-4', label: 'Ages 2–4' },
+      { value: 'builder-4-6', label: 'Ages 4–6' },
+      { value: 'master-6-8', label: 'Ages 6–8' },
+    ];
+    for (const opt of eduSettingOptions) {
+      const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
+      btn.type = 'button';
+      this.listen(btn, 'click', () =>
+        this.patchSetting({ educationLevel: opt.value })
+      );
+      this.segEduButtons.set(opt.value, btn);
+      eduSegGroup.appendChild(btn);
+    }
+    eduRow.append(eduLabels, eduSegGroup);
+    mathPanel.appendChild(eduRow);
+
     const goalRow = el('div', 'nb-setting-row');
     const goalLabels = el('div', 'nb-setting-label-wrap');
     goalLabels.append(
@@ -3059,6 +3225,15 @@ export class UIManager {
     return false;
   }
 
+  public cycleMode(dir: -1 | 1): GameMode {
+    const idx = Math.max(0, TITLE_MODE_ORDER.indexOf(this.selectedMode));
+    const next =
+      TITLE_MODE_ORDER[(idx + dir + TITLE_MODE_ORDER.length) % TITLE_MODE_ORDER.length];
+    this.setSelectedMode(next);
+    this.handlers.onSelectMode(next);
+    return next;
+  }
+
   public cycleCourse(dir: -1 | 1): void {
     const order: CourseLayoutSetting[] = ['classic', 'grand-prix', 'coaster'];
     const idx = Math.max(0, order.indexOf(this.settings.courseLayout ?? 'grand-prix'));
@@ -3082,17 +3257,31 @@ export class UIManager {
       node.setAttribute('aria-hidden', String(!isCurrent));
     }
 
+    const isPlayingHud = screen === 'playing' || screen === 'countdown';
     if (screen !== 'playing') {
       this.setSpeedLines(false);
     }
-    if (screen !== 'playing' && screen !== 'countdown') {
+    if (!isPlayingHud) {
       this.clearHeldTouchInputs();
       this.clearCommentaryToast();
       this.hideTouchHint();
       this.hideDramaCutscene();
       this.hideForkBanner();
-    } else if (screen === 'playing' && prevScreen !== 'playing') {
-      this.showTouchHintBriefly();
+      this.screens.playing.classList.remove('is-explore-mode');
+      document.body.classList.remove('nb-explore-active');
+      this.exploreUi.setVisible(false);
+    } else {
+      const isExplore = this.selectedMode === 'explore';
+      this.screens.playing.classList.toggle('is-explore-mode', isExplore);
+      if (isExplore) {
+        this.hideTouchHint();
+      } else {
+        this.exploreUi.setVisible(false);
+        document.body.classList.remove('nb-explore-active');
+        if (screen === 'playing' && prevScreen !== 'playing') {
+          this.showTouchHintBriefly();
+        }
+      }
     }
     if (screen !== 'garage') {
       this.updateGarageCountHighlight(null, getNumberblockSpecSafe(this.selectedRacer).id);
@@ -3101,13 +3290,29 @@ export class UIManager {
 
   public setSelectedMode(mode: GameMode): void {
     this.selectedMode = mode;
-    this.modeCruiseCard.classList.toggle('is-selected', mode === 'count-cruise');
-    this.modeMathCard.classList.toggle('is-selected', mode === 'rally-math');
-    this.modeTimesCard.classList.toggle('is-selected', mode === 'times-share');
-    this.modeRebuildCard.classList.toggle('is-selected', mode === 'rebuild-rally');
+    const modeStates: Array<[HTMLButtonElement, GameMode]> = [
+      [this.modeCruiseCard, 'count-cruise'],
+      [this.modeMathCard, 'rally-math'],
+      [this.modeTimesCard, 'times-share'],
+      [this.modeRebuildCard, 'rebuild-rally'],
+      [this.modeExploreCard, 'explore'],
+    ];
+    for (const [card, cardMode] of modeStates) {
+      const active = mode === cardMode;
+      card.classList.toggle('is-selected', active);
+      card.setAttribute('aria-checked', String(active));
+    }
 
     const isRallyMath = mode === 'rally-math';
     this.titleRaceOpsWrap.classList.toggle('is-visible', isRallyMath);
+
+    const isExplore = mode === 'explore';
+    this.titleEduBar?.classList.toggle('is-explore-focus', isExplore);
+    if (this.playNowBtn) {
+      this.playNowBtn.textContent = isExplore
+        ? 'Explore Numberland!'
+        : 'Start Race!';
+    }
 
     const isRebuild = mode === 'rebuild-rally';
     this.garageRebuildNoteEl.classList.toggle('is-visible', isRebuild);
@@ -3213,6 +3418,45 @@ export class UIManager {
   }
 
   public updateHud(hud: HudState): void {
+    const isExplore = hud.mode === 'explore';
+    const exploreActive = isExplore && Boolean(hud.exploreHud?.active);
+    this.screens.playing.classList.toggle('is-explore-mode', isExplore);
+    document.body.classList.toggle('nb-explore-active', exploreActive);
+
+    if (isExplore) {
+      this.exploreUi.update(hud.exploreHud, this.settings, hud.activeGamepad);
+      if (hud.exploreHud?.educationLevel && hud.exploreHud.educationLevel !== this.settings.educationLevel) {
+        this.settings = { ...this.settings, educationLevel: hud.exploreHud.educationLevel };
+        this.syncEducationButtons(hud.exploreHud.educationLevel);
+      }
+
+      // Cleanly hide racing-only overlays in Explore mode
+      this.hudPowerPill.classList.remove(
+        'is-visible',
+        'is-triggered',
+        'has-shield',
+        'is-ready'
+      );
+      this.hudPowerPill.style.setProperty('--power-pct', '0%');
+      this.hudSlipstreamPill.classList.remove('is-visible', 'is-active');
+      this.hudRebuildGoalWrap.classList.remove('is-visible');
+      this.hudCountTrack.style.display = 'none';
+      this.hudRallyWrap.style.display = 'none';
+      this.hudPosPill.style.display = 'none';
+      this.setSpeedLines(false);
+      this.clearHeldTouchInputs();
+
+      const nextCommentary = hud.commentary.trim();
+      if (!nextCommentary) {
+        this.lastCommentary = '';
+      } else if (nextCommentary !== this.lastCommentary) {
+        this.showCommentaryToast(nextCommentary);
+      }
+      return;
+    }
+
+    this.exploreUi.setVisible(false);
+
     const spec = getNumberblockSpecSafe(hud.currentNumber);
     renderMiniGrid(this.hudMiniGrid, hud.currentNumber);
     this.hudRacerNum.textContent = String(hud.currentNumber);
@@ -4462,6 +4706,9 @@ export class UIManager {
 
     this.updateGaragePowerCard();
 
+    const activeEdu: EducationLevel = settings.educationLevel ?? 'builder-4-6';
+    this.syncEducationButtons(activeEdu);
+
     const qualityTier: DesktopQualityTier =
       settings.desktopQuality ?? (IS_DESKTOP_EDITION ? 'ultra' : 'high');
     for (const [qVal, btn] of this.segQualityButtons.entries()) {
@@ -4483,6 +4730,19 @@ export class UIManager {
         'nb-hide-touch-pads',
         IS_DESKTOP_EDITION && !settings.showTouchControlsOnDesktop
       );
+    }
+  }
+
+  private syncEducationButtons(activeEdu: EducationLevel): void {
+    for (const [lvl, btn] of this.segEduButtons.entries()) {
+      const act = activeEdu === lvl;
+      btn.classList.toggle('is-active', act);
+      btn.setAttribute('aria-pressed', String(act));
+    }
+    for (const [lvl, btn] of this.titleEduButtons.entries()) {
+      const act = activeEdu === lvl;
+      btn.classList.toggle('is-active', act);
+      btn.setAttribute('aria-pressed', String(act));
     }
   }
 
@@ -4585,6 +4845,8 @@ export class UIManager {
     this.setSpeedLines(false);
     this.clearPitStopListeners();
     this.clearHeldTouchInputs();
+    document.body.classList.remove('nb-explore-active');
+    this.exploreUi?.dispose();
     for (const off of this.cleanups) {
       off();
     }
@@ -4598,11 +4860,13 @@ export class UIManager {
     this.segArchButtons.clear();
     this.segRaceOpsButtons.clear();
     this.titleRaceOpsButtons.clear();
+    this.titleEduButtons.clear();
     this.titleCourseButtons.clear();
     this.segAtmosphereButtons.clear();
     this.segWeatherButtons.clear();
     this.titleThemeButtons.clear();
     this.segQualityButtons.clear();
+    this.segEduButtons.clear();
     this.recordedBlobs.clear();
     this.root.replaceChildren();
   }

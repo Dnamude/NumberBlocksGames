@@ -12,6 +12,7 @@ static var _model_bounds_cache: Dictionary = {}
 @export var numberblock_id: int = 4
 
 var driver: NumberblockBuilder = null
+var driver_occupied: bool = true
 
 var _chassis_root: Node3D
 var _wheels_root: Node3D
@@ -121,6 +122,7 @@ func build_kart(id: int) -> void:
 	var drv_block_size: float = _get_driver_block_size(numberblock_id)
 	driver = NumberblockBuilder.new(numberblock_id, drv_block_size)
 	driver.name = "Driver"
+	driver.visible = driver_occupied
 	_driver_mount.add_child(driver)
 
 	# Rainbow Shield (7 / 17 or shield powerup)
@@ -137,12 +139,22 @@ func build_kart(id: int) -> void:
 var _pop_is_recoil: bool = false
 
 
+func set_driver_occupied(occupied: bool) -> void:
+	driver_occupied = occupied
+	if is_instance_valid(driver):
+		driver.visible = occupied
+
+
 func set_driver(id: int, is_recoil: bool = false) -> void:
 	var clamped: int = clampi(id, 1, 20)
 	if clamped == numberblock_id:
+		if is_instance_valid(driver):
+			driver.visible = driver_occupied
 		trigger_transform_pop(is_recoil)
 		return
 	build_kart(clamped)
+	if is_instance_valid(driver):
+		driver.visible = driver_occupied
 	trigger_transform_pop(is_recoil)
 
 
@@ -346,7 +358,7 @@ func update_visuals(
 		_chassis_root.rotation.z = _smoothed_roll
 		_chassis_root.scale = scale_vec
 
-	if is_instance_valid(driver):
+	if is_instance_valid(driver) and driver_occupied:
 		driver.set_anim_state(anim_state)
 		driver.update_anim(dt, clampf(speed_mps / 25.0, 0.0, 1.4), _smoothed_steer)
 

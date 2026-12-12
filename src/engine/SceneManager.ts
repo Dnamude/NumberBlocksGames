@@ -1703,6 +1703,128 @@ export class SceneManager {
     }
   }
 
+  public resetCameraFollow(): void {
+    this.cameraInitialized = false;
+  }
+
+  public setExploreCameraFollow(
+    dt: number,
+    targetPos: THREE.Vector3,
+    headingRad: number,
+    speedRatio: number,
+    onFoot: boolean,
+    dialogueTargetPos?: THREE.Vector3 | null
+  ): void {
+    if (this.disposed) return;
+
+    const safeDt = Math.min(Math.max(dt, 0.0001), 0.1);
+    const portraitFactor = this.getPortraitFactor();
+    const clampedSpeed = THREE.MathUtils.clamp(speedRatio, 0, 1.3);
+
+    const fwd = this.tempVecA.set(Math.sin(headingRad), 0, Math.cos(headingRad));
+    if (fwd.lengthSq() < 0.0001) {
+      fwd.set(0, 0, -1);
+    } else {
+      fwd.normalize();
+    }
+
+    let targetFov: number;
+    if (dialogueTargetPos) {
+      // Over-the-shoulder two-shot framing BOTH the player and the talking NPC
+      const toNpcX = dialogueTargetPos.x - targetPos.x;
+      const toNpcZ = dialogueTargetPos.z - targetPos.z;
+      const len = Math.hypot(toNpcX, toNpcZ);
+      const dirX = len > 0.05 ? toNpcX / len : fwd.x;
+      const dirZ = len > 0.05 ? toNpcZ / len : fwd.z;
+      const rightX = -dirZ;
+      const rightZ = dirX;
+
+      const backDist = 6.4 + portraitFactor * 2.5;
+      const sideOffset = 2.35 + portraitFactor * 0.45;
+      this.desiredCamPos.set(
+        targetPos.x - dirX * backDist + rightX * sideOffset,
+        Math.max(targetPos.y, dialogueTargetPos.y) + 2.55 + portraitFactor * 0.65,
+        targetPos.z - dirZ * backDist + rightZ * sideOffset
+      );
+
+      this.desiredLookAt.set(
+        THREE.MathUtils.lerp(targetPos.x, dialogueTargetPos.x, 0.56),
+        (targetPos.y + dialogueTargetPos.y) * 0.5 + 1.48,
+        THREE.MathUtils.lerp(targetPos.z, dialogueTargetPos.z, 0.56)
+      );
+      targetFov = 50 + portraitFactor * 12;
+    } else {
+      const baseDist = onFoot ? 7.5 : 10.5 + clampedSpeed * 1.4;
+      const baseHeight = onFoot ? 3.6 : 4.8 + clampedSpeed * 0.35;
+      const followDist = baseDist + portraitFactor * (onFoot ? 2.6 : 3.6);
+      const followHeight = baseHeight + portraitFactor * 1.15;
+
+      this.desiredCamPos
+        .copy(targetPos)
+        .addScaledVector(fwd, -followDist);
+      this.desiredCamPos.y = Math.max(targetPos.y + 1.5, this.desiredCamPos.y + followHeight);
+
+      const lookAhead = onFoot ? 2.6 : 4.8 + clampedSpeed * 2.0;
+      this.desiredLookAt
+        .copy(targetPos)
+        .addScaledVector(fwd, lookAhead);
+      this.desiredLookAt.y += onFoot ? 1.55 : 1.5;
+
+      const baseFov = 58 + portraitFactor * 14;
+      targetFov = baseFov + (onFoot ? 0 : Math.min(1, clampedSpeed) * 6.5);
+    }
+
+    const posAlpha = 1 - Math.exp(-safeDt * 8.5);
+    const lookAlpha = 1 - Math.exp(-safeDt * 11.0);
+
+    if (!this.cameraInitialized) {
+      this.camera.position.copy(this.desiredCamPos);
+      this.currentLookAt.copy(this.desiredLookAt);
+      this.currentCamUp.copy(this.worldUp);
+      this.cameraInitialized = true;
+    } else {
+      this.camera.position.lerp(this.desiredCamPos, posAlpha);
+      this.currentLookAt.lerp(this.desiredLookAt, lookAlpha);
+      this.currentCamUp.copy(this.worldUp);
+    }
+
+    if (this.shakeDuration > 0 && this.shakeElapsed < this.shakeDuration && this.shakeIntensity > 0.001) {
+      this.shakeElapsed += Math.min(safeDt, 0.05);
+      const t = Math.min(1, this.shakeElapsed / this.shakeDuration);
+      const decay = (1 - t) * (1 - t);
+      const amp = this.shakeIntensity * decay;
+      const phase = this.shakeElapsed * 44;
+
+      const right = this.tempVecB.set(-fwd.z, 0, fwd.x);
+      if (right.lengthSq() > 0.0001) {
+        right.normalize();
+      } else {
+        right.set(1, 0, 0);
+      }
+
+      const offsetX = Math.sin(phase) * amp * 0.75;
+      const offsetY = Math.cos(phase * 1.37) * amp * 0.55;
+      this.camera.position.addScaledVector(right, offsetX);
+      this.camera.position.y += offsetY;
+      this.currentLookAt.addScaledVector(right, offsetX * 0.35);
+      this.currentLookAt.y += offsetY * 0.3;
+
+      if (t >= 1) {
+        this.shakeIntensity = 0;
+        this.shakeDuration = 0;
+      }
+    }
+
+    this.camera.up.copy(this.currentCamUp);
+    this.camera.lookAt(this.currentLookAt);
+
+    const fovAlpha = 1 - Math.exp(-safeDt * 7.0);
+    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, fovAlpha);
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
   public setCameraCinematicStart(
     targetPos: THREE.Vector3,
     targetForward: THREE.Vector3,

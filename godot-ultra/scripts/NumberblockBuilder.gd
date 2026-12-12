@@ -27,6 +27,7 @@ static var _prewarmed: bool = false
 var total_height: float = 1.0
 var span_cols: int = 1
 var anim_state: String = "idle"
+var anim_mode: String = "idle"
 var array_cols: int = 0
 var array_rows: int = 0
 
@@ -151,9 +152,10 @@ func get_array_layouts() -> Array[Vector2i]:
 
 
 func set_anim_state(state: String) -> void:
-	if anim_state == state:
+	if anim_state == state and anim_mode == state:
 		return
 	anim_state = state
+	anim_mode = state
 	_update_mouth_expression()
 	_update_brow_pose(_steer_look)
 
@@ -169,7 +171,7 @@ func _update_brow_pose(steer_norm: float) -> void:
 		var dy: float = 0.0
 		var drot: float = 0.0
 		match anim_state:
-			"airborne", "bump", "sneeze":
+			"airborne", "bump", "sneeze", "hop":
 				dy = block_size * 0.070
 				drot = side * 0.24
 			"boost":
@@ -178,7 +180,7 @@ func _update_brow_pose(steer_norm: float) -> void:
 			"drift":
 				dy = -block_size * 0.015
 				drot = -side * 0.16 + steer_norm * 0.14
-			"celebrate":
+			"celebrate", "happy", "wave":
 				dy = block_size * 0.042
 				drot = side * 0.14
 		node.position.y = lerpf(node.position.y, base_y + dy, 0.28)
@@ -234,7 +236,7 @@ func update_anim(dt: float, speed_norm: float = 0.0, steer_norm: float = 0.0) ->
 		lid_scale_y = 0.85
 	elif anim_state == "boost":
 		lid_scale_y = 0.18
-	elif anim_state == "celebrate":
+	elif anim_state in ["celebrate", "happy", "wave"]:
 		lid_scale_y = 0.12
 
 	for lid in _eyelids:
@@ -258,6 +260,17 @@ func update_anim(dt: float, speed_norm: float = 0.0, steer_norm: float = 0.0) ->
 		if anim_state == "racing":
 			bounce_y = absf(sin(_phase * 1.4)) * block_size * 0.08 * (0.35 + speed_norm)
 			tilt_x = 0.06 * speed_norm
+		elif anim_state == "walk":
+			var stride_amp: float = clampf(0.35 + speed_norm, 0.25, 1.2)
+			bounce_y = absf(sin(_phase * 1.85)) * block_size * 0.14 * stride_amp
+			tilt_x = 0.07 * clampf(speed_norm, 0.2, 1.0)
+			tilt_z = sin(_phase * 1.85) * 0.055 * stride_amp
+		elif anim_state == "wave":
+			bounce_y = absf(sin(_phase * 1.35)) * block_size * 0.06
+			tilt_z = sin(_phase * 0.9) * 0.05
+		elif anim_state == "hop":
+			bounce_y = absf(sin(_phase * 2.2)) * block_size * 0.30 + block_size * 0.08
+			tilt_x = -0.10
 		elif anim_state == "drift":
 			bounce_y = absf(sin(_phase * 1.6)) * block_size * 0.06
 			tilt_x = 0.04
@@ -270,7 +283,7 @@ func update_anim(dt: float, speed_norm: float = 0.0, steer_norm: float = 0.0) ->
 			bounce_y = sin(_phase * 1.5) * block_size * 0.06 + block_size * 0.08
 			tilt_x = -0.14
 			tilt_z = -_steer_look * 0.10
-		elif anim_state == "celebrate":
+		elif anim_state in ["celebrate", "happy"]:
 			bounce_y = absf(sin(_phase * 2.2)) * block_size * 0.24
 			tilt_z = sin(_phase * 1.1) * 0.12
 		elif anim_state == "sneeze":
@@ -287,15 +300,37 @@ func update_anim(dt: float, speed_norm: float = 0.0, steer_norm: float = 0.0) ->
 		_body_root.rotation.z = lerpf(_body_root.rotation.z, tilt_z, clampf(dt * 12.0, 0.0, 1.0))
 
 	# Arms
+	var damp_arm: float = clampf(dt * 14.0, 0.0, 1.0)
 	if is_instance_valid(_left_arm) and is_instance_valid(_right_arm):
 		if anim_state == "celebrate":
-			_left_arm.rotation.z = lerpf(_left_arm.rotation.z, 2.35 + sin(_phase * 3.0) * 0.28, clampf(dt * 14.0, 0.0, 1.0))
-			_right_arm.rotation.z = lerpf(_right_arm.rotation.z, -2.35 - sin(_phase * 3.0) * 0.28, clampf(dt * 14.0, 0.0, 1.0))
+			_left_arm.rotation.z = lerpf(_left_arm.rotation.z, 2.35 + sin(_phase * 3.0) * 0.28, damp_arm)
+			_right_arm.rotation.z = lerpf(_right_arm.rotation.z, -2.35 - sin(_phase * 3.0) * 0.28, damp_arm)
 			_left_arm.rotation.x = 0.15
 			_right_arm.rotation.x = 0.15
+		elif anim_state == "happy":
+			_left_arm.rotation.z = lerpf(_left_arm.rotation.z, -2.25 - sin(_phase * 3.0) * 0.28, damp_arm)
+			_right_arm.rotation.z = lerpf(_right_arm.rotation.z, 2.25 + sin(_phase * 3.0) * 0.28, damp_arm)
+			_left_arm.rotation.x = 0.18
+			_right_arm.rotation.x = 0.18
+		elif anim_state == "wave":
+			_left_arm.rotation.z = lerpf(_left_arm.rotation.z, -0.18, damp_arm)
+			_left_arm.rotation.x = lerpf(_left_arm.rotation.x, sin(_phase * 0.9) * 0.08, damp_arm)
+			_right_arm.rotation.z = lerpf(_right_arm.rotation.z, 2.22 + sin(_phase * 3.8) * 0.34, damp_arm)
+			_right_arm.rotation.x = lerpf(_right_arm.rotation.x, 0.28, damp_arm)
+		elif anim_state == "hop":
+			_left_arm.rotation.z = lerpf(_left_arm.rotation.z, -1.95 - absf(sin(_phase * 2.2)) * 0.30, damp_arm)
+			_right_arm.rotation.z = lerpf(_right_arm.rotation.z, 1.95 + absf(sin(_phase * 2.2)) * 0.30, damp_arm)
+			_left_arm.rotation.x = lerpf(_left_arm.rotation.x, 0.22, damp_arm)
+			_right_arm.rotation.x = lerpf(_right_arm.rotation.x, 0.22, damp_arm)
+		elif anim_state == "walk":
+			var swing_amp: float = clampf(0.35 + speed_norm, 0.25, 1.15)
+			_left_arm.rotation.z = lerpf(_left_arm.rotation.z, -0.22, damp_arm)
+			_right_arm.rotation.z = lerpf(_right_arm.rotation.z, 0.22, damp_arm)
+			_left_arm.rotation.x = lerpf(_left_arm.rotation.x, sin(_phase * 1.85) * 0.68 * swing_amp, damp_arm)
+			_right_arm.rotation.x = lerpf(_right_arm.rotation.x, -sin(_phase * 1.85) * 0.68 * swing_amp, damp_arm)
 		elif anim_state == "airborne":
-			_left_arm.rotation.z = lerpf(_left_arm.rotation.z, 1.95 + sin(_phase * 2.2) * 0.18, clampf(dt * 14.0, 0.0, 1.0))
-			_right_arm.rotation.z = lerpf(_right_arm.rotation.z, -1.95 - sin(_phase * 2.2) * 0.18, clampf(dt * 14.0, 0.0, 1.0))
+			_left_arm.rotation.z = lerpf(_left_arm.rotation.z, 1.95 + sin(_phase * 2.2) * 0.18, damp_arm)
+			_right_arm.rotation.z = lerpf(_right_arm.rotation.z, -1.95 - sin(_phase * 2.2) * 0.18, damp_arm)
 			_left_arm.rotation.x = 0.22
 			_right_arm.rotation.x = 0.22
 		elif anim_state == "bump":
@@ -308,22 +343,46 @@ func update_anim(dt: float, speed_norm: float = 0.0, steer_norm: float = 0.0) ->
 			_left_arm.rotation.x = 0.52 + _steer_look * 0.24
 			_right_arm.rotation.x = 0.52 - _steer_look * 0.24
 		else:
-			_left_arm.rotation.z = 0.42 + sin(_phase * 0.9) * 0.08
-			_right_arm.rotation.z = -0.42 - sin(_phase * 0.9) * 0.08
-			_left_arm.rotation.x = sin(_phase * 0.8) * 0.08
-			_right_arm.rotation.x = -sin(_phase * 0.8) * 0.08
+			_left_arm.rotation.z = lerpf(_left_arm.rotation.z, 0.42 + sin(_phase * 0.9) * 0.08, damp_arm)
+			_right_arm.rotation.z = lerpf(_right_arm.rotation.z, -0.42 - sin(_phase * 0.9) * 0.08, damp_arm)
+			_left_arm.rotation.x = lerpf(_left_arm.rotation.x, sin(_phase * 0.8) * 0.08, damp_arm)
+			_right_arm.rotation.x = lerpf(_right_arm.rotation.x, -sin(_phase * 0.8) * 0.08, damp_arm)
 
-	# Legs (pedaling motion when racing/boosting/drifting)
+	# Legs (pedaling / walking / hopping motion)
 	if is_instance_valid(_left_leg) and is_instance_valid(_right_leg):
+		var base_leg_y: float = block_size * 0.06
 		if anim_state in ["racing", "drift", "boost"]:
 			_left_leg.rotation.x = sin(_phase * 2.1) * 0.48
 			_right_leg.rotation.x = -sin(_phase * 2.1) * 0.48
-		elif anim_state == "celebrate":
+			_left_leg.position.y = base_leg_y
+			_right_leg.position.y = base_leg_y
+		elif anim_state == "walk":
+			var leg_amp: float = clampf(0.35 + speed_norm, 0.25, 1.15)
+			_left_leg.rotation.x = lerpf(_left_leg.rotation.x, -sin(_phase * 1.85) * 0.64 * leg_amp, damp_arm)
+			_right_leg.rotation.x = lerpf(_right_leg.rotation.x, sin(_phase * 1.85) * 0.64 * leg_amp, damp_arm)
+			_left_leg.position.y = base_leg_y + maxf(0.0, -sin(_phase * 1.85)) * block_size * 0.08
+			_right_leg.position.y = base_leg_y + maxf(0.0, sin(_phase * 1.85)) * block_size * 0.08
+		elif anim_state == "hop":
+			var tuck: float = absf(sin(_phase * 2.2))
+			_left_leg.rotation.x = lerpf(_left_leg.rotation.x, -0.58 * tuck, damp_arm)
+			_right_leg.rotation.x = lerpf(_right_leg.rotation.x, -0.58 * tuck, damp_arm)
+			_left_leg.position.y = base_leg_y + block_size * 0.14 * tuck
+			_right_leg.position.y = base_leg_y + block_size * 0.14 * tuck
+		elif anim_state in ["celebrate", "happy"]:
 			_left_leg.rotation.x = sin(_phase * 2.8) * 0.28
 			_right_leg.rotation.x = -sin(_phase * 2.8) * 0.28
+			_left_leg.position.y = base_leg_y
+			_right_leg.position.y = base_leg_y
+		elif anim_state == "wave":
+			_left_leg.rotation.x = lerpf(_left_leg.rotation.x, sin(_phase * 1.2) * 0.10, clampf(dt * 8.0, 0.0, 1.0))
+			_right_leg.rotation.x = lerpf(_right_leg.rotation.x, -sin(_phase * 1.2) * 0.10, clampf(dt * 8.0, 0.0, 1.0))
+			_left_leg.position.y = base_leg_y
+			_right_leg.position.y = base_leg_y
 		else:
 			_left_leg.rotation.x = lerpf(_left_leg.rotation.x, 0.0, clampf(dt * 8.0, 0.0, 1.0))
 			_right_leg.rotation.x = lerpf(_right_leg.rotation.x, 0.0, clampf(dt * 8.0, 0.0, 1.0))
+			_left_leg.position.y = lerpf(_left_leg.position.y, base_leg_y, clampf(dt * 8.0, 0.0, 1.0))
+			_right_leg.position.y = lerpf(_right_leg.position.y, base_leg_y, clampf(dt * 8.0, 0.0, 1.0))
 
 	# Eight's tentacles wave!
 	for t_entry in _tentacles:
@@ -358,8 +417,18 @@ func _clear_children() -> void:
 	_pupils.clear()
 	_tentacles.clear()
 	_speed_wings.clear()
+	_brows.clear()
+	_body_root = null
+	_face_root = null
+	_accessory_root = null
+	_left_arm = null
+	_right_arm = null
+	_left_leg = null
+	_right_leg = null
+	_numberling = null
 	_mouth_smile = null
 	_mouth_open = null
+	_mouth_grin = null
 
 
 func _rebuild() -> void:
@@ -696,7 +765,7 @@ func _update_mouth_expression() -> void:
 	if _mouth_smile == null or _mouth_open == null:
 		return
 	var show_open: bool = anim_state in ["bump", "sneeze", "airborne"]
-	var show_grin: bool = anim_state in ["celebrate", "boost", "drift"] and _mouth_grin != null
+	var show_grin: bool = anim_state in ["celebrate", "boost", "drift", "happy", "wave", "hop"] and _mouth_grin != null
 	_mouth_open.visible = show_open
 	if _mouth_grin != null:
 		_mouth_grin.visible = show_grin and not show_open

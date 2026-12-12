@@ -8,8 +8,40 @@ import { SceneManager } from './engine/SceneManager';
 import { RallyTrack } from './engine/TrackBuilder';
 import { UltraWorldEnhancer } from './engine/UltraWorldEnhancer';
 import { getDesktopBridge, IS_DESKTOP_EDITION } from './platform/capabilities';
-import { GameMode, GameScreen, NumberblockId, ParentSettings } from './types/game';
-import { UIManager } from './ui/UIManager';
+import {
+  EducationLevel,
+  ExploreHudState,
+  GameMode,
+  GameScreen,
+  NumberblockId,
+  ParentSettings,
+} from './types/game';
+import { UIHandlers, UIManager } from './ui/UIManager';
+
+type SimWithExplore = GameSimulation & {
+  getPlayerNormalizedLane?: () => number;
+  getExploreState?: () => ExploreHudState | null;
+  toggleExploreVehicle?: () => void;
+  triggerExploreInteract?: () => void;
+  summonExploreKart?: () => void;
+  answerExplorePuzzle?: (choice: number) => void;
+  closeExplorePuzzle?: () => void;
+  morphExploreNumber?: (target: NumberblockId) => void;
+  closeExploreMorphPad?: () => void;
+  setExploreEducationLevel?: (level: EducationLevel) => void;
+};
+
+type UIHandlersWithExplore = UIHandlers & {
+  onExploreToggleVehicle?: () => void;
+  onExploreInteract?: () => void;
+  onExploreSummonKart?: () => void;
+  onExploreAnswerPuzzle?: (choice: number) => void;
+  onExploreClosePuzzle?: () => void;
+  onExploreMorphNumber?: (target: NumberblockId) => void;
+  onExploreCloseMorphPad?: () => void;
+  onExploreSetEducationLevel?: (level: EducationLevel) => void;
+  onExploreOpenGarage?: () => void;
+};
 
 declare global {
   interface Window {
@@ -17,6 +49,8 @@ declare global {
       getScreen: () => GameScreen;
       getMode: () => GameMode;
       getSelectedRacer: () => NumberblockId;
+      getPlayerLane: () => number;
+      getExploreState: () => ExploreHudState | null;
     };
   }
 }
@@ -116,6 +150,13 @@ function loadSavedSettings(): ParentSettings {
     if (typeof merged.showTouchControlsOnDesktop !== 'boolean') {
       merged.showTouchControlsOnDesktop = DEFAULT_PARENT_SETTINGS.showTouchControlsOnDesktop;
     }
+    if (
+      merged.educationLevel !== 'explorer-2-4' &&
+      merged.educationLevel !== 'builder-4-6' &&
+      merged.educationLevel !== 'master-6-8'
+    ) {
+      merged.educationLevel = DEFAULT_PARENT_SETTINGS.educationLevel;
+    }
     return merged;
   } catch {
     return { ...DEFAULT_PARENT_SETTINGS };
@@ -140,9 +181,9 @@ function bootstrap(): void {
 
   let currentSettings: ParentSettings = loadSavedSettings();
   const sound = new SoundEngine(currentSettings);
-  let sim: GameSimulation | null = null;
+  let sim: SimWithExplore | null = null;
 
-  const ui = new UIManager(uiRoot, currentSettings, {
+  const uiHandlers: UIHandlersWithExplore = {
     onSelectMode: (mode) => {
       sound.unlock();
       sim?.setMode(mode);
@@ -217,10 +258,51 @@ function bootstrap(): void {
     onPauseToggle: () => {
       sim?.togglePause();
     },
-  });
+    onExploreToggleVehicle: () => {
+      sound.unlock();
+      sim?.toggleExploreVehicle?.();
+    },
+    onExploreInteract: () => {
+      sound.unlock();
+      sim?.triggerExploreInteract?.();
+    },
+    onExploreSummonKart: () => {
+      sound.unlock();
+      sim?.summonExploreKart?.();
+    },
+    onExploreAnswerPuzzle: (choice) => {
+      sound.unlock();
+      sim?.answerExplorePuzzle?.(choice);
+    },
+    onExploreClosePuzzle: () => {
+      sound.unlock();
+      sim?.closeExplorePuzzle?.();
+    },
+    onExploreMorphNumber: (target) => {
+      sound.unlock();
+      sim?.morphExploreNumber?.(target);
+    },
+    onExploreCloseMorphPad: () => {
+      sound.unlock();
+      sim?.closeExploreMorphPad?.();
+    },
+    onExploreSetEducationLevel: (level) => {
+      sound.unlock();
+      currentSettings = { ...currentSettings, educationLevel: level };
+      saveSettings(currentSettings);
+      sim?.updateSettings(currentSettings);
+      sim?.setExploreEducationLevel?.(level);
+    },
+    onExploreOpenGarage: () => {
+      sound.unlock();
+      sim?.openGarage();
+    },
+  };
+
+  const ui = new UIManager(uiRoot, currentSettings, uiHandlers);
 
   let disposed = false;
-  sim = new GameSimulation(canvas, ui, sound, currentSettings);
+  sim = new GameSimulation(canvas, ui, sound, currentSettings) as SimWithExplore;
   sim.start();
 
   // Non-blocking AAA 3D asset preloading (procedural fallbacks render frame 0 instantly!)
@@ -241,6 +323,8 @@ function bootstrap(): void {
     getScreen: () => sim?.getScreen() ?? 'title',
     getMode: () => sim?.getMode() ?? 'count-cruise',
     getSelectedRacer: () => sim?.getSelectedRacer() ?? 4,
+    getPlayerLane: () => sim?.getPlayerNormalizedLane?.() ?? 0,
+    getExploreState: () => sim?.getExploreState?.() ?? null,
   };
 
   // Unlock Web Audio on first user interaction across desktop, touch & Safari
@@ -274,60 +358,183 @@ function bootstrap(): void {
     photoSim?.togglePhotoMode?.();
   };
 
-  // Global keyboard controls (steering, jumping, drift, photo mode, fullscreen, garage quick-select 1..9 & 0->10, Escape)
+  // Global keyboard controls (steering, Explore movement/actions, jumping, drift, photo mode, fullscreen, garage quick-select 1..9 & 0->10, Escape)
+  const heldKeys = new Set<string>();
+
+  const computeMoveAnalogY = (): number => {
+    const fwd = heldKeys.has('ArrowUp') || heldKeys.has('KeyW');
+    const back = heldKeys.has('ArrowDown') || heldKeys.has('KeyS');
+    return (fwd ? 1 : 0) + (back ? -1 : 0);
+  };
+
+  const computeMorphStep = (): -1 | 0 | 1 => {
+    const down = heldKeys.has('KeyQ');
+    const up = heldKeys.has('KeyR');
+    if (down && !up) return -1;
+    if (up && !down) return 1;
+    return 0;
+  };
+
   const onKeyDown = (e: KeyboardEvent): void => {
     if (!sim) return;
     const screen = sim.getScreen();
+    const isExplore = sim.getMode() === 'explore';
+    const exploreState = isExplore ? (sim.getExploreState?.() ?? null) : null;
+    const puzzleOpen = Boolean(exploreState?.activePuzzle);
+    const morphPadOpen = Boolean(exploreState?.morphPadOpen);
 
-    switch (e.code) {
-      case 'ArrowLeft':
-      case 'KeyA':
-        sim.setKeyboardInput({ left: true });
-        break;
-      case 'ArrowRight':
-      case 'KeyD':
-        sim.setKeyboardInput({ right: true });
-        break;
-      case 'Space':
-      case 'ArrowUp':
-      case 'KeyW':
-        if (screen === 'playing' || screen === 'countdown') {
-          e.preventDefault();
+    heldKeys.add(e.code);
+
+    if (isExplore) {
+      if (
+        (screen === 'playing' || screen === 'countdown') &&
+        (e.code === 'ArrowUp' ||
+          e.code === 'ArrowDown' ||
+          e.code === 'ArrowLeft' ||
+          e.code === 'ArrowRight' ||
+          e.code === 'KeyW' ||
+          e.code === 'KeyS' ||
+          e.code === 'Space')
+      ) {
+        e.preventDefault();
+      }
+
+      if (puzzleOpen && !e.repeat && screen === 'playing') {
+        const choiceDigitMap: Record<string, number> = {
+          Digit1: 0,
+          Digit2: 1,
+          Digit3: 2,
+          Digit4: 3,
+        };
+        const choiceIdx = choiceDigitMap[e.code];
+        if (choiceIdx !== undefined) {
+          const choice = exploreState?.activePuzzle?.choices[choiceIdx];
+          if (choice !== undefined) {
+            e.preventDefault();
+            sim.answerExplorePuzzle?.(choice);
+            return;
+          }
         }
-        sim.setKeyboardInput({ jump: true, boost: true });
-        break;
-      case 'ShiftLeft':
-      case 'ShiftRight':
-        sim.setKeyboardInput({ drift: true });
-        break;
-      case 'KeyE':
-      case 'KeyF':
-        if (screen === 'playing' || screen === 'countdown') {
-          e.preventDefault();
-        }
-        sim.setKeyboardInput({ power: true });
-        break;
-      case 'KeyP':
-        if (IS_DESKTOP_EDITION && !e.repeat && (screen === 'playing' || screen === 'countdown')) {
-          e.preventDefault();
-          triggerPhotoModeHook();
-        }
-        break;
-      case 'F11':
-        if (!e.repeat) {
-          e.preventDefault();
-          void toggleFullscreen();
-        }
-        break;
-      case 'Escape':
-        if (screen === 'garage') {
-          sim.backToTitle();
-        } else if (screen === 'playing' || screen === 'countdown') {
-          sim.togglePause();
-        }
-        break;
-      default:
-        break;
+      }
+
+      switch (e.code) {
+        case 'ArrowLeft':
+        case 'KeyA':
+        case 'ArrowRight':
+        case 'KeyD':
+        case 'ArrowUp':
+        case 'KeyW':
+        case 'ArrowDown':
+        case 'KeyS':
+          sim.setKeyboardInput({
+            left: heldKeys.has('ArrowLeft') || heldKeys.has('KeyA'),
+            right: heldKeys.has('ArrowRight') || heldKeys.has('KeyD'),
+            forward: heldKeys.has('ArrowUp') || heldKeys.has('KeyW'),
+            backward: heldKeys.has('ArrowDown') || heldKeys.has('KeyS'),
+            moveAnalogY: computeMoveAnalogY(),
+          });
+          break;
+        case 'Space':
+          sim.setKeyboardInput({ jump: true, boost: false });
+          break;
+        case 'ShiftLeft':
+        case 'ShiftRight':
+          sim.setKeyboardInput({ drift: true });
+          break;
+        case 'KeyE':
+        case 'KeyF':
+          if (!e.repeat && screen === 'playing') {
+            e.preventDefault();
+            sim.triggerExploreInteract?.();
+          }
+          break;
+        case 'KeyC':
+          if (!e.repeat && screen === 'playing') {
+            e.preventDefault();
+            sim.summonExploreKart?.();
+          }
+          break;
+        case 'KeyQ':
+        case 'KeyR':
+          sim.setKeyboardInput({ morphStep: computeMorphStep() });
+          break;
+        case 'KeyP':
+          if (IS_DESKTOP_EDITION && !e.repeat && (screen === 'playing' || screen === 'countdown')) {
+            e.preventDefault();
+            triggerPhotoModeHook();
+          }
+          break;
+        case 'F11':
+          if (!e.repeat) {
+            e.preventDefault();
+            void toggleFullscreen();
+          }
+          break;
+        case 'Escape':
+          if (screen === 'garage') {
+            sim.backToTitle();
+          } else if (puzzleOpen) {
+            sim.closeExplorePuzzle?.();
+          } else if (morphPadOpen) {
+            sim.closeExploreMorphPad?.();
+          } else if (screen === 'playing' || screen === 'countdown') {
+            sim.togglePause();
+          }
+          break;
+        default:
+          break;
+      }
+    } else {
+      switch (e.code) {
+        case 'ArrowLeft':
+        case 'KeyA':
+          sim.setKeyboardInput({ left: true });
+          break;
+        case 'ArrowRight':
+        case 'KeyD':
+          sim.setKeyboardInput({ right: true });
+          break;
+        case 'Space':
+        case 'ArrowUp':
+        case 'KeyW':
+          if (screen === 'playing' || screen === 'countdown') {
+            e.preventDefault();
+          }
+          sim.setKeyboardInput({ jump: true, boost: true });
+          break;
+        case 'ShiftLeft':
+        case 'ShiftRight':
+          sim.setKeyboardInput({ drift: true });
+          break;
+        case 'KeyE':
+        case 'KeyF':
+          if (screen === 'playing' || screen === 'countdown') {
+            e.preventDefault();
+          }
+          sim.setKeyboardInput({ power: true });
+          break;
+        case 'KeyP':
+          if (IS_DESKTOP_EDITION && !e.repeat && (screen === 'playing' || screen === 'countdown')) {
+            e.preventDefault();
+            triggerPhotoModeHook();
+          }
+          break;
+        case 'F11':
+          if (!e.repeat) {
+            e.preventDefault();
+            void toggleFullscreen();
+          }
+          break;
+        case 'Escape':
+          if (screen === 'garage') {
+            sim.backToTitle();
+          } else if (screen === 'playing' || screen === 'countdown') {
+            sim.togglePause();
+          }
+          break;
+        default:
+          break;
+      }
     }
 
     if (screen === 'garage') {
@@ -352,27 +559,95 @@ function bootstrap(): void {
 
   const onKeyUp = (e: KeyboardEvent): void => {
     if (!sim) return;
+    heldKeys.delete(e.code);
+    const isExplore = sim.getMode() === 'explore';
+
+    if (isExplore) {
+      switch (e.code) {
+        case 'ArrowLeft':
+        case 'KeyA':
+        case 'ArrowRight':
+        case 'KeyD':
+        case 'ArrowUp':
+        case 'KeyW':
+        case 'ArrowDown':
+        case 'KeyS':
+          sim.setKeyboardInput({
+            left: heldKeys.has('ArrowLeft') || heldKeys.has('KeyA'),
+            right: heldKeys.has('ArrowRight') || heldKeys.has('KeyD'),
+            forward: heldKeys.has('ArrowUp') || heldKeys.has('KeyW'),
+            backward: heldKeys.has('ArrowDown') || heldKeys.has('KeyS'),
+            moveAnalogY: computeMoveAnalogY(),
+          });
+          break;
+        case 'Space':
+          sim.setKeyboardInput({ jump: false, boost: false });
+          break;
+        case 'ShiftLeft':
+        case 'ShiftRight':
+          sim.setKeyboardInput({
+            drift: heldKeys.has('ShiftLeft') || heldKeys.has('ShiftRight'),
+          });
+          break;
+        case 'KeyE':
+        case 'KeyF':
+          sim.setKeyboardInput({ power: false });
+          break;
+        case 'KeyQ':
+        case 'KeyR':
+          sim.setKeyboardInput({ morphStep: computeMorphStep() });
+          break;
+        default:
+          break;
+      }
+      return;
+    }
+
     switch (e.code) {
       case 'ArrowLeft':
       case 'KeyA':
-        sim.setKeyboardInput({ left: false });
+        sim.setKeyboardInput({
+          left: heldKeys.has('ArrowLeft') || heldKeys.has('KeyA'),
+        });
         break;
       case 'ArrowRight':
       case 'KeyD':
-        sim.setKeyboardInput({ right: false });
+        sim.setKeyboardInput({
+          right: heldKeys.has('ArrowRight') || heldKeys.has('KeyD'),
+        });
         break;
       case 'Space':
       case 'ArrowUp':
-      case 'KeyW':
-        sim.setKeyboardInput({ jump: false, boost: false });
+      case 'KeyW': {
+        const heldJump =
+          heldKeys.has('Space') || heldKeys.has('ArrowUp') || heldKeys.has('KeyW');
+        sim.setKeyboardInput({
+          jump: heldJump,
+          boost: heldJump,
+          forward: false,
+          moveAnalogY: 0,
+        });
+        break;
+      }
+      case 'ArrowDown':
+      case 'KeyS':
+        sim.setKeyboardInput({ backward: false, moveAnalogY: 0 });
         break;
       case 'ShiftLeft':
       case 'ShiftRight':
-        sim.setKeyboardInput({ drift: false });
+        sim.setKeyboardInput({
+          drift: heldKeys.has('ShiftLeft') || heldKeys.has('ShiftRight'),
+        });
         break;
       case 'KeyE':
       case 'KeyF':
-        sim.setKeyboardInput({ power: false });
+        sim.setKeyboardInput({
+          power: heldKeys.has('KeyE') || heldKeys.has('KeyF'),
+        });
+        break;
+      case 'KeyQ':
+      case 'KeyR':
+        sim.setKeyboardInput({ morphStep: 0 });
         break;
       default:
         break;
@@ -380,31 +655,34 @@ function bootstrap(): void {
   };
 
   const onBlur = (): void => {
+    heldKeys.clear();
     sim?.setKeyboardInput({
       left: false,
       right: false,
+      forward: false,
+      backward: false,
+      moveAnalogY: 0,
       jump: false,
       boost: false,
       drift: false,
       power: false,
+      interact: false,
+      summonKart: false,
+      morphStep: 0,
       steerAnalog: 0,
     });
-    sim?.setTouchInput({ dragSteerX: null });
+    sim?.setTouchInput({ dragSteerX: null, dragMoveY: null, steerAnalog: 0 });
   };
 
-  // Direct 3D canvas tap & 1-finger drag-to-steer for Ages 2-4 tactile play
+  // Direct 3D canvas tap & relative 1-finger swipe-to-steer / Explore virtual thumbstick
   let activePointerId: number | null = null;
   let pointerStartX = 0;
   let pointerStartY = 0;
+  let dragAnchorX = 0;
+  let dragAnchorY = 0;
+  let dragAnchorLaneNorm = 0;
   let pointerStartTime = 0;
   let pointerDragging = false;
-
-  const mapPointerToDragSteer = (clientX: number): number => {
-    const rect = canvas.getBoundingClientRect();
-    const width = Math.max(1, rect.width || window.innerWidth);
-    const norm = ((clientX - rect.left) / width) * 2 - 1;
-    return Math.max(-1, Math.min(1, norm));
-  };
 
   const onCanvasPointerDown = (e: PointerEvent): void => {
     sound.unlock();
@@ -412,6 +690,9 @@ function bootstrap(): void {
     activePointerId = e.pointerId;
     pointerStartX = e.clientX;
     pointerStartY = e.clientY;
+    dragAnchorX = e.clientX;
+    dragAnchorY = e.clientY;
+    dragAnchorLaneNorm = sim.getPlayerNormalizedLane?.() ?? 0;
     pointerStartTime = performance.now();
     pointerDragging = false;
   };
@@ -420,12 +701,50 @@ function bootstrap(): void {
     if (!sim || activePointerId !== e.pointerId) return;
     if (sim.getScreen() !== 'playing') return;
 
-    const dx = e.clientX - pointerStartX;
-    if (!pointerDragging && Math.abs(dx) > 12) {
+    if (sim.getMode() === 'explore') {
+      const exploreState = sim.getExploreState?.();
+      if (exploreState && (exploreState.activePuzzle || exploreState.morphPadOpen)) {
+        if (pointerDragging) {
+          pointerDragging = false;
+          sim.setTouchInput({ dragSteerX: null, dragMoveY: null, steerAnalog: 0 });
+        }
+        return;
+      }
+
+      const dx = e.clientX - dragAnchorX;
+      const dy = e.clientY - dragAnchorY;
+      if (!pointerDragging && Math.hypot(dx, dy) > 12) {
+        pointerDragging = true;
+      }
+      if (pointerDragging) {
+        const steerAnalog = Math.max(-1, Math.min(1, dx / 90));
+        const dragMoveY = Math.max(-1, Math.min(1, -dy / 90));
+        sim.setTouchInput({ steerAnalog, dragMoveY });
+      }
+      return;
+    }
+
+    if (!pointerDragging && Math.abs(e.clientX - pointerStartX) > 10) {
       pointerDragging = true;
+      dragAnchorLaneNorm = sim.getPlayerNormalizedLane?.() ?? dragAnchorLaneNorm;
     }
     if (pointerDragging) {
-      sim.setTouchInput({ dragSteerX: mapPointerToDragSteer(e.clientX) });
+      const rect = canvas.getBoundingClientRect();
+      const dragSpan = Math.max(
+        150,
+        Math.min((rect.width || window.innerWidth) * 0.48, 360)
+      );
+      let rawTarget = dragAnchorLaneNorm + (e.clientX - dragAnchorX) / dragSpan;
+      if (rawTarget > 1) {
+        dragAnchorX = e.clientX;
+        dragAnchorLaneNorm = 1;
+        rawTarget = 1;
+      } else if (rawTarget < -1) {
+        dragAnchorX = e.clientX;
+        dragAnchorLaneNorm = -1;
+        rawTarget = -1;
+      }
+      sim.setTouchInput({ dragSteerX: Math.max(-1, Math.min(1, rawTarget)) });
     }
   };
 
@@ -439,7 +758,7 @@ function bootstrap(): void {
 
     activePointerId = null;
     pointerDragging = false;
-    sim.setTouchInput({ dragSteerX: null });
+    sim.setTouchInput({ dragSteerX: null, dragMoveY: null, steerAnalog: 0 });
 
     if (e.type === 'pointerup' && !wasDragging && dist < 14 && duration < 350) {
       sim.handleCanvasTap(e.clientX, e.clientY);

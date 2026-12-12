@@ -4,6 +4,7 @@ export interface GamepadSnapshot {
   transport: 'gamepad' | 'webhid' | 'none';
   mapping: string;
   steerAnalog: number;
+  leftStickY: number;
   rightStickX: number;
   rightStickY: number;
   jumpPressed: boolean;
@@ -343,6 +344,7 @@ export class GamepadController {
       transport: 'none',
       mapping: '',
       steerAnalog: 0,
+      leftStickY: 0,
       rightStickX: 0,
       rightStickY: 0,
       jumpPressed: false,
@@ -418,6 +420,12 @@ export class GamepadController {
       steerAnalog = -1;
     } else if (raw.dpadRight && !raw.dpadLeft) {
       steerAnalog = 1;
+    }
+    let leftStickY = applyDeadzone(raw.stickY, STICK_DEADZONE);
+    if (raw.dpadUp && !raw.dpadDown) {
+      leftStickY = -1;
+    } else if (raw.dpadDown && !raw.dpadUp) {
+      leftStickY = 1;
     }
     const rightStickX = applyDeadzone(raw.rightX, STICK_DEADZONE);
     const rightStickY = applyDeadzone(raw.rightY, STICK_DEADZONE);
@@ -520,6 +528,7 @@ export class GamepadController {
       transport,
       mapping,
       steerAnalog,
+      leftStickY,
       rightStickX,
       rightStickY,
       jumpPressed,

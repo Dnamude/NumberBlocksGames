@@ -17,7 +17,11 @@ export type NumberblockAnimState =
   | 'bump'
   | 'drift'
   | 'airborne'
-  | 'boost';
+  | 'boost'
+  | 'walk'
+  | 'wave'
+  | 'hop'
+  | 'happy';
 
 let cachedBlockSeamAoTexture: THREE.CanvasTexture | null = null;
 
@@ -167,6 +171,10 @@ export class NumberblockRig {
   public readonly blockMeshes: THREE.Mesh[] = [];
   public numberling: THREE.Sprite;
   public totalHeight: number;
+
+  public get root(): THREE.Group {
+    return this.group;
+  }
 
   private readonly baseBlockSize: number;
   private blockSize: number;
@@ -1774,7 +1782,8 @@ export class NumberblockRig {
     dt: number,
     time: number,
     animState: NumberblockAnimState,
-    steerLook = 0
+    steerLook = 0,
+    moveSpeed = 1
   ): void {
     const clampedDt = Math.min(Math.max(dt, 0), 0.05);
     const t = time + this.phaseOffset;
@@ -1853,6 +1862,18 @@ export class NumberblockRig {
       } else if (animState === 'celebrate') {
         yOff = s * 0.055 + Math.abs(Math.sin(t * 7.5)) * s * 0.025;
         rotZ = brow.side === 0 ? 0.08 : brow.baseRotZ + brow.side * 0.14;
+      } else if (animState === 'walk') {
+        yOff = Math.abs(Math.sin(t * 9.5)) * s * 0.015;
+        rotZ = brow.baseRotZ;
+      } else if (animState === 'wave') {
+        yOff = s * 0.036 + Math.abs(Math.sin(t * 4.2)) * s * 0.015;
+        rotZ = brow.side === 0 ? 0.06 : brow.baseRotZ + brow.side * 0.12;
+      } else if (animState === 'happy') {
+        yOff = s * 0.024 + Math.sin(t * 3.8) * s * 0.012;
+        rotZ = brow.side === 0 ? 0.05 : brow.baseRotZ + brow.side * 0.08;
+      } else if (animState === 'hop') {
+        yOff = s * 0.062 + Math.sin(t * 8.5) * s * 0.014;
+        rotZ = brow.side === 0 ? 0.12 : brow.baseRotZ + brow.side * 0.2;
       }
       brow.mesh.position.y = brow.baseY + yOff;
       brow.mesh.rotation.z = rotZ;
@@ -1877,6 +1898,18 @@ export class NumberblockRig {
         this.oMouthMesh.visible = false;
         const cheer = 1 + Math.abs(Math.sin(t * 7.5)) * 0.12;
         this.mouthGroup.scale.set(1.24 * cheer, 1.28 * cheer, 1);
+      } else if (animState === 'hop') {
+        this.smileMesh.visible = true;
+        this.tongueMesh.visible = true;
+        this.oMouthMesh.visible = false;
+        const whoop = 1 + Math.abs(Math.sin(t * 9.0)) * 0.1;
+        this.mouthGroup.scale.set(1.22 * whoop, 1.28 * whoop, 1);
+      } else if (animState === 'wave' || animState === 'happy') {
+        this.smileMesh.visible = true;
+        this.tongueMesh.visible = true;
+        this.oMouthMesh.visible = false;
+        const grin = 1 + Math.abs(Math.sin(t * 4.2)) * 0.08;
+        this.mouthGroup.scale.set(1.18 * grin, 1.16 * grin, 1);
       } else if (animState === 'airborne') {
         this.smileMesh.visible = true;
         this.tongueMesh.visible = true;
@@ -1900,6 +1933,12 @@ export class NumberblockRig {
         this.oMouthMesh.visible = false;
         const excited = 1 + Math.max(0, Math.sin(t * 6.5)) * 0.14;
         this.mouthGroup.scale.set(1.12 * excited, 1.06, 1);
+      } else if (animState === 'walk') {
+        this.smileMesh.visible = true;
+        this.tongueMesh.visible = true;
+        this.oMouthMesh.visible = false;
+        const happy = 1 + Math.abs(Math.sin(t * 9.5)) * 0.08;
+        this.mouthGroup.scale.set(1.08 * happy, 1.06, 1);
       } else {
         this.smileMesh.visible = true;
         this.tongueMesh.visible = true;
@@ -1918,6 +1957,8 @@ export class NumberblockRig {
     let rightLegRotX = 0;
     let leftLegY = this.blockSize * 0.08;
     let rightLegY = this.blockSize * 0.08;
+    this.leftArm.rotation.y = 0;
+    this.rightArm.rotation.y = 0;
 
     if (animState === 'idle') {
       bobY = Math.sin(t * 3.1) * 0.025 * this.blockSize;
@@ -1930,6 +1971,70 @@ export class NumberblockRig {
       this.rightArm.rotation.x = 0;
       leftLegRotX = Math.sin(t * 3.0) * 0.08;
       rightLegRotX = -Math.sin(t * 3.0) * 0.08;
+    } else if (animState === 'walk') {
+      const strideAmp = THREE.MathUtils.clamp(Math.abs(moveSpeed), 0.25, 1.45);
+      const stride = Math.sin(t * 9.5);
+      const stepBounce = Math.abs(stride);
+      bobY = stepBounce * 0.068 * this.blockSize * strideAmp;
+      squashY = 1 + (stepBounce - 0.5) * 0.055 * strideAmp;
+      squashX = 1 - (stepBounce - 0.5) * 0.028 * strideAmp;
+      rotX = 0.065 * strideAmp;
+      rotZ = Math.cos(t * 9.5) * 0.045 * strideAmp;
+      // Counter-swinging arms in opposite phase to legs
+      this.leftArm.rotation.z = -0.26;
+      this.rightArm.rotation.z = 0.26;
+      this.leftArm.rotation.y = stride * 0.48 * strideAmp;
+      this.rightArm.rotation.y = stride * 0.48 * strideAmp;
+      this.leftArm.rotation.x = -0.18 + stride * 0.16 * strideAmp;
+      this.rightArm.rotation.x = -0.18 - stride * 0.16 * strideAmp;
+      // Crisp alternating leg stride + foot lift
+      leftLegRotX = -0.14 + stride * 0.44 * strideAmp;
+      rightLegRotX = -0.14 - stride * 0.44 * strideAmp;
+      leftLegY = this.blockSize * 0.08 + Math.max(0, stride) * this.blockSize * 0.055 * strideAmp;
+      rightLegY = this.blockSize * 0.08 + Math.max(0, -stride) * this.blockSize * 0.055 * strideAmp;
+    } else if (animState === 'wave') {
+      const bob = Math.sin(t * 4.2);
+      bobY = (0.035 + bob * 0.04) * this.blockSize;
+      squashY = 1 + bob * 0.035;
+      squashX = 1 - bob * 0.018;
+      rotZ = bob * 0.055;
+      // Right arm raised high & waving merrily!
+      this.rightArm.rotation.z = -1.05 + Math.sin(t * 10.5) * 0.34;
+      this.rightArm.rotation.x = -0.24;
+      this.rightArm.rotation.y = Math.cos(t * 10.5) * 0.14;
+      this.leftArm.rotation.z = -0.22 + Math.sin(t * 3.5) * 0.08;
+      this.leftArm.rotation.x = 0;
+      leftLegRotX = bob * 0.08;
+      rightLegRotX = -bob * 0.08;
+    } else if (animState === 'happy') {
+      const sway = Math.sin(t * 3.8);
+      const bounce = Math.abs(Math.sin(t * 3.8));
+      bobY = bounce * 0.048 * this.blockSize;
+      squashY = 1 + (bounce - 0.4) * 0.045;
+      squashX = 1 - (bounce - 0.4) * 0.022;
+      rotZ = sway * 0.045;
+      this.leftArm.rotation.z = 0.28 + Math.sin(t * 3.8) * 0.14;
+      this.rightArm.rotation.z = -0.28 - Math.sin(t * 3.8) * 0.14;
+      this.leftArm.rotation.x = -0.08;
+      this.rightArm.rotation.x = -0.08;
+      leftLegRotX = sway * 0.1;
+      rightLegRotX = -sway * 0.1;
+    } else if (animState === 'hop') {
+      const leapWave = Math.sin(t * 8.5);
+      bobY = (0.12 + Math.abs(leapWave) * 0.08) * this.blockSize;
+      squashY = 1.07;
+      squashX = 0.95;
+      rotX = -0.12;
+      rotZ = Math.sin(t * 6.5) * 0.06;
+      // Arms raised skyward + tucked legs pose
+      this.leftArm.rotation.z = 1.05 + Math.sin(t * 10) * 0.14;
+      this.rightArm.rotation.z = -1.05 - Math.sin(t * 10) * 0.14;
+      this.leftArm.rotation.x = -0.22;
+      this.rightArm.rotation.x = -0.22;
+      leftLegRotX = -0.68 + Math.sin(t * 12) * 0.12;
+      rightLegRotX = -0.68 - Math.sin(t * 12) * 0.12;
+      leftLegY = this.blockSize * 0.16;
+      rightLegY = this.blockSize * 0.16;
     } else if (animState === 'racing') {
       bobY = Math.abs(Math.sin(t * 11)) * 0.022 * this.blockSize;
       rotX = 0.08 + Math.sin(t * 11) * 0.025;
@@ -2033,9 +2138,9 @@ export class NumberblockRig {
       const waveFreq =
         animState === 'boost'
           ? 18
-          : animState === 'airborne' || animState === 'celebrate'
+          : animState === 'airborne' || animState === 'celebrate' || animState === 'hop'
             ? 14
-            : animState === 'racing' || animState === 'drift'
+            : animState === 'racing' || animState === 'drift' || animState === 'walk'
               ? 11
               : 5;
       const phase = tent.index * 0.75 + (tent.side > 0 ? 0 : Math.PI * 0.5);
@@ -2050,9 +2155,9 @@ export class NumberblockRig {
       const freq =
         animState === 'boost'
           ? 24
-          : animState === 'airborne' || animState === 'celebrate'
+          : animState === 'airborne' || animState === 'celebrate' || animState === 'hop'
             ? 18
-            : animState === 'racing' || animState === 'drift'
+            : animState === 'racing' || animState === 'drift' || animState === 'walk'
               ? 16
               : 6;
       wing.rotation.y = side * Math.sin(t * freq) * 0.18;
@@ -2065,9 +2170,9 @@ export class NumberblockRig {
       const baseScale =
         animState === 'boost'
           ? 1.85
-          : animState === 'celebrate' || animState === 'airborne'
+          : animState === 'celebrate' || animState === 'airborne' || animState === 'hop'
             ? 1.55
-            : animState === 'racing' || animState === 'drift'
+            : animState === 'racing' || animState === 'drift' || animState === 'walk'
               ? 1.35
               : 0.7;
       const flicker = 0.85 + Math.sin(t * 26 + i * 1.4) * 0.25;

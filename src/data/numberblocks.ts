@@ -870,4 +870,5 @@ export const DEFAULT_PARENT_SETTINGS: ParentSettings = {
   weather: 'clear',
   desktopQuality: IS_DESKTOP_EDITION ? 'ultra' : 'high',
   showTouchControlsOnDesktop: false,
+  educationLevel: 'builder-4-6',
 };

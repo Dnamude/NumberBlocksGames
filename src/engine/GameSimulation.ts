@@ -10,11 +10,29 @@ import {
   RACE_LENGTH_PRESETS,
   RACER_ABILITIES,
 } from '../data/numberblocks';
+import {
+  EXPLORE_CHEST_SPOTS,
+  EXPLORE_FOUNTAIN_POS,
+  EXPLORE_MORPH_PAD_POS,
+  EXPLORE_NPCS,
+  generateChestPuzzle,
+  generateNpcPuzzle,
+  getBiomeNameForPos,
+  getExplorerRankTitle,
+  xpRequiredForLevel,
+} from '../data/exploreCurriculum';
 import { StickerStore } from '../data/stickers';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
   AtmosphereTheme,
   CountTargetSetting,
+  EducationLevel,
+  ExploreHudState,
+  ExploreMinimapMarker,
+  ExploreNpcId,
+  ExplorePromptAction,
+  ExplorePuzzle,
+  ExploreQuestToast,
   GameMode,
   GameScreen,
   HudState,
@@ -34,7 +52,8 @@ import { GamepadController, GamepadSnapshot } from '../input/GamepadController';
 import { DesktopHud } from '../ui/DesktopHud';
 import { UIManager } from '../ui/UIManager';
 import { AssetLibrary } from './AssetLibrary';
-import { NumberblockAnimState } from './NumberblockMesh';
+import { ExploreRampSample, ExploreWorld, resolveExploreAnimState } from './ExploreWorld';
+import { NumberblockAnimState, NumberblockRig } from './NumberblockMesh';
 import { ParticleSystem } from './ParticleSystem';
 import { createPoppedNumberblockActor, RallyKartRig } from './RallyKartMesh';
 import { SceneManager } from './SceneManager';
@@ -42,6 +61,7 @@ import { TireTrailRenderer } from './TireTrailRenderer';
 import { RallyTrack, TrackSample } from './TrackBuilder';
 import { UltraWorldEnhancer } from './UltraWorldEnhancer';
 import { KartPhysicsPose, VehiclePhysicsWorld } from './VehiclePhysicsWorld';
+import { createContactShadowTexture } from '../utils/textures';
 
 interface AiRacer {
   physicsId: string;
@@ -304,6 +324,72 @@ export class GameSimulation {
   private readonly physicsWorld = new VehiclePhysicsWorld();
   private physicsRaceReady = false;
   private playerLateralSlip = 0;
+
+  // Open-World Numberland Explore Mode state
+  private exploreWorld: ExploreWorld | null = null;
+  private explorePlayerRig: NumberblockRig | null = null;
+  private exploreShadowMesh: THREE.Mesh | null = null;
+  private exploreShadowMat: THREE.MeshBasicMaterial | null = null;
+  private exploreOnFoot = true;
+  private readonly explorePlayerPos = new THREE.Vector3(3.2, 0, 56);
+  private explorePlayerHeading = Math.PI;
+  private explorePlayerSpeed = 0;
+  private explorePlayerVy = 0;
+  private explorePlayerGrounded = true;
+  private readonly exploreKartPos = new THREE.Vector3(0, 0, 56);
+  private exploreKartHeading = Math.PI;
+  private exploreKartSpeed = 0;
+  private exploreKartVy = 0;
+  private exploreKartGrounded = true;
+  private exploreKartPitch = 0;
+  private exploreKartBoostTimer = 0;
+  private exploreKartDriftTimer = 0;
+  private exploreKartDriftSparkTimer = 0;
+  private exploreSteerVisual = 0;
+  private exploreWasOnRamp = false;
+  private exploreLastRampDirX = 0;
+  private exploreLastRampDirZ = 1;
+  private exploreLastRampProgress = 0;
+  private exploreHopAnim: {
+    elapsed: number;
+    duration: number;
+    entering: boolean;
+    startPos: THREE.Vector3;
+    endPos: THREE.Vector3;
+  } | null = null;
+  private exploreXp = 0;
+  private exploreLevel = 1;
+  private exploreStars = 0;
+  private exploreBlobsCollected = 0;
+  private readonly exploreBefriendedNpcs = new Set<ExploreNpcId>();
+  private readonly exploreCompletedQuestIds = new Set<string>();
+  private readonly exploreOpenedChestIds = new Set<string>();
+  private readonly exploreNpcVariantCounts = new Map<ExploreNpcId, number>();
+  private exploreActivePuzzle: ExplorePuzzle | null = null;
+  private exploreActivePuzzleTarget: {
+    kind: 'npc' | 'chest' | 'morph';
+    npcId?: ExploreNpcId;
+    chestId?: string;
+    chestIndex?: number;
+    worldPos: THREE.Vector3;
+  } | null = null;
+  private explorePuzzleAttempts = 0;
+  private explorePuzzleFocusIndex = 0;
+  private explorePuzzleSolved = false;
+  private explorePuzzleFeedback: string | null = null;
+  private explorePuzzleCloseTimer: number | null = null;
+  private exploreMorphPadOpen = false;
+  private exploreActivePrompt: ExplorePromptAction | null = null;
+  private exploreRecentToast: ExploreQuestToast | null = null;
+  private exploreToastTimer = 0;
+  private explorePrevInteractPressed = false;
+  private explorePrevSummonPressed = false;
+  private explorePrevMorphStep = 0;
+  private exploreDustTimer = 0;
+  private readonly exploreCollisionNormal = new THREE.Vector2();
+  private readonly exploreTempVecA = new THREE.Vector3();
+  private readonly exploreTempVecB = new THREE.Vector3();
+  private readonly exploreTempVecC = new THREE.Vector3();
   private readonly neutralTelemetry: KartSuspensionTelemetry = {
     chassisPitch: 0,
     chassisRoll: 0,
@@ -476,6 +562,14 @@ export class GameSimulation {
     return this.selectedRacer;
   }
 
+  public getPlayerNormalizedLane(): number {
+    return THREE.MathUtils.clamp(
+      this.playerLane / Math.max(1, this.track.roadHalfWidth - 2.0),
+      -1,
+      1
+    );
+  }
+
   public setMode(mode: GameMode): void {
     if (this.disposed) return;
     this.mode = mode;
@@ -487,7 +581,7 @@ export class GameSimulation {
       this.ui.setSelectedRacer(8);
     }
 
-    if (this.screen === 'title') {
+    if (this.screen === 'title' && mode !== 'explore') {
       this.rebuildTrack(this.mode, this.settings.maxCountTarget);
       this.positionTitleKartsOnTrack();
     }
@@ -500,6 +594,7 @@ export class GameSimulation {
     this.clearPitStopTimer();
     this.cancelDramaSequence();
     this.exitPhotoModeIfActive();
+    this.teardownExploreWorld();
     this.pendingRebuildTarget = null;
     this.paused = false;
 
@@ -750,6 +845,44 @@ export class GameSimulation {
       return;
     }
 
+    if (this.mode === 'explore') {
+      if (this.exploreActivePuzzle || this.exploreMorphPadOpen || !this.exploreWorld) {
+        return;
+      }
+      const activePos = this.exploreOnFoot ? this.explorePlayerPos : this.exploreKartPos;
+      const blobMeshes: THREE.Object3D[] = [];
+      for (const blob of this.exploreWorld.blobs) {
+        if (!blob.collected && blob.mesh.visible) {
+          blobMeshes.push(blob.mesh);
+        }
+      }
+      if (blobMeshes.length > 0) {
+        const hits = this.raycaster.intersectObjects(blobMeshes, true);
+        if (hits.length > 0) {
+          const hitObj = hits[0].object;
+          const matched = this.exploreWorld.blobs.find((b) => {
+            if (b.collected) return false;
+            let cur: THREE.Object3D | null = hitObj;
+            while (cur) {
+              if (cur === b.mesh) return true;
+              cur = cur.parent;
+            }
+            return false;
+          });
+          if (matched && Math.hypot(matched.x - activePos.x, matched.z - activePos.z) < 16) {
+            this.handleExploreBlobCollected(matched.index);
+            return;
+          }
+        }
+      }
+      if (this.exploreActivePrompt && this.exploreActivePrompt.kind !== 'hop-out') {
+        this.triggerExploreInteract();
+        return;
+      }
+      this.tryExploreJump();
+      return;
+    }
+
     // Playing: tap uncollected Numberblobs directly on the road, or quick-tap to hop!
     const activeBlobMeshes: THREE.Object3D[] = [];
     for (const blob of this.track.blobPickups) {
@@ -794,6 +927,7 @@ export class GameSimulation {
     this.cancelGarageTour();
     this.clearPitStopTimer();
     this.exitPhotoModeIfActive();
+    this.teardownExploreWorld();
     this.paused = false;
 
     this.sound.playUiClick();
@@ -816,6 +950,11 @@ export class GameSimulation {
     this.sceneManager.setCinemaParams(0, 12, 0);
     this.sceneManager.setFogEnabled(true);
 
+    if (this.mode === 'explore') {
+      this.startExploreSession();
+      return;
+    }
+
     // Rebuild fresh track for the selected mode, count goal & race length
     if (this.mode === 'rebuild-rally' && this.selectedRacer === 1) {
       this.selectedRacer = 8;
@@ -830,6 +969,7 @@ export class GameSimulation {
     if (this.ultraWorld) this.ultraWorld.group.visible = true;
     this.garageGroup.visible = false;
     this.disposeTitleKarts();
+    this.setPlayerKartOccupied(true);
 
     // Reset player race state
     this.startingNumber = this.selectedRacer;
@@ -949,7 +1089,11 @@ export class GameSimulation {
       controls.minDistance = 3.2;
       controls.maxDistance = 34;
       controls.maxPolarAngle = Math.PI * 0.49;
-      controls.target.copy(this.playerKart.group.position).add(new THREE.Vector3(0, 1.35, 0));
+      const focusTarget =
+        this.mode === 'explore' && this.exploreOnFoot && this.explorePlayerRig
+          ? this.explorePlayerRig.group.position
+          : this.playerKart.group.position;
+      controls.target.copy(focusTarget).add(new THREE.Vector3(0, 1.35, 0));
       controls.update();
       this.photoControls = controls;
       this.desktopHud.setVisible(true);
@@ -969,6 +1113,9 @@ export class GameSimulation {
     if (this.isPhotoMode) {
       this.isPhotoMode = false;
       this.desktopHud?.setPhotoMode(false);
+      if (this.mode === 'explore') {
+        this.desktopHud?.setVisible(false);
+      }
       this.sceneManager.setCinemaParams(0, 12, 0);
     }
   }
@@ -1076,10 +1223,15 @@ export class GameSimulation {
     const prevSplitObstacles = this.settings.splitObstacles;
     const prevCourse = this.settings.courseLayout;
     const prevAbilities = this.settings.racerAbilities;
+    const prevEduLevel = this.settings.educationLevel;
 
     this.settings = { ...settings };
     this.sound.updateSettings(this.settings);
     this.ui.updateSettings(this.settings);
+
+    if (prevEduLevel !== settings.educationLevel && this.mode === 'explore' && this.screen === 'playing') {
+      this.setExploreEducationLevel(settings.educationLevel);
+    }
 
     if (!settings.racerAbilities) {
       this.shieldReady = false;
@@ -1116,6 +1268,7 @@ export class GameSimulation {
 
     if (
       this.screen === 'title' &&
+      this.mode !== 'explore' &&
       (prevLength !== settings.raceLength ||
         prevTarget !== settings.maxCountTarget ||
         prevArch !== settings.countArchBehavior ||
@@ -1445,6 +1598,7 @@ export class GameSimulation {
 
     this.disposeTitleKarts();
     this.disposeAiRacers();
+    this.teardownExploreWorld();
     this.clearPoppedActors();
     this.clearPhysicsDebris();
     this.clearDramaFlights();
@@ -1496,6 +1650,7 @@ export class GameSimulation {
     this.cancelGarageTour();
     this.clearPitStopTimer();
     this.exitPhotoModeIfActive();
+    this.teardownExploreWorld();
     this.pendingRebuildTarget = null;
     this.paused = false;
 
@@ -1529,6 +1684,7 @@ export class GameSimulation {
     if (this.ultraWorld) this.ultraWorld.group.visible = true;
     this.garageGroup.visible = false;
     this.playerKart.group.visible = false;
+    this.setPlayerKartOccupied(true);
     this.resetAbilityState(false);
     this.disposeAiRacers();
     this.setupTitleLineup();
@@ -2007,6 +2163,7 @@ export class GameSimulation {
           'rally-math',
           'times-share',
           'rebuild-rally',
+          'explore',
         ];
         if (gp.navLeft || gp.navRight) {
           const idx = Math.max(0, modes.indexOf(this.mode));
@@ -2073,6 +2230,54 @@ export class GameSimulation {
         if (gp.photoPressed && IS_DESKTOP_EDITION) {
           this.togglePhotoMode();
           return;
+        }
+        if (this.mode === 'explore' && !this.paused) {
+          if (this.exploreActivePuzzle) {
+            const choices = this.exploreActivePuzzle.choices;
+            if (gp.backPressed) {
+              this.closeExplorePuzzle();
+            } else if (!this.explorePuzzleSolved && choices.length > 0) {
+              if (gp.navLeft || gp.navUp) {
+                this.explorePuzzleFocusIndex =
+                  (this.explorePuzzleFocusIndex - 1 + choices.length) % choices.length;
+                this.sound.playUiClick();
+              } else if (gp.navRight || gp.navDown) {
+                this.explorePuzzleFocusIndex =
+                  (this.explorePuzzleFocusIndex + 1) % choices.length;
+                this.sound.playUiClick();
+              } else if (gp.prevCoursePressed) {
+                this.answerExplorePuzzle(choices[0]);
+              } else if (gp.nextCoursePressed) {
+                this.answerExplorePuzzle(choices[choices.length - 1]);
+              } else if (gp.confirmPressed) {
+                this.answerExplorePuzzle(choices[this.explorePuzzleFocusIndex] ?? choices[0]);
+              }
+            }
+            return;
+          }
+          if (this.exploreMorphPadOpen) {
+            if (gp.backPressed) {
+              this.closeExploreMorphPad();
+            } else if (gp.navLeft || gp.prevCoursePressed) {
+              const prevId = ((this.currentNumber - 2 + 20) % 20) + 1;
+              this.morphExploreNumber(prevId as NumberblockId);
+            } else if (gp.navRight || gp.nextCoursePressed) {
+              const nextId = (this.currentNumber % 20) + 1;
+              this.morphExploreNumber(nextId as NumberblockId);
+            }
+            return;
+          }
+          if (gp.garagePressed && this.exploreOnFoot) {
+            this.summonExploreKart();
+            return;
+          }
+          if (gp.prevCoursePressed) {
+            const prevId = ((this.currentNumber - 2 + 20) % 20) + 1;
+            this.morphExploreNumber(prevId as NumberblockId);
+          } else if (gp.nextCoursePressed) {
+            const nextId = (this.currentNumber % 20) + 1;
+            this.morphExploreNumber(nextId as NumberblockId);
+          }
         }
         if (gp.pausePressed) {
           if (this.paused) {
@@ -2391,6 +2596,11 @@ export class GameSimulation {
   }
 
   private updatePlaying(dt: number, gp: GamepadSnapshot): void {
+    if (this.mode === 'explore') {
+      this.updateExplorePlaying(dt, gp);
+      return;
+    }
+
     // Cinematic Photo Mode: freeze simulation cleanly, orbit freely with custom FOV & Bokeh DoF!
     if (this.isPhotoMode) {
       this.photoControls?.update();
@@ -5624,27 +5834,47 @@ export class GameSimulation {
       }
     }
 
+    const exploreState = this.mode === 'explore' ? this.getExploreState() : null;
+    const activeSpeedKmh =
+      exploreState !== null
+        ? exploreState.speedKmh
+        : Math.round(this.playerSpeed * 2.2);
+
     const hud: HudState = {
       mode: this.mode,
       currentNumber: this.currentNumber,
       targetNumber: this.mode === 'rebuild-rally' ? this.startingNumber : undefined,
       countProgress: this.countProgress,
       countTarget: this.settings.maxCountTarget,
-      blobsCollected: this.blobsCollected,
+      blobsCollected: exploreState ? exploreState.blobsCollected : this.blobsCollected,
       racePosition: this.computeRacePosition(),
       totalRacers,
-      trackProgress: THREE.MathUtils.clamp(
-        (this.playerS - 14) / (this.track.length - 56),
-        0,
-        1
-      ),
-      speedKmh: Math.round(this.playerSpeed * 2.2),
+      trackProgress:
+        this.mode === 'explore'
+          ? 0
+          : THREE.MathUtils.clamp((this.playerS - 14) / (this.track.length - 56), 0, 1),
+      speedKmh: activeSpeedKmh,
       boostCharge: this.boostCharge,
-      starsEarned: this.bonusStars,
+      starsEarned: exploreState ? exploreState.stars : this.bonusStars,
       commentary: this.commentary,
-      isBoosting: (this.boostTimer > 0 || this.slipstreamBoostTimer > 0) && !this.activeDrama,
-      driftCharge: this.driftCharge,
-      driftTier: this.driftTier,
+      isBoosting:
+        this.mode === 'explore'
+          ? !this.exploreOnFoot && this.exploreKartBoostTimer > 0
+          : (this.boostTimer > 0 || this.slipstreamBoostTimer > 0) && !this.activeDrama,
+      driftCharge:
+        this.mode === 'explore'
+          ? THREE.MathUtils.clamp(this.exploreKartDriftTimer / 1.4, 0, 1)
+          : this.driftCharge,
+      driftTier:
+        this.mode === 'explore'
+          ? this.exploreKartDriftTimer >= 1.25
+            ? 3
+            : this.exploreKartDriftTimer >= 0.75
+              ? 2
+              : this.exploreKartDriftTimer >= 0.3
+                ? 1
+                : 0
+          : this.driftTier,
       isPhotoMode: this.isPhotoMode,
       activeGamepad: this.activeGamepad,
       atmosphereTheme: this.settings.atmosphereTheme,
@@ -5659,10 +5889,11 @@ export class GameSimulation {
       activePowerReady: this.settings.racerAbilities && this.activePowerCharge >= 0.99,
       slipstreamCharge: this.slipstreamCharge,
       isSlipstreaming: this.isSlipstreaming,
+      exploreHud: exploreState,
     };
     this.ui.updateHud(hud);
 
-    if (this.desktopHud) {
+    if (this.desktopHud && this.mode !== 'explore') {
       this.desktopHud.update(hud);
       const racers: Array<{ id: number; x: number; z: number; color: string; isPlayer: boolean }> =
         [];
@@ -6191,5 +6422,1482 @@ export class GameSimulation {
       window.clearTimeout(this.pitStopResumeTimerId);
       this.pitStopResumeTimerId = null;
     }
+  }
+
+  // =========================================================================
+  // Open-World Numberland Explore Mode Simulation & Public API
+  // =========================================================================
+
+  private setPlayerKartOccupied(occupied: boolean): void {
+    this.playerKart.setDriverOccupied(occupied);
+  }
+
+  private clearExplorePuzzleTimer(): void {
+    if (this.explorePuzzleCloseTimer !== null) {
+      window.clearTimeout(this.explorePuzzleCloseTimer);
+      this.explorePuzzleCloseTimer = null;
+    }
+  }
+
+  private teardownExploreWorld(): void {
+    this.clearExplorePuzzleTimer();
+
+    if (this.exploreWorld) {
+      this.sceneManager.scene.remove(this.exploreWorld.root);
+      this.exploreWorld.dispose();
+      this.exploreWorld = null;
+    }
+    if (this.explorePlayerRig) {
+      this.sceneManager.scene.remove(this.explorePlayerRig.group);
+      this.explorePlayerRig.dispose();
+      this.explorePlayerRig = null;
+    }
+    if (this.exploreShadowMesh) {
+      this.sceneManager.scene.remove(this.exploreShadowMesh);
+      this.exploreShadowMesh.geometry.dispose();
+      this.exploreShadowMesh = null;
+    }
+    if (this.exploreShadowMat) {
+      this.exploreShadowMat.map?.dispose();
+      this.exploreShadowMat.dispose();
+      this.exploreShadowMat = null;
+    }
+
+    this.exploreActivePuzzle = null;
+    this.exploreActivePuzzleTarget = null;
+    this.explorePuzzleAttempts = 0;
+    this.explorePuzzleSolved = false;
+    this.explorePuzzleFeedback = null;
+    this.exploreMorphPadOpen = false;
+    this.exploreHopAnim = null;
+    this.exploreActivePrompt = null;
+    this.exploreRecentToast = null;
+    this.exploreToastTimer = 0;
+  }
+
+  private startExploreSession(): void {
+    this.track.group.visible = false;
+    if (this.ultraWorld) this.ultraWorld.group.visible = false;
+    this.garageGroup.visible = false;
+    this.disposeTitleKarts();
+    this.disposeAiRacers();
+    this.physicsRaceReady = false;
+    this.physicsWorld.dispose();
+    this.resetAbilityState(false);
+
+    this.exploreWorld = new ExploreWorld();
+    this.sceneManager.scene.add(this.exploreWorld.root);
+
+    this.startingNumber = this.selectedRacer;
+    this.currentNumber = this.selectedRacer;
+    this.exploreOnFoot = true;
+
+    const kartStartY = this.exploreWorld.sampleTerrainHeight(0, 56);
+    this.exploreKartPos.set(0, kartStartY, 56);
+    this.exploreKartHeading = Math.PI; // Facing North (-Z)
+    this.exploreKartSpeed = 0;
+    this.exploreKartVy = 0;
+    this.exploreKartGrounded = true;
+    this.exploreKartPitch = 0;
+    this.exploreKartBoostTimer = 0;
+    this.exploreKartDriftTimer = 0;
+    this.exploreKartDriftSparkTimer = 0;
+    this.exploreWasOnRamp = false;
+
+    this.playerKart.setDriver(this.currentNumber);
+    this.setPlayerKartOccupied(false);
+    this.playerKart.group.position.copy(this.exploreKartPos);
+    this.playerKart.group.rotation.order = 'YXZ';
+    this.playerKart.group.rotation.set(0, this.exploreKartHeading, 0);
+    this.playerKart.group.userData.suspensionTelemetry = this.neutralTelemetry;
+    this.playerKart.group.visible = true;
+    this.applyNightLightsToAllKarts();
+
+    const playerStartY = this.exploreWorld.sampleTerrainHeight(3.2, 56);
+    this.explorePlayerPos.set(3.2, playerStartY, 56);
+    this.explorePlayerHeading = Math.PI;
+    this.explorePlayerSpeed = 0;
+    this.explorePlayerVy = 0;
+    this.explorePlayerGrounded = true;
+
+    this.explorePlayerRig = new NumberblockRig(this.currentNumber, 0.54, undefined, 'hero');
+    this.explorePlayerRig.group.position.copy(this.explorePlayerPos);
+    this.explorePlayerRig.group.rotation.set(0, this.explorePlayerHeading, 0);
+    this.sceneManager.scene.add(this.explorePlayerRig.group);
+
+    const shadowTex = createContactShadowTexture();
+    this.exploreShadowMat = new THREE.MeshBasicMaterial({
+      map: shadowTex,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    this.exploreShadowMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.85, 1.85), this.exploreShadowMat);
+    this.exploreShadowMesh.rotation.x = -Math.PI / 2;
+    this.exploreShadowMesh.position.set(this.explorePlayerPos.x, playerStartY + 0.04, this.explorePlayerPos.z);
+    this.exploreShadowMesh.userData.skipAO = true;
+    this.sceneManager.scene.add(this.exploreShadowMesh);
+
+    this.exploreXp = 0;
+    this.exploreLevel = 1;
+    this.exploreStars = 0;
+    this.exploreBlobsCollected = 0;
+    this.exploreBefriendedNpcs.clear();
+    this.exploreCompletedQuestIds.clear();
+    this.exploreOpenedChestIds.clear();
+    this.exploreNpcVariantCounts.clear();
+    this.exploreActivePuzzle = null;
+    this.exploreActivePuzzleTarget = null;
+    this.explorePuzzleAttempts = 0;
+    this.explorePuzzleSolved = false;
+    this.explorePuzzleFeedback = null;
+    this.exploreMorphPadOpen = false;
+    this.exploreHopAnim = null;
+    this.exploreRecentToast = null;
+    this.exploreToastTimer = 0;
+
+    this.prevJumpPressed = false;
+    this.prevBoostPressed = false;
+    this.prevPowerPressed = false;
+    this.explorePrevInteractPressed = false;
+    this.explorePrevSummonPressed = false;
+    this.explorePrevMorphStep = 0;
+    this.touchInput.dragSteerX = null;
+
+    this.commentary = 'Welcome to Numberland Island! Walk or hop in your kart!';
+    this.screen = 'playing';
+    this.ui.setScreen('playing');
+    this.ui.hideCountdown();
+    this.desktopHud?.setVisible(false);
+
+    this.sound.updateKartMotion(0, false, false);
+    this.sound.setFinalStretch(false);
+    this.sound.setBoostIntensity(false);
+    this.sound.startMusic('menu');
+    this.sound.speakCharacter(
+      this.currentNumber,
+      `Welcome to Numberland Island! Let us explore!`,
+      undefined,
+      'high'
+    );
+
+    this.sceneManager.resetCameraFollow();
+    this.sceneManager.setExploreCameraFollow(
+      0.5,
+      this.explorePlayerPos,
+      this.explorePlayerHeading,
+      0,
+      true,
+      null
+    );
+    this.sceneManager.updateEnvironment(0.016, this.elapsedTime, this.explorePlayerPos);
+    this.updateExploreProximityPrompt();
+    this.syncHudImmediate();
+  }
+
+  private computeExploreLevelStats(totalXp: number): {
+    explorerLevel: number;
+    xpIntoLevel: number;
+    xpForNextLevel: number;
+  } {
+    const req1 = xpRequiredForLevel(1);
+    if (req1 <= 0) {
+      // Cumulative threshold mode (e.g. L1=0, L2=100, L3=250...)
+      let lvl = 1;
+      while (lvl < 50 && totalXp >= xpRequiredForLevel(lvl + 1)) {
+        lvl++;
+      }
+      const floorXp = xpRequiredForLevel(lvl);
+      const nextXp = xpRequiredForLevel(lvl + 1);
+      return {
+        explorerLevel: lvl,
+        xpIntoLevel: Math.max(0, totalXp - floorXp),
+        xpForNextLevel: Math.max(1, nextXp - floorXp),
+      };
+    }
+
+    // Per-level incremental cost mode (e.g. L1=100, L2=150...)
+    let rem = Math.max(0, totalXp);
+    let lvl = 1;
+    while (lvl < 50) {
+      const req = Math.max(1, xpRequiredForLevel(lvl));
+      if (rem < req) {
+        return { explorerLevel: lvl, xpIntoLevel: rem, xpForNextLevel: req };
+      }
+      rem -= req;
+      lvl++;
+    }
+    return {
+      explorerLevel: lvl,
+      xpIntoLevel: rem,
+      xpForNextLevel: Math.max(1, xpRequiredForLevel(lvl)),
+    };
+  }
+
+  private grantExploreXp(amount: number): void {
+    const prevLevel = this.exploreLevel;
+    this.exploreXp += Math.max(0, Math.round(amount));
+    const stats = this.computeExploreLevelStats(this.exploreXp);
+    this.exploreLevel = stats.explorerLevel;
+
+    if (this.exploreLevel > prevLevel) {
+      const rank = getExplorerRankTitle(this.exploreLevel);
+      const pos = this.exploreOnFoot ? this.explorePlayerPos : this.exploreKartPos;
+      this.particles.emitConfetti(pos, 34);
+      this.sound.playFinishFanfare();
+      this.exploreRecentToast = {
+        id: `level-${this.exploreLevel}`,
+        title: `LEVEL ${this.exploreLevel} EXPLORER!`,
+        subtitle: `New Rank: ${rank}`,
+        xp: amount,
+        stars: 0,
+        accentHex: '#FFD54F',
+      };
+      this.exploreToastTimer = 3.8;
+    }
+  }
+
+  private handleExploreBlobCollected(index: number): void {
+    if (!this.exploreWorld) return;
+    const blob = this.exploreWorld.collectBlob(index);
+    if (!blob) return;
+
+    this.exploreBlobsCollected++;
+    this.grantExploreXp(15);
+    this.exploreTempVecA.set(blob.x, blob.baseY, blob.z);
+    this.particles.emitMathMagic(this.exploreTempVecA, blob.color, 14);
+    this.sound.playBlobPickup();
+
+    if (this.exploreBlobsCollected % 5 === 0) {
+      this.exploreStars++;
+      this.particles.emitConfetti(this.exploreTempVecA, 20);
+      this.exploreRecentToast = {
+        id: `blobs-${this.exploreBlobsCollected}`,
+        title: `${this.exploreBlobsCollected} NUMBERBLOBS!`,
+        subtitle: '+1 Explorer Star Bonus!',
+        xp: 15,
+        stars: 1,
+        accentHex: blob.color,
+      };
+      this.exploreToastTimer = 3.0;
+    }
+    this.syncHudImmediate();
+  }
+
+  private updateExploreProximityPrompt(): void {
+    if (!this.exploreWorld || this.exploreActivePuzzle || this.exploreMorphPadOpen || this.exploreHopAnim) {
+      this.exploreActivePrompt = null;
+      return;
+    }
+
+    const activePos = this.exploreOnFoot ? this.explorePlayerPos : this.exploreKartPos;
+    const px = activePos.x;
+    const pz = activePos.z;
+
+    // 1. Nearby NPC (within 5.5m on foot, 6.8m in kart)
+    const npcRangeSq = this.exploreOnFoot ? 5.5 * 5.5 : 6.8 * 6.8;
+    let bestNpcDistSq = npcRangeSq;
+    let bestNpc = null;
+    for (const npc of EXPLORE_NPCS) {
+      const dSq = (px - npc.worldX) ** 2 + (pz - npc.worldZ) ** 2;
+      if (dSq <= bestNpcDistSq) {
+        bestNpcDistSq = dSq;
+        bestNpc = npc;
+      }
+    }
+    if (bestNpc) {
+      this.exploreActivePrompt = {
+        kind: 'talk-npc',
+        targetId: bestNpc.id,
+        label: `Talk to ${bestNpc.name} (${bestNpc.numberId})`,
+        keyHint: 'E',
+      };
+      return;
+    }
+
+    // 2. Nearby unopened Chest (within 4.8m on foot, 6.2m in kart)
+    const chestRangeSq = this.exploreOnFoot ? 4.8 * 4.8 : 6.2 * 6.2;
+    let bestChestDistSq = chestRangeSq;
+    let bestChest = null;
+    for (const chest of EXPLORE_CHEST_SPOTS) {
+      if (this.exploreOpenedChestIds.has(chest.id)) continue;
+      const dSq = (px - chest.worldX) ** 2 + (pz - chest.worldZ) ** 2;
+      if (dSq <= bestChestDistSq) {
+        bestChestDistSq = dSq;
+        bestChest = chest;
+      }
+    }
+    if (bestChest) {
+      this.exploreActivePrompt = {
+        kind: 'open-chest',
+        targetId: bestChest.id,
+        label: `Open ${bestChest.title}`,
+        keyHint: 'E',
+      };
+      return;
+    }
+
+    // 3. Magic Morph Pad
+    const morphDistSq = (px - EXPLORE_MORPH_PAD_POS.x) ** 2 + (pz - EXPLORE_MORPH_PAD_POS.z) ** 2;
+    const morphRange = Math.max(5.5, EXPLORE_MORPH_PAD_POS.radius + 1.0);
+    if (morphDistSq <= morphRange * morphRange) {
+      this.exploreActivePrompt = {
+        kind: 'morph-pad',
+        label: 'Magic Morph Pad (1–20)',
+        keyHint: 'E',
+      };
+      return;
+    }
+
+    // 4. Parked Kart Hop-In (within 6.2m) or Driving Hop-Out
+    if (this.exploreOnFoot) {
+      const kartDistSq = (px - this.exploreKartPos.x) ** 2 + (pz - this.exploreKartPos.z) ** 2;
+      if (kartDistSq <= 6.2 * 6.2) {
+        this.exploreActivePrompt = {
+          kind: 'hop-in',
+          label: 'Hop In Kart',
+          keyHint: 'E',
+        };
+        return;
+      }
+    } else {
+      this.exploreActivePrompt = {
+        kind: 'hop-out',
+        label: 'Hop Out',
+        keyHint: 'E',
+      };
+      return;
+    }
+
+    this.exploreActivePrompt = null;
+  }
+
+  private tryExploreJump(): void {
+    if (this.mode !== 'explore' || this.screen !== 'playing' || this.paused) return;
+    if (this.exploreHopAnim || this.exploreActivePuzzle || this.exploreMorphPadOpen) return;
+
+    if (this.exploreOnFoot) {
+      if (this.explorePlayerGrounded) {
+        this.explorePlayerVy = 12.5;
+        this.explorePlayerGrounded = false;
+        this.sound.playJump();
+        this.particles.emitDust(this.explorePlayerPos, 5);
+      }
+    } else if (this.exploreKartGrounded) {
+      this.exploreKartVy = 12.5;
+      this.exploreKartGrounded = false;
+      this.playerKart.triggerHappyHop();
+      this.sound.playJump();
+      this.particles.emitDust(this.exploreKartPos, 6);
+    }
+  }
+
+  private updateExplorePlaying(dt: number, gp: GamepadSnapshot): void {
+    if (!this.exploreWorld) return;
+
+    if (this.isPhotoMode) {
+      this.photoControls?.update();
+      const focusPos = this.exploreOnFoot ? this.explorePlayerPos : this.exploreKartPos;
+      const focusDist = this.sceneManager.camera.position.distanceTo(focusPos);
+      this.sceneManager.setCinemaParams(0, focusDist, this.photoBokeh);
+      this.sceneManager.updateEnvironment(dt, this.elapsedTime, focusPos);
+      return;
+    }
+
+    if (this.paused) {
+      this.sound.updateKartMotion(0, false, false);
+      const focusPos = this.exploreOnFoot ? this.explorePlayerPos : this.exploreKartPos;
+      this.sceneManager.updateEnvironment(dt, this.elapsedTime, focusPos);
+      return;
+    }
+
+    if (this.exploreToastTimer > 0) {
+      this.exploreToastTimer = Math.max(0, this.exploreToastTimer - dt);
+      if (this.exploreToastTimer === 0) {
+        this.exploreRecentToast = null;
+      }
+    }
+
+    // Edge-triggered Explore inputs
+    const kb = this.keyboardInput;
+    const tc = this.touchInput;
+    const jumpDown = kb.jump || tc.jump;
+    const interactDown = Boolean(kb.interact || tc.interact || kb.power || tc.power);
+    const summonDown = Boolean(kb.summonKart || tc.summonKart);
+    const morphStepVal = (kb.morphStep ?? 0) || (tc.morphStep ?? 0);
+
+    const gpInteractWithA =
+      gp.jumpPressed &&
+      this.exploreActivePrompt !== null &&
+      this.exploreActivePrompt.kind !== 'hop-out';
+    const jumpJustPressed =
+      ((jumpDown && !this.prevJumpPressed) || (gp.jumpPressed && !gpInteractWithA));
+    const interactJustPressed =
+      (interactDown && !this.explorePrevInteractPressed) || gp.powerPressed || gpInteractWithA;
+    const summonJustPressed = summonDown && !this.explorePrevSummonPressed;
+
+    this.prevJumpPressed = jumpDown;
+    this.prevBoostPressed = kb.boost || tc.boost;
+    this.prevPowerPressed = Boolean(kb.power || tc.power);
+    this.explorePrevInteractPressed = interactDown;
+    this.explorePrevSummonPressed = summonDown;
+
+    if (morphStepVal !== 0 && this.explorePrevMorphStep === 0 && !this.exploreActivePuzzle) {
+      const nextId = ((this.currentNumber - 1 + morphStepVal + 20) % 20) + 1;
+      this.morphExploreNumber(nextId as NumberblockId);
+    }
+    this.explorePrevMorphStep = morphStepVal;
+
+    if (summonJustPressed && this.exploreOnFoot && !this.exploreActivePuzzle && !this.exploreMorphPadOpen) {
+      this.summonExploreKart();
+    }
+
+    if (interactJustPressed && !this.exploreActivePuzzle && !this.exploreHopAnim) {
+      this.triggerExploreInteract();
+    }
+
+    // Handle active 0.38s parabolic Hop-In / Hop-Out transition arc
+    if (this.exploreHopAnim) {
+      this.exploreHopAnim.elapsed += dt;
+      const t = THREE.MathUtils.clamp(
+        this.exploreHopAnim.elapsed / this.exploreHopAnim.duration,
+        0,
+        1
+      );
+      this.explorePlayerPos.lerpVectors(
+        this.exploreHopAnim.startPos,
+        this.exploreHopAnim.endPos,
+        t
+      );
+      this.explorePlayerPos.y += Math.sin(t * Math.PI) * 1.9;
+
+      if (this.explorePlayerRig) {
+        this.explorePlayerRig.group.position.copy(this.explorePlayerPos);
+        this.explorePlayerRig.group.rotation.y = this.explorePlayerHeading;
+        this.explorePlayerRig.update(dt, this.elapsedTime, resolveExploreAnimState('hop'), 0);
+      }
+      if (this.exploreShadowMesh) {
+        const gY = this.exploreWorld.sampleTerrainHeight(
+          this.explorePlayerPos.x,
+          this.explorePlayerPos.z
+        );
+        this.exploreShadowMesh.position.set(this.explorePlayerPos.x, gY + 0.04, this.explorePlayerPos.z);
+        const sScale = Math.max(0.45, 1 - (this.explorePlayerPos.y - gY) * 0.14);
+        this.exploreShadowMesh.scale.setScalar(sScale);
+      }
+
+      if (t >= 1) {
+        if (this.exploreHopAnim.entering) {
+          this.exploreOnFoot = false;
+          if (this.explorePlayerRig) this.explorePlayerRig.group.visible = false;
+          if (this.exploreShadowMesh) this.exploreShadowMesh.visible = false;
+          this.setPlayerKartOccupied(true);
+          this.playerKart.triggerHappyHop();
+          this.particles.emitTapPop(
+            this.exploreKartPos,
+            NUMBERBLOCK_SPECS[this.currentNumber].primaryColor
+          );
+          this.sound.playCombineMagic();
+        } else {
+          this.explorePlayerPos.copy(this.exploreHopAnim.endPos);
+          this.explorePlayerGrounded = true;
+          this.explorePlayerVy = 0;
+          this.particles.emitDust(this.explorePlayerPos, 5);
+        }
+        this.exploreHopAnim = null;
+        this.updateExploreProximityPrompt();
+        this.syncHudImmediate();
+      }
+    } else if (this.exploreActivePuzzle || this.exploreMorphPadOpen) {
+      // Gently coast to rest during dialogue / morph studio
+      this.explorePlayerSpeed = 0;
+      this.exploreKartSpeed = THREE.MathUtils.lerp(
+        this.exploreKartSpeed,
+        0,
+        1 - Math.exp(-8 * dt)
+      );
+      this.sound.updateKartMotion(0, false, false);
+
+      if (this.exploreOnFoot && this.explorePlayerRig) {
+        this.explorePlayerRig.update(dt, this.elapsedTime, resolveExploreAnimState('happy'), 0);
+      }
+    } else {
+      // Live 360-degree movement!
+      const steerX = THREE.MathUtils.clamp(
+        (kb.left || tc.left ? -1 : 0) +
+          (kb.right || tc.right ? 1 : 0) +
+          kb.steerAnalog +
+          tc.steerAnalog +
+          gp.steerAnalog +
+          (tc.dragSteerX !== null && tc.dragSteerX !== undefined ? tc.dragSteerX : 0),
+        -1,
+        1
+      );
+
+      const kbFwd =
+        kb.moveAnalogY !== undefined && kb.moveAnalogY !== 0
+          ? kb.moveAnalogY
+          : kb.forward !== undefined || kb.backward !== undefined
+            ? (kb.forward ? 1 : 0) - (kb.backward ? 1 : 0)
+            : kb.boost
+              ? 1
+              : 0;
+      const tcFwd =
+        (tc.moveAnalogY ?? 0) !== 0
+          ? (tc.moveAnalogY ?? 0)
+          : (tc.dragMoveY ?? 0) !== 0
+            ? (tc.dragMoveY ?? 0)
+            : (tc.forward ? 1 : 0) - (tc.backward ? 1 : 0);
+      const throttleY = THREE.MathUtils.clamp(
+        kbFwd + tcFwd - gp.leftStickY,
+        -1,
+        1
+      );
+
+      if (jumpJustPressed) {
+        this.tryExploreJump();
+      }
+
+      if (this.exploreOnFoot) {
+        // Turn briskly & walk smoothly in 360 degrees at ~11 m/s
+        const turnRate = 2.95;
+        this.explorePlayerHeading -= steerX * turnRate * dt;
+
+        let targetSpeed = 0;
+        if (throttleY > 0.05) {
+          targetSpeed = throttleY * 11.0;
+        } else if (throttleY < -0.05) {
+          targetSpeed = throttleY * 6.5;
+        } else if (Math.abs(steerX) > 0.14) {
+          targetSpeed = Math.abs(steerX) * 7.8;
+        }
+
+        const speedAlpha = 1 - Math.exp(-12 * dt);
+        this.explorePlayerSpeed = THREE.MathUtils.lerp(
+          this.explorePlayerSpeed,
+          targetSpeed,
+          speedAlpha
+        );
+
+        const fwdX = Math.sin(this.explorePlayerHeading);
+        const fwdZ = Math.cos(this.explorePlayerHeading);
+        this.explorePlayerPos.x += fwdX * this.explorePlayerSpeed * dt;
+        this.explorePlayerPos.z += fwdZ * this.explorePlayerSpeed * dt;
+
+        // Soft circular island boundary cushion at r = 90m
+        const r = Math.hypot(this.explorePlayerPos.x, this.explorePlayerPos.z);
+        if (r > 90.0) {
+          const clampScale = 90.0 / r;
+          this.explorePlayerPos.x *= clampScale;
+          this.explorePlayerPos.z *= clampScale;
+        }
+
+        // Solid collider push-out (fountain core, NPCs, trees, landmarks)
+        this.exploreWorld.resolveHorizontalCollision(this.explorePlayerPos, 0.72);
+
+        const groundY = this.exploreWorld.sampleTerrainHeight(
+          this.explorePlayerPos.x,
+          this.explorePlayerPos.z
+        );
+        if (!this.explorePlayerGrounded || this.explorePlayerPos.y > groundY + 0.02) {
+          this.explorePlayerVy -= 28.0 * dt;
+          this.explorePlayerPos.y += this.explorePlayerVy * dt;
+          if (this.explorePlayerPos.y <= groundY) {
+            this.explorePlayerPos.y = groundY;
+            this.explorePlayerVy = 0;
+            this.explorePlayerGrounded = true;
+            this.particles.emitDust(this.explorePlayerPos, 4);
+          }
+        } else {
+          this.explorePlayerPos.y = groundY;
+          this.explorePlayerVy = 0;
+          this.explorePlayerGrounded = true;
+        }
+
+        if (this.explorePlayerRig) {
+          this.explorePlayerRig.group.position.copy(this.explorePlayerPos);
+          this.explorePlayerRig.group.rotation.set(0, this.explorePlayerHeading, 0);
+          const rigAnim = !this.explorePlayerGrounded
+            ? resolveExploreAnimState('hop')
+            : Math.abs(this.explorePlayerSpeed) > 0.6
+              ? resolveExploreAnimState('walk')
+              : resolveExploreAnimState('happy');
+          const walkNorm = THREE.MathUtils.clamp(Math.abs(this.explorePlayerSpeed) / 9.5, 0.35, 1.3);
+          this.explorePlayerRig.update(dt, this.elapsedTime, rigAnim, -steerX * 0.8, walkNorm);
+        }
+        if (this.exploreShadowMesh) {
+          this.exploreShadowMesh.position.set(
+            this.explorePlayerPos.x,
+            groundY + 0.04,
+            this.explorePlayerPos.z
+          );
+          const airLift = Math.max(0, this.explorePlayerPos.y - groundY);
+          const sScale = Math.max(0.45, 1 - airLift * 0.14);
+          this.exploreShadowMesh.scale.setScalar(sScale);
+        }
+
+        this.sound.updateKartMotion(0, false, false);
+        this.sound.setBoostIntensity(false);
+      } else {
+        // Driving custom N-wheel kart freely across the island!
+        if (this.exploreKartBoostTimer > 0) {
+          this.exploreKartBoostTimer = Math.max(0, this.exploreKartBoostTimer - dt);
+        }
+        const driftHeld = Boolean(kb.drift || gp.driftHeld);
+        const isDrifting =
+          driftHeld &&
+          Math.abs(steerX) > 0.14 &&
+          Math.abs(this.exploreKartSpeed) > 9.0 &&
+          this.exploreKartGrounded;
+
+        if (isDrifting) {
+          this.exploreKartDriftTimer = Math.min(1.5, this.exploreKartDriftTimer + dt);
+          const tier: 1 | 2 | 3 =
+            this.exploreKartDriftTimer >= 1.25 ? 3 : this.exploreKartDriftTimer >= 0.75 ? 2 : 1;
+          this.exploreKartDriftSparkTimer += dt;
+          if (this.exploreKartDriftSparkTimer >= 0.06) {
+            this.exploreKartDriftSparkTimer = 0;
+            this.exploreTempVecA
+              .copy(this.exploreKartPos)
+              .addScaledVector(
+                this.exploreTempVecB.set(
+                  Math.sin(this.exploreKartHeading),
+                  0,
+                  Math.cos(this.exploreKartHeading)
+                ),
+                -1.05
+              );
+            this.exploreTempVecA.y += 0.2;
+            this.particles.emitDriftSparks(this.exploreTempVecA, tier);
+          }
+        } else if (this.exploreKartDriftTimer > 0) {
+          if (this.exploreKartDriftTimer >= 0.3) {
+            const boostDur =
+              this.exploreKartDriftTimer >= 1.25
+                ? 2.2
+                : this.exploreKartDriftTimer >= 0.75
+                  ? 1.6
+                  : 1.1;
+            this.exploreKartBoostTimer = Math.max(this.exploreKartBoostTimer, boostDur);
+            this.sound.playBoost();
+          }
+          this.exploreKartDriftTimer = 0;
+          this.exploreKartDriftSparkTimer = 0;
+        }
+
+        const spec = NUMBERBLOCK_SPECS[this.currentNumber];
+        const maxTopSpeed =
+          (28.0 * spec.baseSpeed) + (this.exploreKartBoostTimer > 0 ? 8.5 : 0);
+        let desiredSpeed = 0;
+        if (this.exploreKartBoostTimer > 0 && throttleY >= -0.05) {
+          desiredSpeed = maxTopSpeed;
+        } else if (throttleY > 0.05) {
+          desiredSpeed = throttleY * maxTopSpeed;
+        } else if (throttleY < -0.05) {
+          desiredSpeed = throttleY * 11.0;
+        }
+
+        const accelRate =
+          Math.abs(desiredSpeed) > Math.abs(this.exploreKartSpeed) ? 6.5 : 4.2;
+        this.exploreKartSpeed = THREE.MathUtils.lerp(
+          this.exploreKartSpeed,
+          desiredSpeed,
+          1 - Math.exp(-accelRate * dt)
+        );
+
+        const speedFactor = THREE.MathUtils.clamp(Math.abs(this.exploreKartSpeed) / 14, 0.38, 1.15);
+        const dirSign = this.exploreKartSpeed >= -0.5 ? 1 : -1;
+        const driftTurnMult = isDrifting ? 1.32 : 1.0;
+        this.exploreKartHeading -=
+          steerX * 2.35 * speedFactor * driftTurnMult * dirSign * dt;
+
+        const fwdX = Math.sin(this.exploreKartHeading);
+        const fwdZ = Math.cos(this.exploreKartHeading);
+        this.exploreKartPos.x += fwdX * this.exploreKartSpeed * dt;
+        this.exploreKartPos.z += fwdZ * this.exploreKartSpeed * dt;
+
+        // Soft island radial cushion at radius = 90m
+        const distR = Math.hypot(this.exploreKartPos.x, this.exploreKartPos.z);
+        if (distR > 90.0) {
+          const nx = this.exploreKartPos.x / distR;
+          const nz = this.exploreKartPos.z / distR;
+          this.exploreKartPos.x = nx * 90.0;
+          this.exploreKartPos.z = nz * 90.0;
+          const outDot = fwdX * nx + fwdZ * nz;
+          if (outDot > 0.25 && this.exploreKartSpeed > 4) {
+            this.exploreKartSpeed *= 0.55;
+          }
+        }
+
+        // Solid collider bounce off fountain core, NPCs, trees & landmarks
+        if (
+          this.exploreWorld.resolveHorizontalCollision(
+            this.exploreKartPos,
+            1.28,
+            this.exploreCollisionNormal
+          )
+        ) {
+          if (Math.abs(this.exploreKartSpeed) > 8.0) {
+            this.sound.playConeBonk();
+            this.sceneManager.triggerCameraShake(0.14, 0.16);
+          }
+          this.exploreKartSpeed *= 0.45;
+        }
+
+        // Stunt Ramp driving & launch physics
+        const rampSample: ExploreRampSample | null = this.exploreWorld.getRampInfoAt(
+          this.exploreKartPos.x,
+          this.exploreKartPos.z
+        );
+        const baseTerrainY = this.exploreWorld.sampleTerrainHeight(
+          this.exploreKartPos.x,
+          this.exploreKartPos.z
+        );
+
+        let targetPitch = 0;
+        if (rampSample && this.exploreKartPos.y <= rampSample.surfaceY + 0.55 && this.exploreKartVy <= 4.5) {
+          const rampAlignDot = fwdX * rampSample.forwardX + fwdZ * rampSample.forwardZ;
+          this.exploreKartPos.y = rampSample.surfaceY;
+          this.exploreKartVy = 0;
+          this.exploreKartGrounded = true;
+          targetPitch = -rampSample.slopeAngle * rampAlignDot;
+          this.exploreWasOnRamp = true;
+          this.exploreLastRampDirX = rampSample.forwardX;
+          this.exploreLastRampDirZ = rampSample.forwardZ;
+          this.exploreLastRampProgress = rampSample.progress;
+
+          if (rampSample.progress >= 0.90 && rampAlignDot * this.exploreKartSpeed > 9.0) {
+            const launchSpeed = rampAlignDot * this.exploreKartSpeed;
+            this.exploreKartVy = 12.2 + Math.min(5.5, launchSpeed * 0.25);
+            this.exploreKartGrounded = false;
+            this.exploreKartBoostTimer = Math.max(this.exploreKartBoostTimer, 1.5);
+            this.exploreWasOnRamp = false;
+            this.sound.playRampLaunch();
+            this.particles.emitMathMagic(this.exploreKartPos, '#FFD54F', 22);
+            this.sceneManager.triggerCameraShake(0.22, 0.24);
+            this.setCommentary('Woohoo! Stunt Ramp Boost!');
+          }
+        } else if (
+          this.exploreWasOnRamp &&
+          !rampSample &&
+          this.exploreLastRampProgress >= 0.65 &&
+          this.exploreKartGrounded
+        ) {
+          const launchDot =
+            (fwdX * this.exploreLastRampDirX + fwdZ * this.exploreLastRampDirZ) *
+            this.exploreKartSpeed;
+          this.exploreWasOnRamp = false;
+          if (launchDot > 9.0) {
+            this.exploreKartVy = 12.2 + Math.min(5.5, launchDot * 0.25);
+            this.exploreKartGrounded = false;
+            this.exploreKartBoostTimer = Math.max(this.exploreKartBoostTimer, 1.5);
+            this.sound.playRampLaunch();
+            this.particles.emitMathMagic(this.exploreKartPos, '#FFD54F', 22);
+            this.sceneManager.triggerCameraShake(0.22, 0.24);
+            this.setCommentary('Woohoo! Stunt Ramp Boost!');
+          }
+        } else {
+          if (!this.exploreKartGrounded || this.exploreKartPos.y > baseTerrainY + 0.04) {
+            this.exploreKartVy -= 28.0 * dt;
+            this.exploreKartPos.y += this.exploreKartVy * dt;
+            targetPitch = THREE.MathUtils.clamp(-this.exploreKartVy * 0.025, -0.26, 0.22);
+            if (this.exploreKartPos.y <= baseTerrainY) {
+              this.exploreKartPos.y = baseTerrainY;
+              if (this.exploreKartVy < -8) {
+                this.particles.emitDust(this.exploreKartPos, 7);
+                this.sceneManager.triggerCameraShake(0.18, 0.2);
+              }
+              this.exploreKartVy = 0;
+              this.exploreKartGrounded = true;
+              this.exploreWasOnRamp = false;
+            }
+          } else {
+            this.exploreKartPos.y = baseTerrainY;
+            this.exploreKartVy = 0;
+            this.exploreKartGrounded = true;
+            this.exploreWasOnRamp = false;
+          }
+        }
+
+        this.exploreKartPitch = THREE.MathUtils.lerp(
+          this.exploreKartPitch,
+          targetPitch,
+          1 - Math.exp(-12 * dt)
+        );
+        this.exploreSteerVisual = THREE.MathUtils.lerp(
+          this.exploreSteerVisual,
+          -steerX * 0.6,
+          1 - Math.exp(-12 * dt)
+        );
+
+        const isBoostActive = this.exploreKartBoostTimer > 0;
+        const speedRatio = THREE.MathUtils.clamp(Math.abs(this.exploreKartSpeed) / 28, 0, 1.25);
+        this.sound.updateKartMotion(
+          speedRatio,
+          !this.exploreKartGrounded,
+          isBoostActive,
+          isDrifting ? 0.65 : 0
+        );
+        this.sound.setBoostIntensity(isBoostActive);
+
+        if (isBoostActive || (this.exploreKartGrounded && Math.abs(this.exploreKartSpeed) > 10)) {
+          this.exploreDustTimer += dt;
+          if (this.exploreDustTimer >= (isBoostActive ? 0.07 : 0.18)) {
+            this.exploreDustTimer = 0;
+            if (isBoostActive) {
+              this.exploreTempVecA
+                .copy(this.exploreKartPos)
+                .addScaledVector(
+                  this.exploreTempVecB.set(fwdX, 0, fwdZ),
+                  -1.2
+                );
+              this.exploreTempVecA.y += 0.4;
+              this.particles.emitBoostTrail(this.exploreTempVecA, spec.primaryColor);
+            } else {
+              this.particles.emitDust(this.exploreKartPos, 2);
+            }
+          }
+        }
+
+        // Tire trails when boosting or drifting
+        this.exploreTempVecA.set(fwdX, 0, fwdZ).normalize();
+        this.exploreTempVecB.set(-fwdZ, 0, fwdX).normalize();
+        this.exploreTempVecC.set(0, 1, 0);
+        this.tireTrails.update(
+          dt,
+          this.exploreKartPos,
+          this.exploreTempVecB,
+          this.exploreTempVecC,
+          this.exploreTempVecA,
+          this.playerKart.getRearWheelTrackHalfWidth(),
+          this.exploreKartGrounded,
+          isBoostActive,
+          isDrifting,
+          spec.primaryColor
+        );
+      }
+
+      // Collectibles pickup check
+      const activePos = this.exploreOnFoot ? this.explorePlayerPos : this.exploreKartPos;
+      const pickupRadSq = this.exploreOnFoot ? 2.4 * 2.4 : 3.1 * 3.1;
+      for (let i = 0; i < this.exploreWorld.blobs.length; i++) {
+        const blob = this.exploreWorld.blobs[i];
+        if (blob.collected) continue;
+        const dSq = (activePos.x - blob.x) ** 2 + (activePos.z - blob.z) ** 2;
+        if (dSq <= pickupRadSq) {
+          this.handleExploreBlobCollected(i);
+        }
+      }
+
+      this.updateExploreProximityPrompt();
+    }
+
+    // Always keep kart model & idle animations updated smoothly (whether parked or driven!)
+    this.playerKart.group.position.copy(this.exploreKartPos);
+    this.playerKart.group.rotation.order = 'YXZ';
+    this.playerKart.group.rotation.set(this.exploreKartPitch, this.exploreKartHeading, 0);
+    const kartAlt = Math.max(
+      0,
+      this.exploreKartPos.y -
+        this.exploreWorld.sampleTerrainHeight(this.exploreKartPos.x, this.exploreKartPos.z)
+    );
+    const kartAnimState: NumberblockAnimState = this.exploreOnFoot
+      ? 'idle'
+      : !this.exploreKartGrounded
+        ? 'airborne'
+        : this.exploreKartBoostTimer > 0
+          ? 'boost'
+          : this.exploreKartDriftTimer > 0.1
+            ? 'drift'
+            : Math.abs(this.exploreKartSpeed) > 1.5
+              ? 'racing'
+              : 'idle';
+    this.playerKart.update(
+      dt,
+      this.elapsedTime,
+      this.exploreOnFoot ? 0 : this.exploreKartSpeed,
+      this.exploreOnFoot ? 0 : this.exploreSteerVisual,
+      !this.exploreKartGrounded,
+      kartAnimState,
+      kartAlt
+    );
+
+    // Update ExploreWorld (NPCs, chests, fountains, morph pad, sky balloons, wandering mini 1s)
+    const activePos = this.exploreOnFoot ? this.explorePlayerPos : this.exploreKartPos;
+    this.exploreWorld.update(
+      dt,
+      this.elapsedTime,
+      activePos,
+      this.exploreOnFoot,
+      this.exploreBefriendedNpcs,
+      this.exploreOpenedChestIds,
+      (buddyPos) => {
+        this.sound.playCountNote(1);
+        this.particles.emitTapPop(buddyPos, '#E53935');
+      }
+    );
+
+    // Update smooth 3rd-person camera (with over-the-shoulder two-shot when talking to an NPC!)
+    const activeHeading = this.exploreOnFoot
+      ? this.explorePlayerHeading
+      : this.exploreKartHeading;
+    const camSpeedRatio = this.exploreOnFoot
+      ? THREE.MathUtils.clamp(Math.abs(this.explorePlayerSpeed) / 11, 0, 1)
+      : THREE.MathUtils.clamp(Math.abs(this.exploreKartSpeed) / 28, 0, 1.25);
+    const dialoguePos =
+      this.exploreActivePuzzle && this.exploreActivePuzzleTarget?.kind === 'npc'
+        ? this.exploreActivePuzzleTarget.worldPos
+        : null;
+
+    this.sceneManager.setExploreCameraFollow(
+      dt,
+      activePos,
+      activeHeading,
+      camSpeedRatio,
+      this.exploreOnFoot,
+      dialoguePos
+    );
+    this.sceneManager.updateEnvironment(dt, this.elapsedTime, activePos);
+
+    this.hudSyncTimer += dt;
+    if (this.hudSyncTimer >= 0.05) {
+      this.hudSyncTimer = 0;
+      this.syncHudImmediate();
+    }
+  }
+
+  public toggleExploreVehicle(): void {
+    if (
+      this.disposed ||
+      this.mode !== 'explore' ||
+      this.screen !== 'playing' ||
+      !this.exploreWorld ||
+      this.exploreHopAnim ||
+      this.exploreActivePuzzle
+    ) {
+      return;
+    }
+
+    this.exploreMorphPadOpen = false;
+
+    if (this.exploreOnFoot) {
+      const dist = Math.hypot(
+        this.explorePlayerPos.x - this.exploreKartPos.x,
+        this.explorePlayerPos.z - this.exploreKartPos.z
+      );
+      if (dist > 6.2) {
+        this.summonExploreKart();
+      }
+      this.explorePlayerSpeed = 0;
+      this.explorePlayerGrounded = true;
+      this.explorePlayerVy = 0;
+      this.exploreHopAnim = {
+        elapsed: 0,
+        duration: 0.38,
+        entering: true,
+        startPos: this.explorePlayerPos.clone(),
+        endPos: this.exploreKartPos.clone().add(new THREE.Vector3(0, 0.85, 0)),
+      };
+      this.sound.playJump();
+      this.syncHudImmediate();
+      return;
+    }
+
+    // Hop out of kart onto ground beside it
+    this.exploreKartSpeed *= 0.2;
+    this.exploreKartDriftTimer = 0;
+    this.exploreKartBoostTimer = 0;
+    this.exploreOnFoot = true;
+    this.setPlayerKartOccupied(false);
+
+    const h = this.exploreKartHeading;
+    const exitPos = new THREE.Vector3(
+      this.exploreKartPos.x + Math.cos(h) * 2.8,
+      0,
+      this.exploreKartPos.z - Math.sin(h) * 2.8
+    );
+    const r = Math.hypot(exitPos.x, exitPos.z);
+    if (r > 89) {
+      exitPos.x *= 89 / r;
+      exitPos.z *= 89 / r;
+    }
+    this.exploreWorld.resolveHorizontalCollision(exitPos, 0.72);
+    exitPos.y = this.exploreWorld.sampleTerrainHeight(exitPos.x, exitPos.z);
+
+    this.explorePlayerHeading = h;
+    this.explorePlayerSpeed = 0;
+    this.explorePlayerVy = 0;
+    this.explorePlayerGrounded = true;
+
+    if (this.explorePlayerRig) {
+      this.explorePlayerRig.group.visible = true;
+    }
+    if (this.exploreShadowMesh) {
+      this.exploreShadowMesh.visible = true;
+    }
+
+    this.exploreHopAnim = {
+      elapsed: 0,
+      duration: 0.38,
+      entering: false,
+      startPos: this.exploreKartPos.clone().add(new THREE.Vector3(0, 0.9, 0)),
+      endPos: exitPos,
+    };
+    this.sound.playJump();
+    this.syncHudImmediate();
+  }
+
+  public summonExploreKart(): void {
+    if (
+      this.disposed ||
+      this.mode !== 'explore' ||
+      this.screen !== 'playing' ||
+      !this.exploreWorld ||
+      !this.exploreOnFoot ||
+      this.exploreHopAnim
+    ) {
+      return;
+    }
+    const h = this.explorePlayerHeading;
+    const pos = new THREE.Vector3(
+      this.explorePlayerPos.x - Math.cos(h) * 3.1,
+      0,
+      this.explorePlayerPos.z + Math.sin(h) * 3.1
+    );
+    const r = Math.hypot(pos.x, pos.z);
+    if (r > 89) {
+      pos.x *= 89 / r;
+      pos.z *= 89 / r;
+    }
+    this.exploreWorld.resolveHorizontalCollision(pos, 1.3);
+    pos.y = this.exploreWorld.sampleTerrainHeight(pos.x, pos.z);
+
+    this.exploreKartPos.copy(pos);
+    this.exploreKartHeading = h;
+    this.exploreKartSpeed = 0;
+    this.exploreKartVy = 0;
+    this.exploreKartGrounded = true;
+    this.exploreKartPitch = 0;
+    this.playerKart.group.position.copy(this.exploreKartPos);
+    this.playerKart.group.rotation.set(0, this.exploreKartHeading, 0);
+    this.playerKart.triggerHappyHop();
+
+    this.particles.emitDramaShockwave(
+      this.exploreKartPos,
+      NUMBERBLOCK_SPECS[this.currentNumber].primaryColor
+    );
+    this.sound.playCombineMagic();
+    this.updateExploreProximityPrompt();
+    this.syncHudImmediate();
+  }
+
+  public triggerExploreInteract(): void {
+    if (
+      this.disposed ||
+      this.mode !== 'explore' ||
+      this.screen !== 'playing' ||
+      !this.exploreWorld ||
+      this.paused ||
+      this.exploreHopAnim ||
+      this.exploreActivePuzzle
+    ) {
+      return;
+    }
+
+    if (this.exploreMorphPadOpen) {
+      this.closeExploreMorphPad();
+      return;
+    }
+
+    this.updateExploreProximityPrompt();
+    const prompt = this.exploreActivePrompt;
+    if (!prompt) return;
+
+    if (prompt.kind === 'hop-in' || prompt.kind === 'hop-out') {
+      this.toggleExploreVehicle();
+      return;
+    }
+
+    if (prompt.kind === 'morph-pad') {
+      this.exploreMorphPadOpen = true;
+      this.sound.playCombineMagic();
+      this.sound.speakCharacter(
+        'announcer',
+        'Magic Morph Pad! Pick any number from one to twenty!',
+        undefined,
+        'high'
+      );
+      this.syncHudImmediate();
+      return;
+    }
+
+    if (prompt.kind === 'talk-npc' && prompt.targetId) {
+      const npc = EXPLORE_NPCS.find((n) => n.id === prompt.targetId);
+      if (!npc) return;
+      const variant = this.exploreNpcVariantCounts.get(npc.id) ?? 0;
+      const puzzle = generateNpcPuzzle(npc.id, this.settings.educationLevel, variant);
+      const npcY = this.exploreWorld.sampleTerrainHeight(npc.worldX, npc.worldZ);
+
+      this.clearExplorePuzzleTimer();
+      this.exploreActivePuzzle = puzzle;
+      this.exploreActivePuzzleTarget = {
+        kind: 'npc',
+        npcId: npc.id,
+        worldPos: new THREE.Vector3(npc.worldX, npcY, npc.worldZ),
+      };
+      this.explorePuzzleAttempts = 0;
+      this.explorePuzzleFocusIndex = 0;
+      this.explorePuzzleSolved = false;
+      this.explorePuzzleFeedback = null;
+
+      // Turn player gently toward NPC
+      if (this.exploreOnFoot) {
+        this.explorePlayerHeading = Math.atan2(
+          npc.worldX - this.explorePlayerPos.x,
+          npc.worldZ - this.explorePlayerPos.z
+        );
+        if (this.explorePlayerRig) {
+          this.explorePlayerRig.group.rotation.y = this.explorePlayerHeading;
+        }
+      }
+
+      this.sound.playUiClick();
+      this.sound.speakCharacter(npc.numberId, `${puzzle.greeting} ${puzzle.prompt}`, undefined, 'high');
+      this.syncHudImmediate();
+      return;
+    }
+
+    if (prompt.kind === 'open-chest' && prompt.targetId) {
+      const chestIdx = EXPLORE_CHEST_SPOTS.findIndex((c) => c.id === prompt.targetId);
+      if (chestIdx < 0) return;
+      const spot = EXPLORE_CHEST_SPOTS[chestIdx];
+      if (this.exploreOpenedChestIds.has(spot.id)) return;
+
+      const puzzle = generateChestPuzzle(chestIdx, this.settings.educationLevel);
+      const chestY = this.exploreWorld.sampleTerrainHeight(spot.worldX, spot.worldZ);
+
+      this.clearExplorePuzzleTimer();
+      this.exploreActivePuzzle = puzzle;
+      this.exploreActivePuzzleTarget = {
+        kind: 'chest',
+        chestId: spot.id,
+        chestIndex: chestIdx,
+        worldPos: new THREE.Vector3(spot.worldX, chestY, spot.worldZ),
+      };
+      this.explorePuzzleAttempts = 0;
+      this.explorePuzzleFocusIndex = 0;
+      this.explorePuzzleSolved = false;
+      this.explorePuzzleFeedback = null;
+
+      this.sound.playUiClick();
+      this.sound.speakCharacter('announcer', puzzle.prompt, undefined, 'high');
+      this.syncHudImmediate();
+    }
+  }
+
+  public answerExplorePuzzle(choice: number): void {
+    if (
+      this.disposed ||
+      this.mode !== 'explore' ||
+      this.screen !== 'playing' ||
+      !this.exploreActivePuzzle ||
+      this.explorePuzzleSolved
+    ) {
+      return;
+    }
+
+    const puzzle = this.exploreActivePuzzle;
+    if (choice !== puzzle.correctChoice) {
+      this.explorePuzzleAttempts++;
+      this.explorePuzzleFeedback = puzzle.hint;
+      this.sound.playUiClick();
+      this.sound.speakCharacter(puzzle.speakerNumber, puzzle.hint, undefined, 'high');
+      this.syncHudImmediate();
+      return;
+    }
+
+    this.explorePuzzleSolved = true;
+    this.explorePuzzleFeedback = puzzle.celebration;
+    this.exploreStars += puzzle.starReward;
+
+    const target = this.exploreActivePuzzleTarget;
+    if (target?.kind === 'npc' && target.npcId) {
+      this.exploreBefriendedNpcs.add(target.npcId);
+      this.exploreCompletedQuestIds.add(puzzle.id);
+      this.exploreNpcVariantCounts.set(
+        target.npcId,
+        (this.exploreNpcVariantCounts.get(target.npcId) ?? 0) + 1
+      );
+    } else if (target?.kind === 'chest' && target.chestId) {
+      this.exploreOpenedChestIds.add(target.chestId);
+      this.exploreCompletedQuestIds.add(puzzle.id);
+    }
+
+    // Unlock Explorer Stickers!
+    const earnedStickers: StickerId[] = [];
+    if (this.exploreCompletedQuestIds.size >= 1 || this.exploreBefriendedNpcs.size >= 1) {
+      earnedStickers.push('numberland-explorer');
+    }
+    if (this.exploreCompletedQuestIds.size >= 5) {
+      earnedStickers.push('quest-hero');
+    }
+    if (earnedStickers.length > 0) {
+      const unlocked = this.stickerStore.unlockMany(earnedStickers);
+      if (unlocked.length > 0) {
+        this.ui.updateStickerBook(this.stickerStore.getUnlocked());
+      }
+    }
+
+    const burstPos = target?.worldPos ?? (this.exploreOnFoot ? this.explorePlayerPos : this.exploreKartPos);
+    const speakerColor = NUMBERBLOCK_SPECS[puzzle.speakerNumber].primaryColor;
+    this.particles.emitConfetti(burstPos, 42);
+    this.particles.emitDramaShockwave(burstPos, speakerColor);
+    this.sound.playCombineMagic();
+    this.sound.playCrowdCheer();
+    this.sound.speakCharacter(puzzle.speakerNumber, puzzle.celebration, undefined, 'high');
+
+    this.exploreRecentToast = {
+      id: puzzle.id,
+      title: puzzle.title,
+      subtitle: puzzle.celebration,
+      xp: puzzle.xpReward,
+      stars: puzzle.starReward,
+      accentHex: speakerColor,
+    };
+    this.exploreToastTimer = 3.8;
+    this.grantExploreXp(puzzle.xpReward);
+
+    if (puzzle.morphReward) {
+      this.morphExploreNumber(puzzle.morphReward);
+    }
+
+    this.syncHudImmediate();
+
+    const session = this.raceSessionId;
+    this.clearExplorePuzzleTimer();
+    this.explorePuzzleCloseTimer = window.setTimeout(() => {
+      this.explorePuzzleCloseTimer = null;
+      if (this.disposed || session !== this.raceSessionId || this.mode !== 'explore') {
+        return;
+      }
+      this.closeExplorePuzzle();
+    }, 1500);
+  }
+
+  public closeExplorePuzzle(): void {
+    this.clearExplorePuzzleTimer();
+    this.exploreActivePuzzle = null;
+    this.exploreActivePuzzleTarget = null;
+    this.explorePuzzleAttempts = 0;
+    this.explorePuzzleSolved = false;
+    this.explorePuzzleFeedback = null;
+    if (this.mode === 'explore' && this.screen === 'playing') {
+      this.updateExploreProximityPrompt();
+      this.syncHudImmediate();
+    }
+  }
+
+  public morphExploreNumber(target: NumberblockId): void {
+    if (this.disposed) return;
+    const clamped = clampNumberblockId(target);
+    this.currentNumber = clamped;
+    this.selectedRacer = clamped;
+    this.ui.setSelectedRacer(clamped);
+
+    const spec = NUMBERBLOCK_SPECS[clamped];
+    this.playerKart.setDriver(clamped);
+    this.setPlayerKartOccupied(!this.exploreOnFoot);
+    this.playerKart.triggerTransformFlash(spec.primaryColor);
+
+    if (this.explorePlayerRig) {
+      this.sceneManager.scene.remove(this.explorePlayerRig.group);
+      this.explorePlayerRig.dispose();
+      this.explorePlayerRig = new NumberblockRig(clamped, 0.54, undefined, 'hero');
+      this.explorePlayerRig.group.position.copy(this.explorePlayerPos);
+      this.explorePlayerRig.group.rotation.set(0, this.explorePlayerHeading, 0);
+      this.explorePlayerRig.group.visible = this.exploreOnFoot;
+      this.sceneManager.scene.add(this.explorePlayerRig.group);
+    }
+
+    const pos = this.exploreOnFoot ? this.explorePlayerPos : this.exploreKartPos;
+    this.particles.emitDramaShockwave(pos, spec.primaryColor);
+    this.particles.emitConfetti(pos, 26);
+    this.sound.playCombineMagic();
+    this.sound.speakNumber(clamped, clamped);
+
+    if (this.mode === 'explore' && this.screen === 'playing') {
+      this.syncHudImmediate();
+    }
+  }
+
+  public closeExploreMorphPad(): void {
+    this.exploreMorphPadOpen = false;
+    if (this.mode === 'explore' && this.screen === 'playing') {
+      this.updateExploreProximityPrompt();
+      this.syncHudImmediate();
+    }
+  }
+
+  public setExploreEducationLevel(level: EducationLevel): void {
+    if (this.disposed) return;
+    const changedSetting = this.settings.educationLevel !== level;
+    if (changedSetting) {
+      this.settings = { ...this.settings, educationLevel: level };
+      this.ui.updateSettings(this.settings);
+    }
+
+    // Live-regenerate currently open dialogue/chest puzzle so difficulty toggle shows immediately!
+    if (
+      this.exploreActivePuzzle &&
+      !this.explorePuzzleSolved &&
+      this.exploreActivePuzzleTarget &&
+      this.exploreActivePuzzle.educationLevel !== level
+    ) {
+      const target = this.exploreActivePuzzleTarget;
+      if (target.kind === 'npc' && target.npcId) {
+        const variant = this.exploreNpcVariantCounts.get(target.npcId) ?? 0;
+        this.exploreActivePuzzle = generateNpcPuzzle(target.npcId, level, variant);
+      } else if (target.kind === 'chest' && target.chestIndex !== undefined) {
+        this.exploreActivePuzzle = generateChestPuzzle(target.chestIndex, level);
+      }
+      this.explorePuzzleAttempts = 0;
+      this.explorePuzzleFocusIndex = 0;
+      this.explorePuzzleFeedback = null;
+      this.sound.playUiClick();
+      this.sound.speakCharacter(
+        this.exploreActivePuzzle.speakerNumber,
+        this.exploreActivePuzzle.prompt,
+        undefined,
+        'high'
+      );
+    }
+
+    if (this.mode === 'explore' && this.screen === 'playing') {
+      this.syncHudImmediate();
+    }
+  }
+
+  public getExploreState(): ExploreHudState | null {
+    if (this.mode !== 'explore' || !this.exploreWorld) return null;
+
+    const activePos = this.exploreOnFoot ? this.explorePlayerPos : this.exploreKartPos;
+    const activeHeading = this.exploreOnFoot
+      ? this.explorePlayerHeading
+      : this.exploreKartHeading;
+    const activeSpeed = this.exploreOnFoot
+      ? Math.abs(this.explorePlayerSpeed)
+      : Math.abs(this.exploreKartSpeed);
+
+    const xpStats = this.computeExploreLevelStats(this.exploreXp);
+    const kartDist = Math.round(
+      Math.hypot(
+        this.explorePlayerPos.x - this.exploreKartPos.x,
+        this.explorePlayerPos.z - this.exploreKartPos.z
+      )
+    );
+
+    const markers: ExploreMinimapMarker[] = [
+      {
+        id: 'fountain',
+        kind: 'fountain',
+        x: EXPLORE_FOUNTAIN_POS.x,
+        z: EXPLORE_FOUNTAIN_POS.z,
+        label: 'Golden Fountain',
+      },
+      {
+        id: 'morph-pad',
+        kind: 'morph',
+        x: EXPLORE_MORPH_PAD_POS.x,
+        z: EXPLORE_MORPH_PAD_POS.z,
+        label: 'Morph Pad',
+      },
+    ];
+
+    for (const npc of EXPLORE_NPCS) {
+      markers.push({
+        id: npc.id,
+        kind: 'npc',
+        x: npc.worldX,
+        z: npc.worldZ,
+        numberId: npc.numberId,
+        label: npc.name,
+        completed: this.exploreBefriendedNpcs.has(npc.id),
+      });
+    }
+
+    for (const spot of EXPLORE_CHEST_SPOTS) {
+      markers.push({
+        id: spot.id,
+        kind: 'chest',
+        x: spot.worldX,
+        z: spot.worldZ,
+        label: spot.title,
+        completed: this.exploreOpenedChestIds.has(spot.id),
+      });
+    }
+
+    for (const blob of this.exploreWorld.blobs) {
+      if (blob.collected) continue;
+      markers.push({
+        id: blob.id,
+        kind: 'blob',
+        x: blob.x,
+        z: blob.z,
+      });
+    }
+
+    markers.push({
+      id: 'player-kart',
+      kind: 'kart',
+      x: this.exploreKartPos.x,
+      z: this.exploreKartPos.z,
+      numberId: this.currentNumber,
+    });
+    markers.push({
+      id: 'player',
+      kind: 'player',
+      x: activePos.x,
+      z: activePos.z,
+      numberId: this.currentNumber,
+      highlight: true,
+    });
+
+    return {
+      active: this.screen === 'playing',
+      onFoot: this.exploreOnFoot,
+      playerNumberId: this.currentNumber,
+      worldX: activePos.x,
+      worldZ: activePos.z,
+      headingRad: activeHeading,
+      speedKmh: Math.round(activeSpeed * 2.2),
+      biomeName: getBiomeNameForPos(activePos.x, activePos.z),
+      educationLevel: this.settings.educationLevel,
+      xp: this.exploreXp,
+      xpIntoLevel: xpStats.xpIntoLevel,
+      xpForNextLevel: xpStats.xpForNextLevel,
+      explorerLevel: xpStats.explorerLevel,
+      explorerRankTitle: getExplorerRankTitle(xpStats.explorerLevel),
+      stars: this.exploreStars,
+      blobsCollected: this.exploreBlobsCollected,
+      blobsTotal: this.exploreWorld.blobs.length,
+      chestsOpened: this.exploreOpenedChestIds.size,
+      chestsTotal: EXPLORE_CHEST_SPOTS.length,
+      questsCompleted: this.exploreCompletedQuestIds.size,
+      questsTotal: EXPLORE_NPCS.length + EXPLORE_CHEST_SPOTS.length,
+      befriendedNpcs: Array.from(this.exploreBefriendedNpcs),
+      completedQuestIds: Array.from(this.exploreCompletedQuestIds),
+      openedChestIds: Array.from(this.exploreOpenedChestIds),
+      activePrompt: this.exploreActivePrompt,
+      activePuzzle: this.exploreActivePuzzle,
+      puzzleAttempts: this.explorePuzzleAttempts,
+      puzzleSolved: this.explorePuzzleSolved,
+      puzzleFeedback: this.explorePuzzleFeedback,
+      kartDistanceMeters: kartDist,
+      kartParkedX: this.exploreKartPos.x,
+      kartParkedZ: this.exploreKartPos.z,
+      morphPadOpen: this.exploreMorphPadOpen,
+      markers,
+      recentToast: this.exploreRecentToast,
+    };
   }
 }
