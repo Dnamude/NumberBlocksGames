@@ -93,6 +93,7 @@ interface KartEntity {
   wasGrounded: boolean;
   justLanded: boolean;
   bumpGraceTimer: number;
+  lastControlS: number;
   telemetry: KartSuspensionTelemetry;
 }
 
@@ -138,6 +139,31 @@ export class VehiclePhysicsWorld {
   private readonly tmpQuatA = new THREE.Quaternion();
   private readonly tmpQuatB = new THREE.Quaternion();
   private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly tmpFrame = {
+    flatFwdX: 0,
+    flatFwdZ: 1,
+    flatRightX: -1,
+    flatRightZ: 0,
+    cosBank: 1,
+    tanXZ: 1,
+  };
+
+  private fillHorizontalFrame(smp: TrackSample) {
+    const tanXZ = Math.hypot(smp.tangent.x, smp.tangent.z);
+    const flatFwdX = tanXZ > 1e-5 ? smp.tangent.x / tanXZ : 0;
+    const flatFwdZ = tanXZ > 1e-5 ? smp.tangent.z / tanXZ : 1;
+    // Right-handed: tangent (+Z) x WORLD_UP (+Y) = (-tanZ, 0, tanX)
+    const flatRightX = -flatFwdZ;
+    const flatRightZ = flatFwdX;
+    const cosBank = Math.max(0.5, smp.right.x * flatRightX + smp.right.z * flatRightZ);
+    this.tmpFrame.flatFwdX = flatFwdX;
+    this.tmpFrame.flatFwdZ = flatFwdZ;
+    this.tmpFrame.flatRightX = flatRightX;
+    this.tmpFrame.flatRightZ = flatRightZ;
+    this.tmpFrame.cosBank = cosBank;
+    this.tmpFrame.tanXZ = tanXZ;
+    return this.tmpFrame;
+  }
 
   public static ensureInitialized(): Promise<void> {
     if (this.initialized) {
@@ -479,6 +505,7 @@ export class VehiclePhysicsWorld {
       wasGrounded: true,
       justLanded: false,
       bumpGraceTimer: 0,
+      lastControlS: s,
       telemetry: {
         chassisPitch: 0,
         chassisRoll: 0,
@@ -554,6 +581,7 @@ export class VehiclePhysicsWorld {
     );
     kart.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
 
+    kart.lastControlS = s;
     kart.prevPos.copy(pos);
     kart.currPos.copy(pos);
     kart.interpPos.copy(pos);
@@ -580,22 +608,26 @@ export class VehiclePhysicsWorld {
   public launchOffRamp(id: string, verticalVelocity: number, sample: TrackSample): void {
     const kart = this.karts.get(id);
     if (!kart) return;
+    const { flatFwdX, flatFwdZ, flatRightX, flatRightZ } = this.fillHorizontalFrame(sample);
     const vel = kart.body.linvel();
-    const velVec = this.tmpVecB.set(vel.x, vel.y, vel.z);
-    const fwdSpeed = Math.max(velVec.dot(sample.tangent), kart.lastCommand?.targetSpeed ?? 16);
-    // Dampen any stray sideways wheel-edge kick so ramp launches track smoothly forward
-    const latSpeed = THREE.MathUtils.clamp(velVec.dot(sample.right) * 0.32, -4.0, 4.0);
+    const fwdSpeed = Math.max(
+      vel.x * flatFwdX + vel.z * flatFwdZ,
+      kart.lastCommand?.targetSpeed ?? 16
+    );
+    // Dampen any stray horizontal sideways velocity so ramp launches track cleanly forward
+    const rawLatSpeed = vel.x * flatRightX + vel.z * flatRightZ;
+    const latSpeed = THREE.MathUtils.clamp(rawLatSpeed * 0.22, -3.0, 3.0);
     const nextY = Math.max(vel.y, verticalVelocity);
     kart.body.setLinvel(
       {
-        x: sample.tangent.x * fwdSpeed + sample.right.x * latSpeed,
+        x: flatFwdX * fwdSpeed + flatRightX * latSpeed,
         y: nextY,
-        z: sample.tangent.z * fwdSpeed + sample.right.z * latSpeed,
+        z: flatFwdZ * fwdSpeed + flatRightZ * latSpeed,
       },
       true
     );
     const av = kart.body.angvel();
-    kart.body.setAngvel({ x: av.x * 0.35, y: av.y * 0.2, z: av.z * 0.2 }, true);
+    kart.body.setAngvel({ x: av.x * 0.3, y: av.y * 0.15, z: av.z * 0.15 }, true);
   }
 
   public applyBumpImpulse(id: string, impulseVec: THREE.Vector3, yawImpulse = 0): void {
@@ -769,7 +801,7 @@ export class VehiclePhysicsWorld {
       kart.bumpGraceTimer = Math.max(0, kart.bumpGraceTimer - dt);
     }
 
-    const smp = cmd.trackSample;
+    let smp = cmd.trackSample;
     const t = kart.body.translation();
     const r = kart.body.rotation();
     this.tmpVecA.set(t.x, t.y, t.z);
@@ -809,16 +841,40 @@ export class VehiclePhysicsWorld {
         kart.controller.setWheelFrictionSlip(i, 2.6);
       }
       kart.controller.updateVehicle(dt, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC, WHEEL_RAYCAST_GROUPS);
+      if (cmd.gridS !== undefined) {
+        kart.lastControlS = cmd.gridS;
+      }
       return;
     }
+
+    const prevSmp = Number.isFinite(kart.lastControlS)
+      ? track.sampleAt(kart.lastControlS)
+      : cmd.trackSample;
+    const prevFrame = this.fillHorizontalFrame(prevSmp);
+    const prevFwdX = prevFrame.flatFwdX;
+    const prevFwdZ = prevFrame.flatFwdZ;
+    const prevRightX = prevFrame.flatRightX;
+    const prevRightZ = prevFrame.flatRightZ;
+
+    if (Number.isFinite(kart.lastControlS)) {
+      const ds =
+        (this.tmpVecA.x - prevSmp.position.x) * prevFwdX +
+        (this.tmpVecA.z - prevSmp.position.z) * prevFwdZ;
+      if (Math.abs(ds) < 12) {
+        kart.lastControlS = THREE.MathUtils.clamp(kart.lastControlS + ds, -10, track.length + 50);
+        smp = track.sampleAt(kart.lastControlS);
+      }
+    }
+
+    const { flatFwdX, flatFwdZ, flatRightX, flatRightZ, cosBank, tanXZ } =
+      this.fillHorizontalFrame(smp);
 
     // 1. Configure 4-wheel steering, slip, and drive force (for realistic squat/dive/roll)
     const steerAngle = THREE.MathUtils.clamp(-cmd.steerInput * 0.42, -0.45, 0.45);
     const slip = cmd.isDrifting || cmd.isInMud ? 1.05 : 2.6;
     const grounded = this.isKartGrounded(kart.id);
     const rawVel = kart.body.linvel();
-    const velVec = this.tmpVecB.set(rawVel.x, rawVel.y, rawVel.z);
-    const currentForwardSpeed = velVec.dot(smp.tangent);
+    const currentForwardSpeed = rawVel.x * prevFwdX + rawVel.z * prevFwdZ;
 
     const speedDiff = cmd.targetSpeed - currentForwardSpeed;
     const engineForce = grounded ? THREE.MathUtils.clamp(speedDiff * 420, -1800, 3400) : 0;
@@ -835,18 +891,20 @@ export class VehiclePhysicsWorld {
     // Run Rapier raycast suspension (ONLY hits static road/ramps!)
     kart.controller.updateVehicle(dt, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC, WHEEL_RAYCAST_GROUPS);
 
-    // 2. Toddler-safe Arcade Velocity Governor (preserving vertical gravity & ramp launches!)
+    // 2. Toddler-safe Arcade Velocity Governor (parallel-transported in pure XZ coordinates)
     const postVel = kart.body.linvel();
-    velVec.set(postVel.x, postVel.y, postVel.z);
 
-    // Recompute current lane offset from track center
-    const relFromRoad = this.tmpVecC.copy(this.tmpVecA).sub(smp.position);
-    const currLaneX = relFromRoad.dot(smp.right);
+    // Height-invariant lane offset from track center
+    const currLaneX =
+      ((this.tmpVecA.x - smp.position.x) * flatRightX +
+        (this.tmpVecA.z - smp.position.z) * flatRightZ) /
+      cosBank;
     const maxSafeLane = Math.max(2, track.roadHalfWidth - 1.75);
 
     const forwardAlpha = grounded ? 1 - Math.exp(-6.2 * dt) : 1 - Math.exp(-0.9 * dt);
+    const postFwdSpeed = postVel.x * prevFwdX + postVel.z * prevFwdZ;
     const nextForwardSpeed = THREE.MathUtils.lerp(
-      velVec.dot(smp.tangent),
+      postFwdSpeed,
       cmd.targetSpeed,
       forwardAlpha
     );
@@ -857,7 +915,8 @@ export class VehiclePhysicsWorld {
       const laneErr = clampedTarget - currLaneX;
       desiredRightVel = THREE.MathUtils.clamp(laneErr * 6.5, -18, 18);
     } else {
-      const steerSpeedScale = 12.5 + cmd.targetSpeed * 0.16;
+      const airSteerScale = grounded ? 1.0 : 0.55;
+      const steerSpeedScale = (12.5 + cmd.targetSpeed * 0.16) * airSteerScale;
       desiredRightVel = cmd.steerInput * steerSpeedScale * (cmd.isDrifting ? 1.16 : 1.0);
     }
 
@@ -868,9 +927,9 @@ export class VehiclePhysicsWorld {
       desiredRightVel = Math.max(desiredRightVel, -(currLaneX + maxSafeLane) * 8.0);
     }
 
-    const latStiffness = kart.bumpGraceTimer > 0 ? 3.0 : cmd.isDrifting ? 6.5 : grounded ? 11.5 : 5.4;
+    const latStiffness = kart.bumpGraceTimer > 0 ? 3.0 : cmd.isDrifting ? 6.5 : grounded ? 11.5 : 12.0;
     const latAlpha = 1 - Math.exp(-latStiffness * dt);
-    const postRightVel = velVec.dot(smp.right);
+    const postRightVel = postVel.x * prevRightX + postVel.z * prevRightZ;
     const clampedBaseRight =
       kart.bumpGraceTimer > 0 ? postRightVel : THREE.MathUtils.clamp(postRightVel, -15, 15);
     let nextRightVel = THREE.MathUtils.lerp(clampedBaseRight, desiredRightVel, latAlpha);
@@ -878,15 +937,21 @@ export class VehiclePhysicsWorld {
       nextRightVel = THREE.MathUtils.clamp(nextRightVel, -15, 15);
     }
 
-    // Reconstruct horizontal velocity along banked road tangent & right, while keeping vertical Y!
-    const horizSpeedVecX = smp.tangent.x * nextForwardSpeed + smp.right.x * nextRightVel;
-    const horizSpeedVecZ = smp.tangent.z * nextForwardSpeed + smp.right.z * nextRightVel;
+    // Reconstruct horizontal velocity in current XZ frame (exact curve parallel transport)
+    const horizSpeedVecX = flatFwdX * nextForwardSpeed + flatRightX * nextRightVel;
+    const horizSpeedVecZ = flatFwdZ * nextForwardSpeed + flatRightZ * nextRightVel;
     let nextVelY = postVel.y;
 
     // Gentle slope follow when grounded so downhill / uphill transitions stay smooth without launching unexpectedly
     if (grounded && nextVelY < 6.0) {
-      const roadSlopeY = smp.tangent.y * nextForwardSpeed + smp.right.y * nextRightVel;
-      nextVelY = THREE.MathUtils.lerp(nextVelY, Math.max(nextVelY, roadSlopeY), 1 - Math.exp(-4.0 * dt));
+      const slopeFwdY = tanXZ > 0.25 ? smp.tangent.y / tanXZ : 0;
+      const slopeRightY = smp.right.y / cosBank;
+      const roadSlopeY = slopeFwdY * nextForwardSpeed + slopeRightY * nextRightVel;
+      nextVelY = THREE.MathUtils.lerp(
+        nextVelY,
+        Math.max(nextVelY, roadSlopeY),
+        1 - Math.exp(-4.0 * dt)
+      );
     }
 
     if (cmd.isJumping && cmd.jumpImpulse && grounded && nextVelY < cmd.jumpImpulse) {
@@ -1069,10 +1134,11 @@ export class VehiclePhysicsWorld {
 
     const proj = this.projectWorldToTrack(tireBottomPos, hintS, track);
     const smp = track.sampleAt(proj.s);
+    const { flatFwdX, flatFwdZ } = this.fillHorizontalFrame(smp);
 
     const rawVel = kart.body.linvel();
     const vel = this.tmpVecB.set(rawVel.x, rawVel.y, rawVel.z);
-    const forwardSpeed = vel.dot(smp.tangent);
+    const forwardSpeed = vel.x * flatFwdX + vel.z * flatFwdZ;
 
     const isGrounded = this.isKartGrounded(id);
     let groundClearance = 0;
@@ -1222,8 +1288,11 @@ export class VehiclePhysicsWorld {
     }
 
     const finalSmp = track.sampleAt(bestS);
-    const delta = this.tmpVecC.copy(worldPos).sub(finalSmp.position);
-    const laneX = delta.dot(finalSmp.right);
+    const { flatRightX, flatRightZ, cosBank } = this.fillHorizontalFrame(finalSmp);
+    const laneX =
+      ((worldPos.x - finalSmp.position.x) * flatRightX +
+        (worldPos.z - finalSmp.position.z) * flatRightZ) /
+      cosBank;
     return { s: bestS, laneX };
   }
 }

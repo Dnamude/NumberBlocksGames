@@ -260,6 +260,24 @@ func teleport_to_track(s_val: float, lane_x: float, track: Node) -> void:
 	reset_physics_interpolation()
 
 
+func launch_off_ramp(launch_vy: float, smp: Dictionary) -> void:
+	var tangent: Vector3 = (smp.get("tangent", Vector3(0, 0, 1)) as Vector3).normalized()
+	var tan_h := Vector3(tangent.x, 0.0, tangent.z)
+	tan_h = tan_h.normalized() if tan_h.length_squared() > 0.0001 else Vector3(0.0, 0.0, 1.0)
+	var right_h := Vector3(-tan_h.z, 0.0, tan_h.x)
+	var fwd_spd: float = maxf(linear_velocity.x * tan_h.x + linear_velocity.z * tan_h.z, maxf(18.0, current_speed_mps))
+	var raw_lat: float = linear_velocity.x * right_h.x + linear_velocity.z * right_h.z
+	var damped_lat: float = clampf(raw_lat * 0.22, -3.0, 3.0)
+	var next_vy: float = maxf(linear_velocity.y, launch_vy)
+	linear_velocity = Vector3(
+		tan_h.x * fwd_spd + right_h.x * damped_lat,
+		next_vy,
+		tan_h.z * fwd_spd + right_h.z * damped_lat
+	)
+	angular_velocity = Vector3(angular_velocity.x * 0.3, angular_velocity.y * 0.15, angular_velocity.z * 0.15)
+	is_grounded = false
+
+
 func trigger_boost(duration: float = 1.6, bonus_mps: float = -1.0) -> void:
 	boost_timer = maxf(boost_timer, duration)
 	if bonus_mps > 0.0:
@@ -345,7 +363,7 @@ func step_physics(
 		want_jump = bool(input.get("jump", false))
 		want_drift = bool(input.get("drift", false))
 		want_power = bool(input.get("power", false))
-		if _auto_steer_enabled() and absf(eff_steer) < 0.08:
+		if is_grounded and _auto_steer_enabled() and absf(eff_steer) < 0.08:
 			var edge_ratio: float = absf(track_lane) / maxf(2.0, road_half_w)
 			if edge_ratio > 0.52:
 				eff_steer = -signf(track_lane) * clampf((edge_ratio - 0.52) * 1.4, 0.0, 0.45)
@@ -356,13 +374,22 @@ func step_physics(
 
 	_prev_steer = lerpf(_prev_steer, eff_steer, 1.0 - exp(-14.0 * dt))
 
-	# Forward & lateral kinematics in Jolt space
-	var fwd_flat: Vector3 = global_basis.z.slide(track_up).normalized()
-	if fwd_flat.length_squared() < 0.01:
-		fwd_flat = tangent
-	var right_flat: Vector3 = track_up.cross(fwd_flat).normalized()
-	var v_fwd: float = linear_velocity.dot(fwd_flat)
-	var v_lat: float = linear_velocity.dot(right_flat)
+	# Pure horizontal XZ basis (prevents vertical jump velocity from leaking into lateral grip on banked curves)
+	var tan_horiz := Vector3(tangent.x, 0.0, tangent.z)
+	tan_horiz = tan_horiz.normalized() if tan_horiz.length_squared() > 0.0001 else Vector3(0.0, 0.0, 1.0)
+	var track_right_horiz := Vector3(-tan_horiz.z, 0.0, tan_horiz.x)
+	var smp_ahead: Dictionary = _sample_track(track, track_s + 1.5)
+	var tan_a: Vector3 = (smp_ahead.get("tangent", tangent) as Vector3)
+	var tan_a_h := Vector3(tan_a.x, 0.0, tan_a.z)
+	tan_a_h = tan_a_h.normalized() if tan_a_h.length_squared() > 0.0001 else tan_horiz
+	# Positive kappa_right = track curves toward +track_right_horiz; negative = curves toward -track_right_horiz
+	var kappa_right: float = (tan_a_h - tan_horiz).dot(track_right_horiz) / 1.5
+
+	var fwd_horiz := Vector3(global_basis.z.x, 0.0, global_basis.z.z)
+	fwd_horiz = fwd_horiz.normalized() if fwd_horiz.length_squared() > 0.0001 else tan_horiz
+	var right_horiz := Vector3(fwd_horiz.z, 0.0, -fwd_horiz.x)
+	var v_fwd: float = linear_velocity.x * fwd_horiz.x + linear_velocity.z * fwd_horiz.z
+	var v_lat: float = linear_velocity.x * right_horiz.x + linear_velocity.z * right_horiz.z
 	current_speed_mps = maxf(0.0, v_fwd)
 	lateral_slip = clampf(absf(v_lat) / maxf(6.0, absf(v_fwd)), 0.0, 1.0)
 	suspension_telemetry["lateral_slip"] = lateral_slip
@@ -437,43 +464,59 @@ func step_physics(
 	if finished:
 		target_speed *= 0.45
 
-	# Apply smooth forward drive force
+	# Apply smooth forward drive, lateral grip & steering forces (pure XZ to prevent banked jump sideways throws)
 	var accel_gain: float = 4800.0 if v_fwd < target_speed else 2200.0
 	var fwd_force: float = clampf(target_speed - v_fwd, -14.0, 22.0) * accel_gain * 0.12
-	apply_central_force(fwd_flat * fwd_force)
-
-	# Lateral grip + Steering yaw torque (bounded for 100% Jolt numerical stability)
 	var grip_coeff: float = 5.4 if _was_drifting else 11.8
 	if _abilities_enabled() and racer_id in [4, 8, 12, 19]:
 		grip_coeff *= 1.25
-	apply_central_force(-right_flat * clampf(v_lat, -28.0, 28.0) * mass * grip_coeff)
-
 	var steer_speed: float = float(preset.get("steer_speed", 10.5))
-	var target_yaw_rate: float = -eff_steer * (1.85 if _was_drifting else 1.48) * (steer_speed / 10.5)
-	var fwd_cross_tan: Vector3 = fwd_flat.cross(tangent)
-	var tangent_align: float = fwd_cross_tan.dot(track_up)
-	var heading_assist: float = tangent_align * (1.95 if is_player else 3.2)
-	var desired_ang_y: float = target_yaw_rate + heading_assist
-	var yaw_err: float = clampf(desired_ang_y - angular_velocity.dot(track_up), -8.0, 8.0)
-	apply_torque(track_up * yaw_err * 920.0)
 
-	# Smooth lateral cushion guard (forces + velocity damping only — NEVER mutating global_position!)
+	if is_grounded:
+		apply_central_force(fwd_horiz * fwd_force)
+		apply_central_force(-right_horiz * clampf(v_lat, -28.0, 28.0) * mass * grip_coeff)
+		if absf(eff_steer) < 0.08:
+			apply_central_force(track_right_horiz * (v_fwd * v_fwd * kappa_right * mass * 0.45))
+		var curve_yaw_rate: float = -v_fwd * kappa_right
+		var target_yaw_rate: float = -eff_steer * (1.85 if _was_drifting else 1.48) * (steer_speed / 10.5)
+		var tangent_align: float = fwd_horiz.cross(tan_horiz).y
+		var heading_assist: float = tangent_align * (3.2 if is_player else 4.2)
+		var desired_ang_y: float = target_yaw_rate + curve_yaw_rate + heading_assist
+		var yaw_err: float = clampf(desired_ang_y - angular_velocity.dot(track_up), -8.0, 8.0)
+		apply_torque(track_up * yaw_err * 920.0)
+	else:
+		var v_tan_air: float = linear_velocity.x * tan_horiz.x + linear_velocity.z * tan_horiz.z
+		var air_fwd_force: float = clampf(target_speed - v_tan_air, -10.0, 16.0) * 320.0
+		apply_central_force(tan_horiz * air_fwd_force)
+		var v_track_lat: float = linear_velocity.x * track_right_horiz.x + linear_velocity.z * track_right_horiz.z
+		var desired_air_lat: float = eff_steer * 5.2
+		var air_lat_err: float = clampf(v_track_lat - desired_air_lat, -18.0, 18.0)
+		var centripetal_air: float = v_tan_air * v_tan_air * kappa_right * mass
+		apply_central_force(track_right_horiz * (centripetal_air - air_lat_err * mass * 12.0))
+		var curve_yaw_rate: float = -v_tan_air * kappa_right
+		var target_yaw_rate: float = -eff_steer * 0.35 * (1.48 * steer_speed / 10.5)
+		var tangent_align: float = fwd_horiz.cross(tan_horiz).y
+		var heading_assist: float = tangent_align * (3.2 if is_player else 4.2)
+		var desired_ang_y: float = target_yaw_rate + curve_yaw_rate + heading_assist
+		var yaw_err: float = clampf(desired_ang_y - angular_velocity.y, -8.0, 8.0)
+		apply_torque(Vector3.UP * yaw_err * 620.0)
+
+	# Smooth horizontal lateral cushion guard (forces + velocity damping only — NEVER mutating global_position!)
 	var max_lane: float = maxf(2.0, road_half_w - 1.25)
 	if absf(track_lane) > max_lane:
 		var push_in: float = -signf(track_lane)
 		var excess: float = minf(absf(track_lane) - max_lane, 12.0)
-		apply_central_force(right_vec * push_in * (2400.0 + excess * 4200.0))
-		var outward_vel: float = linear_velocity.dot(right_vec * -push_in)
+		apply_central_force(track_right_horiz * push_in * (2400.0 + excess * 4200.0))
+		var outward_vel: float = linear_velocity.x * (track_right_horiz.x * -push_in) + linear_velocity.z * (track_right_horiz.z * -push_in)
 		if outward_vel > 0.0:
-			linear_velocity += right_vec * push_in * outward_vel * clampf(dt * 12.0, 0.0, 0.85)
+			linear_velocity += track_right_horiz * push_in * outward_vel * clampf(dt * 12.0, 0.0, 0.85)
 
-	# True banked-surface safety cushion (no hard teleportation fighting Jolt!)
+	# True banked-surface safety cushion (vertical-only lift so banked landings never kick sideways!)
 	var height_above_road: float = (global_position - surface_pos).dot(track_up)
 	if height_above_road < -0.15:
 		var rescue_v: float = clampf((-0.05 - height_above_road) * 14.0, 1.5, 9.0)
-		var v_up: float = linear_velocity.dot(track_up)
-		if v_up < rescue_v:
-			linear_velocity += track_up * (rescue_v - v_up)
+		if linear_velocity.y < rescue_v:
+			linear_velocity.y = rescue_v
 		is_grounded = true
 	if height_above_road < -1.8:
 		# Extreme out-of-bounds fallback only (resets interpolation cleanly)
@@ -534,9 +577,9 @@ func _apply_suspension_and_upright(_dt: float, _surface_pos: Vector3, track_up: 
 			var comp: float = maxf(0.0, rest_len - dist)
 			comps[i] = clampf(comp * 0.42, -0.11, 0.13)
 			var corner_vel: Vector3 = linear_velocity + angular_velocity.cross(origin - global_position)
-			var vel_along_up: float = corner_vel.dot(global_basis.y)
+			var vel_along_up: float = corner_vel.y
 			var f_mag: float = clampf(comp * k_spring - vel_along_up * d_damper, 0.0, 2500.0)
-			apply_force(global_basis.y * f_mag, origin - global_position)
+			apply_force(Vector3.UP * f_mag, origin - global_position)
 
 	is_grounded = hit_count > 0
 	suspension_telemetry["wheel_compressions"] = comps
@@ -580,13 +623,22 @@ func _update_track_projection(track: Node) -> Dictionary:
 	var s_samp: Dictionary = track.sample_at(track_s)
 	var p: Vector3 = s_samp.get("position", Vector3.ZERO) as Vector3
 	var tan_v: Vector3 = (s_samp.get("tangent", Vector3(0, 0, 1)) as Vector3).normalized()
-	var ds: float = (global_position - p).dot(tan_v)
+	var tan_h := Vector3(tan_v.x, 0.0, tan_v.z)
+	tan_h = tan_h.normalized() if tan_h.length_squared() > 0.0001 else Vector3(0.0, 0.0, 1.0)
+	var delta_prev: Vector3 = global_position - p
+	var ds: float = delta_prev.x * tan_h.x + delta_prev.z * tan_h.z
 	track_s = clampf(track_s + ds, 0.0, float(track.get("track_length")) + 40.0)
 
 	var final_samp: Dictionary = track.sample_at(track_s)
 	var final_p: Vector3 = final_samp.get("position", Vector3.ZERO) as Vector3
-	var final_r: Vector3 = (final_samp.get("right", Vector3(1, 0, 0)) as Vector3).normalized()
-	track_lane = (global_position - final_p).dot(final_r)
+	var final_t: Vector3 = (final_samp.get("tangent", Vector3(0, 0, 1)) as Vector3).normalized()
+	var final_r: Vector3 = (final_samp.get("right", Vector3(-1, 0, 0)) as Vector3).normalized()
+	var f_tan_h := Vector3(final_t.x, 0.0, final_t.z)
+	f_tan_h = f_tan_h.normalized() if f_tan_h.length_squared() > 0.0001 else Vector3(0.0, 0.0, 1.0)
+	var f_right_h := Vector3(-f_tan_h.z, 0.0, f_tan_h.x)
+	var cos_bank: float = maxf(0.5, final_r.x * f_right_h.x + final_r.z * f_right_h.z)
+	var delta_fin: Vector3 = global_position - final_p
+	track_lane = (delta_fin.x * f_right_h.x + delta_fin.z * f_right_h.z) / cos_bank
 	return final_samp
 
 

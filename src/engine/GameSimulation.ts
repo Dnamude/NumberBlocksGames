@@ -2667,7 +2667,7 @@ export class GameSimulation {
         this.playerLane = nextLane;
       }
       effectiveSteer = THREE.MathUtils.clamp(diff * 0.28, -1, 1);
-    } else if (this.settings.autoSteerAssist) {
+    } else if (this.settings.autoSteerAssist && !this.wasAirborne && this.playerY <= 0.35) {
       const desiredLane = this.computeAssistTargetLane();
       desiredLaneX = desiredLane;
       const diff = desiredLane - this.playerLane;
@@ -3464,7 +3464,7 @@ export class GameSimulation {
       }
     }
 
-    const rampHalfWidth = THREE.MathUtils.lerp(2.35, 3.1, magnetFactor);
+    const rampHalfWidth = THREE.MathUtils.lerp(2.35, 2.75, magnetFactor);
     const mergeGateHalfWidth = THREE.MathUtils.lerp(2.65, 4.1, magnetFactor);
     const opGateHalfWidth = THREE.MathUtils.lerp(2.45, 3.6, magnetFactor);
 
@@ -3474,9 +3474,9 @@ export class GameSimulation {
 
       switch (feature.type) {
         case 'ramp': {
-          if (this.playerS >= feature.z - 0.6 && this.playerS <= feature.z + 2.9) {
+          if (this.playerS >= feature.z + 0.35 && this.playerS <= feature.z + 3.15) {
             const rampLane = feature.laneX * roadHalf;
-            if (Math.abs(this.playerLane - rampLane) < rampHalfWidth && this.playerY < 2.2) {
+            if (Math.abs(this.playerLane - rampLane) < rampHalfWidth && this.playerY < 2.4) {
               feature.triggered = true;
               this.usedRampThisRace = true;
               this.launchedFromRamp = true;
@@ -4895,9 +4895,13 @@ export class GameSimulation {
           ) {
             rampSeekLane = f.laneX * roadHalf;
           }
-          const ds = Math.abs(f.z - ai.s);
-          if (ds < 2.2 && ai.yOffset <= 0.15 && Math.abs(ai.laneX - f.laneX * roadHalf) < 2.5) {
-            this.physicsWorld.jumpKart(ai.physicsId, 14.5);
+          if (
+            ai.s >= f.z + 0.2 &&
+            ai.s <= f.z + 3.0 &&
+            ai.yOffset <= 0.15 &&
+            Math.abs(ai.laneX - f.laneX * roadHalf) < 2.5
+          ) {
+            this.physicsWorld.launchOffRamp(ai.physicsId, 14.5, this.track.sampleAt(ai.s));
             ai.boostTimer = 1.2;
           }
         }

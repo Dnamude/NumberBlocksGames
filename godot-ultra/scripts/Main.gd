@@ -923,19 +923,24 @@ func _check_features_for_player(p: JoltVehicleController) -> void:
 		if bool(feat.get("triggered", false)):
 			continue
 		var fs: float = float(feat.get("z", 0.0))
-		if absf(p.track_s - fs) > 3.2:
-			continue
-
 		var ftype: String = str(feat.get("type", ""))
 		var flane_norm: float = float(feat.get("laneX", 0.0))
 		var flane_m: float = flane_norm * half_w
+		if ftype == "ramp":
+			if p.track_s < fs + 0.35 or p.track_s > fs + 3.2:
+				continue
+			if absf(p.track_lane - flane_m) > 2.65:
+				continue
+		else:
+			if absf(p.track_s - fs) > 3.2:
+				continue
+			# Full-width gates vs lane-specific gates/obstacles
+			var is_wide: bool = ftype in ["count-gate", "rebuild-gate", "double-dipper", "mud-puddle", "fork-choice"]
+			if not is_wide and absf(p.track_lane - flane_m) > 2.8:
+				continue
+
 		var fid: String = str(feat.get("id", ""))
 		var fval: int = int(feat.get("value", 1))
-
-		# Full-width gates vs lane-specific gates/obstacles
-		var is_wide: bool = ftype in ["count-gate", "rebuild-gate", "double-dipper", "mud-puddle", "fork-choice"]
-		if not is_wide and absf(p.track_lane - flane_m) > 2.8:
-			continue
 
 		match ftype:
 			"count-gate":
@@ -1051,7 +1056,7 @@ func _check_features_for_player(p: JoltVehicleController) -> void:
 				feat["triggered"] = true
 				_used_ramp = true
 				_stars_earned += 2
-				p.linear_velocity.y = maxf(p.linear_velocity.y, 11.2)
+				p.launch_off_ramp(11.6, _track_gen.sample_at(p.track_s))
 				p.trigger_boost(1.4, 9.5)
 				_audio.play_sfx("jump")
 				_audio.play_voice("super_jump", false)
