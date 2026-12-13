@@ -27,6 +27,7 @@ import {
   CourseLayoutSetting,
   DesktopQualityTier,
   EducationLevel,
+  ExploreBuddyCollisionMode,
   GameMode,
   GameScreen,
   HudState,
@@ -73,6 +74,7 @@ export interface UIHandlers {
   onExploreClosePuzzle?: () => void;
   onExploreMorphNumber?: (target: NumberblockId) => void;
   onExploreCloseMorphPad?: () => void;
+  onExploreMorphMinimizedChange?: (minimized: boolean) => void;
   onExploreSetEducationLevel?: (level: EducationLevel) => void;
   onExploreOpenGarage?: () => void;
   onExploreSplit?: () => void;
@@ -633,6 +635,39 @@ function createExploreCompassIcon(className?: string): SVGSVGElement {
   return svg;
 }
 
+function createMinimizeIcon(className?: string): SVGSVGElement {
+  const svg = createSvgIcon('0 0 24 24', [
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M5 14h14',
+        stroke: 'currentColor',
+        'stroke-width': '2.8',
+        'stroke-linecap': 'round',
+      },
+    },
+  ]);
+  if (className) svg.setAttribute('class', className);
+  return svg;
+}
+
+function createRestoreIcon(className?: string): SVGSVGElement {
+  const svg = createSvgIcon('0 0 24 24', [
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M6 15l6-6 6 6',
+        stroke: 'currentColor',
+        'stroke-width': '2.8',
+        'stroke-linecap': 'round',
+        'stroke-linejoin': 'round',
+      },
+    },
+  ]);
+  if (className) svg.setAttribute('class', className);
+  return svg;
+}
+
 function formatOrdinal(n: number): string {
   const mod100 = n % 100;
   if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
@@ -947,6 +982,9 @@ export class UIManager {
 
   // Settings drawer & Audio pill elements
   private settingsBackdrop!: HTMLElement;
+  private settingsDrawerEl!: HTMLElement;
+  private settingsMinBtn!: HTMLButtonElement;
+  private settingsMinimized = false;
   private settingsBodyEl!: HTMLElement;
   private activeSettingsTab: SettingsTabId = 'race';
   private settingsTabButtons = new Map<SettingsTabId, HTMLButtonElement>();
@@ -967,6 +1005,9 @@ export class UIManager {
   private magnetBadgeEl!: HTMLElement;
   private roamingOnesSlider!: HTMLInputElement;
   private roamingOnesBadgeEl!: HTMLElement;
+  private exploreRoamingSlider!: HTMLInputElement;
+  private exploreRoamingBadgeEl!: HTMLElement;
+  private segExploreBuddyButtons = new Map<ExploreBuddyCollisionMode, HTMLButtonElement>();
   private toggleDesktopTouchControls: HTMLButtonElement | null = null;
   private segSpeedButtons = new Map<CarSpeedSetting, HTMLButtonElement>();
   private segLengthButtons = new Map<RaceLengthSetting, HTMLButtonElement>();
@@ -2260,14 +2301,39 @@ export class UIManager {
     });
 
     const drawer = el('div', 'nb-card nb-settings-drawer');
+    this.settingsDrawerEl = drawer;
     const head = el('div', 'nb-settings-head');
     const title = el('h2', 'nb-settings-title', 'Parent Settings');
+    const headActions = el('div', 'nb-settings-head-actions');
+
+    this.settingsMinBtn = el('button', 'nb-icon-btn nb-settings-min-btn') as HTMLButtonElement;
+    this.settingsMinBtn.type = 'button';
+    this.settingsMinBtn.setAttribute('aria-label', 'Minimize Parent Settings');
+    this.settingsMinBtn.title = 'Minimize Window';
+    this.settingsMinBtn.setAttribute('aria-expanded', 'true');
+    this.settingsMinBtn.appendChild(createMinimizeIcon());
+    this.listen(this.settingsMinBtn, 'click', (e) => {
+      e.stopPropagation();
+      this.setSettingsMinimized(!this.settingsMinimized);
+    });
+
     const closeBtn = el('button', 'nb-icon-btn') as HTMLButtonElement;
     closeBtn.type = 'button';
     closeBtn.setAttribute('aria-label', 'Close Parent Settings');
     closeBtn.appendChild(createCloseIcon());
-    this.listen(closeBtn, 'click', () => this.closeSettingsDrawer());
-    head.append(title, closeBtn);
+    this.listen(closeBtn, 'click', (e) => {
+      e.stopPropagation();
+      this.closeSettingsDrawer();
+    });
+
+    this.listen(head, 'click', () => {
+      if (this.settingsMinimized) {
+        this.setSettingsMinimized(false);
+      }
+    });
+
+    headActions.append(this.settingsMinBtn, closeBtn);
+    head.append(title, headActions);
     drawer.appendChild(head);
 
     // Sticky 6-tab category selector
@@ -2554,6 +2620,72 @@ export class UIManager {
     });
     roamingRow.append(roamingHead, this.roamingOnesSlider);
     mathPanel.appendChild(roamingRow);
+
+    const exploreRoamingRow = el('div', 'nb-setting-row nb-setting-row--stacked');
+    const exploreRoamingHead = el('div', 'nb-setting-slider-head');
+    const exploreRoamingLabels = el('div', 'nb-setting-label-wrap');
+    exploreRoamingLabels.append(
+      el('span', 'nb-setting-label', 'Wandering Numbers (Explore)'),
+      el(
+        'span',
+        'nb-setting-hint',
+        'How many friendly Numberblocks roam Numberland Island (0–20)'
+      )
+    );
+    this.exploreRoamingBadgeEl = el('span', 'nb-setting-value-pill', '12');
+    exploreRoamingHead.append(exploreRoamingLabels, this.exploreRoamingBadgeEl);
+
+    this.exploreRoamingSlider = document.createElement('input');
+    this.exploreRoamingSlider.type = 'range';
+    this.exploreRoamingSlider.min = '0';
+    this.exploreRoamingSlider.max = '20';
+    this.exploreRoamingSlider.step = '1';
+    this.exploreRoamingSlider.className = 'nb-setting-slider';
+    this.exploreRoamingSlider.setAttribute(
+      'aria-label',
+      'Wandering Numbers in Explore'
+    );
+    this.listen(this.exploreRoamingSlider, 'input', () => {
+      const val = Math.max(
+        0,
+        Math.min(20, Math.round(Number(this.exploreRoamingSlider.value)))
+      );
+      this.patchSetting({ exploreRoamingCount: val });
+    });
+    exploreRoamingRow.append(exploreRoamingHead, this.exploreRoamingSlider);
+    mathPanel.appendChild(exploreRoamingRow);
+
+    const exploreBumpRow = el('div', 'nb-setting-row nb-setting-row--stacked');
+    const exploreBumpLabels = el('div', 'nb-setting-label-wrap');
+    exploreBumpLabels.append(
+      el('span', 'nb-setting-label', 'Explore Buddy Bumps'),
+      el(
+        'span',
+        'nb-setting-hint',
+        'What happens when you run into wandering numbers in Explore Island'
+      )
+    );
+    const exploreBumpSeg = el('div', 'nb-segment-group nb-segment-group--4');
+    const exploreBumpOptions: Array<{
+      value: ExploreBuddyCollisionMode;
+      label: string;
+    }> = [
+      { value: 'combine', label: 'Combine (+)' },
+      { value: 'ask', label: 'Ask [E]' },
+      { value: 'bounce', label: 'Bounce' },
+      { value: 'wave', label: 'Wave Only' },
+    ];
+    for (const opt of exploreBumpOptions) {
+      const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
+      btn.type = 'button';
+      this.listen(btn, 'click', () =>
+        this.patchSetting({ exploreBuddyCollision: opt.value })
+      );
+      this.segExploreBuddyButtons.set(opt.value, btn);
+      exploreBumpSeg.appendChild(btn);
+    }
+    exploreBumpRow.append(exploreBumpLabels, exploreBumpSeg);
+    mathPanel.appendChild(exploreBumpRow);
 
     this.togglePitStop = this.addToggleRow(
       mathPanel,
@@ -3325,7 +3457,23 @@ export class UIManager {
     return Boolean(this.settingsBackdrop?.classList.contains('is-open'));
   }
 
+  public setSettingsMinimized(min: boolean): void {
+    this.settingsMinimized = min;
+    this.settingsBackdrop?.classList.toggle('is-minimized', min);
+    this.settingsDrawerEl?.classList.toggle('is-minimized', min);
+    if (this.settingsMinBtn) {
+      this.settingsMinBtn.setAttribute(
+        'aria-label',
+        min ? 'Restore Parent Settings' : 'Minimize Parent Settings'
+      );
+      this.settingsMinBtn.title = min ? 'Restore Window' : 'Minimize Window';
+      this.settingsMinBtn.setAttribute('aria-expanded', String(!min));
+      this.settingsMinBtn.replaceChildren(min ? createRestoreIcon() : createMinimizeIcon());
+    }
+  }
+
   public openSettingsDrawer(): void {
+    this.setSettingsMinimized(false);
     this.settingsBackdrop.classList.add('is-open');
     this.setProgressResetConfirmOpen(false);
     this.refreshProgressPanel();
@@ -3334,6 +3482,7 @@ export class UIManager {
 
   public closeSettingsDrawer(): void {
     const wasOpen = this.settingsBackdrop.classList.contains('is-open');
+    this.setSettingsMinimized(false);
     this.settingsBackdrop.classList.remove('is-open');
     this.setProgressResetConfirmOpen(false);
     if (this.activeRecording) {
@@ -4886,6 +5035,32 @@ export class UIManager {
         : roamingOnes === 8
           ? 'nb-setting-value-pill is-strong'
           : 'nb-setting-value-pill is-medium';
+
+    const exploreRoaming = Math.max(
+      0,
+      Math.min(20, Math.round(settings.exploreRoamingCount ?? 12))
+    );
+    this.exploreRoamingSlider.value = String(exploreRoaming);
+    this.exploreRoamingBadgeEl.textContent =
+      exploreRoaming === 0
+        ? '0 (None)'
+        : exploreRoaming >= 16
+          ? `${exploreRoaming} (Busy!)`
+          : String(exploreRoaming);
+    this.exploreRoamingBadgeEl.className =
+      exploreRoaming === 0
+        ? 'nb-setting-value-pill is-off'
+        : exploreRoaming >= 16
+          ? 'nb-setting-value-pill is-strong'
+          : 'nb-setting-value-pill is-medium';
+
+    const buddyMode: ExploreBuddyCollisionMode =
+      settings.exploreBuddyCollision ?? 'combine';
+    for (const [modeVal, btn] of this.segExploreBuddyButtons.entries()) {
+      const isAct = buddyMode === modeVal;
+      btn.classList.toggle('is-active', isAct);
+      btn.setAttribute('aria-pressed', String(isAct));
+    }
 
     for (const [speedVal, btn] of this.segSpeedButtons.entries()) {
       btn.classList.toggle('is-active', settings.carSpeed === speedVal);

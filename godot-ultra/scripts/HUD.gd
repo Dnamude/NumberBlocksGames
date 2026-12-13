@@ -270,6 +270,37 @@ var _pause_modal: Control
 var _photo_bar: Control
 var _explore_hud: Control
 
+# Minimizable windows & Clean-View HUD state
+var _settings_dim: Button
+var _settings_card: PanelContainer
+var _settings_min_btn: Button
+var _settings_body_nodes: Array[Control] = []
+var _settings_minimized: bool = false
+
+var _pause_dim: ColorRect
+var _pause_card: PanelContainer
+var _pause_min_btn: Button
+var _pause_body_nodes: Array[Control] = []
+var _pause_minimized: bool = false
+
+var _exp_tl_vb: VBoxContainer
+var _exp_toast_center: CenterContainer
+var _exp_hud_toggle_btn: Button
+var _exp_tr_hide_nodes: Array[Control] = []
+var _exp_bot_hide_nodes: Array[Control] = []
+var _exp_hud_minimized: bool = false
+
+var _exp_puz_min_btn: Button
+var _exp_puz_mid_hb: HBoxContainer
+var _exp_puz_ch_hb: HBoxContainer
+var _exp_puz_minimized: bool = false
+
+var _exp_morph_card: PanelContainer
+var _exp_morph_min_btn: Button
+var _exp_morph_sub_lbl: Label
+var _exp_morph_grid: GridContainer
+var _exp_morph_minimized: bool = false
+
 # Countdown tile
 var _countdown_card: PanelContainer
 var _countdown_lbl: Label
@@ -542,6 +573,11 @@ func _init_fonts_and_theme() -> void:
 # ---------------------------------------------------------------------------
 
 func show_screen(screen_name: String) -> void:
+	set_explore_puzzle_minimized(false)
+	set_explore_morph_minimized(false)
+	set_pause_minimized(false)
+	set_settings_minimized(false)
+	set_explore_hud_minimized(false)
 	_title_screen.visible = (screen_name == "title")
 	_garage_screen.visible = (screen_name == "garage")
 	_race_hud.visible = (screen_name in ["countdown", "playing", "pitstop", "photo"])
@@ -558,12 +594,15 @@ func show_screen(screen_name: String) -> void:
 		_explore_morph_modal.visible = false
 	if screen_name != "countdown":
 		_countdown_card.visible = false
+	if not (screen_name in ["playing", "explore", "countdown", "pitstop"]) and is_instance_valid(_drama_banner):
+		_drama_banner.visible = false
 	if screen_name == "title":
 		_settings_drawer.visible = false
 		sync_from_settings()
 
 
 func open_settings_drawer(visible_flag: bool) -> void:
+	set_settings_minimized(false)
 	if visible_flag:
 		for fn in _settings_refreshers:
 			fn.call()
@@ -982,7 +1021,41 @@ func show_podium(result: Dictionary) -> void:
 
 
 func set_paused_modal(paused: bool) -> void:
+	set_pause_minimized(false)
 	_pause_modal.visible = paused
+	if is_instance_valid(_exp_bot_action_bar) and is_instance_valid(_explore_puzzle_modal) and is_instance_valid(_explore_morph_modal):
+		_exp_bot_action_bar.visible = (not paused) and (not _explore_puzzle_modal.visible) and (not _explore_morph_modal.visible)
+
+
+func is_pause_minimized() -> bool:
+	return _pause_minimized
+
+
+func set_pause_minimized(min_flag: bool) -> void:
+	_pause_minimized = min_flag
+	if is_instance_valid(_pause_modal):
+		_pause_modal.mouse_filter = Control.MOUSE_FILTER_IGNORE if min_flag else Control.MOUSE_FILTER_STOP
+	if is_instance_valid(_pause_dim):
+		_pause_dim.visible = not min_flag
+	for ctrl in _pause_body_nodes:
+		if is_instance_valid(ctrl):
+			ctrl.visible = not min_flag
+	if is_instance_valid(_pause_card):
+		if min_flag:
+			_pause_card.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+			_pause_card.offset_left = -190
+			_pause_card.offset_right = 190
+			_pause_card.offset_top = -84
+			_pause_card.offset_bottom = -14
+		else:
+			_pause_card.set_anchors_preset(Control.PRESET_CENTER)
+			_pause_card.offset_left = -210
+			_pause_card.offset_right = 210
+			_pause_card.offset_top = -170
+			_pause_card.offset_bottom = 170
+	if is_instance_valid(_pause_min_btn):
+		_pause_min_btn.text = "▲" if min_flag else "—"
+		_pause_min_btn.tooltip_text = "Restore Pause [M]" if min_flag else "Minimize Pause [M]"
 
 
 func show_photo_toast(msg: String) -> void:
@@ -2130,8 +2203,9 @@ func _build_race_hud() -> void:
 	drama_center.offset_left = -280
 	drama_center.offset_right = 280
 	drama_center.offset_top = 80
+	drama_center.z_index = 5
 	drama_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_race_hud.add_child(drama_center)
+	_root.add_child(drama_center)
 
 	_drama_banner = PanelContainer.new()
 	_drama_banner.add_theme_stylebox_override("panel", _make_white_card_style(Color("#F59E0B"), 26, 4, 6))
@@ -2164,47 +2238,54 @@ func _build_race_hud() -> void:
 func _build_settings_drawer() -> void:
 	_settings_drawer = Control.new()
 	_settings_drawer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_settings_drawer.mouse_filter = Control.MOUSE_FILTER_STOP
 	_settings_drawer.visible = false
 	_root.add_child(_settings_drawer)
 
 	# Click-outside dim backdrop
-	var dim := Button.new()
-	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
-	dim.flat = true
-	dim.focus_mode = Control.FOCUS_NONE
+	_settings_dim = Button.new()
+	_settings_dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_settings_dim.flat = true
+	_settings_dim.focus_mode = Control.FOCUS_NONE
 	var dim_sb := StyleBoxFlat.new()
 	dim_sb.bg_color = Color(0.05, 0.11, 0.20, 0.44)
-	dim.add_theme_stylebox_override("normal", dim_sb)
-	dim.add_theme_stylebox_override("hover", dim_sb)
-	dim.add_theme_stylebox_override("pressed", dim_sb)
-	dim.pressed.connect(func() -> void: _close_settings_and_save())
-	_settings_drawer.add_child(dim)
+	_settings_dim.add_theme_stylebox_override("normal", dim_sb)
+	_settings_dim.add_theme_stylebox_override("hover", dim_sb)
+	_settings_dim.add_theme_stylebox_override("pressed", dim_sb)
+	_settings_dim.pressed.connect(func() -> void: _close_settings_and_save())
+	_settings_drawer.add_child(_settings_dim)
 
 	# Crisp White Slide-Over Drawer on Right
-	var drawer := PanelContainer.new()
-	drawer.set_anchors_preset(Control.PRESET_RIGHT_WIDE)
-	drawer.offset_left = -456
-	drawer.offset_right = -14
-	drawer.offset_top = 14
-	drawer.offset_bottom = -14
-	drawer.add_theme_stylebox_override("panel", _make_white_card_style(Color("#E2E8F0"), 28, 2, 0))
-	_settings_drawer.add_child(drawer)
+	_settings_card = PanelContainer.new()
+	_settings_card.set_anchors_preset(Control.PRESET_RIGHT_WIDE)
+	_settings_card.offset_left = -456
+	_settings_card.offset_right = -14
+	_settings_card.offset_top = 14
+	_settings_card.offset_bottom = -14
+	_settings_card.add_theme_stylebox_override("panel", _make_white_card_style(Color("#E2E8F0"), 28, 2, 0))
+	_settings_drawer.add_child(_settings_card)
 
 	var outer_vb := VBoxContainer.new()
 	outer_vb.add_theme_constant_override("separation", 12)
-	drawer.add_child(_pad_hv(outer_vb, 20, 18))
+	_settings_card.add_child(_pad_hv(outer_vb, 20, 12))
 
 	# Drawer Header
 	var hdr_hb := HBoxContainer.new()
+	hdr_hb.add_theme_constant_override("separation", 8)
 	outer_vb.add_child(hdr_hb)
 
 	var hdr := Label.new()
 	hdr.text = "Rally Settings"
 	hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr.add_theme_font_override("font", _font_display)
-	hdr.add_theme_font_size_override("font_size", 26)
+	hdr.add_theme_font_size_override("font_size", 24)
 	hdr.add_theme_color_override("font_color", Color("#0F172A"))
 	hdr_hb.add_child(hdr)
+
+	_settings_min_btn = _make_white_pill_button("—", 16, Vector2(40, 40))
+	_settings_min_btn.tooltip_text = "Minimize Window [M]"
+	_settings_min_btn.pressed.connect(func() -> void: set_settings_minimized(not _settings_minimized))
+	hdr_hb.add_child(_settings_min_btn)
 
 	var x_btn := _make_white_pill_button("✕", 18, Vector2(40, 40))
 	x_btn.pressed.connect(func() -> void: _close_settings_and_save())
@@ -2281,6 +2362,8 @@ func _build_settings_drawer() -> void:
 	_add_setting_segmented(math_list, "Counting Arches", "How Count & Cruise arches change your racer", "count_arch_behavior", ["off", "keep", "step-up", "transform"], ["Off", "Keep", "Step-Up", "Transform"])
 	_add_setting_toggle_seg(math_list, "Split-Bumpers & Rocks", "Obstacles that pop off blocks on collision", "split_obstacles")
 	_add_setting_slider(math_list, "Roaming 1s on Road", "How many friendly roaming Numberblock 1s drive", "roaming_ones_count", 0.0, 8.0, 1.0, "")
+	_add_setting_slider(math_list, "Wandering Numbers (Explore)", "How many Numberblock friends roam Numberland Island", "explore_roaming_count", 0.0, 20.0, 1.0, "")
+	_add_setting_segmented(math_list, "Explore Buddy Bumps", "What happens when you bump into wandering numbers", "explore_buddy_collision", ["combine", "ask", "bounce", "wave"], ["Combine (+)", "Ask [E]", "Bounce", "Wave Only"])
 
 	# --- Tab 3: World ---
 	_add_setting_segmented(world_list, "Course Track", "Mount Numberland, Switchback GP, or Sky Coaster", "course_layout", ["classic", "grand-prix", "coaster"], ["Classic", "Grand Prix", "Coaster"])
@@ -2477,6 +2560,8 @@ func _build_settings_drawer() -> void:
 	done_b.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#22C55E"), Color("#FFFFFF"), 18, 2, 5))
 	done_b.pressed.connect(func() -> void: _close_settings_and_save())
 	outer_vb.add_child(done_b)
+	_settings_body_nodes.clear()
+	_settings_body_nodes.append_array([tab_track, _settings_scroll, done_b])
 
 
 func set_settings_tab(tab_key: String) -> void:
@@ -2579,12 +2664,44 @@ func set_voice_clip_status(count: int) -> void:
 
 
 func _close_settings_and_save() -> void:
+	set_settings_minimized(false)
 	var gd = get_node_or_null("/root/GameData")
 	if gd != null:
 		gd.save_settings()
 	_settings_drawer.visible = false
 	sync_from_settings()
 	settings_changed.emit()
+
+
+func is_settings_minimized() -> bool:
+	return _settings_minimized
+
+
+func set_settings_minimized(min_flag: bool) -> void:
+	_settings_minimized = min_flag
+	if is_instance_valid(_settings_drawer):
+		_settings_drawer.mouse_filter = Control.MOUSE_FILTER_IGNORE if min_flag else Control.MOUSE_FILTER_STOP
+	if is_instance_valid(_settings_dim):
+		_settings_dim.visible = not min_flag
+	for ctrl in _settings_body_nodes:
+		if is_instance_valid(ctrl):
+			ctrl.visible = not min_flag
+	if is_instance_valid(_settings_card):
+		if min_flag:
+			_settings_card.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+			_settings_card.offset_left = -320
+			_settings_card.offset_right = -14
+			_settings_card.offset_top = -82
+			_settings_card.offset_bottom = -14
+		else:
+			_settings_card.set_anchors_preset(Control.PRESET_RIGHT_WIDE)
+			_settings_card.offset_left = -456
+			_settings_card.offset_right = -14
+			_settings_card.offset_top = 14
+			_settings_card.offset_bottom = -14
+	if is_instance_valid(_settings_min_btn):
+		_settings_min_btn.text = "▲" if min_flag else "—"
+		_settings_min_btn.tooltip_text = "Restore Window [M]" if min_flag else "Minimize Window [M]"
 
 
 func _add_setting_card_shell(parent: VBoxContainer, title: String, desc: String) -> VBoxContainer:
@@ -3003,32 +3120,45 @@ func _build_pause_modal() -> void:
 	_pause_modal.visible = false
 	_root.add_child(_pause_modal)
 
-	var dim := ColorRect.new()
-	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
-	dim.color = Color(0.05, 0.10, 0.20, 0.50)
-	_pause_modal.add_child(dim)
+	_pause_dim = ColorRect.new()
+	_pause_dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_pause_dim.color = Color(0.05, 0.10, 0.20, 0.50)
+	_pause_modal.add_child(_pause_dim)
 
-	var card := PanelContainer.new()
-	card.set_anchors_preset(Control.PRESET_CENTER)
-	card.offset_left = -210
-	card.offset_right = 210
-	card.offset_top = -155
-	card.offset_bottom = 155
-	card.add_theme_stylebox_override("panel", _make_white_card_style(Color("#E2E8F0"), 28, 2, 8))
-	_pause_modal.add_child(card)
+	_pause_card = PanelContainer.new()
+	_pause_card.set_anchors_preset(Control.PRESET_CENTER)
+	_pause_card.offset_left = -210
+	_pause_card.offset_right = 210
+	_pause_card.offset_top = -170
+	_pause_card.offset_bottom = 170
+	_pause_card.add_theme_stylebox_override("panel", _make_white_card_style(Color("#E2E8F0"), 28, 2, 8))
+	_pause_modal.add_child(_pause_card)
 
 	var vb := VBoxContainer.new()
 	vb.alignment = BoxContainer.ALIGNMENT_CENTER
 	vb.add_theme_constant_override("separation", 12)
-	card.add_child(_pad_hv(vb, 24, 20))
+	_pause_card.add_child(_pad_hv(vb, 22, 16))
+
+	var hdr_hb := HBoxContainer.new()
+	hdr_hb.add_theme_constant_override("separation", 8)
+	vb.add_child(hdr_hb)
 
 	var lbl := Label.new()
 	lbl.text = "PAUSED"
-	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	lbl.add_theme_font_override("font", _font_display)
-	lbl.add_theme_font_size_override("font_size", 30)
+	lbl.add_theme_font_size_override("font_size", 28)
 	lbl.add_theme_color_override("font_color", Color("#0F172A"))
-	vb.add_child(lbl)
+	hdr_hb.add_child(lbl)
+
+	_pause_min_btn = _make_white_pill_button("—", 16, Vector2(38, 38))
+	_pause_min_btn.tooltip_text = "Minimize Pause [M]"
+	_pause_min_btn.pressed.connect(func() -> void: set_pause_minimized(not _pause_minimized))
+	hdr_hb.add_child(_pause_min_btn)
+
+	var close_p := _make_white_pill_button("✕", 16, Vector2(38, 38))
+	close_p.pressed.connect(func() -> void: pause_toggled.emit(false))
+	hdr_hb.add_child(close_p)
 
 	var res_b := Button.new()
 	res_b.text = "RESUME"
@@ -3055,6 +3185,9 @@ func _build_pause_modal() -> void:
 	quit_b.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#EF4444"), Color("#FFFFFF"), 18, 2, 4))
 	quit_b.pressed.connect(func() -> void: quit_to_title_pressed.emit())
 	vb.add_child(quit_b)
+
+	_pause_body_nodes.clear()
+	_pause_body_nodes.append_array([res_b, set_b, quit_b])
 
 
 func _build_photo_bar() -> void:
@@ -3379,17 +3512,17 @@ func _build_explore_hud() -> void:
 	_root.add_child(_explore_hud)
 
 	# --- TOP-LEFT: Explorer RPG Profile Card ---
-	var tl_vb := VBoxContainer.new()
-	tl_vb.set_anchors_preset(Control.PRESET_TOP_LEFT)
-	tl_vb.offset_left = 18
-	tl_vb.offset_top = 16
-	tl_vb.add_theme_constant_override("separation", 8)
-	tl_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_explore_hud.add_child(tl_vb)
+	_exp_tl_vb = VBoxContainer.new()
+	_exp_tl_vb.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	_exp_tl_vb.offset_left = 18
+	_exp_tl_vb.offset_top = 16
+	_exp_tl_vb.add_theme_constant_override("separation", 8)
+	_exp_tl_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_explore_hud.add_child(_exp_tl_vb)
 
 	var prof_card := PanelContainer.new()
 	prof_card.add_theme_stylebox_override("panel", _make_white_card_style(Color("#10B981"), 22, 3, 5))
-	tl_vb.add_child(prof_card)
+	_exp_tl_vb.add_child(prof_card)
 
 	var prof_vb := VBoxContainer.new()
 	prof_vb.add_theme_constant_override("separation", 8)
@@ -3484,7 +3617,7 @@ func _build_explore_hud() -> void:
 	# Biome Badge Pill + 2P Co-Op Status Pill
 	var biome_row := HBoxContainer.new()
 	biome_row.add_theme_constant_override("separation", 8)
-	tl_vb.add_child(biome_row)
+	_exp_tl_vb.add_child(biome_row)
 	var biome_pill := PanelContainer.new()
 	biome_pill.add_theme_stylebox_override("panel", _make_white_card_style(Color("#38BDF8"), 16, 2, 4))
 	_exp_biome_lbl = Label.new()
@@ -3518,7 +3651,7 @@ func _build_explore_hud() -> void:
 	_exp_team_combine_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#7C3AED"), Color("#FFFFFF"), 12, 2, 2))
 	_exp_team_combine_btn.pressed.connect(func() -> void: explore_team_combine_requested.emit())
 	p2_hb.add_child(_exp_team_combine_btn)
-	tl_vb.add_child(_exp_p2_pill)
+	_exp_tl_vb.add_child(_exp_p2_pill)
 
 	# --- TOP-RIGHT: Live Education Level Toggle + Home/Pause + Island Minimap ---
 	var tr_vb := VBoxContainer.new()
@@ -3553,11 +3686,18 @@ func _build_explore_hud() -> void:
 	exp_pause_b.pressed.connect(func() -> void: pause_toggled.emit(true))
 	tr_top_hb.add_child(exp_pause_b)
 
+	_exp_hud_toggle_btn = _make_white_pill_button("👁", 17, Vector2(46, 46))
+	_exp_hud_toggle_btn.tooltip_text = "Hide HUD Panels [H]"
+	_exp_hud_toggle_btn.pressed.connect(func() -> void: set_explore_hud_minimized(not _exp_hud_minimized))
+	tr_top_hb.add_child(_exp_hud_toggle_btn)
+
 	# Island Minimap Card
 	var mm_wrap := HBoxContainer.new()
 	mm_wrap.alignment = BoxContainer.ALIGNMENT_END
 	mm_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tr_vb.add_child(mm_wrap)
+	_exp_tr_hide_nodes.clear()
+	_exp_tr_hide_nodes.append_array([edu_pill_box, exp_home_b, exp_pause_b, mm_wrap])
 
 	var mm_card := PanelContainer.new()
 	mm_card.add_theme_stylebox_override("panel", _make_white_card_style(Color("#E2E8F0"), 22, 2, 5))
@@ -3580,19 +3720,19 @@ func _build_explore_hud() -> void:
 	mm_vb.add_child(_exp_dist_lbl)
 
 	# --- TOP-CENTER: Quest Solved / Level-Up Toast Banner ---
-	var toast_center := CenterContainer.new()
-	toast_center.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	toast_center.offset_left = -260
-	toast_center.offset_right = 260
-	toast_center.offset_top = 18
-	toast_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_explore_hud.add_child(toast_center)
+	_exp_toast_center = CenterContainer.new()
+	_exp_toast_center.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_exp_toast_center.offset_left = -260
+	_exp_toast_center.offset_right = 260
+	_exp_toast_center.offset_top = 18
+	_exp_toast_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_explore_hud.add_child(_exp_toast_center)
 
 	_exp_toast_panel = PanelContainer.new()
 	_exp_toast_panel.add_theme_stylebox_override("panel", _make_white_card_style(Color("#10B981"), 24, 3, 6))
 	_exp_toast_panel.visible = false
 	_exp_toast_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	toast_center.add_child(_exp_toast_panel)
+	_exp_toast_center.add_child(_exp_toast_panel)
 
 	var tvb := VBoxContainer.new()
 	tvb.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -3715,6 +3855,8 @@ func _build_explore_hud() -> void:
 	var hint_wrap := CenterContainer.new()
 	hint_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_exp_bot_action_bar.add_child(hint_wrap)
+	_exp_bot_hide_nodes.clear()
+	_exp_bot_hide_nodes.append_array([pad_fb_center, act_center, hint_wrap])
 
 	var hint_pill := PanelContainer.new()
 	hint_pill.add_theme_stylebox_override("panel", _make_pill_flat(Color(1, 1, 1, 0.88), 14))
@@ -3824,22 +3966,27 @@ func _build_explore_puzzle_modal() -> void:
 	modal_edu_box.add_child(_pad_hv(modal_edu_hb, 4, 4))
 	_populate_edu_pills(modal_edu_hb, _exp_modal_edu_btns, ["2–4", "4–6", "6–8"], 46, 28)
 
+	_exp_puz_min_btn = _make_white_pill_button("—", 16, Vector2(36, 36))
+	_exp_puz_min_btn.tooltip_text = "Minimize Window [M]"
+	_exp_puz_min_btn.pressed.connect(func() -> void: set_explore_puzzle_minimized(not _exp_puz_minimized))
+	hdr_hb.add_child(_exp_puz_min_btn)
+
 	var close_b := _make_white_pill_button("✕", 16, Vector2(36, 36))
 	close_b.pressed.connect(func() -> void: explore_close_puzzle.emit())
 	hdr_hb.add_child(close_b)
 
 	# Middle Row: Left Speech/Prompt + Right Interactive Visual Manipulative
-	var mid_hb := HBoxContainer.new()
-	mid_hb.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	mid_hb.add_theme_constant_override("separation", 14)
-	vb.add_child(mid_hb)
+	_exp_puz_mid_hb = HBoxContainer.new()
+	_exp_puz_mid_hb.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_exp_puz_mid_hb.add_theme_constant_override("separation", 14)
+	vb.add_child(_exp_puz_mid_hb)
 
 	var left_vb := VBoxContainer.new()
 	left_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	left_vb.size_flags_stretch_ratio = 1.05
 	left_vb.alignment = BoxContainer.ALIGNMENT_CENTER
 	left_vb.add_theme_constant_override("separation", 6)
-	mid_hb.add_child(left_vb)
+	_exp_puz_mid_hb.add_child(left_vb)
 
 	var greet_box := PanelContainer.new()
 	greet_box.add_theme_stylebox_override("panel", _make_pill_flat(Color("#F1F5F9"), 14))
@@ -3873,7 +4020,7 @@ func _build_explore_puzzle_modal() -> void:
 	vis_frame.size_flags_stretch_ratio = 1.35
 	vis_frame.custom_minimum_size = Vector2(0, 146)
 	vis_frame.add_theme_stylebox_override("panel", _make_setting_section_style())
-	mid_hb.add_child(vis_frame)
+	_exp_puz_mid_hb.add_child(vis_frame)
 
 	var vis_vb := VBoxContainer.new()
 	vis_vb.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -3894,9 +4041,9 @@ func _build_explore_puzzle_modal() -> void:
 	vis_vb.add_child(_exp_puz_manip_bar)
 
 	# Bottom Row: 4 Choice Buttons + Continue CTA
-	var ch_hb := HBoxContainer.new()
-	ch_hb.add_theme_constant_override("separation", 10)
-	vb.add_child(ch_hb)
+	_exp_puz_ch_hb = HBoxContainer.new()
+	_exp_puz_ch_hb.add_theme_constant_override("separation", 10)
+	vb.add_child(_exp_puz_ch_hb)
 	_exp_puz_choice_btns.clear()
 	for i in range(4):
 		var cb := Button.new()
@@ -3912,7 +4059,7 @@ func _build_explore_puzzle_modal() -> void:
 			var val: int = int(b_ref.get_meta("choice_val", 0))
 			explore_answer_puzzle.emit(val)
 		)
-		ch_hb.add_child(cb)
+		_exp_puz_ch_hb.add_child(cb)
 		_exp_puz_choice_btns.append(cb)
 
 	_exp_puz_continue_btn = Button.new()
@@ -3926,61 +4073,63 @@ func _build_explore_puzzle_modal() -> void:
 	_exp_puz_continue_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#34C759"), Color("#FFFFFF"), 18, 2, 5))
 	_exp_puz_continue_btn.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#22C55E"), Color("#FFFFFF"), 18, 2, 5))
 	_exp_puz_continue_btn.pressed.connect(func() -> void: explore_close_puzzle.emit())
-	ch_hb.add_child(_exp_puz_continue_btn)
+	_exp_puz_ch_hb.add_child(_exp_puz_continue_btn)
 
 
 func _build_explore_morph_modal() -> void:
 	_explore_morph_modal = Control.new()
 	_explore_morph_modal.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_explore_morph_modal.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_explore_morph_modal.visible = false
 	_explore_hud.add_child(_explore_morph_modal)
 
-	var dim := ColorRect.new()
-	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
-	dim.color = Color(0.05, 0.10, 0.20, 0.50)
-	_explore_morph_modal.add_child(dim)
-
-	var card := PanelContainer.new()
-	card.set_anchors_preset(Control.PRESET_CENTER)
-	card.offset_left = -330
-	card.offset_right = 330
-	card.offset_top = -245
-	card.offset_bottom = 245
-	card.add_theme_stylebox_override("panel", _make_white_card_style(Color("#A855F7"), 28, 4, 8))
-	_explore_morph_modal.add_child(card)
+	_exp_morph_card = PanelContainer.new()
+	_exp_morph_card.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	_exp_morph_card.offset_left = -360
+	_exp_morph_card.offset_right = 360
+	_exp_morph_card.offset_top = -436
+	_exp_morph_card.offset_bottom = -14
+	_exp_morph_card.add_theme_stylebox_override("panel", _make_white_card_style(Color("#A855F7"), 28, 4, 8))
+	_explore_morph_modal.add_child(_exp_morph_card)
 
 	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 14)
-	card.add_child(_pad_hv(vb, 22, 18))
+	vb.add_theme_constant_override("separation", 10)
+	_exp_morph_card.add_child(_pad_hv(vb, 20, 14))
 
 	var hdr_hb := HBoxContainer.new()
+	hdr_hb.add_theme_constant_override("separation", 8)
 	vb.add_child(hdr_hb)
 	var title := Label.new()
 	title.text = "✨ Magic Morph Pad (1 – 20)"
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.add_theme_font_override("font", _font_display)
-	title.add_theme_font_size_override("font_size", 24)
+	title.add_theme_font_size_override("font_size", 22)
 	title.add_theme_color_override("font_color", Color("#0F172A"))
 	hdr_hb.add_child(title)
 
-	var close_b := _make_white_pill_button("✕", 18, Vector2(40, 40))
+	_exp_morph_min_btn = _make_white_pill_button("—", 16, Vector2(38, 38))
+	_exp_morph_min_btn.tooltip_text = "Minimize Morph Pad [M]"
+	_exp_morph_min_btn.pressed.connect(func() -> void: set_explore_morph_minimized(not _exp_morph_minimized))
+	hdr_hb.add_child(_exp_morph_min_btn)
+
+	var close_b := _make_white_pill_button("✕", 16, Vector2(38, 38))
 	close_b.pressed.connect(func() -> void: explore_close_morph_pad.emit())
 	hdr_hb.add_child(close_b)
 
-	var sub := Label.new()
-	sub.text = "Pick any Numberblock 1 to 20 to transform right now!"
-	sub.add_theme_font_override("font", _font_body_bold)
-	sub.add_theme_font_size_override("font_size", 14)
-	sub.add_theme_color_override("font_color", Color("#475569"))
-	vb.add_child(sub)
+	_exp_morph_sub_lbl = Label.new()
+	_exp_morph_sub_lbl.text = "Pick any Numberblock 1 to 20 to transform right now!"
+	_exp_morph_sub_lbl.add_theme_font_override("font", _font_body_bold)
+	_exp_morph_sub_lbl.add_theme_font_size_override("font_size", 14)
+	_exp_morph_sub_lbl.add_theme_color_override("font_color", Color("#475569"))
+	vb.add_child(_exp_morph_sub_lbl)
 
-	var grid := GridContainer.new()
-	grid.columns = 5
-	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	grid.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	grid.add_theme_constant_override("h_separation", 10)
-	grid.add_theme_constant_override("v_separation", 10)
-	vb.add_child(grid)
+	_exp_morph_grid = GridContainer.new()
+	_exp_morph_grid.columns = 5
+	_exp_morph_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_exp_morph_grid.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_exp_morph_grid.add_theme_constant_override("h_separation", 8)
+	_exp_morph_grid.add_theme_constant_override("v_separation", 8)
+	vb.add_child(_exp_morph_grid)
 
 	_exp_morph_btns.clear()
 	for id_val in range(1, 21):
@@ -3989,13 +4138,13 @@ func _build_explore_morph_modal() -> void:
 		btn.text = "%d\n%s" % [id_val, str(spec.get("name", str(id_val)))]
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		btn.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		btn.custom_minimum_size = Vector2(96, 74)
+		btn.custom_minimum_size = Vector2(96, 66)
 		btn.focus_mode = Control.FOCUS_NONE
 		btn.add_theme_font_override("font", _font_display)
-		btn.add_theme_font_size_override("font_size", 16)
+		btn.add_theme_font_size_override("font_size", 15)
 		var pick_id: int = id_val
 		btn.pressed.connect(func() -> void: explore_morph_number.emit(pick_id))
-		grid.add_child(btn)
+		_exp_morph_grid.add_child(btn)
 		_exp_morph_btns[id_val] = btn
 
 
@@ -4071,7 +4220,7 @@ func update_explore_hud(data: Dictionary) -> void:
 		_exp_prompt_btn.text = prompt_lbl
 
 	if is_instance_valid(_exp_bot_action_bar):
-		_exp_bot_action_bar.visible = not _explore_puzzle_modal.visible
+		_exp_bot_action_bar.visible = not _explore_puzzle_modal.visible and not is_explore_morph_blocking()
 
 	var edu_lvl: String = str(data.get("education_level", "builder-4-6"))
 	_sync_edu_pill_group(_exp_hud_edu_btns, edu_lvl)
@@ -4125,6 +4274,8 @@ func show_explore_puzzle(puzzle: Dictionary, solved: bool = false, feedback: Str
 	if not is_instance_valid(_explore_puzzle_modal):
 		return
 	var p_id: String = str(puzzle.get("id", ""))
+	if not _explore_puzzle_modal.visible or p_id != _exp_puz_last_id:
+		set_explore_puzzle_minimized(false)
 	if p_id != _exp_puz_last_id or (not solved and feedback.is_empty()):
 		_exp_puz_last_id = p_id
 		_exp_puz_missed_vals.clear()
@@ -4224,6 +4375,7 @@ func get_explore_puzzle_choice_value(idx: int) -> int:
 
 
 func close_explore_puzzle() -> void:
+	set_explore_puzzle_minimized(false)
 	if is_instance_valid(_explore_puzzle_modal):
 		_explore_puzzle_modal.visible = false
 	if is_instance_valid(_exp_bot_action_bar):
@@ -4231,9 +4383,27 @@ func close_explore_puzzle() -> void:
 	set_explore_count_along_step(0, 0)
 
 
+func is_explore_puzzle_minimized() -> bool:
+	return _exp_puz_minimized
+
+
+func set_explore_puzzle_minimized(min_flag: bool) -> void:
+	_exp_puz_minimized = min_flag
+	if is_instance_valid(_exp_puz_mid_hb):
+		_exp_puz_mid_hb.visible = not min_flag
+	if is_instance_valid(_exp_puz_ch_hb):
+		_exp_puz_ch_hb.visible = not min_flag
+	if is_instance_valid(_exp_puz_card):
+		_exp_puz_card.offset_top = -78 if min_flag else -352
+	if is_instance_valid(_exp_puz_min_btn):
+		_exp_puz_min_btn.text = "▲" if min_flag else "—"
+		_exp_puz_min_btn.tooltip_text = "Restore Window [M]" if min_flag else "Minimize Window [M]"
+
+
 func open_explore_morph_pad(active_id: int) -> void:
 	if not is_instance_valid(_explore_morph_modal):
 		return
+	set_explore_morph_minimized(false)
 	_exp_morph_focus_id = clampi(active_id, 1, 20)
 	refresh_explore_morph_pad(active_id, _exp_morph_focus_id)
 	_explore_morph_modal.visible = true
@@ -4260,8 +4430,65 @@ func refresh_explore_morph_pad(active_id: int, focus_id: int) -> void:
 
 
 func close_explore_morph_pad() -> void:
+	set_explore_morph_minimized(false)
 	if is_instance_valid(_explore_morph_modal):
 		_explore_morph_modal.visible = false
+
+
+func is_explore_morph_minimized() -> bool:
+	return _exp_morph_minimized
+
+
+func is_explore_morph_blocking() -> bool:
+	return is_explore_morph_open() and not _exp_morph_minimized
+
+
+func set_explore_morph_minimized(min_flag: bool) -> void:
+	_exp_morph_minimized = min_flag
+	if is_instance_valid(_exp_morph_sub_lbl):
+		_exp_morph_sub_lbl.visible = not min_flag
+	if is_instance_valid(_exp_morph_grid):
+		_exp_morph_grid.visible = not min_flag
+	if is_instance_valid(_exp_morph_card):
+		if min_flag:
+			_exp_morph_card.offset_left = -240
+			_exp_morph_card.offset_right = 240
+			_exp_morph_card.offset_top = -76
+			_exp_morph_card.offset_bottom = -14
+		else:
+			_exp_morph_card.offset_left = -360
+			_exp_morph_card.offset_right = 360
+			_exp_morph_card.offset_top = -436
+			_exp_morph_card.offset_bottom = -14
+	if is_instance_valid(_exp_morph_min_btn):
+		_exp_morph_min_btn.text = "▲" if min_flag else "—"
+		_exp_morph_min_btn.tooltip_text = "Restore Morph Pad [M]" if min_flag else "Minimize Morph Pad [M]"
+	if is_instance_valid(_exp_bot_action_bar) and is_instance_valid(_explore_puzzle_modal):
+		_exp_bot_action_bar.visible = not _explore_puzzle_modal.visible and not is_explore_morph_blocking()
+
+
+func is_explore_hud_minimized() -> bool:
+	return _exp_hud_minimized
+
+
+func set_explore_hud_minimized(min_flag: bool) -> void:
+	_exp_hud_minimized = min_flag
+	if is_instance_valid(_exp_tl_vb):
+		_exp_tl_vb.visible = not min_flag
+	if is_instance_valid(_exp_toast_center) and min_flag:
+		_exp_toast_center.visible = false
+	elif is_instance_valid(_exp_toast_center):
+		_exp_toast_center.visible = true
+	for ctrl in _exp_tr_hide_nodes:
+		if is_instance_valid(ctrl):
+			ctrl.visible = not min_flag
+	for ctrl in _exp_bot_hide_nodes:
+		if is_instance_valid(ctrl):
+			ctrl.visible = not min_flag
+	if is_instance_valid(_exp_hud_toggle_btn):
+		_exp_hud_toggle_btn.text = "👁 Show UI" if min_flag else "👁"
+		_exp_hud_toggle_btn.custom_minimum_size = Vector2(124, 46) if min_flag else Vector2(46, 46)
+		_exp_hud_toggle_btn.tooltip_text = "Show HUD Panels [H]" if min_flag else "Hide HUD Panels [H]"
 
 
 func _rebuild_explore_puzzle_visual(puzzle: Dictionary) -> void:

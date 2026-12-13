@@ -9383,6 +9383,218 @@ button.nb-vis-array-dims.is-clickable {
   }
 }
 
+/* ==========================================================================
+   v3.4.1 Minimizable Windows, Non-Blacking Morph Dock & Clean-View HUD
+   ========================================================================== */
+.nb-settings-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.nb-settings-backdrop.is-minimized {
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  align-items: flex-end;
+  pointer-events: none;
+}
+
+.nb-settings-drawer.is-minimized {
+  pointer-events: auto;
+  width: min(320px, calc(100vw - 24px - var(--safe-left) - var(--safe-right)));
+  max-height: none;
+  padding: 9px 14px;
+  border-radius: 20px;
+  gap: 0;
+}
+
+.nb-settings-drawer.is-minimized > :not(.nb-settings-head) {
+  display: none !important;
+}
+
+.nb-settings-drawer.is-minimized .nb-settings-head {
+  cursor: pointer;
+}
+
+.nb-settings-drawer.is-minimized .nb-settings-title {
+  font-size: 1.05rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nb-explore-minimize-btn {
+  flex-shrink: 0;
+}
+
+.nb-explore-min-summary {
+  display: none;
+}
+
+.nb-explore-dialogue-dock.is-minimized .nb-explore-puzzle-card {
+  width: min(540px, 100%);
+  max-height: none;
+  padding: 8px 14px;
+  border-radius: 20px;
+  gap: 0;
+}
+
+.nb-explore-puzzle-card.is-minimized > :not(.nb-explore-modal-head) {
+  display: none !important;
+}
+
+.nb-explore-puzzle-card.is-minimized .nb-explore-speaker-wrap {
+  cursor: pointer;
+}
+
+.nb-explore-puzzle-card.is-minimized .nb-explore-speaker-role,
+.nb-explore-puzzle-card.is-minimized .nb-explore-speak-btn,
+.nb-explore-puzzle-card.is-minimized .nb-explore-modal-edu {
+  display: none !important;
+}
+
+.nb-explore-puzzle-card.is-minimized .nb-explore-speaker-badge {
+  width: 38px;
+  height: 38px;
+  min-width: 38px;
+  padding: 2px;
+  justify-content: center;
+}
+
+.nb-explore-puzzle-card.is-minimized .nb-explore-speaker-tower {
+  display: none;
+}
+
+.nb-explore-puzzle-card.is-minimized .nb-explore-min-summary {
+  display: block;
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--nb-ink-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: min(300px, 46vw);
+}
+
+.nb-explore-morph-dock {
+  z-index: 43;
+}
+
+.nb-explore-morph-dock .nb-explore-morph-card {
+  pointer-events: auto;
+  width: min(640px, 100%);
+  max-height: min(72dvh, 540px);
+  padding: 14px 18px;
+  gap: 10px;
+  border-radius: 24px;
+}
+
+.nb-explore-morph-dock.is-minimized .nb-explore-morph-card {
+  width: min(440px, 100%);
+  max-height: none;
+  padding: 8px 14px;
+  border-radius: 20px;
+  gap: 0;
+}
+
+.nb-explore-morph-card.is-minimized > :not(.nb-explore-modal-head) {
+  display: none !important;
+}
+
+.nb-explore-morph-card.is-minimized .nb-explore-morph-title-wrap {
+  cursor: pointer;
+}
+
+.nb-explore-morph-card.is-minimized .nb-explore-morph-sub {
+  display: none !important;
+}
+
+.nb-explore-morph-card.is-minimized .nb-explore-morph-current {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  font-size: 1.1rem;
+  border-radius: 10px;
+  border-width: 2.5px;
+}
+
+.nb-explore-morph-card.is-minimized .nb-explore-morph-title {
+  font-size: 1.05rem;
+}
+
+.nb-explore-modal-backdrop.is-minimized {
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  align-items: flex-end;
+  pointer-events: none;
+}
+
+.nb-explore-pause-card.is-minimized {
+  pointer-events: auto;
+  width: min(360px, 100%);
+  max-height: none;
+  padding: 8px 14px;
+  border-radius: 20px;
+  gap: 0;
+  text-align: left;
+}
+
+.nb-explore-pause-card.is-minimized > :not(.nb-explore-pause-head) {
+  display: none !important;
+}
+
+.nb-explore-pause-card.is-minimized .nb-explore-pause-head {
+  cursor: pointer;
+}
+
+.nb-explore-pause-card.is-minimized .nb-explore-pause-title {
+  font-size: 1.05rem;
+}
+
+.nb-explore-hud-toggle-btn {
+  width: auto;
+  min-width: 44px;
+  padding: 0 10px;
+  gap: 6px;
+}
+
+.nb-explore-hud-toggle-lbl {
+  display: none;
+  font-family: var(--nb-font-display);
+  font-weight: 700;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.nb-explore-root.is-hud-minimized .nb-explore-hud-toggle-btn {
+  background: linear-gradient(180deg, #4dd0e1 0%, #00897b 100%);
+  color: #ffffff;
+  border-color: #ffffff;
+  padding: 0 12px;
+}
+
+.nb-explore-root.is-hud-minimized .nb-explore-hud-toggle-lbl {
+  display: inline;
+}
+
+.nb-explore-root.is-hud-minimized .nb-explore-top-right {
+  margin-left: auto;
+}
+
+.nb-explore-root.is-hud-minimized .nb-explore-profile,
+.nb-explore-root.is-hud-minimized .nb-explore-edu-toggle,
+.nb-explore-root.is-hud-minimized .nb-explore-utility-row > :not(.nb-explore-hud-toggle-btn),
+.nb-explore-root.is-hud-minimized .nb-explore-minimap-wrap,
+.nb-explore-root.is-hud-minimized .nb-explore-toast,
+.nb-explore-root.is-hud-minimized .nb-explore-pad-feedback,
+.nb-explore-root.is-hud-minimized .nb-explore-controls-row,
+.nb-explore-root.is-hud-minimized .nb-explore-kbd-hint {
+  display: none !important;
+}
+
 @media (max-width: 640px) {
   .nb-explore-root {
     padding:
@@ -9625,6 +9837,19 @@ button.nb-vis-array-dims.is-clickable {
   .nb-vis-tf-tray.is-five:not(.nb-manip-tf-tray) {
     grid-template-columns: repeat(5, 36px);
     grid-template-rows: 36px;
+  }
+
+  .nb-explore-root.is-hud-minimized .nb-explore-top-right {
+    width: auto;
+  }
+
+  .nb-explore-dialogue-dock.is-minimized .nb-explore-puzzle-card,
+  .nb-explore-morph-dock.is-minimized .nb-explore-morph-card {
+    padding: 8px 12px;
+  }
+
+  .nb-explore-puzzle-card.is-minimized .nb-explore-min-summary {
+    max-width: 44vw;
   }
 }
 

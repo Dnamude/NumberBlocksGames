@@ -30,6 +30,7 @@ type SimWithExplore = GameSimulation & {
   closeExplorePuzzle?: () => void;
   morphExploreNumber?: (target: NumberblockId) => void;
   closeExploreMorphPad?: () => void;
+  setExploreMorphMinimized?: (minimized: boolean) => void;
   setExploreEducationLevel?: (level: EducationLevel) => void;
   splitExploreNumber?: () => void;
   cycleExploreSuperRectangle?: () => void;
@@ -175,6 +176,19 @@ function loadSavedSettings(): ParentSettings {
     ) {
       merged.educationLevel = DEFAULT_PARENT_SETTINGS.educationLevel;
     }
+    merged.exploreRoamingCount =
+      typeof rawParsed.exploreRoamingCount === 'number' &&
+      Number.isFinite(rawParsed.exploreRoamingCount)
+        ? Math.max(0, Math.min(20, Math.round(rawParsed.exploreRoamingCount)))
+        : DEFAULT_PARENT_SETTINGS.exploreRoamingCount;
+    if (
+      merged.exploreBuddyCollision !== 'combine' &&
+      merged.exploreBuddyCollision !== 'ask' &&
+      merged.exploreBuddyCollision !== 'bounce' &&
+      merged.exploreBuddyCollision !== 'wave'
+    ) {
+      merged.exploreBuddyCollision = DEFAULT_PARENT_SETTINGS.exploreBuddyCollision;
+    }
     return merged;
   } catch {
     return { ...DEFAULT_PARENT_SETTINGS };
@@ -304,6 +318,9 @@ function bootstrap(): void {
     onExploreCloseMorphPad: () => {
       sound.unlock();
       sim?.closeExploreMorphPad?.();
+    },
+    onExploreMorphMinimizedChange: (minimized) => {
+      sim?.setExploreMorphMinimized?.(minimized);
     },
     onExploreSetEducationLevel: (level) => {
       sound.unlock();

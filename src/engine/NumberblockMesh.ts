@@ -6,7 +6,6 @@ import { BlockOffset, NumberblockId, NumberblockLayoutOverride } from '../types/
 import {
   createBorderedBlockTexture,
   createDiceFaceTexture,
-  createNumberBadgeTexture,
   createNumberlingSprite,
 } from '../utils/textures';
 
@@ -211,7 +210,6 @@ export class NumberblockRig {
   private readonly blockBaseColors: number[] = [];
   private highlightedIndex: number | null = null;
   private readonly detailLevel: 'hero' | 'grid';
-  private static readonly rearBadgeTexCache = new Map<string, THREE.CanvasTexture>();
 
   private usePhysical(): boolean {
     return this.detailLevel === 'hero' && !isSoftwareGpuDetected();
@@ -1619,42 +1617,18 @@ export class NumberblockRig {
     rowCount: number,
     torsoBackZ: number
   ): void {
-    const s = this.blockSize;
-
-    // 1. Crisp rear Numberling badge on -Z back face of the top center block
-    const badgeSize = s * (topSpanCols >= 2 ? 0.72 : 0.68);
-    const badgeCacheKey = `${id}|${primaryColor}|${accentColor}`;
-    let badgeTex = NumberblockRig.rearBadgeTexCache.get(badgeCacheKey);
-    if (!badgeTex) {
-      badgeTex = createNumberBadgeTexture(id, primaryColor, accentColor);
-      badgeTex.userData.sharedCached = true;
-      NumberblockRig.rearBadgeTexCache.set(badgeCacheKey, badgeTex);
-    }
-    const badgeMat = this.toyMat({
-      color: '#FFFFFF',
-      map: badgeTex,
-      transparent: true,
-      alphaTest: 0.08,
-      clearcoat: 0.62,
-      roughness: 0.2,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-    });
-    const badgeMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(badgeSize, badgeSize),
-      badgeMat
-    );
-    badgeMesh.position.set(topCenterX, topCenterY, topBackZ);
-    badgeMesh.rotation.y = Math.PI;
-    badgeMesh.userData.skipAO = true;
-    this.bodyGroup.add(badgeMesh);
+    void primaryColor;
+    void accentColor;
+    void topSpanCols;
 
     if (this.detailLevel !== 'hero') return;
 
-    // 2. Signature 3D rear accents visible from behind for hero Numberblocks
+    const s = this.blockSize;
+
+    // Signature strictly -Z back-only accents that preserve 360° countable block seams
     switch (id) {
       case 3: {
-        // Red circus Juggler Trio scarf + trailing tails + 3 rear buttons on -Z
+        // Three's 3 neat red & gold trio buttons flush on -Z (one per yellow block, no front collar)
         const redMat = this.toyMat({
           color: '#E53935',
           clearcoat: 0.6,
@@ -1665,41 +1639,12 @@ export class NumberblockRig {
           clearcoat: 0.65,
           roughness: 0.2,
         });
-        const scarfY = Math.min(this.totalHeight - s * 1.15, s * 1.85);
-        const scarfCollar = new THREE.Mesh(
-          new THREE.BoxGeometry(torsoCols * s + s * 0.08, s * 0.14, s * 1.04),
-          redMat
-        );
-        scarfCollar.position.set(0, scarfY, 0);
-        this.bodyGroup.add(scarfCollar);
 
-        for (const side of [-1, 1]) {
-          const tailGroup = new THREE.Group();
-          tailGroup.position.set(side * s * 0.14, scarfY - s * 0.06, torsoBackZ - s * 0.03);
-          tailGroup.rotation.z = side * 0.22;
-          tailGroup.rotation.x = 0.12;
-
-          const tail = new THREE.Mesh(
-            new RoundedBoxGeometry(s * 0.15, s * 0.44, s * 0.05, 2, s * 0.015),
-            redMat
-          );
-          tail.position.y = -s * 0.22;
-          tailGroup.add(tail);
-
-          const tip = new THREE.Mesh(
-            new THREE.SphereGeometry(s * 0.068, 10, 10),
-            goldMat
-          );
-          tip.position.y = -s * 0.46;
-          tailGroup.add(tip);
-
-          this.bodyGroup.add(tailGroup);
-        }
-
-        const btnHeights = [s * 0.42, s * 0.92, s * 1.38];
+        const btnHeights =
+          rowCount >= 3 ? [s * 0.5, s * 1.5, s * 2.5] : [s * 0.42, s * 0.92, s * 1.38];
         for (const by of btnHeights) {
           const btn = new THREE.Mesh(
-            new THREE.CylinderGeometry(s * 0.072, s * 0.072, s * 0.045, 14),
+            new THREE.CylinderGeometry(s * 0.072, s * 0.072, s * 0.032, 14),
             redMat
           );
           btn.rotation.x = Math.PI / 2;
@@ -1707,99 +1652,47 @@ export class NumberblockRig {
           this.bodyGroup.add(btn);
 
           const rim = new THREE.Mesh(
-            new THREE.TorusGeometry(s * 0.07, s * 0.014, 6, 14),
+            new THREE.TorusGeometry(s * 0.07, s * 0.013, 6, 14),
             goldMat
           );
-          rim.position.set(0, by, torsoBackZ - s * 0.036);
+          rim.position.set(0, by, torsoBackZ - s * 0.03);
           this.bodyGroup.add(rim);
         }
         break;
       }
 
       case 4: {
-        // Square green ranger backpack & belt buckle on -Z
+        // Sleek compact dark-green square crest + light-mint inner square flush on -Z center-back
         const darkGreenMat = this.toyMat({
           color: '#1B5E20',
           clearcoat: 0.55,
           roughness: 0.24,
-        });
-        const packGreenMat = this.toyMat({
-          color: '#2E7D32',
-          clearcoat: 0.52,
-          roughness: 0.26,
         });
         const mintBadgeMat = this.toyMat({
           color: '#A5D6A7',
           clearcoat: 0.65,
           roughness: 0.2,
         });
-        const buckleGoldMat = this.toyMat({
-          color: '#FFD54F',
-          clearcoat: 0.72,
-          roughness: 0.18,
-          metalness: 0.25,
-        });
 
-        const beltY = rowCount >= 2 ? s * 0.52 : s * 0.28;
-        const belt = new THREE.Mesh(
-          new RoundedBoxGeometry(torsoCols * s + s * 0.08, s * 0.16, s * 1.05, 2, s * 0.03),
+        const crestY = rowCount >= 2 ? s * 1.0 : s * 0.5;
+        const crestOuter = new THREE.Mesh(
+          new RoundedBoxGeometry(s * 0.34, s * 0.34, s * 0.035, 2, s * 0.018),
           darkGreenMat
         );
-        belt.position.set(0, beltY, 0);
-        this.bodyGroup.add(belt);
+        crestOuter.position.set(0, crestY, torsoBackZ - s * 0.018);
+        this.bodyGroup.add(crestOuter);
 
-        const buckleOuter = new THREE.Mesh(
-          new RoundedBoxGeometry(s * 0.28, s * 0.22, s * 0.07, 2, s * 0.02),
-          buckleGoldMat
-        );
-        buckleOuter.position.set(0, beltY, torsoBackZ - s * 0.035);
-        this.bodyGroup.add(buckleOuter);
-
-        const buckleInner = new THREE.Mesh(
-          new RoundedBoxGeometry(s * 0.15, s * 0.12, s * 0.08, 2, s * 0.015),
-          darkGreenMat
-        );
-        buckleInner.position.set(0, beltY, torsoBackZ - s * 0.042);
-        this.bodyGroup.add(buckleInner);
-
-        const packW = Math.min(torsoCols * s * 0.58, s * 1.02);
-        const packH = rowCount >= 2 ? s * 0.6 : s * 0.44;
-        const packX = rowCount === 1 ? -s * 0.92 : 0;
-        const packY = rowCount >= 2 ? s * 0.62 : s * 0.46;
-        const packGroup = new THREE.Group();
-        packGroup.position.set(packX, packY, torsoBackZ - s * 0.12);
-
-        const packBody = new THREE.Mesh(
-          new RoundedBoxGeometry(packW, packH, s * 0.24, 3, s * 0.05),
-          packGreenMat
-        );
-        packGroup.add(packBody);
-
-        const packFlap = new THREE.Mesh(
-          new RoundedBoxGeometry(packW * 1.02, packH * 0.34, s * 0.26, 2, s * 0.04),
-          darkGreenMat
-        );
-        packFlap.position.set(0, packH * 0.32, -s * 0.01);
-        packGroup.add(packFlap);
-
-        const packPatch = new THREE.Mesh(
-          new RoundedBoxGeometry(packW * 0.38, packW * 0.38, s * 0.05, 2, s * 0.02),
+        const crestInner = new THREE.Mesh(
+          new RoundedBoxGeometry(s * 0.18, s * 0.18, s * 0.042, 2, s * 0.012),
           mintBadgeMat
         );
-        packPatch.position.set(0, -packH * 0.06, -s * 0.12);
-        packGroup.add(packPatch);
-
-        this.bodyGroup.add(packGroup);
+        crestInner.position.set(0, crestY, torsoBackZ - s * 0.022);
+        this.bodyGroup.add(crestInner);
         break;
       }
 
       case 5: {
-        // Azure star badge / capelet flutter on -Z
-        const azureMat = this.toyMat({
-          color: '#0288D1',
-          clearcoat: 0.58,
-          roughness: 0.24,
-        });
+        // Crisp sculpted red-and-gold 5-point star badge strictly flush on -Z (no cape/collar)
         const redTrimMat = this.toyMat({
           color: '#E53935',
           clearcoat: 0.6,
@@ -1813,110 +1706,53 @@ export class NumberblockRig {
           roughness: 0.18,
         });
 
-        const collarY = Math.max(s * 1.5, this.totalHeight - s * 1.05);
-        const collar = new THREE.Mesh(
-          new RoundedBoxGeometry(torsoCols * s + s * 0.06, s * 0.14, s * 1.02, 2, s * 0.03),
-          redTrimMat
-        );
-        collar.position.set(0, collarY, 0);
-        this.bodyGroup.add(collar);
-
-        const capeGroup = new THREE.Group();
-        capeGroup.position.set(0, collarY - s * 0.04, torsoBackZ - s * 0.03);
-        capeGroup.rotation.x = -0.18;
-
-        const capeH = Math.min(s * 1.65, Math.max(s * 0.9, this.totalHeight * 0.36));
-        const capeW = Math.max(s * 0.88, torsoCols * s * 0.9);
-        const capeMesh = new THREE.Mesh(
-          new RoundedBoxGeometry(capeW, capeH, s * 0.06, 2, s * 0.025),
-          azureMat
-        );
-        capeMesh.position.y = -capeH * 0.5;
-        capeGroup.add(capeMesh);
-
-        const starGeo = new THREE.ExtrudeGeometry(createStarShape(s * 0.21, s * 0.095, 5), {
-          depth: s * 0.04,
+        const starY = Math.max(s * 0.5, Math.min(this.totalHeight - s * 1.5, s * 2.5));
+        const starGeo = new THREE.ExtrudeGeometry(createStarShape(s * 0.2, s * 0.09, 5), {
+          depth: s * 0.035,
           bevelEnabled: true,
-          bevelThickness: s * 0.008,
-          bevelSize: s * 0.008,
+          bevelThickness: s * 0.007,
+          bevelSize: s * 0.007,
           bevelSegments: 2,
         });
         starGeo.center();
         const starBadge = new THREE.Mesh(starGeo, redTrimMat);
-        starBadge.position.set(0, -capeH * 0.45, -s * 0.04);
+        starBadge.position.set(0, starY, torsoBackZ - s * 0.025);
         starBadge.rotation.y = Math.PI;
-        capeGroup.add(starBadge);
+        this.bodyGroup.add(starBadge);
 
-        const starPip = new THREE.Mesh(new THREE.SphereGeometry(s * 0.065, 10, 10), goldMat);
-        starPip.position.set(0, -capeH * 0.45, -s * 0.06);
-        capeGroup.add(starPip);
-
-        this.bodyGroup.add(capeGroup);
+        const starPip = new THREE.Mesh(new THREE.SphereGeometry(s * 0.06, 10, 10), goldMat);
+        starPip.position.set(0, starY, torsoBackZ - s * 0.04);
+        this.bodyGroup.add(starPip);
         break;
       }
 
       case 7: {
-        // Vertical 7-color rainbow stripe ribbon down -Z back
-        const rainbowHex = [
-          '#E53935',
-          '#FB8C00',
-          '#FDD835',
-          '#43A047',
-          '#29B6F6',
-          '#5C6BC0',
-          '#AB47BC',
-        ];
-        const whiteBackMat = this.toyMat({
-          color: '#FFFFFF',
-          clearcoat: 0.62,
-          roughness: 0.2,
+        // Compact golden lucky-star pin strictly flush on -Z on top violet block (blocks stay uncovered)
+        const goldMat = this.toyMat({
+          color: '#FFD54F',
+          emissive: '#FF8F00',
+          emissiveIntensity: 0.22,
+          clearcoat: 0.78,
+          roughness: 0.18,
+          metalness: 0.25,
         });
-        const ribbonTop = Math.max(s * 0.85, this.totalHeight - s * 1.06);
-        const ribbonBottom = s * 0.24;
-        const ribbonH = Math.max(s * 0.7, ribbonTop - ribbonBottom);
-        const ribbonCenterY = (ribbonTop + ribbonBottom) * 0.5;
-        const ribbonW = s * 0.64;
-
-        const backing = new THREE.Mesh(
-          new RoundedBoxGeometry(ribbonW, ribbonH, s * 0.045, 2, s * 0.015),
-          whiteBackMat
-        );
-        backing.position.set(0, ribbonCenterY, torsoBackZ - s * 0.015);
-        this.bodyGroup.add(backing);
-
-        const stripeW = (ribbonW * 0.84) / rainbowHex.length;
-        const startX = -stripeW * (rainbowHex.length - 1) * 0.5;
-        for (let i = 0; i < rainbowHex.length; i++) {
-          const stripeMat = this.toyMat({
-            color: rainbowHex[i],
-            clearcoat: 0.65,
-            roughness: 0.2,
-          });
-          const stripe = new THREE.Mesh(
-            new THREE.BoxGeometry(stripeW * 0.92, ribbonH * 0.94, s * 0.03),
-            stripeMat
-          );
-          stripe.position.set(
-            startX + i * stripeW,
-            ribbonCenterY,
-            torsoBackZ - s * 0.034
-          );
-          this.bodyGroup.add(stripe);
-        }
-
-        // Cute flared ribbon tail at bottom of back
-        const tailRibbon = new THREE.Mesh(
-          new RoundedBoxGeometry(ribbonW * 0.92, s * 0.22, s * 0.04, 2, s * 0.012),
-          whiteBackMat
-        );
-        tailRibbon.position.set(0, ribbonBottom - s * 0.08, torsoBackZ - s * 0.06);
-        tailRibbon.rotation.x = -0.35;
-        this.bodyGroup.add(tailRibbon);
+        const starGeo = new THREE.ExtrudeGeometry(createStarShape(s * 0.19, s * 0.085, 5), {
+          depth: s * 0.032,
+          bevelEnabled: true,
+          bevelThickness: s * 0.006,
+          bevelSize: s * 0.006,
+          bevelSegments: 2,
+        });
+        starGeo.center();
+        const starPin = new THREE.Mesh(starGeo, goldMat);
+        starPin.position.set(topCenterX, topCenterY, topBackZ - s * 0.022);
+        starPin.rotation.y = Math.PI;
+        this.bodyGroup.add(starPin);
         break;
       }
 
       case 10: {
-        // Sleek twin red-white Space Rocket thrusters + swept fins on -Z back
+        // Sleek twin red-white Space Rocket thrusters tucked cleanly on -Z back
         const redMat = this.toyMat({
           color: '#E53935',
           clearcoat: 0.68,
@@ -1937,25 +1773,25 @@ export class NumberblockRig {
 
         const wideLowLayout = rowCount <= 2 && torsoCols >= 4;
         const spreadX = wideLowLayout
-          ? s * 0.88
+          ? s * 0.82
           : torsoCols >= 2
-            ? s * 0.46
-            : s * 0.32;
+            ? s * 0.44
+            : s * 0.3;
         const mountY = wideLowLayout
           ? s * 0.92
           : Math.min(this.totalHeight - s * 1.35, s * 1.65);
-        const thrusterScale = wideLowLayout ? 0.8 : 1.0;
+        const thrusterScale = wideLowLayout ? 0.76 : 0.92;
 
         const connector = new THREE.Mesh(
-          new RoundedBoxGeometry(spreadX * 2, s * 0.16 * thrusterScale, s * 0.1, 2, s * 0.03),
+          new RoundedBoxGeometry(spreadX * 2, s * 0.15 * thrusterScale, s * 0.09, 2, s * 0.028),
           whiteMat
         );
-        connector.position.set(0, mountY, torsoBackZ - s * 0.04);
+        connector.position.set(0, mountY, torsoBackZ - s * 0.035);
         this.bodyGroup.add(connector);
 
         for (const side of [-1, 1]) {
           const rocket = new THREE.Group();
-          rocket.position.set(side * spreadX, mountY, torsoBackZ - s * 0.13);
+          rocket.position.set(side * spreadX, mountY, torsoBackZ - s * 0.11);
           rocket.scale.setScalar(thrusterScale);
 
           const body = new THREE.Mesh(
@@ -1985,7 +1821,6 @@ export class NumberblockRig {
           noseTip.position.y = s * 0.62;
           rocket.add(noseTip);
 
-          // Sleek swept aerodynamic delta fin on outer & back side
           const outerFin = new THREE.Mesh(
             new RoundedBoxGeometry(s * 0.22, s * 0.34, s * 0.045, 2, s * 0.012),
             redMat
@@ -2025,7 +1860,7 @@ export class NumberblockRig {
       }
 
       case 12: {
-        // Golden Rectangle Array belt clasp on -Z
+        // Sleek compact golden Super-Rectangle Array clasp strictly flush on -Z
         const goldGlowMat = this.toyMat({
           color: '#FFD54F',
           emissive: '#FFAB00',
@@ -2042,23 +1877,23 @@ export class NumberblockRig {
         const beltY = Math.max(s * 0.85, this.totalHeight * 0.4);
 
         const claspPlate = new THREE.Mesh(
-          new RoundedBoxGeometry(s * 0.54, s * 0.32, s * 0.08, 2, s * 0.025),
+          new RoundedBoxGeometry(s * 0.46, s * 0.28, s * 0.055, 2, s * 0.02),
           goldGlowMat
         );
-        claspPlate.position.set(0, beltY, torsoBackZ - s * 0.045);
+        claspPlate.position.set(0, beltY, torsoBackZ - s * 0.03);
         this.bodyGroup.add(claspPlate);
 
         // 3x2 golden-framed Rectangle Array pips on rear clasp
         for (let r = 0; r < 2; r++) {
           for (let c = 0; c < 3; c++) {
             const pip = new THREE.Mesh(
-              new RoundedBoxGeometry(s * 0.11, s * 0.09, s * 0.04, 1, s * 0.012),
+              new RoundedBoxGeometry(s * 0.095, s * 0.08, s * 0.035, 1, s * 0.01),
               orangePipMat
             );
             pip.position.set(
-              (c - 1) * s * 0.145,
-              beltY + (r - 0.5) * s * 0.125,
-              torsoBackZ - s * 0.08
+              (c - 1) * s * 0.125,
+              beltY + (r - 0.5) * s * 0.105,
+              torsoBackZ - s * 0.052
             );
             this.bodyGroup.add(pip);
           }
@@ -2275,22 +2110,18 @@ export class NumberblockRig {
       entry.mesh.position.x = entry.baseX + pupilShiftX;
     }
 
-    // Periodic blinking (~3.2s cycle) + expressive face states + subtle eye curiosity yaw/tilt
+    // Periodic blinking (~3.2s cycle) + expressive face states (keep eyes flush with front block face)
     const blinkCycle = (t % 3.2) / 3.2;
     const isBlinking = blinkCycle > 0.94;
     const blinkAmount = isBlinking
       ? Math.sin(((blinkCycle - 0.94) / 0.06) * Math.PI)
       : 0;
-    const eyeYaw = this.currentLookYaw * 0.16;
-    const eyeTiltZ = -this.currentLookYaw * 0.05;
-    const eyePopZ = Math.abs(this.currentLookYaw) * 0.032 * s;
 
     if (animState === 'sneeze') {
       for (const eyeGrp of this.eyeGroups) {
         eyeGrp.scale.set(1.06, 0.14, 1);
-        eyeGrp.rotation.y = eyeYaw;
-        eyeGrp.rotation.z = eyeTiltZ;
-        eyeGrp.position.z = eyePopZ;
+        eyeGrp.rotation.set(0, 0, 0);
+        eyeGrp.position.z = 0;
       }
       for (const lid of this.eyelids) {
         lid.scale.y = 0.14;
@@ -2298,9 +2129,8 @@ export class NumberblockRig {
     } else if (animState === 'bump') {
       for (const eyeGrp of this.eyeGroups) {
         eyeGrp.scale.set(1.12, 1.16, 1);
-        eyeGrp.rotation.y = eyeYaw;
-        eyeGrp.rotation.z = eyeTiltZ;
-        eyeGrp.position.z = eyePopZ;
+        eyeGrp.rotation.set(0, 0, 0);
+        eyeGrp.position.z = 0;
       }
       for (const lid of this.eyelids) {
         lid.scale.y = 0.02;
@@ -2308,9 +2138,8 @@ export class NumberblockRig {
     } else {
       for (const eyeGrp of this.eyeGroups) {
         eyeGrp.scale.set(1, 1, 1);
-        eyeGrp.rotation.y = eyeYaw;
-        eyeGrp.rotation.z = eyeTiltZ;
-        eyeGrp.position.z = eyePopZ;
+        eyeGrp.rotation.set(0, 0, 0);
+        eyeGrp.position.z = 0;
       }
       for (const lid of this.eyelids) {
         lid.scale.y = 0.05 + blinkAmount * 0.95;

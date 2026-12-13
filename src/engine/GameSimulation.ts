@@ -129,6 +129,9 @@ interface ActiveDramaSequence {
   grantBoost: boolean;
   boostDuration: number;
   transformAt: number;
+  isExplore?: boolean;
+  buddyNum?: NumberblockId;
+  explorePrevNum?: NumberblockId;
 }
 
 interface DramaActorFlight {
@@ -404,6 +407,7 @@ export class GameSimulation {
   private explorePuzzleFeedback: string | null = null;
   private explorePuzzleCloseTimer: number | null = null;
   private exploreMorphPadOpen = false;
+  private exploreMorphMinimized = false;
   private exploreActivePrompt: ExplorePromptAction | null = null;
   private exploreRecentToast: ExploreQuestToast | null = null;
   private exploreToastTimer = 0;
@@ -909,7 +913,8 @@ export class GameSimulation {
     }
 
     if (this.mode === 'explore') {
-      if (this.exploreActivePuzzle || this.exploreMorphPadOpen || !this.exploreWorld) {
+      const morphBlocking = this.exploreMorphPadOpen && !this.exploreMorphMinimized;
+      if (this.exploreActivePuzzle || morphBlocking || !this.exploreWorld) {
         return;
       }
       const activePos = this.exploreOnFoot ? this.explorePlayerPos : this.exploreKartPos;
@@ -1301,6 +1306,8 @@ export class GameSimulation {
     const prevCourse = this.settings.courseLayout;
     const prevAbilities = this.settings.racerAbilities;
     const prevEduLevel = this.settings.educationLevel;
+    const prevExploreRoaming = this.settings.exploreRoamingCount;
+    const prevExploreCollision = this.settings.exploreBuddyCollision;
 
     this.settings = { ...settings };
     this.sound.updateSettings(this.settings);
@@ -1308,6 +1315,24 @@ export class GameSimulation {
 
     if (prevEduLevel !== settings.educationLevel && this.mode === 'explore' && this.screen === 'playing') {
       this.setExploreEducationLevel(settings.educationLevel);
+    }
+
+    if (this.exploreWorld) {
+      if (prevExploreRoaming !== settings.exploreRoamingCount) {
+        this.exploreWorld.setRoamingBuddyCount(settings.exploreRoamingCount);
+      }
+      if (prevExploreCollision !== settings.exploreBuddyCollision) {
+        this.exploreWorld.setBuddyCollisionMode(settings.exploreBuddyCollision);
+      }
+      if (
+        this.mode === 'explore' &&
+        this.screen === 'playing' &&
+        (prevExploreRoaming !== settings.exploreRoamingCount ||
+          prevExploreCollision !== settings.exploreBuddyCollision)
+      ) {
+        this.updateExploreProximityPrompt();
+        this.syncHudImmediate();
+      }
     }
 
     if (!settings.racerAbilities) {
@@ -6283,10 +6308,11 @@ export class GameSimulation {
     spinVel: THREE.Vector3;
     colorHex: string;
     sample: { right: THREE.Vector3; tangent: THREE.Vector3 };
+    anchorPos?: THREE.Vector3;
   }): void {
     const actorMode = params.kind === 'leap-in' ? 'leap' : 'pop';
     const mesh = createPoppedNumberblockActor(params.id, actorMode);
-    const anchor = this.playerKart.group.position;
+    const anchor = params.anchorPos ?? this.playerKart.group.position;
     mesh.position
       .copy(anchor)
       .addScaledVector(params.sample.right, params.startOffset.x)
@@ -6458,10 +6484,143 @@ export class GameSimulation {
 
   private cancelDramaSequence(): void {
     if (!this.activeDrama) return;
+    const prev = this.activeDrama;
     this.activeDrama = null;
+    if (prev.isExplore && !prev.transformed && !this.disposed && this.mode === 'explore' && this.screen === 'playing') {
+      this.morphExploreNumber(prev.targetId, { silentSpeech: true });
+    }
     this.sound.setDramaSlowMo(false);
     this.sceneManager.setBloomBoost(false);
     this.ui.hideDramaCutscene();
+  }
+
+  private triggerExploreCombineDrama(
+    prev: NumberblockId,
+    buddyNum: NumberblockId,
+    nextId: NumberblockId,
+    buddyWorldPos: THREE.Vector3,
+    activePos: THREE.Vector3,
+    activeHeading: number
+  ): void {
+    const nextSpec = NUMBERBLOCK_SPECS[nextId];
+    const buddySpec = NUMBERBLOCK_SPECS[buddyNum];
+    const event: MathEventPayload = {
+      left: prev,
+      operator: '+',
+      right: buddyNum,
+      result: nextId,
+      title: `${prev} + ${buddyNum} = ${nextId}!`,
+      subtitle: `${prev} plus ${buddyNum} equals ${nextId}!`,
+      voiceLine: `${prev} plus ${buddyNum} makes ${nextId}!`,
+      color: nextSpec.primaryColor,
+      dramatic: true,
+    };
+
+    const fwd = new THREE.Vector3(Math.sin(activeHeading), 0, Math.cos(activeHeading)).normalize();
+    const right = new THREE.Vector3(-fwd.z, 0, fwd.x).normalize();
+
+    const dx = buddyWorldPos.x - activePos.x;
+    const dz = buddyWorldPos.z - activePos.z;
+    let relRight = dx * right.x + dz * right.z;
+    let relFwd = dx * fwd.x + dz * fwd.z;
+    const sideSign: 1 | -1 = relRight >= 0 ? 1 : -1;
+    if (Math.hypot(relRight, relFwd) < 1.2) {
+      relRight = sideSign * 2.5;
+      relFwd = 2.4;
+    } else if (Math.abs(relRight) < 1.1) {
+      relRight = sideSign * 1.8;
+    }
+
+    this.cancelDramaSequence();
+    const duration = 1.85;
+    const transformAt = 0.85;
+
+    this.activeDrama = {
+      elapsed: 0,
+      duration,
+      event,
+      targetId: nextId,
+      transformed: false,
+      revealed: false,
+      sideSign,
+      poppedCount: 0,
+      poppedColor: buddySpec.primaryColor,
+      isSubtraction: false,
+      grantBoost: false,
+      boostDuration: 0,
+      transformAt,
+      isExplore: true,
+      buddyNum,
+      explorePrevNum: prev,
+    };
+
+    this.sound.setDramaSlowMo(true);
+    this.sound.playDramaWhoosh();
+    this.sound.speakEquation(prev, '+', buddyNum, nextId);
+    this.sceneManager.setBloomBoost(true);
+    this.sceneManager.triggerCameraShake(0.22, 0.22);
+    this.particles.emitDramaShockwave(activePos, nextSpec.primaryColor);
+    this.ui.showDramaCutscene(event);
+    this.ui.setSpeedLines(false);
+
+    this.spawnDramaFlight({
+      id: buddyNum,
+      kind: 'leap-in',
+      duration: transformAt,
+      startOffset: new THREE.Vector3(relRight, 0.45, relFwd),
+      endOffset: new THREE.Vector3(0, this.exploreOnFoot ? 1.05 : 1.75, 0.05),
+      arcHeight: 2.75,
+      spinVel: new THREE.Vector3(1.1, sideSign * 7.6, -sideSign * 2.1),
+      colorHex: buddySpec.primaryColor,
+      sample: { right, tangent: fwd },
+      anchorPos: activePos,
+    });
+  }
+
+  private stepExploreDrama(dt: number): number {
+    const drama = this.activeDrama;
+    if (!drama || !drama.isExplore) return dt;
+
+    drama.elapsed += dt;
+    const progress = THREE.MathUtils.clamp(drama.elapsed / drama.duration, 0, 1);
+    const activePos = this.exploreOnFoot ? this.explorePlayerPos : this.exploreKartPos;
+
+    if (!drama.transformed && drama.elapsed >= drama.transformAt) {
+      drama.transformed = true;
+      this.morphExploreNumber(drama.targetId, { silentSpeech: true });
+      if (this.exploreOnFoot && this.explorePlayerGrounded) {
+        this.explorePlayerVy = 5.6;
+        this.explorePlayerGrounded = false;
+      }
+      this.playerKart.triggerHappyHop();
+      this.playerKart.triggerTransformFlash(drama.event.color);
+      this.sceneManager.triggerCameraShake(0.28, 0.24);
+      this.sound.playCombineMagic();
+      this.particles.emitDramaShockwave(activePos, drama.event.color);
+      this.particles.emitTapPop(activePos, drama.event.color);
+      this.updateExploreProximityPrompt();
+      this.syncHudImmediate();
+    }
+
+    const revealAt = Math.min(1.02, drama.duration * 0.56);
+    if (!drama.revealed && drama.elapsed >= revealAt) {
+      drama.revealed = true;
+      this.sound.playDramaReveal();
+      this.particles.emitConfetti(activePos, 44);
+      this.particles.emitMathMagic(activePos, drama.event.color, 30);
+    }
+
+    if (drama.elapsed >= drama.duration) {
+      this.cancelDramaSequence();
+      this.syncHudImmediate();
+      return dt;
+    }
+
+    if (progress < 0.78) {
+      return dt * 0.14;
+    }
+    const ramp = (progress - 0.78) / 0.22;
+    return dt * THREE.MathUtils.lerp(0.14, 1.0, ramp * ramp);
   }
 
   private setCommentary(line: string): void {
@@ -6613,8 +6772,14 @@ export class GameSimulation {
     this.setTitleKartsVisible(false);
 
     if (!this.exploreWorld) {
-      this.exploreWorld = new ExploreWorld();
+      this.exploreWorld = new ExploreWorld(
+        this.settings.exploreRoamingCount,
+        this.settings.exploreBuddyCollision
+      );
       this.sceneManager.scene.add(this.exploreWorld.root);
+    } else {
+      this.exploreWorld.setRoamingBuddyCount(this.settings.exploreRoamingCount);
+      this.exploreWorld.setBuddyCollisionMode(this.settings.exploreBuddyCollision);
     }
     this.exploreWorldIsTitlePreview = true;
 
@@ -6688,6 +6853,8 @@ export class GameSimulation {
   }
 
   private teardownExploreWorld(): void {
+    this.cancelDramaSequence();
+    this.clearDramaFlights();
     this.clearExplorePuzzleTimer();
     this.stopExploreCountAlong();
     if (this.exploreWorld) {
@@ -6733,6 +6900,7 @@ export class GameSimulation {
     this.exploreLayoutCols = undefined;
     this.exploreLayoutRows = undefined;
     this.exploreMorphPadOpen = false;
+    this.exploreMorphMinimized = false;
     this.exploreHopAnim = null;
     this.exploreActivePrompt = null;
     this.exploreRecentToast = null;
@@ -6753,12 +6921,19 @@ export class GameSimulation {
     const reuseDiorama = Boolean(this.exploreWorld && this.exploreWorldIsTitlePreview);
     if (!reuseDiorama) {
       this.teardownExploreWorld();
-      this.exploreWorld = new ExploreWorld();
+      this.exploreWorld = new ExploreWorld(
+        this.settings.exploreRoamingCount,
+        this.settings.exploreBuddyCollision
+      );
       this.sceneManager.scene.add(this.exploreWorld.root);
     } else {
+      this.cancelDramaSequence();
+      this.clearDramaFlights();
       this.clearExplorePuzzleTimer();
       this.stopExploreCountAlong();
       this.exploreWorldIsTitlePreview = false;
+      this.exploreWorld!.setRoamingBuddyCount(this.settings.exploreRoamingCount);
+      this.exploreWorld!.setBuddyCollisionMode(this.settings.exploreBuddyCollision);
     }
 
     this.exploreXp = 0;
@@ -6877,6 +7052,7 @@ export class GameSimulation {
     this.explorePuzzleSolved = false;
     this.explorePuzzleFeedback = null;
     this.exploreMorphPadOpen = false;
+    this.exploreMorphMinimized = false;
     this.exploreHopAnim = null;
     this.exploreRecentToast = null;
     this.exploreToastTimer = 0;
@@ -7064,25 +7240,14 @@ export class GameSimulation {
 
     const prev = this.currentNumber;
     const nextId = clampNumberblockId(prev + buddyNum);
-    this.morphExploreNumber(nextId, { silentSpeech: true });
+    const activePos = this.exploreOnFoot ? this.explorePlayerPos : this.exploreKartPos;
+    const activeHeading = this.exploreOnFoot ? this.explorePlayerHeading : this.exploreKartHeading;
+    const buddyWorldPos = new THREE.Vector3(
+      consumed.x,
+      this.exploreWorld.sampleTerrainHeight(consumed.x, consumed.z),
+      consumed.z
+    );
 
-    if (this.exploreOnFoot && this.explorePlayerGrounded) {
-      this.explorePlayerVy = 6.2;
-      this.explorePlayerGrounded = false;
-    }
-    this.playerKart.triggerHappyHop();
-    this.particles.emitConfetti(this.explorePlayerPos, 32);
-    this.particles.emitTapPop(
-      this.explorePlayerPos,
-      NUMBERBLOCK_SPECS[nextId].primaryColor
-    );
-    this.sound.playCombineMagic();
-    this.sound.speakCharacter(
-      nextId,
-      `${prev} plus ${buddyNum} makes ${nextId}!`,
-      undefined,
-      'high'
-    );
     this.setCommentary(`${prev} + ${buddyNum} = ${nextId}!`);
     this.exploreRecentToast = {
       id: `combine-${prev}-${buddyNum}-${Math.round(this.elapsedTime * 10)}`,
@@ -7092,8 +7257,42 @@ export class GameSimulation {
       stars: 0,
       accentHex: NUMBERBLOCK_SPECS[nextId].primaryColor,
     };
-    this.exploreToastTimer = 2.6;
+    this.exploreToastTimer = 2.8;
     this.grantExploreXp(10);
+
+    if (this.settings.dramaticSlowMo) {
+      this.triggerExploreCombineDrama(
+        prev,
+        buddyNum,
+        nextId,
+        buddyWorldPos,
+        activePos,
+        activeHeading
+      );
+      this.updateExploreProximityPrompt();
+      this.syncHudImmediate();
+      return;
+    }
+
+    this.morphExploreNumber(nextId, { silentSpeech: true });
+
+    if (this.exploreOnFoot && this.explorePlayerGrounded) {
+      this.explorePlayerVy = 6.2;
+      this.explorePlayerGrounded = false;
+    }
+    this.playerKart.triggerHappyHop();
+    this.particles.emitConfetti(activePos, 32);
+    this.particles.emitTapPop(
+      activePos,
+      NUMBERBLOCK_SPECS[nextId].primaryColor
+    );
+    this.sound.playCombineMagic();
+    this.sound.speakCharacter(
+      nextId,
+      `${prev} plus ${buddyNum} makes ${nextId}!`,
+      undefined,
+      'high'
+    );
     this.updateExploreProximityPrompt();
     this.syncHudImmediate();
   }
@@ -7349,7 +7548,8 @@ export class GameSimulation {
   }
 
   private updateExploreProximityPrompt(): void {
-    if (!this.exploreWorld || this.exploreActivePuzzle || this.exploreMorphPadOpen || this.exploreHopAnim) {
+    const morphBlocking = this.exploreMorphPadOpen && !this.exploreMorphMinimized;
+    if (!this.exploreWorld || this.exploreActivePuzzle || morphBlocking || this.exploreHopAnim) {
       this.exploreActivePrompt = null;
       return;
     }
@@ -7413,10 +7613,14 @@ export class GameSimulation {
       return;
     }
 
-    // 4. Nearby Combine Buddy on foot (within 3.8m)
-    if (this.exploreOnFoot) {
+    // 4. Nearby Combine Buddy (in combine or ask modes, on foot or in kart)
+    if (
+      this.settings.exploreBuddyCollision === 'combine' ||
+      this.settings.exploreBuddyCollision === 'ask'
+    ) {
       let bestBuddyIdx = -1;
-      let bestBuddyDistSq = 3.8 * 3.8;
+      const maxRange = this.exploreOnFoot ? 3.8 : 4.4;
+      let bestBuddyDistSq = maxRange * maxRange;
       let bestBuddyNum: NumberblockId = 1;
       for (let i = 0; i < this.exploreWorld.buddies.length; i++) {
         const b = this.exploreWorld.buddies[i];
@@ -7483,7 +7687,8 @@ export class GameSimulation {
 
   private tryExploreJump(): void {
     if (this.mode !== 'explore' || this.screen !== 'playing' || this.paused) return;
-    if (this.exploreHopAnim || this.exploreActivePuzzle || this.exploreMorphPadOpen) return;
+    const morphBlocking = this.exploreMorphPadOpen && !this.exploreMorphMinimized;
+    if (this.exploreHopAnim || this.exploreActivePuzzle || morphBlocking) return;
 
     if (this.exploreOnFoot) {
       if (this.explorePlayerGrounded) {
@@ -7520,6 +7725,11 @@ export class GameSimulation {
       return;
     }
 
+    let exploreSimDt = dt;
+    if (this.activeDrama?.isExplore) {
+      exploreSimDt = this.stepExploreDrama(dt);
+    }
+
     if (this.exploreToastTimer > 0) {
       this.exploreToastTimer = Math.max(0, this.exploreToastTimer - dt);
       if (this.exploreToastTimer === 0) {
@@ -7551,17 +7761,19 @@ export class GameSimulation {
     this.explorePrevInteractPressed = interactDown;
     this.explorePrevSummonPressed = summonDown;
 
-    if (morphStepVal !== 0 && this.explorePrevMorphStep === 0 && !this.exploreActivePuzzle) {
+    const dramaBlocking = Boolean(this.activeDrama?.isExplore);
+    if (morphStepVal !== 0 && this.explorePrevMorphStep === 0 && !this.exploreActivePuzzle && !dramaBlocking) {
       const nextId = ((this.currentNumber - 1 + morphStepVal + 20) % 20) + 1;
       this.morphExploreNumber(nextId as NumberblockId);
     }
     this.explorePrevMorphStep = morphStepVal;
 
-    if (summonJustPressed && this.exploreOnFoot && !this.exploreActivePuzzle && !this.exploreMorphPadOpen) {
+    const morphBlocking = this.exploreMorphPadOpen && !this.exploreMorphMinimized;
+    if (summonJustPressed && this.exploreOnFoot && !this.exploreActivePuzzle && !morphBlocking && !dramaBlocking) {
       this.summonExploreKart();
     }
 
-    if (interactJustPressed && !this.exploreActivePuzzle && !this.exploreHopAnim) {
+    if (interactJustPressed && !this.exploreActivePuzzle && !this.exploreHopAnim && !dramaBlocking) {
       this.triggerExploreInteract();
     }
 
@@ -7619,8 +7831,12 @@ export class GameSimulation {
         this.updateExploreProximityPrompt();
         this.syncHudImmediate();
       }
-    } else if (this.exploreActivePuzzle || this.exploreMorphPadOpen) {
-      // Gently coast to rest during dialogue / morph studio
+    } else if (
+      this.exploreActivePuzzle ||
+      (this.exploreMorphPadOpen && !this.exploreMorphMinimized) ||
+      dramaBlocking
+    ) {
+      // Gently coast to rest during dialogue / morph studio / slow-mo combine drama
       this.explorePlayerSpeed = 0;
       this.exploreKartSpeed = THREE.MathUtils.lerp(
         this.exploreKartSpeed,
@@ -7630,7 +7846,15 @@ export class GameSimulation {
       this.sound.updateKartMotion(0, false, false);
 
       if (this.exploreOnFoot && this.explorePlayerRig) {
-        this.explorePlayerRig.update(dt, this.elapsedTime, resolveExploreAnimState('happy'), 0);
+        const heroState = dramaBlocking
+          ? (this.activeDrama?.transformed ? 'celebrate' : resolveExploreAnimState('happy'))
+          : resolveExploreAnimState('happy');
+        this.explorePlayerRig.update(
+          dramaBlocking ? exploreSimDt : dt,
+          this.elapsedTime,
+          heroState,
+          0
+        );
       }
     } else {
       // Live 360-degree movement!
@@ -8016,17 +8240,65 @@ export class GameSimulation {
         }
       }
 
-      // On-foot Combine Buddies auto-merge check (2.1m radius after 1.2s spawn immunity)
-      if (this.exploreOnFoot) {
+      // 4-mode Wandering/Split Buddy bump check (on foot & in kart)
+      if (!this.activeDrama) {
+        const hitRadius = this.exploreOnFoot ? 2.15 : 2.75;
+        const collisionMode = this.settings.exploreBuddyCollision;
         for (let i = 0; i < this.exploreWorld.buddies.length; i++) {
           const b = this.exploreWorld.buddies[i];
           if (!b || b.consumed || !b.active || !b.rig.group.visible) continue;
           if (this.isExploreBuddyInImmunity(b)) continue;
           const buddyNum = clampNumberblockId(b.numberId);
-          if (this.currentNumber + buddyNum > 20) continue;
-          const dist = Math.hypot(this.explorePlayerPos.x - b.x, this.explorePlayerPos.z - b.z);
-          if (dist <= 2.1) {
-            this.combineWithExploreBuddy(i, buddyNum);
+          const dist = Math.hypot(activePos.x - b.x, activePos.z - b.z);
+          if (dist > hitRadius) continue;
+
+          if (collisionMode === 'combine') {
+            if (this.currentNumber + buddyNum <= 20) {
+              this.combineWithExploreBuddy(i, buddyNum);
+              break;
+            }
+          } else if (collisionMode === 'ask') {
+            // Handled via proximity [E] Combine prompt without auto-merging on contact
+            break;
+          } else if (collisionMode === 'bounce') {
+            const awayX = b.x - activePos.x;
+            const awayZ = b.z - activePos.z;
+            if (this.exploreWorld.bounceBuddy(i, awayX, awayZ)) {
+              this.exploreBuddyImmunityMap.set(b, this.elapsedTime + 1.2);
+              if (this.exploreOnFoot) {
+                if (this.explorePlayerGrounded) {
+                  this.explorePlayerVy = 7.2;
+                  this.explorePlayerGrounded = false;
+                }
+              } else {
+                this.exploreKartSpeed =
+                  -Math.sign(this.exploreKartSpeed || 1) *
+                  Math.max(5.5, Math.abs(this.exploreKartSpeed) * 0.45);
+                this.exploreKartVy = Math.max(this.exploreKartVy, 5.2);
+                this.exploreKartGrounded = false;
+                this.playerKart.triggerHappyHop();
+              }
+              this.sound.playJump();
+              this.particles.emitTapPop(
+                this.exploreTempVecA.set(b.x, b.y + 0.8, b.z),
+                NUMBERBLOCK_SPECS[buddyNum].primaryColor
+              );
+              this.sceneManager.triggerCameraShake(0.14, 0.16);
+              this.setCommentary(`Boing! Bounced off ${NUMBERBLOCK_SPECS[buddyNum].name}!`);
+              break;
+            }
+          } else if (collisionMode === 'wave') {
+            this.exploreBuddyImmunityMap.set(b, this.elapsedTime + 2.4);
+            b.pickupCooldown = 2.0;
+            b.isWaving = true;
+            b.greetCooldown = 4.0;
+            this.sound.playCountNote(buddyNum);
+            this.particles.emitMathMagic(
+              this.exploreTempVecA.set(b.x, b.y + 1.0, b.z),
+              NUMBERBLOCK_SPECS[buddyNum].primaryColor,
+              10
+            );
+            this.setCommentary(`${NUMBERBLOCK_SPECS[buddyNum].name} waves hello!`);
             break;
           }
         }
@@ -8061,19 +8333,23 @@ export class GameSimulation {
       this.exploreKartPos.y -
         this.exploreWorld.sampleTerrainHeight(this.exploreKartPos.x, this.exploreKartPos.z)
     );
-    const kartAnimState: NumberblockAnimState = this.exploreOnFoot
-      ? 'idle'
-      : !this.exploreKartGrounded
-        ? 'airborne'
-        : this.exploreKartBoostTimer > 0
-          ? 'boost'
-          : this.exploreKartDriftTimer > 0.1
-            ? 'drift'
-            : Math.abs(this.exploreKartSpeed) > 1.5
-              ? 'racing'
-              : 'idle';
+    const kartAnimState: NumberblockAnimState = this.activeDrama?.isExplore
+      ? this.activeDrama.transformed
+        ? 'celebrate'
+        : 'idle'
+      : this.exploreOnFoot
+        ? 'idle'
+        : !this.exploreKartGrounded
+          ? 'airborne'
+          : this.exploreKartBoostTimer > 0
+            ? 'boost'
+            : this.exploreKartDriftTimer > 0.1
+              ? 'drift'
+              : Math.abs(this.exploreKartSpeed) > 1.5
+                ? 'racing'
+                : 'idle';
     this.playerKart.update(
-      dt,
+      exploreSimDt,
       this.elapsedTime,
       this.exploreOnFoot ? 0 : this.exploreKartSpeed,
       this.exploreOnFoot ? 0 : this.exploreSteerVisual,
@@ -8084,11 +8360,20 @@ export class GameSimulation {
 
     // Update ExploreWorld (NPCs, chests, fountains, morph pad, weight pads, bounce pads, buddies, dialogue ring)
     const activePos = this.exploreOnFoot ? this.explorePlayerPos : this.exploreKartPos;
+    const activeHeading = this.exploreOnFoot
+      ? this.explorePlayerHeading
+      : this.exploreKartHeading;
+    if (this.dramaFlights.length > 0) {
+      const fwd = this.exploreTempVecA.set(Math.sin(activeHeading), 0, Math.cos(activeHeading)).normalize();
+      const right = this.exploreTempVecB.set(-fwd.z, 0, fwd.x).normalize();
+      this.updateDramaFlights(dt, activePos, right, fwd);
+    }
+
     const dialogueHighlightPos = this.exploreActivePuzzle
       ? (this.exploreActivePuzzleTarget?.worldPos ?? null)
       : null;
     this.exploreWorld.update(
-      dt,
+      exploreSimDt,
       this.elapsedTime,
       activePos,
       this.exploreOnFoot,
@@ -8102,10 +8387,7 @@ export class GameSimulation {
       }
     );
 
-    // Update smooth 3rd-person camera (with over-the-shoulder two-shot when talking to an NPC!)
-    const activeHeading = this.exploreOnFoot
-      ? this.explorePlayerHeading
-      : this.exploreKartHeading;
+    // Update smooth 3rd-person camera (with Hero Bullet-Time Drama Focus or NPC two-shot!)
     const camSpeedRatio = this.exploreOnFoot
       ? THREE.MathUtils.clamp(Math.abs(this.explorePlayerSpeed) / 11, 0, 1)
       : THREE.MathUtils.clamp(Math.abs(this.exploreKartSpeed) / 28, 0, 1.25);
@@ -8114,14 +8396,48 @@ export class GameSimulation {
         ? this.exploreActivePuzzleTarget.worldPos
         : null;
 
-    this.sceneManager.setExploreCameraFollow(
-      dt,
-      activePos,
-      activeHeading,
-      camSpeedRatio,
-      this.exploreOnFoot,
-      dialoguePos
-    );
+    if (this.activeDrama?.isExplore) {
+      const fwd = this.exploreTempVecA.set(Math.sin(activeHeading), 0, Math.cos(activeHeading)).normalize();
+      const dramaProgress = THREE.MathUtils.clamp(
+        this.activeDrama.elapsed / this.activeDrama.duration,
+        0,
+        1
+      );
+      const focusTarget = this.exploreTempVecB.copy(activePos);
+      focusTarget.y += this.exploreOnFoot ? 0.65 : 0.85;
+      this.sceneManager.setCameraDramaFocus(
+        focusTarget,
+        fwd,
+        dramaProgress,
+        dt,
+        this.activeDrama.sideSign
+      );
+      this.bokehVisualFactor = THREE.MathUtils.lerp(
+        this.bokehVisualFactor,
+        0.82,
+        1 - Math.exp(-8 * dt)
+      );
+      const focusDist = this.sceneManager.camera.position.distanceTo(focusTarget);
+      this.sceneManager.setCinemaParams(0, focusDist, this.bokehVisualFactor);
+    } else {
+      if (this.bokehVisualFactor > 0.005) {
+        this.bokehVisualFactor = THREE.MathUtils.lerp(
+          this.bokehVisualFactor,
+          0,
+          1 - Math.exp(-8 * dt)
+        );
+        const focusDist = this.sceneManager.camera.position.distanceTo(activePos);
+        this.sceneManager.setCinemaParams(0, focusDist, this.bokehVisualFactor);
+      }
+      this.sceneManager.setExploreCameraFollow(
+        dt,
+        activePos,
+        activeHeading,
+        camSpeedRatio,
+        this.exploreOnFoot,
+        dialoguePos
+      );
+    }
     this.sceneManager.updateEnvironment(dt, this.elapsedTime, activePos);
 
     this.hudSyncTimer += dt;
@@ -8144,6 +8460,7 @@ export class GameSimulation {
     }
 
     this.exploreMorphPadOpen = false;
+    this.exploreMorphMinimized = false;
 
     if (this.exploreOnFoot) {
       const dist = Math.hypot(
@@ -8273,7 +8590,8 @@ export class GameSimulation {
       !this.exploreWorld ||
       this.paused ||
       this.exploreHopAnim ||
-      this.exploreActivePuzzle
+      this.exploreActivePuzzle ||
+      Boolean(this.activeDrama?.isExplore)
     ) {
       return;
     }
@@ -8318,6 +8636,7 @@ export class GameSimulation {
 
     if (prompt.kind === 'morph-pad') {
       this.exploreMorphPadOpen = true;
+      this.exploreMorphMinimized = false;
       this.sound.playCombineMagic();
       this.sound.speakCharacter(
         'announcer',
@@ -8644,9 +8963,19 @@ export class GameSimulation {
       this.exploreModalClosedAtMs = performance.now();
     }
     this.exploreMorphPadOpen = false;
+    this.exploreMorphMinimized = false;
     if (this.mode === 'explore' && this.screen === 'playing') {
       this.updateExploreProximityPrompt();
       this.syncHudImmediate();
+    }
+  }
+
+  public setExploreMorphMinimized(minimized: boolean): void {
+    if (this.disposed) return;
+    if (this.exploreMorphMinimized === minimized) return;
+    this.exploreMorphMinimized = minimized;
+    if (this.mode === 'explore' && this.screen === 'playing') {
+      this.updateExploreProximityPrompt();
     }
   }
 
@@ -8794,6 +9123,17 @@ export class GameSimulation {
     });
 
     const curSpec = NUMBERBLOCK_SPECS[this.currentNumber];
+    let nearestBuddyPos: { x: number; z: number; numberId: NumberblockId } | undefined;
+    let nearestBuddyDistSq = Infinity;
+    for (let i = 0; i < this.exploreWorld.buddies.length; i++) {
+      const b = this.exploreWorld.buddies[i];
+      if (!b || b.consumed || !b.active || !b.rig.group.visible) continue;
+      const dSq = (activePos.x - b.x) ** 2 + (activePos.z - b.z) ** 2;
+      if (dSq < nearestBuddyDistSq) {
+        nearestBuddyDistSq = dSq;
+        nearestBuddyPos = { x: b.x, z: b.z, numberId: b.numberId };
+      }
+    }
 
     return {
       active: this.screen === 'playing',
@@ -8843,6 +9183,9 @@ export class GameSimulation {
       countAlongActive: this.exploreCountAlongActive,
       countAlongStep: this.exploreCountAlongStep,
       countAlongTotal: this.exploreCountAlongTotal,
+      roamingBuddyCount: this.exploreWorld.getActiveBuddyCount(),
+      dramaActive: Boolean(this.activeDrama?.isExplore),
+      nearestBuddyPos,
     };
   }
 }

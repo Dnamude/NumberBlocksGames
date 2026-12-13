@@ -31,6 +31,8 @@ var _transform_at: float = 0.54
 var _transformed: bool = false
 
 var _target_vehicle: JoltVehicleController = null
+var _target_node: Node3D = null
+var _on_transform_cb: Callable = Callable()
 var _left_id: int = 4
 var _right_id: int = 1
 var _result_id: int = 5
@@ -184,10 +186,21 @@ func is_camera_hijacked() -> bool:
 	return _active and _hijack_camera
 
 
+func _get_target_node() -> Node3D:
+	if is_instance_valid(_target_vehicle):
+		return _target_vehicle
+	if is_instance_valid(_target_node):
+		return _target_node
+	return null
+
+
 func abort() -> void:
 	_clear_drama_nodes()
 	_active = false
 	_hijack_camera = false
+	_target_vehicle = null
+	_target_node = null
+	_on_transform_cb = Callable()
 	if is_instance_valid(_pcam_drama) and _pcam_drama.priority != 0:
 		_pcam_drama.priority = 0
 	Engine.time_scale = 1.0
@@ -198,15 +211,106 @@ func abort() -> void:
 		_audio.set_drama_duck(false)
 
 
+func trigger_explore_drama(payload: Dictionary) -> void:
+	var tnode: Node3D = payload.get("target_node") as Node3D
+	if tnode == null or not is_instance_valid(tnode):
+		return
+
+	if _active:
+		if not _transformed:
+			if is_instance_valid(_target_vehicle):
+				_target_vehicle.set_racer_number(_result_id, _is_sub)
+			elif _on_transform_cb.is_valid():
+				_on_transform_cb.call(_result_id)
+		_clear_drama_nodes()
+
+	var split_screen: bool = bool(payload.get("split_screen", false))
+	var dramatic_setting: bool = bool(payload.get("dramatic", true))
+	var left_v: int = clampi(int(payload.get("left", 4)), 1, 20)
+	var right_v: int = clampi(int(payload.get("right", 1)), 1, 20)
+	var res_v: int = clampi(int(payload.get("result", left_v + right_v)), 1, 20)
+	var color: Color = payload.get("color", Color("#22C55E")) as Color
+	var cb_v: Variant = payload.get("on_transform", Callable())
+
+	_target_vehicle = null
+	_target_node = tnode
+	_on_transform_cb = cb_v if cb_v is Callable else Callable()
+	_left_id = left_v
+	_right_id = right_v
+	_result_id = res_v
+	_op_str = "+"
+	_is_sub = false
+	_cam_side = -_cam_side
+	_grant_boost = false
+	_boost_dur = 0.0
+	_drama_color = color
+	_transformed = false
+	_burst_spawned = false
+	_real_elapsed = 0.0
+	_last_usec = Time.get_ticks_usec()
+
+	_use_slowmo = dramatic_setting and (not split_screen)
+	_hijack_camera = _use_slowmo and (_hero_cam != null)
+	_real_duration = 1.85 if _use_slowmo else 1.05
+	_transform_at = 0.56
+	_active = true
+
+	if _use_slowmo:
+		Engine.time_scale = 0.18
+		if is_instance_valid(_env_director):
+			_env_director.set_dof_drama(true, 16.0, 0.032)
+			_env_director.set_bloom_boost(true)
+	else:
+		Engine.time_scale = 1.0
+
+	if is_instance_valid(_audio):
+		_audio.set_drama_duck(_use_slowmo)
+		_audio.play_sfx("count")
+		_audio.play_equation_voice(left_v, "+", right_v, res_v)
+
+	if _world_root != null:
+		var top_y: float = 1.35
+		if "total_height" in tnode:
+			top_y = clampf(float(tnode.get("total_height")), 1.0, 2.5)
+		var open_side: float = -_cam_side
+		var start_p := Vector3(open_side * 3.25, 0.95, 1.35)
+		var end_p := Vector3(0.0, top_y, 0.0)
+		_add_flying_numberblock(right_v, start_p, end_p, 1.05, "+%d" % right_v, Color("#22C55E"), false, false)
+
+	_current_info = {
+		"left": left_v,
+		"op": "+",
+		"right": right_v,
+		"result": res_v,
+		"title": str(payload.get("title", "%d + %d = %d!" % [left_v, right_v, res_v])),
+		"subtitle": str(payload.get("subtitle", "")),
+		"color": color,
+		"is_subtraction": false,
+		"resolved": false,
+	}
+
+	if _hijack_camera:
+		if is_instance_valid(_pcam_drama) and _pcam_drama.priority != 50:
+			_pcam_drama.priority = 50
+		_update_hero_camera(0.0)
+	_update_actors(0.0, 0.0)
+	drama_started.emit(_current_info)
+
+
 func trigger_math_drama(payload: Dictionary) -> void:
 	var veh: JoltVehicleController = payload.get("target_vehicle") as JoltVehicleController
 	if veh == null or not is_instance_valid(veh):
 		return
 
 	if _active:
-		if not _transformed and is_instance_valid(_target_vehicle):
-			_target_vehicle.set_racer_number(_result_id, _is_sub)
+		if not _transformed:
+			if is_instance_valid(_target_vehicle):
+				_target_vehicle.set_racer_number(_result_id, _is_sub)
+			elif _on_transform_cb.is_valid():
+				_on_transform_cb.call(_result_id)
 		_clear_drama_nodes()
+	_target_node = null
+	_on_transform_cb = Callable()
 
 	var split_screen: bool = bool(payload.get("split_screen", false))
 	var dramatic_setting: bool = bool(payload.get("dramatic", true))
@@ -310,7 +414,8 @@ func _process(_delta: float) -> void:
 	if not _active:
 		return
 
-	if not is_instance_valid(_target_vehicle):
+	var tnode: Node3D = _get_target_node()
+	if not is_instance_valid(tnode):
 		abort()
 		return
 
@@ -328,12 +433,15 @@ func _process(_delta: float) -> void:
 	# Exact contact transformation moment for addition/multiply/rebuild!
 	if not _transformed and progress >= _transform_at:
 		_transformed = true
-		_target_vehicle.set_racer_number(_result_id, _is_sub)
-		if _grant_boost:
-			_target_vehicle.trigger_boost(_boost_dur, 10.5)
-			_target_vehicle.celebrate_timer = 1.25
-		else:
-			_target_vehicle.trigger_bump_recovery(0.85)
+		if is_instance_valid(_target_vehicle):
+			_target_vehicle.set_racer_number(_result_id, _is_sub)
+			if _grant_boost:
+				_target_vehicle.trigger_boost(_boost_dur, 10.5)
+				_target_vehicle.celebrate_timer = 1.25
+			else:
+				_target_vehicle.trigger_bump_recovery(0.85)
+		elif _on_transform_cb.is_valid():
+			_on_transform_cb.call(_result_id)
 		if not _burst_spawned:
 			_burst_spawned = true
 			_spawn_impact_burst(_drama_color, _is_sub)
@@ -342,7 +450,7 @@ func _process(_delta: float) -> void:
 		_current_info["resolved"] = true
 		drama_transformed.emit(_target_vehicle, _result_id, _current_info)
 
-	# Hero 3/4 side-angle camera framing BOTH the kart and the full flight arc!
+	# Hero 3/4 side-angle camera framing BOTH the character/kart and the full flight arc!
 	if _hijack_camera and is_instance_valid(_hero_cam):
 		_update_hero_camera(progress)
 
@@ -355,11 +463,12 @@ func _process(_delta: float) -> void:
 
 
 func _get_vehicle_xform() -> Transform3D:
-	if not is_instance_valid(_target_vehicle):
+	var tnode: Node3D = _get_target_node()
+	if not is_instance_valid(tnode):
 		return Transform3D.IDENTITY
-	if _target_vehicle.has_method("get_global_transform_interpolated"):
+	if is_instance_valid(_target_vehicle) and _target_vehicle.has_method("get_global_transform_interpolated"):
 		return _target_vehicle.get_global_transform_interpolated()
-	return _target_vehicle.global_transform
+	return tnode.global_transform
 
 
 func _update_hero_camera(progress: float) -> void:
@@ -523,12 +632,15 @@ func _add_flying_numberblock(
 
 
 func _spawn_impact_burst(color: Color, is_sub: bool) -> void:
-	if _world_root == null or not is_instance_valid(_target_vehicle):
+	var tnode: Node3D = _get_target_node()
+	if _world_root == null or not is_instance_valid(tnode):
 		return
 	var xf: Transform3D = _get_vehicle_xform()
 	var top_y: float = 1.45
-	if _target_vehicle.kart_visual != null and _target_vehicle.kart_visual.has_method("get_driver_top_local_y"):
+	if is_instance_valid(_target_vehicle) and _target_vehicle.kart_visual != null and _target_vehicle.kart_visual.has_method("get_driver_top_local_y"):
 		top_y = clampf(_target_vehicle.kart_visual.get_driver_top_local_y(), 1.1, 2.5)
+	elif is_instance_valid(_target_node) and "total_height" in _target_node:
+		top_y = clampf(float(_target_node.get("total_height")), 1.0, 2.5)
 	var burst_pos: Vector3 = xf * Vector3(0.0, top_y * 0.85, -0.1)
 
 	# 1) Expanding Shockwave Ring (add_child BEFORE setting global_position!)
@@ -647,7 +759,7 @@ func _update_trail_orbs(real_dt: float) -> void:
 
 
 func _update_actors(real_dt: float, progress: float) -> void:
-	if not is_instance_valid(_target_vehicle):
+	if not is_instance_valid(_get_target_node()):
 		return
 	var xf: Transform3D = _get_vehicle_xform()
 	var basis: Basis = xf.basis.orthonormalized()
@@ -746,6 +858,9 @@ func _finish_drama() -> void:
 	_clear_drama_nodes()
 	_active = false
 	_hijack_camera = false
+	_target_vehicle = null
+	_target_node = null
+	_on_transform_cb = Callable()
 	if is_instance_valid(_pcam_drama) and _pcam_drama.priority != 0:
 		_pcam_drama.priority = 0
 	Engine.time_scale = 1.0

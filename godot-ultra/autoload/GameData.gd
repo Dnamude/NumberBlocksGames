@@ -39,6 +39,8 @@ var settings: Dictionary = {
 	"race_math_ops": "add-sub",
 	"split_obstacles": true,
 	"roaming_ones_count": 3,
+	"explore_roaming_count": 12,
+	"explore_buddy_collision": "combine",
 	"course_layout": "grand-prix",
 	"racer_abilities": true,
 	"atmosphere_theme": "morning",
@@ -189,6 +191,10 @@ func load_settings() -> void:
 		for key in settings.keys():
 			if parsed.has(key):
 				settings[key] = parsed[key]
+		settings["explore_roaming_count"] = clampi(int(settings.get("explore_roaming_count", 12)), 0, 20)
+		var bc: String = str(settings.get("explore_buddy_collision", "combine"))
+		if not (bc in ["combine", "ask", "bounce", "wave"]):
+			settings["explore_buddy_collision"] = "combine"
 		if old_ver < 2:
 			# Upgrade from v3.1.0 back to full native-resolution Ultra by default
 			settings["quality_tier"] = "ultra"

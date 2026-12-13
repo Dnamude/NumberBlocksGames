@@ -72,6 +72,8 @@ var _active_pit_gate_id: String = ""
 var _active_pit_target: int = 10
 var _prev_p_pressed: bool = false
 var _prev_esc_pressed: bool = false
+var _prev_m_pressed: bool = false
+var _prev_h_pressed: bool = false
 var _title_cam_time: float = 0.0
 var _last_title_course: String = ""
 var _last_title_mode: String = ""
@@ -506,6 +508,9 @@ func _apply_environment_settings() -> void:
 			_explore_kart.set_night_lights(exp_night)
 		if is_instance_valid(_explore_p2_kart):
 			_explore_p2_kart.set_night_lights(exp_night)
+		if is_instance_valid(_explore_world):
+			_explore_world.set_roaming_buddy_count(int(s.get("explore_roaming_count", 12)))
+			_explore_world.set_buddy_collision_mode(str(s.get("explore_buddy_collision", "combine")))
 		_sync_explore_split_screen(split_setting)
 		return
 	_env_director.setup(atmo, course, weather, quality, split)
@@ -880,6 +885,24 @@ func _process(dt: float) -> void:
 			else:
 				_set_paused(not _paused)
 	_prev_esc_pressed = esc_down
+
+	var m_down: bool = Input.is_key_pressed(KEY_M)
+	if m_down and not _prev_m_pressed:
+		if _hud.is_settings_open():
+			_hud.set_settings_minimized(not _hud.is_settings_minimized())
+		elif _paused:
+			_hud.set_pause_minimized(not _hud.is_pause_minimized())
+		elif _screen == "explore":
+			if _hud.is_explore_puzzle_open():
+				_hud.set_explore_puzzle_minimized(not _hud.is_explore_puzzle_minimized())
+			elif _hud.is_explore_morph_open():
+				_hud.set_explore_morph_minimized(not _hud.is_explore_morph_minimized())
+	_prev_m_pressed = m_down
+
+	var h_down: bool = Input.is_key_pressed(KEY_H)
+	if h_down and not _prev_h_pressed and _screen == "explore" and not _paused and not _hud.is_settings_open():
+		_hud.set_explore_hud_minimized(not _hud.is_explore_hud_minimized())
+	_prev_h_pressed = h_down
 
 	_poll_controller_navigation(dt)
 
@@ -2180,7 +2203,7 @@ func _poll_controller_navigation(dt: float) -> void:
 						_on_explore_answer_puzzle(_hud.get_explore_puzzle_choice_value(_explore_puz_focus_idx))
 				elif b_just:
 					_on_explore_close_puzzle()
-			elif _hud.is_explore_morph_open():
+			elif _hud.is_explore_morph_blocking():
 				if not nav_dir.is_empty():
 					var nid: int = _explore_morph_focus_id
 					if nav_dir == "right": nid += 1
@@ -2563,6 +2586,8 @@ func _gd_settings() -> Dictionary:
 # ---------------------------------------------------------------------------
 
 func _clear_explore_entities() -> void:
+	if is_instance_valid(_drama):
+		_drama.abort()
 	_explore_hopping = false
 	_explore_p2_hopping = false
 	_explore_rmb_dragging = false
@@ -2615,6 +2640,8 @@ func _start_explore() -> void:
 	_explore_world.name = "ExploreWorld"
 	_world_root.add_child(_explore_world)
 	_explore_world.build_island()
+	_explore_world.set_roaming_buddy_count(int(s.get("explore_roaming_count", 12)))
+	_explore_world.set_buddy_collision_mode(str(s.get("explore_buddy_collision", "combine")))
 
 	_explore_player_id = clampi(_selected_racer, 1, 20)
 	_explore_on_foot = true
@@ -2902,7 +2929,7 @@ func _update_explore(dt: float) -> void:
 	_handle_explore_hotkeys()
 	_update_count_along(dt)
 
-	var modal_open: bool = _hud.is_explore_puzzle_open() or _hud.is_explore_morph_open()
+	var modal_open: bool = _hud.is_explore_puzzle_open() or _hud.is_explore_morph_blocking()
 	var move_v: Vector2 = Vector2.ZERO if modal_open else _read_explore_move_vector()
 
 	if _explore_hopping:
@@ -3023,7 +3050,7 @@ func _handle_explore_hotkeys() -> void:
 		if _explore_active_puzzle_solved:
 			if e_just or sp_just:
 				_on_explore_close_puzzle()
-		else:
+		elif not _hud.is_explore_puzzle_minimized():
 			if k1 and not _exp_prev_1:
 				_on_explore_answer_puzzle(_hud.get_explore_puzzle_choice_value(0))
 			elif k2 and not _exp_prev_2:
@@ -3032,7 +3059,7 @@ func _handle_explore_hotkeys() -> void:
 				_on_explore_answer_puzzle(_hud.get_explore_puzzle_choice_value(2))
 			elif k4 and not _exp_prev_4:
 				_on_explore_answer_puzzle(_hud.get_explore_puzzle_choice_value(3))
-	elif _hud.is_explore_morph_open():
+	elif _hud.is_explore_morph_blocking():
 		pass
 	else:
 		if e_just:
@@ -3062,7 +3089,7 @@ func _handle_explore_hotkeys() -> void:
 	_exp_prev_3 = k3
 	_exp_prev_4 = k4
 
-	if _explore_p2_active and not _hud.is_explore_puzzle_open() and not _hud.is_explore_morph_open():
+	if _explore_p2_active and not _hud.is_explore_puzzle_open() and not _hud.is_explore_morph_blocking():
 		var pads: Array[int] = Input.get_connected_joypads()
 		var j2_a: bool = false
 		var j2_b: bool = false
@@ -3494,68 +3521,157 @@ func _check_explore_blob_collection(p_pos: Vector3) -> void:
 			_save_explore_progress()
 
 
+func _trigger_explore_buddy_combine(buddy_idx: int) -> void:
+	if _screen != "explore" or not is_instance_valid(_explore_world):
+		return
+	var b_entry: Dictionary = _explore_world.buddies[buddy_idx] if (buddy_idx >= 0 and buddy_idx < _explore_world.buddies.size()) else {}
+	if b_entry.is_empty():
+		return
+	var add_n: int = int(b_entry.get("number_id", 1))
+	if _explore_player_id + add_n > 20:
+		return
+	var res_d: Dictionary = _explore_world.consume_buddy(buddy_idx)
+	if res_d.is_empty():
+		return
+
+	var old_id: int = _explore_player_id
+	var new_id: int = old_id + add_n
+	_explore_combine_cooldown = 0.95
+	_explore_stars += 2
+	_grant_explore_xp(25)
+	_hud.show_explore_toast("%d + %d = %d!" % [old_id, add_n, new_id], "Combined with a Numberblock friend! +25 XP", Color("#22C55E"))
+	_unlock_explore_sticker("friend-combiner", "Friend Combiner Unlocked!", "You combined with a friend on Numberland Island!")
+
+	var apply_morph := func(res_id: int) -> void:
+		_explore_player_id = res_id
+		_selected_racer = res_id
+		_explore_active_cols = 0
+		_explore_active_rows = 0
+		if is_instance_valid(_explore_actor):
+			_explore_actor.build(res_id, 0.50)
+		if is_instance_valid(_explore_kart):
+			_explore_kart.set_driver(res_id)
+		_save_explore_progress()
+		_push_explore_hud()
+
+	var use_dramatic: bool = bool(_gd_settings().get("dramatic_slow_mo", true))
+	var target_n: Node3D = _explore_actor if _explore_on_foot else _explore_kart
+	if use_dramatic and is_instance_valid(_drama) and is_instance_valid(target_n):
+		var col: Color = _gd().get_spec(new_id).get("primary_color", Color("#22C55E")) as Color if _gd() != null else Color("#22C55E")
+		_drama.trigger_explore_drama({
+			"target_node": target_n,
+			"left": old_id,
+			"right": add_n,
+			"result": new_id,
+			"buddy_pos": res_d.get("pos", Vector3.ZERO),
+			"dramatic": true,
+			"split_screen": _explore_p2_active,
+			"color": col,
+			"title": "%d + %d = %d!" % [old_id, add_n, new_id],
+			"subtitle": "Buddy Combine!",
+			"on_transform": apply_morph,
+		})
+	else:
+		apply_morph.call(new_id)
+		_audio.play_sfx("success")
+		_audio.play_equation_voice(old_id, "+", add_n, new_id)
+
+
 func _check_explore_buddy_combine() -> void:
 	if not is_instance_valid(_explore_world):
 		return
-	if _explore_on_foot and not _explore_hopping and _explore_combine_cooldown <= 0.0:
+	if is_instance_valid(_drama) and _drama.is_active():
+		return
+	var mode: String = str(_gd_settings().get("explore_buddy_collision", "combine"))
+	var p1_pos: Vector3 = _get_explore_focus_pos()
+	var hit_rad: float = 2.15 if _explore_on_foot else 2.75
+
+	if not _explore_hopping and _explore_combine_cooldown <= 0.0:
 		for i in range(_explore_world.buddies.size()):
 			var b: Dictionary = _explore_world.buddies[i]
-			if float(b.get("cooldown", 0.0)) > 0.0:
+			if bool(b.get("consumed", false)) or not bool(b.get("active", true)) or float(b.get("cooldown", 0.0)) > 0.0:
 				continue
 			var bn: Node3D = b.get("node") as Node3D
-			if not is_instance_valid(bn):
+			if not is_instance_valid(bn) or not bn.visible:
 				continue
-			if Vector2(_explore_actor_pos.x - bn.position.x, _explore_actor_pos.z - bn.position.z).length() < 2.15:
+			if Vector2(p1_pos.x - bn.position.x, p1_pos.z - bn.position.z).length() < hit_rad:
 				var add_n: int = int(b.get("number_id", 1))
-				if _explore_player_id + add_n <= 20:
-					var res_d: Dictionary = _explore_world.consume_buddy(i)
-					if not res_d.is_empty():
-						var old_id: int = _explore_player_id
-						var new_id: int = old_id + add_n
-						_explore_player_id = new_id
-						_selected_racer = new_id
-						_explore_active_cols = 0
-						_explore_active_rows = 0
-						_explore_combine_cooldown = 0.85
-						if is_instance_valid(_explore_actor):
-							_explore_actor.build(new_id, 0.50)
-						if is_instance_valid(_explore_kart):
-							_explore_kart.set_driver(new_id)
-						_explore_stars += 2
-						_grant_explore_xp(25)
-						_audio.play_sfx("success")
-						_audio.play_equation_voice(old_id, "+", add_n, new_id)
-						_hud.show_explore_toast("%d + %d = %d!" % [old_id, add_n, new_id], "Combined with a Numberblock friend! +25 XP", Color("#22C55E"))
-						_unlock_explore_sticker("friend-combiner", "Friend Combiner Unlocked!", "You combined with a friend on Numberland Island!")
-						_save_explore_progress()
+				if mode == "combine":
+					if _explore_player_id + add_n <= 20:
+						_trigger_explore_buddy_combine(i)
 						break
+				elif mode == "ask":
+					break
+				elif mode == "bounce":
+					if _explore_world.bounce_buddy(i, bn.position - p1_pos):
+						_explore_combine_cooldown = 0.5
+						if _explore_on_foot:
+							_explore_actor_vy = maxf(_explore_actor_vy, 7.2)
+						else:
+							var dir_s: float = signf(_explore_kart_speed) if absf(_explore_kart_speed) > 0.2 else 1.0
+							_explore_kart_speed = -dir_s * maxf(5.5, absf(_explore_kart_speed) * 0.45)
+							_explore_kart_vy = maxf(_explore_kart_vy, 5.2)
+						_audio.play_sfx("jump")
+						_hud.show_explore_toast("Boing!", "Bounced off Numberblock %d!" % add_n, Color("#38BDF8"))
+						break
+				elif mode == "wave":
+					b["cooldown"] = 2.0
+					if bn.has_method("set_anim_state"):
+						bn.set_anim_state("wave")
+					_explore_combine_cooldown = 0.5
+					_audio.play_sfx("count")
+					_hud.show_explore_toast("Hello Friend!", "Numberblock %d waved hello!" % add_n, Color("#FDE047"))
+					break
 
-	if _explore_p2_active and _explore_p2_on_foot and not _explore_p2_hopping and _explore_p2_combine_cd <= 0.0:
+	var p2_pos: Vector3 = _explore_p2_actor_pos if _explore_p2_on_foot else _explore_p2_kart_pos
+	var p2_hit_rad: float = 2.15 if _explore_p2_on_foot else 2.75
+	if _explore_p2_active and not _explore_p2_hopping and _explore_p2_combine_cd <= 0.0:
 		for i in range(_explore_world.buddies.size()):
 			var b2: Dictionary = _explore_world.buddies[i]
-			if float(b2.get("cooldown", 0.0)) > 0.0:
+			if bool(b2.get("consumed", false)) or not bool(b2.get("active", true)) or float(b2.get("cooldown", 0.0)) > 0.0:
 				continue
 			var bn2: Node3D = b2.get("node") as Node3D
-			if not is_instance_valid(bn2):
+			if not is_instance_valid(bn2) or not bn2.visible:
 				continue
-			if Vector2(_explore_p2_actor_pos.x - bn2.position.x, _explore_p2_actor_pos.z - bn2.position.z).length() < 2.15:
+			if Vector2(p2_pos.x - bn2.position.x, p2_pos.z - bn2.position.z).length() < p2_hit_rad:
 				var add2: int = int(b2.get("number_id", 1))
-				if _explore_p2_id + add2 <= 20:
-					var res2: Dictionary = _explore_world.consume_buddy(i)
-					if not res2.is_empty():
-						var old2: int = _explore_p2_id
-						_explore_p2_id = old2 + add2
-						_explore_p2_combine_cd = 0.85
-						if is_instance_valid(_explore_p2_actor):
-							_explore_p2_actor.build(_explore_p2_id, 0.50)
-						if is_instance_valid(_explore_p2_kart):
-							_explore_p2_kart.set_driver(_explore_p2_id)
-						_explore_stars += 2
-						_grant_explore_xp(20)
-						_audio.play_sfx("success")
-						_hud.show_explore_toast("P2: %d + %d = %d!" % [old2, add2, _explore_p2_id], "Player 2 powered up!", Color("#38BDF8"))
-						_save_explore_progress()
+				if mode == "combine":
+					if _explore_p2_id + add2 <= 20:
+						var res2: Dictionary = _explore_world.consume_buddy(i)
+						if not res2.is_empty():
+							var old2: int = _explore_p2_id
+							_explore_p2_id = old2 + add2
+							_explore_p2_combine_cd = 0.85
+							if is_instance_valid(_explore_p2_actor):
+								_explore_p2_actor.build(_explore_p2_id, 0.50)
+							if is_instance_valid(_explore_p2_kart):
+								_explore_p2_kart.set_driver(_explore_p2_id)
+							_explore_stars += 2
+							_grant_explore_xp(20)
+							_audio.play_sfx("success")
+							_hud.show_explore_toast("P2: %d + %d = %d!" % [old2, add2, _explore_p2_id], "Player 2 powered up!", Color("#38BDF8"))
+							_save_explore_progress()
+							break
+				elif mode == "bounce":
+					if _explore_world.bounce_buddy(i, bn2.position - p2_pos):
+						_explore_p2_combine_cd = 0.5
+						if _explore_p2_on_foot:
+							_explore_p2_actor_vy = maxf(_explore_p2_actor_vy, 7.2)
+						else:
+							var dir_s2: float = signf(_explore_p2_kart_speed) if absf(_explore_p2_kart_speed) > 0.2 else 1.0
+							_explore_p2_kart_speed = -dir_s2 * maxf(5.5, absf(_explore_p2_kart_speed) * 0.45)
+							_explore_p2_kart_vy = maxf(_explore_p2_kart_vy, 5.2)
+						_audio.play_sfx("jump")
 						break
+				elif mode == "wave":
+					b2["cooldown"] = 2.0
+					if bn2.has_method("set_anim_state"):
+						bn2.set_anim_state("wave")
+					_explore_p2_combine_cd = 0.5
+					_audio.play_sfx("count")
+					break
+				elif mode == "ask":
+					break
 
 
 func _on_explore_split() -> void:
@@ -3563,7 +3679,7 @@ func _on_explore_split() -> void:
 		return
 	if not _explore_on_foot or _explore_player_id <= 1:
 		return
-	if _hud.is_explore_puzzle_open() or _hud.is_explore_morph_open():
+	if _hud.is_explore_puzzle_open() or _hud.is_explore_morph_blocking():
 		return
 	var old_id: int = _explore_player_id
 	var new_id: int = old_id - 1
@@ -3746,6 +3862,32 @@ func _update_explore_proximity(p_pos: Vector3) -> void:
 			_explore_prompt_target = "morph"
 			_explore_prompt_label = "[E] Open Morph Pad (1–20)"
 
+	# 3b. Combine Buddy prompt (in combine or ask modes)
+	if _explore_prompt_kind.is_empty() and str(_gd_settings().get("explore_buddy_collision", "combine")) in ["combine", "ask"]:
+		var buddy_range: float = 3.8 if _explore_on_foot else 4.4
+		var best_b_idx: int = -1
+		var best_b_d: float = buddy_range
+		var best_b_n: int = 1
+		for i in range(_explore_world.buddies.size()):
+			var b: Dictionary = _explore_world.buddies[i]
+			if bool(b.get("consumed", false)) or not bool(b.get("active", true)) or float(b.get("cooldown", 0.0)) > 0.0:
+				continue
+			var bn: Node3D = b.get("node") as Node3D
+			if not is_instance_valid(bn) or not bn.visible:
+				continue
+			var add_n: int = int(b.get("number_id", 1))
+			if _explore_player_id + add_n > 20:
+				continue
+			var d: float = Vector2(p_pos.x - bn.position.x, p_pos.z - bn.position.z).length()
+			if d < best_b_d:
+				best_b_d = d
+				best_b_idx = i
+				best_b_n = add_n
+		if best_b_idx >= 0:
+			_explore_prompt_kind = "combine-buddy"
+			_explore_prompt_target = str(best_b_idx)
+			_explore_prompt_label = "[E] Combine +%d (%d + %d = %d)" % [best_b_n, _explore_player_id, best_b_n, _explore_player_id + best_b_n]
+
 	# 4. Parked Kart (when on foot within 4.6m)
 	if _explore_prompt_kind.is_empty() and _explore_on_foot:
 		var kd: float = Vector2(p_pos.x - _explore_kart_pos.x, p_pos.z - _explore_kart_pos.z).length()
@@ -3758,11 +3900,13 @@ func _update_explore_proximity(p_pos: Vector3) -> void:
 func _on_explore_interact() -> void:
 	if _screen != "explore" or not is_instance_valid(_explore_world) or _explore_hopping:
 		return
+	if is_instance_valid(_drama) and _drama.is_active():
+		return
 	if _hud.is_explore_puzzle_open():
 		if _explore_active_puzzle_solved:
 			_on_explore_close_puzzle()
 		return
-	if _hud.is_explore_morph_open():
+	if _hud.is_explore_morph_blocking():
 		_on_explore_close_morph_pad()
 		return
 
@@ -3810,6 +3954,9 @@ func _on_explore_interact() -> void:
 			_explore_morph_focus_id = _explore_player_id
 			_audio.play_sfx("ability")
 			_hud.open_explore_morph_pad(_explore_player_id)
+
+		"combine-buddy":
+			_trigger_explore_buddy_combine(int(_explore_prompt_target))
 
 		"hop-in":
 			_on_explore_toggle_vehicle()
@@ -3993,6 +4140,8 @@ func _get_explore_focus_pos() -> Vector3:
 
 
 func _update_explore_camera(dt: float) -> void:
+	if is_instance_valid(_drama) and _drama.is_camera_hijacked():
+		return
 	var focus: Vector3 = _get_explore_focus_pos()
 	var desired_pos: Vector3
 	var desired_look: Vector3

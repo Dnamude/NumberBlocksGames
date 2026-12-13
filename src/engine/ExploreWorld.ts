@@ -11,6 +11,7 @@ import {
 import { NUMBERBLOCK_SPECS } from '../data/numberblocks';
 import { isSoftwareGpuDetected } from '../platform/capabilities';
 import type {
+  ExploreBuddyCollisionMode,
   ExploreNpcId,
   ExploreNpcSpec,
   ExploreVisualModel,
@@ -697,8 +698,15 @@ export class ExploreWorld {
   private readonly scratchVecA = new THREE.Vector3();
   private readonly onAssetReadyUnsub: () => void;
   private disposed = false;
+  private configuredRoamingCount = 12;
+  private buddyCollisionMode: ExploreBuddyCollisionMode = 'combine';
 
-  constructor() {
+  constructor(
+    roamingCount = 12,
+    buddyCollisionMode: ExploreBuddyCollisionMode = 'combine'
+  ) {
+    this.configuredRoamingCount = Math.max(0, Math.min(20, Math.round(roamingCount)));
+    this.buddyCollisionMode = buddyCollisionMode;
     this.root.name = 'explore-numberland-island';
 
     this.buildOceanWaterSkirt();
@@ -1084,6 +1092,57 @@ export class ExploreWorld {
       x: buddy.x,
       z: buddy.z,
     };
+  }
+
+  public setRoamingBuddyCount(count: number): void {
+    const clamped = Math.max(0, Math.min(20, Math.round(count)));
+    this.configuredRoamingCount = clamped;
+    for (let i = 0; i < this.buddies.length; i++) {
+      const b = this.buddies[i];
+      if (!b || b.isSplitSpawned) continue;
+      const shouldShow = b.index < clamped && !b.consumed;
+      b.active = shouldShow;
+      b.rig.group.visible = shouldShow;
+      b.shadowMesh.visible = shouldShow;
+      b.badgeSprite.visible = shouldShow;
+    }
+  }
+
+  public getConfiguredRoamingCount(): number {
+    return this.configuredRoamingCount;
+  }
+
+  public getActiveBuddyCount(): number {
+    let total = 0;
+    for (let i = 0; i < this.buddies.length; i++) {
+      const b = this.buddies[i];
+      if (b && b.active && !b.consumed) total++;
+    }
+    return total;
+  }
+
+  public setBuddyCollisionMode(mode: ExploreBuddyCollisionMode): void {
+    this.buddyCollisionMode = mode;
+  }
+
+  public getBuddyCollisionMode(): ExploreBuddyCollisionMode {
+    return this.buddyCollisionMode;
+  }
+
+  public bounceBuddy(index: number, awayX: number, awayZ: number): boolean {
+    const b = this.buddies[index];
+    if (!b || b.consumed || !b.active || b.pickupCooldown > 0 || b.spawnCooldown > 0) return false;
+    const len = Math.hypot(awayX, awayZ);
+    const dirX = len > 0.001 ? awayX / len : Math.sin(b.currentYaw);
+    const dirZ = len > 0.001 ? awayZ / len : Math.cos(b.currentYaw);
+    b.pickupCooldown = 1.15;
+    b.isAirborne = true;
+    b.velX = dirX * 9.5;
+    b.velZ = dirZ * 9.5;
+    b.velY = 8.8;
+    const groundY = this.sampleTerrainHeight(b.x, b.z);
+    b.y = Math.max(b.y, groundY + 0.12);
+    return true;
   }
 
   public spawnSplitBuddy(
@@ -5120,7 +5179,7 @@ export class ExploreWorld {
     );
     const shadowGeo = this.trackGeo(new THREE.PlaneGeometry(1.2, 1.2));
 
-    // 8 ring-road patrols (+1, +2, +3 mix) + 4 inner meadow patrols
+    // Up to 20 ring-road & meadow patrols (+1..+5 mix), toggled live by configuredRoamingCount
     const buddySpecs: Array<{
       numberId: NumberblockId;
       patrolMode: 'ring' | 'circle';
@@ -5143,10 +5202,20 @@ export class ExploreWorld {
       { numberId: 2, patrolMode: 'circle', centerX: 22, centerZ: -34, radius: 4.2, angle: 1.8, speed: -0.28 },
       { numberId: 3, patrolMode: 'circle', centerX: -28, centerZ: -40, radius: 3.8, angle: 2.6, speed: 0.26 },
       { numberId: 1, patrolMode: 'circle', centerX: 16, centerZ: 44, radius: 4.4, angle: 4.1, speed: -0.34 },
+      // 8 Extended Explore buddies (indices 12..19 for 13..20 count settings)
+      { numberId: 2, patrolMode: 'circle', centerX: -42, centerZ: 14, radius: 4.5, angle: 0.7, speed: 0.30 },
+      { numberId: 1, patrolMode: 'circle', centerX: 44, centerZ: -22, radius: 4.2, angle: 1.4, speed: -0.29 },
+      { numberId: 4, patrolMode: 'circle', centerX: -14, centerZ: -48, radius: 4.0, angle: 2.2, speed: 0.25 },
+      { numberId: 3, patrolMode: 'circle', centerX: 46, centerZ: 18, radius: 4.6, angle: 3.1, speed: -0.27 },
+      { numberId: 1, patrolMode: 'ring', centerX: 0, centerZ: 0, radius: 54.0, angle: 0.75, speed: 0.039 },
+      { numberId: 2, patrolMode: 'ring', centerX: 0, centerZ: 0, radius: 54.0, angle: 3.25, speed: -0.037 },
+      { numberId: 5, patrolMode: 'circle', centerX: -44, centerZ: -20, radius: 3.9, angle: 4.5, speed: 0.24 },
+      { numberId: 1, patrolMode: 'circle', centerX: -18, centerZ: 54, radius: 4.2, angle: 5.1, speed: -0.31 },
     ];
 
     for (let i = 0; i < buddySpecs.length; i++) {
       const sp = buddySpecs[i];
+      const activeByCount = i < this.configuredRoamingCount;
       const rig = this.trackRig(new NumberblockRig(sp.numberId, 0.38, undefined, 'grid'));
       const x = sp.centerX + Math.cos(sp.angle) * sp.radius;
       const z = sp.centerZ + Math.sin(sp.angle) * sp.radius;
@@ -5156,18 +5225,21 @@ export class ExploreWorld {
 
       rig.group.position.set(x, y, z);
       rig.group.rotation.y = walkYaw;
+      rig.group.visible = activeByCount;
       this.root.add(rig.group);
 
       const shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
       shadowMesh.rotation.x = -Math.PI / 2;
       shadowMesh.position.set(x, y + 0.05, z);
       shadowMesh.userData.skipAO = true;
+      shadowMesh.visible = activeByCount;
       this.root.add(shadowMesh);
 
       const badgeSprite = new THREE.Sprite(this.getOrCreatePlusBadgeMaterial(sp.numberId));
       badgeSprite.position.set(x, y + rig.totalHeight + 0.85, z);
       badgeSprite.scale.set(0.76, 0.46, 1);
       badgeSprite.userData.skipAO = true;
+      badgeSprite.visible = activeByCount;
       this.root.add(badgeSprite);
 
       this.buddies.push({
@@ -5178,7 +5250,7 @@ export class ExploreWorld {
         y,
         z,
         consumed: false,
-        active: true,
+        active: activeByCount,
         pickupCooldown: 0,
         spawnCooldown: 0,
         rig,
@@ -5658,6 +5730,16 @@ export class ExploreWorld {
     for (let i = 0; i < this.buddies.length; i++) {
       const b = this.buddies[i];
 
+      if (!b.isSplitSpawned && b.index >= this.configuredRoamingCount) {
+        if (b.active || b.rig.group.visible) {
+          b.active = false;
+          b.rig.group.visible = false;
+          b.shadowMesh.visible = false;
+          b.badgeSprite.visible = false;
+        }
+        continue;
+      }
+
       if (b.consumed) {
         if (!b.isSplitSpawned && b.respawnTimer > 0) {
           b.respawnTimer -= clampedDt;
@@ -5677,7 +5759,7 @@ export class ExploreWorld {
       if (b.spawnCooldown > 0) b.spawnCooldown = Math.max(0, b.spawnCooldown - clampedDt);
       if (b.greetCooldown > 0) b.greetCooldown = Math.max(0, b.greetCooldown - clampedDt);
 
-      // Airborne launch physics for split-spawned buddies
+      // Airborne launch physics for split-spawned & bounced buddies
       if (b.isAirborne) {
         b.velY -= 26.0 * clampedDt;
         b.x += b.velX * clampedDt;
@@ -5701,9 +5783,16 @@ export class ExploreWorld {
             b.velX = 0;
             b.velZ = 0;
             b.isAirborne = false;
-            b.centerX = b.x;
-            b.centerZ = b.z;
-            b.angle = 0;
+            if (b.patrolMode === 'ring') {
+              b.centerX = 0;
+              b.centerZ = 0;
+              b.angle = Math.atan2(b.z, b.x);
+              b.radius = THREE.MathUtils.clamp(Math.hypot(b.x, b.z), 46, 59);
+            } else {
+              b.centerX = b.x;
+              b.centerZ = b.z;
+              b.angle = 0;
+            }
           }
         }
         b.rig.group.position.set(b.x, b.y, b.z);

@@ -119,6 +119,8 @@ export interface RacerAbilitySpec {
 
 export type WeatherSetting = 'clear' | 'sunshower';
 
+export type ExploreBuddyCollisionMode = 'combine' | 'ask' | 'bounce' | 'wave';
+
 export interface NumberblockLayoutOverride {
   cols: number;
   rows: number;
@@ -142,6 +144,10 @@ export interface ParentSettings {
   splitObstacles: boolean;
   /** Number of friendly roaming Numberblock 1 buddies on the road (0..8) */
   roamingOnesCount: number;
+  /** Number of wandering Numberblocks roaming Numberland Island in Explore mode (0..20) */
+  exploreRoamingCount: number;
+  /** What happens when running into a wandering Numberblock in Explore mode */
+  exploreBuddyCollision: ExploreBuddyCollisionMode;
   courseLayout: CourseLayoutSetting;
   racerAbilities: boolean;
   atmosphereTheme: AtmosphereTheme;
@@ -575,4 +581,7 @@ export interface ExploreHudState {
   countAlongActive?: boolean;
   countAlongStep?: number;
   countAlongTotal?: number;
+  roamingBuddyCount?: number;
+  dramaActive?: boolean;
+  nearestBuddyPos?: { x: number; z: number; numberId: NumberblockId } | null;
 }

@@ -380,6 +380,52 @@ function createCloseSvg(): SVGSVGElement {
   return svg;
 }
 
+function createMinimizeSvg(): SVGSVGElement {
+  const svg = svgEl('svg', { viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': 'true' });
+  svg.appendChild(
+    svgEl('path', {
+      d: 'M5 14h14',
+      stroke: 'currentColor',
+      'stroke-width': '2.8',
+      'stroke-linecap': 'round',
+    })
+  );
+  return svg;
+}
+
+function createRestoreSvg(): SVGSVGElement {
+  const svg = svgEl('svg', { viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': 'true' });
+  svg.appendChild(
+    svgEl('path', {
+      d: 'M6 15l6-6 6 6',
+      stroke: 'currentColor',
+      'stroke-width': '2.8',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    })
+  );
+  return svg;
+}
+
+function createEyeSvg(): SVGSVGElement {
+  const svg = svgEl('svg', { viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': 'true' });
+  svg.append(
+    svgEl('path', {
+      d: 'M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5-9.5-6.5-9.5-6.5Z',
+      stroke: 'currentColor',
+      'stroke-width': '2.2',
+      'stroke-linejoin': 'round',
+    }),
+    svgEl('circle', {
+      cx: '12',
+      cy: '12',
+      r: '3.2',
+      fill: 'currentColor',
+    })
+  );
+  return svg;
+}
+
 function createKartSvg(className?: string): SVGSVGElement {
   const svg = svgEl('svg', {
     viewBox: '0 0 24 24',
@@ -647,20 +693,36 @@ export class ExploreUI {
   private wrongChoicesForPuzzle = new Set<number>();
   private manipulativeControls: HTMLButtonElement[] = [];
   private renderedPuzzleSignature = '';
+  private lastPuzzleId = '';
   private renderedPuzzleSolved: boolean | null = null;
   private renderedPuzzleFeedback: string | null = null;
+  private puzzleMinimizeBtn!: HTMLButtonElement;
+  private puzzleMinSummaryEl!: HTMLElement;
+  private puzzleMinimized = false;
 
   // Magic Morph Pad Modal (1..20)
   private morphBackdrop!: HTMLElement;
+  private morphCard!: HTMLElement;
+  private morphSubEl!: HTMLElement;
   private morphCurrentBadgeEl!: HTMLElement;
   private morphGridEl!: HTMLElement;
   private morphTileButtons = new Map<NumberblockId, HTMLButtonElement>();
   private morphLayoutsSectionEl!: HTMLElement;
   private morphLayoutsRowEl!: HTMLElement;
+  private morphMinimizeBtn!: HTMLButtonElement;
+  private morphMinimized = false;
 
   // Pause Quick Overlay
   private pauseBackdrop!: HTMLElement;
+  private pauseCard!: HTMLElement;
+  private pauseMinimizeBtn!: HTMLButtonElement;
+  private pauseMinimized = false;
   private pauseOpen = false;
+
+  // HUD Clean-View Toggle
+  private hudToggleBtn!: HTMLButtonElement;
+  private hudToggleLabelEl!: HTMLElement;
+  private hudMinimized = false;
 
   private isVisible = false;
   private puzzleOpen = false;
@@ -825,7 +887,21 @@ export class ExploreUI {
       this.togglePauseOverlay(true);
     });
 
-    utilityRow.append(pickBtn, homeBtn, settingsBtn, pauseBtn);
+    this.hudToggleBtn = el(
+      'button',
+      'nb-icon-btn nb-explore-util-btn nb-explore-hud-toggle-btn'
+    ) as HTMLButtonElement;
+    this.hudToggleBtn.type = 'button';
+    this.hudToggleBtn.setAttribute('aria-label', 'Hide HUD Panels');
+    this.hudToggleBtn.setAttribute('aria-pressed', 'false');
+    this.hudToggleBtn.title = 'Minimize HUD Panels [H]';
+    this.hudToggleLabelEl = el('span', 'nb-explore-hud-toggle-lbl', 'Show UI');
+    this.hudToggleBtn.append(createEyeSvg(), this.hudToggleLabelEl);
+    this.listen(this.hudToggleBtn, 'click', () => {
+      this.setHudMinimized(!this.hudMinimized);
+    });
+
+    utilityRow.append(pickBtn, homeBtn, settingsBtn, pauseBtn, this.hudToggleBtn);
     topRightControls.append(eduGroup, utilityRow);
 
     // Island Minimap Radar
@@ -971,7 +1047,7 @@ export class ExploreUI {
     this.kbdHintEl = el(
       'div',
       'nb-explore-kbd-hint',
-      'WASD / Arrows Move • SPACE Hop • E Talk / Open • F Walk / Drive • C Summon • X Split • V Reshape'
+      'WASD / Arrows Move • SPACE Hop • E Talk / Open • F Walk / Drive • C Summon • X Split • V Reshape • M Minimize • H Hide UI'
     );
 
     bottomArea.append(this.padFeedbackEl, this.promptBtn, controlsRow, this.kbdHintEl);
@@ -988,13 +1064,23 @@ export class ExploreUI {
 
     const modalHead = el('div', 'nb-explore-modal-head');
     const speakerWrap = el('div', 'nb-explore-speaker-wrap');
+    this.listen(speakerWrap, 'click', () => {
+      if (this.puzzleMinimized) {
+        this.setPuzzleMinimized(false);
+      }
+    });
     this.puzzleSpeakerBadge = el('button', 'nb-explore-speaker-badge') as HTMLButtonElement;
     (this.puzzleSpeakerBadge as HTMLButtonElement).type = 'button';
     this.puzzleSpeakerBadge.setAttribute('aria-label', 'Hear Speaker Number');
     this.puzzleSpeakerTower = el('div', 'nb-mini-grid nb-explore-speaker-tower');
     this.puzzleSpeakerNum = el('span', 'nb-explore-speaker-num', '4');
     this.puzzleSpeakerBadge.append(this.puzzleSpeakerTower, this.puzzleSpeakerNum);
-    this.listen(this.puzzleSpeakerBadge, 'click', () => {
+    this.listen(this.puzzleSpeakerBadge, 'click', (e) => {
+      if (this.puzzleMinimized) {
+        e.stopPropagation();
+        this.setPuzzleMinimized(false);
+        return;
+      }
       this.handlers.onExploreSpeakNumber?.(this.currentSpeakerId);
     });
 
@@ -1004,7 +1090,8 @@ export class ExploreUI {
     this.puzzleSkillTagEl = el('span', 'nb-explore-skill-tag', 'Counting');
     speakerNameRow.append(this.puzzleSpeakerNameEl, this.puzzleSkillTagEl);
     this.puzzleSpeakerRoleEl = el('div', 'nb-explore-speaker-role', 'Square Ranger');
-    speakerInfo.append(speakerNameRow, this.puzzleSpeakerRoleEl);
+    this.puzzleMinSummaryEl = el('span', 'nb-explore-min-summary', '');
+    speakerInfo.append(speakerNameRow, this.puzzleSpeakerRoleEl, this.puzzleMinSummaryEl);
     speakerWrap.append(this.puzzleSpeakerBadge, speakerInfo);
 
     const modalHeadRight = el('div', 'nb-explore-modal-head-right');
@@ -1038,15 +1125,36 @@ export class ExploreUI {
       modalEduGroup.appendChild(btn);
     }
 
+    this.puzzleMinimizeBtn = el(
+      'button',
+      'nb-icon-btn nb-explore-minimize-btn'
+    ) as HTMLButtonElement;
+    this.puzzleMinimizeBtn.type = 'button';
+    this.puzzleMinimizeBtn.setAttribute('aria-label', 'Minimize Window');
+    this.puzzleMinimizeBtn.setAttribute('aria-expanded', 'true');
+    this.puzzleMinimizeBtn.title = 'Minimize Window [M]';
+    this.puzzleMinimizeBtn.appendChild(createMinimizeSvg());
+    this.listen(this.puzzleMinimizeBtn, 'click', (e) => {
+      e.stopPropagation();
+      this.setPuzzleMinimized(!this.puzzleMinimized);
+    });
+
     const closePuzzleBtn = el('button', 'nb-icon-btn nb-explore-close-btn') as HTMLButtonElement;
     closePuzzleBtn.type = 'button';
     closePuzzleBtn.setAttribute('aria-label', 'Close Dialogue');
     closePuzzleBtn.appendChild(createCloseSvg());
-    this.listen(closePuzzleBtn, 'click', () => {
+    this.listen(closePuzzleBtn, 'click', (e) => {
+      e.stopPropagation();
+      this.setPuzzleMinimized(false);
       this.handlers.onExploreClosePuzzle?.();
     });
 
-    modalHeadRight.append(this.puzzleSpeakBtn, modalEduGroup, closePuzzleBtn);
+    modalHeadRight.append(
+      this.puzzleSpeakBtn,
+      modalEduGroup,
+      this.puzzleMinimizeBtn,
+      closePuzzleBtn
+    );
     modalHead.append(speakerWrap, modalHeadRight);
 
     this.puzzleGreetingEl = el('div', 'nb-explore-greeting', '');
@@ -1081,6 +1189,7 @@ export class ExploreUI {
     ) as HTMLButtonElement;
     this.puzzleKeepExploringBtn.type = 'button';
     this.listen(this.puzzleKeepExploringBtn, 'click', () => {
+      this.setPuzzleMinimized(false);
       this.handlers.onExploreClosePuzzle?.();
     });
     this.puzzleCelebBannerEl.append(
@@ -1104,37 +1213,61 @@ export class ExploreUI {
     this.puzzleBackdrop.appendChild(this.puzzleCard);
 
     // -----------------------------------------------------------------------
-    // 5. Magic Morph Pad Modal (1–20 Grid)
+    // 5. Non-Blacking Magic Morph Pad Dock (1–20 Grid)
     // -----------------------------------------------------------------------
-    this.morphBackdrop = el('div', 'nb-explore-modal-backdrop');
+    this.morphBackdrop = el('div', 'nb-explore-dialogue-dock nb-explore-morph-dock');
     this.morphBackdrop.setAttribute('role', 'dialog');
-    this.morphBackdrop.setAttribute('aria-modal', 'true');
+    this.morphBackdrop.setAttribute('aria-modal', 'false');
     this.morphBackdrop.setAttribute('aria-label', 'Magic Morph Pad');
-    this.listen(this.morphBackdrop, 'click', (e) => {
-      if (e.target === this.morphBackdrop) {
-        this.handlers.onExploreCloseMorphPad?.();
-      }
-    });
 
     const morphCard = el('div', 'nb-card nb-explore-morph-card');
+    this.morphCard = morphCard;
     const morphHead = el('div', 'nb-explore-modal-head');
     const morphTitleWrap = el('div', 'nb-explore-morph-title-wrap');
+    this.listen(morphTitleWrap, 'click', () => {
+      if (this.morphMinimized) {
+        this.setMorphMinimized(false);
+      }
+    });
     this.morphCurrentBadgeEl = el('span', 'nb-explore-morph-current', '4');
     const morphTitleText = el('div', 'nb-explore-morph-title-text');
+    this.morphSubEl = el(
+      'div',
+      'nb-explore-morph-sub',
+      'Tap any Numberblock 1–20 to transform!'
+    );
     morphTitleText.append(
       el('h2', 'nb-explore-morph-title', 'Magic Morph Pad'),
-      el('div', 'nb-explore-morph-sub', 'Tap any Numberblock 1–20 to transform!')
+      this.morphSubEl
     );
     morphTitleWrap.append(this.morphCurrentBadgeEl, morphTitleText);
+
+    const morphHeadRight = el('div', 'nb-explore-modal-head-right');
+    this.morphMinimizeBtn = el(
+      'button',
+      'nb-icon-btn nb-explore-minimize-btn'
+    ) as HTMLButtonElement;
+    this.morphMinimizeBtn.type = 'button';
+    this.morphMinimizeBtn.setAttribute('aria-label', 'Minimize Morph Pad');
+    this.morphMinimizeBtn.setAttribute('aria-expanded', 'true');
+    this.morphMinimizeBtn.title = 'Minimize Morph Pad [M]';
+    this.morphMinimizeBtn.appendChild(createMinimizeSvg());
+    this.listen(this.morphMinimizeBtn, 'click', (e) => {
+      e.stopPropagation();
+      this.setMorphMinimized(!this.morphMinimized);
+    });
 
     const closeMorphBtn = el('button', 'nb-icon-btn nb-explore-close-btn') as HTMLButtonElement;
     closeMorphBtn.type = 'button';
     closeMorphBtn.setAttribute('aria-label', 'Close Morph Pad');
     closeMorphBtn.appendChild(createCloseSvg());
-    this.listen(closeMorphBtn, 'click', () => {
+    this.listen(closeMorphBtn, 'click', (e) => {
+      e.stopPropagation();
+      this.setMorphMinimized(false);
       this.handlers.onExploreCloseMorphPad?.();
     });
-    morphHead.append(morphTitleWrap, closeMorphBtn);
+    morphHeadRight.append(this.morphMinimizeBtn, closeMorphBtn);
+    morphHead.append(morphTitleWrap, morphHeadRight);
 
     this.morphGridEl = el('div', 'nb-explore-morph-grid');
     for (const id of ALL_NUMBERBLOCK_IDS) {
@@ -1173,14 +1306,50 @@ export class ExploreUI {
     this.pauseBackdrop.setAttribute('aria-modal', 'true');
     this.pauseBackdrop.setAttribute('aria-label', 'Explore Paused');
     this.listen(this.pauseBackdrop, 'click', (e) => {
-      if (e.target === this.pauseBackdrop) {
+      if (e.target === this.pauseBackdrop && !this.pauseMinimized) {
         this.togglePauseOverlay(false);
       }
     });
 
     const pauseCard = el('div', 'nb-card nb-explore-pause-card');
+    this.pauseCard = pauseCard;
+    const pauseHead = el('div', 'nb-explore-modal-head nb-explore-pause-head');
+    this.listen(pauseHead, 'click', () => {
+      if (this.pauseMinimized) {
+        this.setPauseMinimized(false);
+      }
+    });
+    const pauseTitle = el('h2', 'nb-explore-pause-title', 'Adventure Paused');
+    const pauseHeadRight = el('div', 'nb-explore-modal-head-right');
+
+    this.pauseMinimizeBtn = el(
+      'button',
+      'nb-icon-btn nb-explore-minimize-btn'
+    ) as HTMLButtonElement;
+    this.pauseMinimizeBtn.type = 'button';
+    this.pauseMinimizeBtn.setAttribute('aria-label', 'Minimize Pause Overlay');
+    this.pauseMinimizeBtn.setAttribute('aria-expanded', 'true');
+    this.pauseMinimizeBtn.title = 'Minimize Pause [M]';
+    this.pauseMinimizeBtn.appendChild(createMinimizeSvg());
+    this.listen(this.pauseMinimizeBtn, 'click', (e) => {
+      e.stopPropagation();
+      this.setPauseMinimized(!this.pauseMinimized);
+    });
+
+    const pauseCloseBtn = el('button', 'nb-icon-btn nb-explore-close-btn') as HTMLButtonElement;
+    pauseCloseBtn.type = 'button';
+    pauseCloseBtn.setAttribute('aria-label', 'Resume Adventure');
+    pauseCloseBtn.appendChild(createCloseSvg());
+    this.listen(pauseCloseBtn, 'click', (e) => {
+      e.stopPropagation();
+      this.togglePauseOverlay(false);
+    });
+
+    pauseHeadRight.append(this.pauseMinimizeBtn, pauseCloseBtn);
+    pauseHead.append(pauseTitle, pauseHeadRight);
+
     pauseCard.append(
-      el('h2', 'nb-explore-pause-title', 'Adventure Paused'),
+      pauseHead,
       el('p', 'nb-explore-pause-sub', 'Take a breather or pick a new Numberblock buddy!')
     );
     const pauseActions = el('div', 'nb-explore-pause-actions');
@@ -1211,6 +1380,7 @@ export class ExploreUI {
     ) as HTMLButtonElement;
     pauseSettingsBtn.type = 'button';
     this.listen(pauseSettingsBtn, 'click', () => {
+      this.setPauseMinimized(false);
       this.pauseOpen = false;
       this.pauseBackdrop.classList.remove('is-open');
       if (this.handlers.onExploreOpenSettings) {
@@ -1225,6 +1395,7 @@ export class ExploreUI {
     ) as HTMLButtonElement;
     titleBtn.type = 'button';
     this.listen(titleBtn, 'click', () => {
+      this.setPauseMinimized(false);
       this.pauseOpen = false;
       this.pauseBackdrop.classList.remove('is-open');
       this.handlers.onBackToTitle();
@@ -1245,10 +1416,77 @@ export class ExploreUI {
     this.root.appendChild(container);
   }
 
+  public setPuzzleMinimized(min: boolean): void {
+    this.puzzleMinimized = min;
+    this.puzzleBackdrop?.classList.toggle('is-minimized', min);
+    this.puzzleCard?.classList.toggle('is-minimized', min);
+    if (this.puzzleMinimizeBtn) {
+      this.puzzleMinimizeBtn.setAttribute(
+        'aria-label',
+        min ? 'Restore Window' : 'Minimize Window'
+      );
+      this.puzzleMinimizeBtn.setAttribute('aria-expanded', String(!min));
+      this.puzzleMinimizeBtn.title = min ? 'Restore Window [M]' : 'Minimize Window [M]';
+      this.puzzleMinimizeBtn.replaceChildren(min ? createRestoreSvg() : createMinimizeSvg());
+    }
+  }
+
+  public setMorphMinimized(min: boolean): void {
+    const changed = this.morphMinimized !== min;
+    this.morphMinimized = min;
+    this.morphBackdrop?.classList.toggle('is-minimized', min);
+    this.morphCard?.classList.toggle('is-minimized', min);
+    if (this.morphMinimizeBtn) {
+      this.morphMinimizeBtn.setAttribute(
+        'aria-label',
+        min ? 'Restore Morph Pad' : 'Minimize Morph Pad'
+      );
+      this.morphMinimizeBtn.setAttribute('aria-expanded', String(!min));
+      this.morphMinimizeBtn.title = min ? 'Restore Morph Pad [M]' : 'Minimize Morph Pad [M]';
+      this.morphMinimizeBtn.replaceChildren(min ? createRestoreSvg() : createMinimizeSvg());
+    }
+    if (changed) {
+      this.handlers.onExploreMorphMinimizedChange?.(min);
+    }
+  }
+
+  public setPauseMinimized(min: boolean): void {
+    this.pauseMinimized = min;
+    this.pauseBackdrop?.classList.toggle('is-minimized', min);
+    this.pauseCard?.classList.toggle('is-minimized', min);
+    if (this.pauseMinimizeBtn) {
+      this.pauseMinimizeBtn.setAttribute(
+        'aria-label',
+        min ? 'Restore Pause Overlay' : 'Minimize Pause Overlay'
+      );
+      this.pauseMinimizeBtn.setAttribute('aria-expanded', String(!min));
+      this.pauseMinimizeBtn.title = min ? 'Restore Pause [M]' : 'Minimize Pause [M]';
+      this.pauseMinimizeBtn.replaceChildren(min ? createRestoreSvg() : createMinimizeSvg());
+    }
+  }
+
+  public setHudMinimized(min: boolean): void {
+    this.hudMinimized = min;
+    this.container?.classList.toggle('is-hud-minimized', min);
+    if (this.hudToggleBtn) {
+      this.hudToggleBtn.setAttribute(
+        'aria-label',
+        min ? 'Show HUD Panels' : 'Hide HUD Panels'
+      );
+      this.hudToggleBtn.setAttribute('aria-pressed', String(min));
+      this.hudToggleBtn.title = min ? 'Show HUD Panels [H]' : 'Minimize HUD Panels [H]';
+    }
+  }
+
   private togglePauseOverlay(open: boolean): void {
     if (this.disposed || this.pauseOpen === open) return;
+    this.setPauseMinimized(false);
     this.pauseOpen = open;
     this.pauseBackdrop.classList.toggle('is-open', open);
+    this.container?.classList.toggle(
+      'has-dialogue-open',
+      this.puzzleOpen || this.morphOpen || this.pauseOpen
+    );
     this.handlers.onPauseToggle();
   }
 
@@ -1256,14 +1494,20 @@ export class ExploreUI {
     const onKeyDown = (e: KeyboardEvent): void => {
       if (this.disposed || !this.isVisible) return;
 
+      const targetTag = (e.target as HTMLElement | null)?.tagName ?? '';
+      const typing =
+        targetTag === 'INPUT' || targetTag === 'TEXTAREA' || targetTag === 'SELECT';
+
       if (e.code === 'Escape') {
         if (this.puzzleOpen) {
           e.preventDefault();
+          this.setPuzzleMinimized(false);
           this.handlers.onExploreClosePuzzle?.();
           return;
         }
         if (this.morphOpen) {
           e.preventDefault();
+          this.setMorphMinimized(false);
           this.handlers.onExploreCloseMorphPad?.();
           return;
         }
@@ -1274,7 +1518,31 @@ export class ExploreUI {
         }
       }
 
-      if (this.puzzleOpen && !this.lastHud?.puzzleSolved) {
+      if (!typing && e.code === 'KeyM') {
+        if (this.puzzleOpen) {
+          e.preventDefault();
+          this.setPuzzleMinimized(!this.puzzleMinimized);
+          return;
+        }
+        if (this.morphOpen) {
+          e.preventDefault();
+          this.setMorphMinimized(!this.morphMinimized);
+          return;
+        }
+        if (this.pauseOpen) {
+          e.preventDefault();
+          this.setPauseMinimized(!this.pauseMinimized);
+          return;
+        }
+      }
+
+      if (!typing && e.code === 'KeyH') {
+        e.preventDefault();
+        this.setHudMinimized(!this.hudMinimized);
+        return;
+      }
+
+      if (this.puzzleOpen && !this.puzzleMinimized && !this.lastHud?.puzzleSolved) {
         const digitMap: Record<string, number> = {
           Digit1: 0,
           Digit2: 1,
@@ -1423,6 +1691,11 @@ export class ExploreUI {
       this.puzzleOpen = false;
       this.morphOpen = false;
       this.pauseOpen = false;
+      this.lastPuzzleId = '';
+      this.setPuzzleMinimized(false);
+      this.setMorphMinimized(false);
+      this.setPauseMinimized(false);
+      this.setHudMinimized(false);
       this.puzzleBackdrop.classList.remove('is-open');
       this.morphBackdrop.classList.remove('is-open');
       this.pauseBackdrop.classList.remove('is-open');
@@ -1562,10 +1835,14 @@ export class ExploreUI {
 
     // 6. Dialogue & Puzzle Dock
     this.updatePuzzleModal(exploreHud);
-    this.container.classList.toggle('has-dialogue-open', this.puzzleOpen);
 
     // 7. Magic Morph Pad Modal
     this.updateMorphModal(exploreHud);
+
+    this.container.classList.toggle(
+      'has-dialogue-open',
+      this.puzzleOpen || this.morphOpen || this.pauseOpen
+    );
   }
 
   private updateToast(toast: ExploreQuestToast | null): void {
@@ -1605,8 +1882,10 @@ export class ExploreUI {
   private updatePuzzleModal(hud: ExploreHudState): void {
     const puzzle = hud.activePuzzle;
     if (!puzzle) {
-      if (this.puzzleOpen) {
+      if (this.puzzleOpen || this.puzzleMinimized || this.lastPuzzleId) {
         this.puzzleOpen = false;
+        this.lastPuzzleId = '';
+        this.setPuzzleMinimized(false);
         this.puzzleBackdrop.classList.remove('is-open');
         this.renderedPuzzleSignature = '';
         this.renderedPuzzleSolved = null;
@@ -1621,6 +1900,11 @@ export class ExploreUI {
       this.puzzleOpen = true;
       this.clearTouchHold();
       this.puzzleBackdrop.classList.add('is-open');
+    }
+
+    if (puzzle.id !== this.lastPuzzleId) {
+      this.lastPuzzleId = puzzle.id;
+      this.setPuzzleMinimized(false);
     }
 
     const sig = `${puzzle.id}|${puzzle.educationLevel}|${puzzle.prompt}|${puzzle.choices.join(',')}|${puzzle.interactiveMode ?? ''}`;
@@ -1796,6 +2080,7 @@ export class ExploreUI {
     this.puzzleGreetingEl.textContent = puzzle.greeting;
     this.puzzleGreetingEl.hidden = !puzzle.greeting.trim();
     this.puzzlePromptEl.textContent = puzzle.prompt;
+    this.puzzleMinSummaryEl.textContent = puzzle.prompt;
 
     this.renderVisualMathWidget(puzzle.visual, puzzle);
 
@@ -2870,6 +3155,7 @@ export class ExploreUI {
     if (this.morphOpen !== open) {
       this.morphOpen = open;
       this.morphBackdrop.classList.toggle('is-open', open);
+      this.setMorphMinimized(false);
       if (open) {
         this.clearTouchHold();
       }

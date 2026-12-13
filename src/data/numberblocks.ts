@@ -864,6 +864,8 @@ export const DEFAULT_PARENT_SETTINGS: ParentSettings = {
   raceMathOps: 'add-sub',
   splitObstacles: true,
   roamingOnesCount: 3,
+  exploreRoamingCount: 12,
+  exploreBuddyCollision: 'combine',
   courseLayout: 'grand-prix',
   racerAbilities: true,
   atmosphereTheme: 'morning',

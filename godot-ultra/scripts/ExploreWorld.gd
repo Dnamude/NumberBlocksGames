@@ -121,6 +121,8 @@ var blobs: Array[Dictionary] = []
 var buddies: Array[Dictionary] = []
 var ramps: Array[Dictionary] = []
 
+var _configured_roaming_count: int = 12
+var _buddy_collision_mode: String = "combine"
 var _world_root: Node3D = null
 var _pbr_cache: Dictionary = {}
 var _fountain_crystal: Node3D = null
@@ -2637,8 +2639,22 @@ func _build_wandering_ones() -> void:
 		Vector2(24.0, -14.0),
 		Vector2(-14.0, 54.0),
 		Vector2(16.0, 46.0),
+		Vector2(-40.0, 18.0),
+		Vector2(40.0, -18.0),
+		Vector2(-36.0, -34.0),
+		Vector2(36.0, -34.0),
+		Vector2(-46.0, -4.0),
+		Vector2(46.0, 12.0),
+		Vector2(-18.0, -48.0),
+		Vector2(20.0, -48.0),
+		Vector2(-30.0, 42.0),
+		Vector2(42.0, 34.0),
+		Vector2(-50.0, 28.0),
+		Vector2(50.0, -28.0),
+		Vector2(-22.0, 4.0),
+		Vector2(34.0, -4.0),
 	]
-	var buddy_nums: Array[int] = [1, 2, 1, 3, 1, 2]
+	var buddy_nums: Array[int] = [1, 2, 1, 3, 2, 1, 3, 2, 1, 2, 3, 1, 2, 1, 4, 3, 1, 2, 5, 1]
 	for i in range(anchors.size()):
 		var anc: Vector2 = anchors[i]
 		var num_id: int = buddy_nums[i % buddy_nums.size()]
@@ -2646,12 +2662,14 @@ func _build_wandering_ones() -> void:
 
 
 func _create_buddy_entry(num_id: int, anc: Vector2, vel: Vector3, is_split: bool, cooldown: float, idx_seed: int) -> void:
-	var cid: int = clampi(num_id, 1, 3)
+	var cid: int = clampi(num_id, 1, 5)
 	var nb := NumberblockBuilder.new(cid, 0.42)
 	nb.name = "CombineBuddy_%d_%d" % [cid, idx_seed]
 	var gy: float = sample_ground_height(anc.x, anc.y)
 	nb.position = Vector3(anc.x, gy, anc.y)
 	nb.set_anim_state("hop" if is_split else "walk")
+	var is_active: bool = is_split or (idx_seed < _configured_roaming_count)
+	nb.visible = is_active
 	_world_root.add_child(nb)
 
 	var pip := Label3D.new()
@@ -2676,6 +2694,12 @@ func _create_buddy_entry(num_id: int, anc: Vector2, vel: Vector3, is_split: bool
 		"cooldown": cooldown,
 		"vel": vel,
 		"is_split": is_split,
+		"is_split_origin": is_split,
+		"base_index": -1 if is_split else idx_seed,
+		"consumed": false,
+		"active": is_active,
+		"respawn_timer": 0.0,
+		"airborne": is_split,
 	})
 
 
@@ -2688,8 +2712,9 @@ func spawn_split_buddy(num_id: int, pos: Vector3, launch_dir: Vector3) -> void:
 	else:
 		dir_xz = dir_xz.normalized()
 	var vel := Vector3(dir_xz.x * 5.2, 6.2, dir_xz.z * 5.2)
-	_create_buddy_entry(clampi(num_id, 1, 3), Vector2(pos.x, pos.z), vel, true, 1.15, buddies.size() + 10)
+	_create_buddy_entry(clampi(num_id, 1, 5), Vector2(pos.x, pos.z), vel, true, 1.15, buddies.size() + 10)
 	var last_b: Dictionary = buddies[buddies.size() - 1]
+	last_b["airborne"] = true
 	var bn: NumberblockBuilder = last_b["node"] as NumberblockBuilder
 	if is_instance_valid(bn):
 		bn.position = pos + Vector3(0.0, 0.35, 0.0)
@@ -2699,15 +2724,68 @@ func consume_buddy(idx: int) -> Dictionary:
 	if idx < 0 or idx >= buddies.size():
 		return {}
 	var b: Dictionary = buddies[idx]
-	if float(b.get("cooldown", 0.0)) > 0.0:
+	if bool(b.get("consumed", false)) or not bool(b.get("active", true)) or float(b.get("cooldown", 0.0)) > 0.0:
 		return {}
 	var num_id: int = int(b.get("number_id", 1))
 	var bn: Node3D = b.get("node") as Node3D
 	var bpos: Vector3 = bn.position if is_instance_valid(bn) else Vector3.ZERO
-	if is_instance_valid(bn):
-		bn.queue_free()
-	buddies.remove_at(idx)
+	if bool(b.get("is_split_origin", false)):
+		if is_instance_valid(bn):
+			bn.queue_free()
+		buddies.remove_at(idx)
+	else:
+		b["consumed"] = true
+		b["active"] = false
+		b["respawn_timer"] = 35.0
+		if is_instance_valid(bn):
+			bn.visible = false
 	return {"number_id": num_id, "pos": bpos}
+
+
+func set_roaming_buddy_count(count: int) -> void:
+	_configured_roaming_count = clampi(count, 0, 20)
+	for b in buddies:
+		if bool(b.get("is_split_origin", false)):
+			continue
+		var bi: int = int(b.get("base_index", -1))
+		var should_show: bool = (bi >= 0 and bi < _configured_roaming_count) and not bool(b.get("consumed", false))
+		b["active"] = should_show
+		var bn: Node3D = b.get("node") as Node3D
+		if is_instance_valid(bn):
+			bn.visible = should_show
+
+
+func get_roaming_buddy_count() -> int:
+	var total: int = 0
+	for b in buddies:
+		if bool(b.get("active", true)) and not bool(b.get("consumed", false)):
+			total += 1
+	return total
+
+
+func set_buddy_collision_mode(mode: String) -> void:
+	if mode in ["combine", "ask", "bounce", "wave"]:
+		_buddy_collision_mode = mode
+
+
+func bounce_buddy(idx: int, away_dir: Vector3) -> bool:
+	if idx < 0 or idx >= buddies.size():
+		return false
+	var b: Dictionary = buddies[idx]
+	if bool(b.get("consumed", false)) or not bool(b.get("active", true)) or float(b.get("cooldown", 0.0)) > 0.0:
+		return false
+	var bn: Node3D = b.get("node") as Node3D
+	if not is_instance_valid(bn):
+		return false
+	var dir_xz := Vector3(away_dir.x, 0.0, away_dir.z)
+	if dir_xz.length_squared() < 0.001:
+		dir_xz = Vector3(sin(bn.rotation.y), 0.0, cos(bn.rotation.y))
+	dir_xz = dir_xz.normalized()
+	b["cooldown"] = 1.15
+	b["airborne"] = true
+	b["vel"] = Vector3(dir_xz.x * 8.5, 7.8, dir_xz.z * 8.5)
+	bn.position.y += 0.12
+	return true
 
 
 # ---------------------------------------------------------------------------
@@ -3007,24 +3085,60 @@ func update_world(
 			bn.rotation.y = elapsed * 2.4 + ph
 			bn.position.y = bp.y + sin(elapsed * 3.0 + ph) * 0.16
 
-	# Combine Buddies (+1/+2/+3) & launched Split Buddies
+	# Combine Buddies (+1..+5), bounced buddies, & launched Split Buddies
 	for f_entry in buddies:
 		var fn: NumberblockBuilder = f_entry["node"] as NumberblockBuilder
 		if not is_instance_valid(fn):
 			continue
+		var is_split_origin: bool = bool(f_entry.get("is_split_origin", false))
+		var base_index: int = int(f_entry.get("base_index", -1))
+		if not is_split_origin and base_index >= _configured_roaming_count:
+			f_entry["active"] = false
+			fn.visible = false
+			continue
+		if bool(f_entry.get("consumed", false)):
+			var rt: float = float(f_entry.get("respawn_timer", 0.0))
+			if rt > 0.0:
+				rt -= dt
+				f_entry["respawn_timer"] = rt
+				if rt <= 0.0 and base_index < _configured_roaming_count:
+					f_entry["respawn_timer"] = 0.0
+					f_entry["consumed"] = false
+					f_entry["active"] = true
+					fn.visible = true
+			continue
+
 		var cd: float = float(f_entry.get("cooldown", 0.0))
 		if cd > 0.0:
 			f_entry["cooldown"] = maxf(0.0, cd - dt)
-		if bool(f_entry.get("is_split", false)):
+		if bool(f_entry.get("airborne", false)):
 			var vel: Vector3 = f_entry["vel"] as Vector3
-			vel.y -= 18.0 * dt
+			vel.y -= 22.0 * dt
 			fn.position += vel * dt
+			var r_b: float = Vector2(fn.position.x, fn.position.z).length()
+			if r_b > MAX_PLAYABLE_RADIUS and r_b > 0.001:
+				var sc_b: float = MAX_PLAYABLE_RADIUS / r_b
+				fn.position.x *= sc_b
+				fn.position.z *= sc_b
 			var gy_s: float = sample_ground_height(fn.position.x, fn.position.z)
 			if fn.position.y <= gy_s:
 				fn.position.y = gy_s
-				f_entry["is_split"] = false
-				f_entry["anchor"] = Vector2(fn.position.x, fn.position.z)
-				f_entry["vel"] = Vector3.ZERO
+				if vel.y < -3.5:
+					vel.y = -vel.y * 0.30
+					vel.x *= 0.45
+					vel.z *= 0.45
+					f_entry["vel"] = vel
+				else:
+					f_entry["airborne"] = false
+					f_entry["is_split"] = false
+					var settled := Vector2(fn.position.x, fn.position.z)
+					f_entry["anchor"] = settled
+					var cur_spd: float = float(f_entry.get("speed", 0.5))
+					var cur_rad: float = float(f_entry.get("radius", 3.5))
+					var next_ph: float = -elapsed * cur_spd
+					f_entry["phase"] = next_ph
+					f_entry["anchor"] = settled - Vector2(cos(0.0) * cur_rad, sin(0.0) * cur_rad)
+					f_entry["vel"] = Vector3.ZERO
 			else:
 				f_entry["vel"] = vel
 			fn.set_anim_state("hop")

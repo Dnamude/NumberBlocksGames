@@ -263,9 +263,8 @@ func update_anim(dt: float, speed_norm: float = 0.0, steer_norm: float = 0.0) ->
 			p_node.position.x = base_x + pupil_look * block_size * 0.044
 
 	if is_instance_valid(_face_root):
-		var look_damp: float = clampf(dt * 8.5, 0.0, 1.0)
-		_face_root.rotation.y = lerpf(_face_root.rotation.y, _smoothed_look_yaw * 0.16, look_damp)
-		_face_root.position.x = lerpf(_face_root.position.x, _face_base_pos.x + _smoothed_look_yaw * block_size * 0.045, look_damp)
+		_face_root.rotation.y = 0.0
+		_face_root.position = _face_base_pos
 
 	# Body & limb animation
 	if is_instance_valid(_body_root):
@@ -312,6 +311,7 @@ func update_anim(dt: float, speed_norm: float = 0.0, steer_norm: float = 0.0) ->
 
 		_body_root.position.y = bounce_y
 		_body_root.rotation.x = lerpf(_body_root.rotation.x, tilt_x, clampf(dt * 12.0, 0.0, 1.0))
+		_body_root.rotation.y = lerpf(_body_root.rotation.y, _smoothed_look_yaw * 0.28, clampf(dt * 8.5, 0.0, 1.0))
 		_body_root.rotation.z = lerpf(_body_root.rotation.z, tilt_z, clampf(dt * 12.0, 0.0, 1.0))
 
 	# Arms
@@ -1026,110 +1026,75 @@ func _build_accessory(
 
 func _build_back_details(
 	id: int,
-	overall_cols: int,
+	_overall_cols: int,
 	back_z: float,
-	primary_color: Color,
-	accent_color: Color
+	_primary_color: Color,
+	_accent_color: Color
 ) -> void:
 	if not is_instance_valid(_back_root):
 		return
 	var s: float = block_size
 	var top_y: float = total_height
-	var plate_y: float = clampf(top_y * 0.56, s * 0.50, maxf(s * 0.50, top_y - s * 0.45))
-	var plate_z: float = back_z - s * 0.025
 
+	# Signature strictly -Z back-only accents that preserve 360-degree countable block seams
 	match id:
 		3:
-			# Red circus scarf collar + 2 trailing scarf ribbons + glossy buttons
+			# Three's 3 neat red & gold trio buttons flush on -Z (one per yellow block, no front scarf collar)
 			var red_mat := _make_glossy_mat(Color("#E53935"), 0.20, 0.72)
 			var gold_mat := _make_glossy_mat(Color("#FFD54F"), 0.16, 0.85, 0.25)
-			var scarf_y: float = maxf(s * 0.90, top_y - s * 0.42)
-			var scarf := _make_box_mesh(Vector3(s * 1.06, s * 0.20, s * 1.06), red_mat)
-			scarf.position = Vector3(0.0, scarf_y, 0.0)
-			_back_root.add_child(scarf)
-			for side in [-1.0, 1.0]:
-				var tail := _make_box_mesh(Vector3(s * 0.20, s * 0.58, s * 0.06), red_mat)
-				tail.position = Vector3(side * s * 0.22, scarf_y - s * 0.34, back_z - s * 0.03)
-				tail.rotation.z = -side * 0.24
-				_back_root.add_child(tail)
-			for bi in range(2):
-				var btn := _make_sphere_mesh(s * 0.095, gold_mat if bi == 0 else red_mat)
-				btn.scale = Vector3(1.0, 1.0, 0.45)
-				btn.position = Vector3(0.0, s * (0.42 + float(bi) * 0.46), back_z - s * 0.035)
+			var btn_ys: Array = [s * 0.5, s * 1.5, s * 2.5] if top_y >= s * 2.6 else [s * 0.45, s * 0.95, s * 1.45]
+			for bi in range(btn_ys.size()):
+				var btn := _make_sphere_mesh(s * 0.088, gold_mat if bi == 1 else red_mat)
+				btn.scale = Vector3(1.0, 1.0, 0.42)
+				btn.position = Vector3(0.0, btn_ys[bi], back_z - s * 0.022)
 				_back_root.add_child(btn)
-			plate_y = scarf_y - s * 0.18
-			plate_z = back_z - s * 0.065
 
 		4:
-			# Sturdy square green backpack + shoulder straps + golden buckle
-			var pack_mat := _make_glossy_mat(Color("#2E7D32"), 0.26, 0.55)
-			var flap_mat := _make_glossy_mat(Color("#1B5E20"), 0.24, 0.65)
-			var buckle_mat := _make_glossy_mat(Color("#FDD835"), 0.16, 0.85, 0.2)
-			var pack_w: float = maxf(s * 1.32, float(overall_cols) * s * 0.72)
-			var pack_h: float = minf(s * 1.24, top_y * 0.68)
-			var pack_d: float = s * 0.38
-			var pack_y: float = top_y * 0.48
-			var pack := _make_box_mesh(Vector3(pack_w, pack_h, pack_d), pack_mat)
-			pack.position = Vector3(0.0, pack_y, back_z - pack_d * 0.48)
-			_back_root.add_child(pack)
-			var flap := _make_box_mesh(Vector3(pack_w * 1.04, pack_h * 0.34, pack_d * 1.06), flap_mat)
-			flap.position = Vector3(0.0, pack_y + pack_h * 0.34, back_z - pack_d * 0.50)
-			_back_root.add_child(flap)
-			var buckle := _make_box_mesh(Vector3(s * 0.26, s * 0.18, s * 0.08), buckle_mat)
-			buckle.position = Vector3(0.0, pack_y + pack_h * 0.18, back_z - pack_d - s * 0.02)
-			_back_root.add_child(buckle)
-			for side in [-1.0, 1.0]:
-				var strap := _make_box_mesh(Vector3(s * 0.16, pack_h * 0.96, s * 1.06), flap_mat)
-				strap.position = Vector3(side * (pack_w * 0.38), pack_y + s * 0.04, -s * 0.04)
-				_back_root.add_child(strap)
-			plate_y = pack_y - pack_h * 0.14
-			plate_z = back_z - pack_d - s * 0.025
+			# Sleek compact dark-green square crest + light-mint inner square flush on -Z center-back
+			var dark_green_mat := _make_glossy_mat(Color("#1B5E20"), 0.24, 0.65)
+			var mint_mat := _make_glossy_mat(Color("#A5D6A7"), 0.18, 0.72)
+			var crest_y: float = s * 1.0 if top_y >= s * 1.8 else s * 0.5
+			var crest_outer := _make_box_mesh(Vector3(s * 0.36, s * 0.36, s * 0.04), dark_green_mat)
+			crest_outer.position = Vector3(0.0, crest_y, back_z - s * 0.02)
+			_back_root.add_child(crest_outer)
+			var crest_inner := _make_box_mesh(Vector3(s * 0.19, s * 0.19, s * 0.048), mint_mat)
+			crest_inner.position = Vector3(0.0, crest_y, back_z - s * 0.024)
+			_back_root.add_child(crest_inner)
 
 		5:
-			# Sky-blue star capelet + golden star emblem
-			var cape_mat := _make_glossy_mat(Color("#0288D1"), 0.24, 0.60)
-			var trim_mat := _make_glossy_mat(Color("#81D4FA"), 0.20, 0.70)
-			var star_mat := _make_glossy_mat(Color("#FFD54F"), 0.15, 0.88, 0.32)
-			var cape_piv := Node3D.new()
-			cape_piv.position = Vector3(0.0, top_y * 0.86, back_z - s * 0.04)
-			cape_piv.rotation.x = 0.14
-			_back_root.add_child(cape_piv)
-			var cape_body := _make_box_mesh(Vector3(s * 1.18, minf(s * 2.2, top_y * 0.62), s * 0.06), cape_mat)
-			cape_body.position = Vector3(0.0, -minf(s * 1.1, top_y * 0.31), -s * 0.02)
-			cape_piv.add_child(cape_body)
-			var collar := _make_box_mesh(Vector3(s * 1.26, s * 0.18, s * 0.10), trim_mat)
-			cape_piv.add_child(collar)
-			var star_em := _make_star_node(s * 0.24, s * 0.05, star_mat)
-			star_em.position = Vector3(0.0, -minf(s * 0.95, top_y * 0.28), -s * 0.06)
-			cape_piv.add_child(star_em)
-			plate_y = top_y * 0.42
-			plate_z = back_z - s * 0.14
+			# Crisp compact red & gold 5-point star badge strictly flush on -Z (no cape/collar)
+			var star_red_mat := _make_glossy_mat(Color("#E53935"), 0.20, 0.72)
+			var star_gold_mat := _make_glossy_mat(Color("#FFD54F"), 0.15, 0.88, 0.28)
+			var star_y: float = maxf(s * 0.5, minf(top_y - s * 1.5, s * 2.5))
+			var star_em := _make_star_node(s * 0.22, s * 0.042, star_red_mat)
+			star_em.position = Vector3(0.0, star_y, back_z - s * 0.025)
+			_back_root.add_child(star_em)
+			var pip := _make_sphere_mesh(s * 0.068, star_gold_mat)
+			pip.position = Vector3(0.0, star_y, back_z - s * 0.042)
+			_back_root.add_child(pip)
 
 		7:
-			# Vertical 7-color rainbow stripe cascading down -Z
-			var seg_h: float = (top_y * 0.86) / 7.0
-			for ri in range(7):
-				var r_mat := _make_glossy_mat(RAINBOW_COLORS[ri], 0.18, 0.72)
-				var bar := _make_box_mesh(Vector3(s * 0.46, seg_h * 0.90, s * 0.06), r_mat)
-				bar.position = Vector3(0.0, s * 0.35 + (float(ri) + 0.5) * seg_h, back_z - s * 0.03)
-				_back_root.add_child(bar)
-			plate_y = top_y * 0.62
-			plate_z = back_z - s * 0.075
+			# Compact golden lucky-star pin strictly flush on -Z on top violet block
+			var gold7_mat := _make_glossy_mat(Color("#FFD54F"), 0.15, 0.88, 0.28)
+			var top_pin_y: float = maxf(s * 0.5, top_y - s * 0.5)
+			var star7 := _make_star_node(s * 0.20, s * 0.04, gold7_mat)
+			star7.position = Vector3(0.0, top_pin_y, back_z - s * 0.025)
+			_back_root.add_child(star7)
 
 		10:
-			# Twin red/white rocket thrusters on -Z
+			# Sleek twin red/white rocket thrusters tucked cleanly on -Z
 			var white_mat := _make_glossy_mat(Color("#FFFFFF"), 0.18, 0.82)
 			var red_mat := _make_glossy_mat(Color("#E53935"), 0.18, 0.80)
 			var nozzle_mat := _make_glossy_mat(Color("#37474F"), 0.35, 0.45)
 			var glow_mat := _make_glossy_mat(Color("#FFAB00"), 0.14, 0.60, 1.3)
-			var pod_y: float = top_y * 0.36
-			var pod_z: float = back_z - s * 0.22
+			var pod_y: float = minf(top_y - s * 1.35, s * 1.65)
+			var pod_z: float = back_z - s * 0.20
 			for side in [-1.0, 1.0]:
-				var px: float = side * s * 0.44
+				var px: float = side * s * 0.42
 				var cyl_m := CylinderMesh.new()
-				cyl_m.top_radius = s * 0.21
-				cyl_m.bottom_radius = s * 0.23
-				cyl_m.height = s * 0.92
+				cyl_m.top_radius = s * 0.19
+				cyl_m.bottom_radius = s * 0.21
+				cyl_m.height = s * 0.86
 				var barrel := MeshInstance3D.new()
 				barrel.mesh = cyl_m
 				barrel.material_override = white_mat
@@ -1138,83 +1103,50 @@ func _build_back_details(
 
 				var cone_m := CylinderMesh.new()
 				cone_m.top_radius = 0.02
-				cone_m.bottom_radius = s * 0.22
-				cone_m.height = s * 0.40
+				cone_m.bottom_radius = s * 0.20
+				cone_m.height = s * 0.36
 				var cone := MeshInstance3D.new()
 				cone.mesh = cone_m
 				cone.material_override = red_mat
-				cone.position = Vector3(px, pod_y + s * 0.66, pod_z)
+				cone.position = Vector3(px, pod_y + s * 0.61, pod_z)
 				_back_root.add_child(cone)
 
 				var noz_m := CylinderMesh.new()
-				noz_m.top_radius = s * 0.16
-				noz_m.bottom_radius = s * 0.25
-				noz_m.height = s * 0.22
+				noz_m.top_radius = s * 0.14
+				noz_m.bottom_radius = s * 0.22
+				noz_m.height = s * 0.20
 				var noz := MeshInstance3D.new()
 				noz.mesh = noz_m
 				noz.material_override = nozzle_mat
-				noz.position = Vector3(px, pod_y - s * 0.56, pod_z)
+				noz.position = Vector3(px, pod_y - s * 0.52, pod_z)
 				_back_root.add_child(noz)
 
-				var flame := _make_sphere_mesh(s * 0.14, glow_mat)
-				flame.scale = Vector3(1.0, 1.4, 1.0)
-				flame.position = Vector3(px, pod_y - s * 0.70, pod_z)
+				var flame := _make_sphere_mesh(s * 0.12, glow_mat)
+				flame.scale = Vector3(1.0, 1.35, 1.0)
+				flame.position = Vector3(px, pod_y - s * 0.65, pod_z)
 				_back_root.add_child(flame)
-			plate_y = top_y * 0.78
-			plate_z = back_z - s * 0.03
 
 		12:
-			# Golden Array Emblem plaque matching active or 3x4 rectangle factors
+			# Sleek compact golden Super-Rectangle Array emblem flush on -Z
 			var gold_mat := _make_glossy_mat(Color("#FACC15"), 0.16, 0.88, 0.28)
 			var orange_mat := _make_glossy_mat(Color("#FB8C00"), 0.18, 0.78)
 			var cols_e: int = array_cols if array_cols > 0 else 3
 			var rows_e: int = array_rows if array_rows > 0 else 4
-			var em_y: float = top_y * 0.46
-			var em_z: float = back_z - s * 0.045
-			var tile_step: float = s * 0.22
-			var frame_w: float = float(cols_e) * tile_step + s * 0.18
-			var frame_h: float = float(rows_e) * tile_step + s * 0.18
-			var bezel := _make_box_mesh(Vector3(frame_w, frame_h, s * 0.05), gold_mat)
+			var em_y: float = maxf(s * 0.85, top_y * 0.42)
+			var em_z: float = back_z - s * 0.032
+			var tile_step: float = s * 0.15
+			var frame_w: float = float(cols_e) * tile_step + s * 0.14
+			var frame_h: float = float(rows_e) * tile_step + s * 0.14
+			var bezel := _make_box_mesh(Vector3(frame_w, frame_h, s * 0.045), gold_mat)
 			bezel.position = Vector3(0.0, em_y, em_z)
 			_back_root.add_child(bezel)
 			for r in range(rows_e):
 				for c in range(cols_e):
 					var gx: float = (float(c) - float(cols_e - 1) * 0.5) * tile_step
 					var gy: float = (float(r) - float(rows_e - 1) * 0.5) * tile_step
-					var pip := _make_box_mesh(Vector3(tile_step * 0.76, tile_step * 0.76, s * 0.04), orange_mat)
-					pip.position = Vector3(gx, em_y + gy, em_z - s * 0.032)
+					var pip := _make_box_mesh(Vector3(tile_step * 0.76, tile_step * 0.76, s * 0.035), orange_mat)
+					pip.position = Vector3(gx, em_y + gy, em_z - s * 0.028)
 					_back_root.add_child(pip)
-			plate_y = top_y * 0.80
-			plate_z = back_z - s * 0.035
-
-	# Rear Numberling Decal Plate on -Z (for all 1..20)
-	var plate_bg_col: Color = Color("#FFFFFF") if primary_color.get_luminance() < 0.78 else Color("#1E293B")
-	var plate_rim_col: Color = Color("#E53935") if id in [10, 11] else (accent_color if accent_color.a > 0.2 else primary_color.darkened(0.25))
-	var plate_mat := _make_glossy_mat(plate_bg_col, 0.18, 0.75)
-	var rim_mat := _make_glossy_mat(plate_rim_col, 0.20, 0.70)
-
-	var plate_rim := _make_box_mesh(Vector3(s * 0.66, s * 0.54, s * 0.035), rim_mat)
-	plate_rim.position = Vector3(0.0, plate_y, plate_z)
-	_back_root.add_child(plate_rim)
-
-	var plate_face := _make_box_mesh(Vector3(s * 0.56, s * 0.44, s * 0.04), plate_mat)
-	plate_face.position = Vector3(0.0, plate_y, plate_z - s * 0.012)
-	_back_root.add_child(plate_face)
-
-	var rear_lbl := Label3D.new()
-	rear_lbl.name = "RearNumberling"
-	rear_lbl.text = str(id)
-	rear_lbl.font_size = roundi(clampf(s * 135.0, 42.0, 68.0))
-	rear_lbl.outline_size = 8
-	rear_lbl.outline_modulate = Color("#0F172A")
-	var txt_col: Color = Color("#FFFFFF") if plate_bg_col.get_luminance() < 0.4 else (Color("#E53935") if id in [10, 11] else primary_color.darkened(0.18))
-	if txt_col.get_luminance() > 0.72 and plate_bg_col.get_luminance() > 0.72:
-		txt_col = Color("#1E293B")
-	rear_lbl.modulate = txt_col
-	rear_lbl.pixel_size = 0.0036
-	rear_lbl.rotation.y = PI
-	rear_lbl.position = Vector3(0.0, plate_y, plate_z - s * 0.038)
-	_back_root.add_child(rear_lbl)
 
 
 func _build_arms(id: int, cols: int, primary_color: Color) -> void:
