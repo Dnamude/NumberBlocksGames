@@ -96,6 +96,38 @@ function createDefaultSkills(): Record<MathSkillKey, SkillMasteryEntry> {
   };
 }
 
+function sanitizeStringArray(raw: unknown): string[] {
+  return Array.isArray(raw)
+    ? raw.filter((x): x is string => typeof x === 'string')
+    : [];
+}
+
+function sanitizeAskedQuestionIds(raw: unknown): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return out;
+  }
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof key === 'string' && Array.isArray(val)) {
+      out[key] = val.filter((x): x is string => typeof x === 'string');
+    }
+  }
+  return out;
+}
+
+function cloneAskedQuestionIds(
+  src?: Record<string, string[]>
+): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  if (!src) return out;
+  for (const [key, val] of Object.entries(src)) {
+    if (Array.isArray(val)) {
+      out[key] = [...val];
+    }
+  }
+  return out;
+}
+
 interface StoredProgressPayload {
   skills: Record<MathSkillKey, SkillMasteryEntry>;
   totalSolved: number;
@@ -147,34 +179,23 @@ export class MathProgressStore {
             xp: Math.max(0, Math.round(Number(s.xp) || 0)),
             explorerLevel: Math.max(1, Math.round(Number(s.explorerLevel) || 1)),
             stars: Math.max(0, Math.round(Number(s.stars) || 0)),
-            befriendedNpcs: Array.isArray(s.befriendedNpcs)
-              ? (s.befriendedNpcs.filter((x) => typeof x === 'string') as ExploreNpcId[])
-              : [],
-            completedQuestIds: Array.isArray(s.completedQuestIds)
-              ? s.completedQuestIds.filter((x) => typeof x === 'string')
-              : [],
-            openedChestIds: Array.isArray(s.openedChestIds)
-              ? s.openedChestIds.filter((x) => typeof x === 'string')
-              : [],
-            activatedPadIds: Array.isArray(s.activatedPadIds)
-              ? s.activatedPadIds.filter((x) => typeof x === 'string')
-              : [],
-            transformedDistrictIds: Array.isArray(s.transformedDistrictIds)
-              ? s.transformedDistrictIds.filter((x) => typeof x === 'string')
-              : [],
-            collectedBlobIds: Array.isArray(s.collectedBlobIds)
-              ? s.collectedBlobIds.filter((x) => typeof x === 'string')
-              : [],
+            befriendedNpcs: sanitizeStringArray(s.befriendedNpcs) as ExploreNpcId[],
+            completedQuestIds: sanitizeStringArray(s.completedQuestIds),
+            openedChestIds: sanitizeStringArray(s.openedChestIds),
+            activatedPadIds: sanitizeStringArray(s.activatedPadIds),
+            transformedDistrictIds: sanitizeStringArray(s.transformedDistrictIds),
+            collectedBlobIds: sanitizeStringArray(s.collectedBlobIds),
             lastNumberId: Math.max(
               1,
               Math.min(20, Math.round(Number(s.lastNumberId) || 4))
             ) as NumberblockId,
-            unlockedRealmIds: Array.isArray(s.unlockedRealmIds)
-              ? (s.unlockedRealmIds.filter((x) => typeof x === 'string') as ExploreSaveData['unlockedRealmIds'])
-              : [],
-            completedShrineIds: Array.isArray(s.completedShrineIds)
-              ? s.completedShrineIds.filter((x) => typeof x === 'string')
-              : [],
+            unlockedRealmIds: sanitizeStringArray(
+              s.unlockedRealmIds
+            ) as ExploreSaveData['unlockedRealmIds'],
+            completedShrineIds: sanitizeStringArray(s.completedShrineIds),
+            askedQuestionIds: sanitizeAskedQuestionIds(s.askedQuestionIds),
+            activatedRealmPads: sanitizeStringArray(s.activatedRealmPads),
+            openedRealmChests: sanitizeStringArray(s.openedRealmChests),
           };
         }
       }
@@ -287,7 +308,14 @@ export class MathProgressStore {
       collectedBlobIds: [...this.islandSave.collectedBlobIds],
       unlockedRealmIds: [...(this.islandSave.unlockedRealmIds ?? [])],
       completedShrineIds: [...(this.islandSave.completedShrineIds ?? [])],
+      askedQuestionIds: cloneAskedQuestionIds(this.islandSave.askedQuestionIds),
+      activatedRealmPads: [...(this.islandSave.activatedRealmPads ?? [])],
+      openedRealmChests: [...(this.islandSave.openedRealmChests ?? [])],
     };
+  }
+
+  public loadExploreState(): ExploreSaveData | null {
+    return this.loadIslandSave();
   }
 
   public saveIslandState(save: ExploreSaveData): void {
@@ -301,8 +329,15 @@ export class MathProgressStore {
       collectedBlobIds: [...save.collectedBlobIds],
       unlockedRealmIds: [...(save.unlockedRealmIds ?? [])],
       completedShrineIds: [...(save.completedShrineIds ?? [])],
+      askedQuestionIds: cloneAskedQuestionIds(save.askedQuestionIds),
+      activatedRealmPads: [...(save.activatedRealmPads ?? [])],
+      openedRealmChests: [...(save.openedRealmChests ?? [])],
     };
     this.save();
+  }
+
+  public saveExploreState(save: ExploreSaveData): void {
+    this.saveIslandState(save);
   }
 
   public resetIslandSave(): void {

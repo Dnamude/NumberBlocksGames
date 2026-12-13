@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import * as exploreCurriculum from '../data/exploreCurriculum';
 import {
   EXPLORE_CHEST_SPOTS,
@@ -8,7 +10,10 @@ import {
   EXPLORE_NPCS,
   EXPLORE_RAMPS,
   EXPLORE_REALMS,
+  EXPLORE_REALM_CHESTS,
+  EXPLORE_REALM_HOSTS,
   EXPLORE_REALM_SHRINES,
+  EXPLORE_REALM_WEIGHT_PADS,
 } from '../data/exploreCurriculum';
 import { NUMBERBLOCK_SPECS } from '../data/numberblocks';
 import { isSoftwareGpuDetected } from '../platform/capabilities';
@@ -16,11 +21,14 @@ import type {
   ExploreBuddyCollisionMode,
   ExploreNpcId,
   ExploreNpcSpec,
+  ExploreRealmChestSpec,
+  ExploreRealmHostSpec,
   ExploreRealmId,
   ExploreRealmShrineSpec,
   ExploreRealmSpec,
   ExploreVisualModel,
   ExploreWeightPadSpec,
+  ModelKey,
   NumberblockId,
 } from '../types/game';
 import {
@@ -31,8 +39,229 @@ import {
   createWoodRampTexture,
   getMaxTextureAnisotropy,
 } from '../utils/textures';
-import { AssetLibrary } from './AssetLibrary';
+import { AssetLibrary, resolvePublicAssetUrl } from './AssetLibrary';
 import { NumberblockAnimState, NumberblockRig } from './NumberblockMesh';
+
+export type RealmGlbKey =
+  | 'realm_shrine_temple'
+  | 'realm_lantern_post'
+  | 'realm_gazebo_tent'
+  | 'realm_crystal_spire'
+  | 'realm_flower_cluster';
+
+const REALM_GLB_KEYS: readonly RealmGlbKey[] = [
+  'realm_shrine_temple',
+  'realm_lantern_post',
+  'realm_gazebo_tent',
+  'realm_crystal_spire',
+  'realm_flower_cluster',
+];
+
+interface CachedModelBounds {
+  size: THREE.Vector3;
+  center: THREE.Vector3;
+  minY: number;
+}
+
+const realmGlbScenes = new Map<RealmGlbKey, THREE.Group>();
+const realmGlbBounds = new Map<RealmGlbKey, CachedModelBounds>();
+const assetModelBounds = new Map<ModelKey, CachedModelBounds>();
+const realmGlbReadyCallbacks = new Set<() => void>();
+let realmGlbLoadStarted = false;
+let realmGlbReady = false;
+
+function tagRealmSharedObject(root: THREE.Object3D): void {
+  root.userData.sharedAsset = true;
+  root.traverse((node) => {
+    node.userData.sharedAsset = true;
+    const mesh = node as THREE.Mesh;
+    if (mesh.isMesh) {
+      if (mesh.geometry) {
+        mesh.geometry.userData.sharedAsset = true;
+      }
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        if (m) m.userData.sharedAsset = true;
+      }
+    }
+  });
+}
+
+function computeObjectBounds(obj: THREE.Object3D): CachedModelBounds | null {
+  obj.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(obj);
+  if (box.isEmpty()) return null;
+  const size = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  box.getSize(size);
+  box.getCenter(center);
+  return { size, center, minY: box.min.y };
+}
+
+function getAssetBounds(key: ModelKey): CachedModelBounds | null {
+  const cached = assetModelBounds.get(key);
+  if (cached) return cached;
+  const scene = AssetLibrary.getModelScene(key);
+  if (!scene) return null;
+  const bounds = computeObjectBounds(scene);
+  if (bounds) assetModelBounds.set(key, bounds);
+  return bounds;
+}
+
+function getRealmBounds(key: RealmGlbKey): CachedModelBounds | null {
+  const cached = realmGlbBounds.get(key);
+  if (cached) return cached;
+  const scene = realmGlbScenes.get(key);
+  if (!scene) return null;
+  const bounds = computeObjectBounds(scene);
+  if (bounds) realmGlbBounds.set(key, bounds);
+  return bounds;
+}
+
+function ensureRealmGlbsPreloaded(cb?: () => void): () => void {
+  if (realmGlbReady) {
+    cb?.();
+    return () => {};
+  }
+  if (cb) {
+    realmGlbReadyCallbacks.add(cb);
+  }
+  if (!realmGlbLoadStarted) {
+    realmGlbLoadStarted = true;
+    const loader = new GLTFLoader();
+    loader.setMeshoptDecoder(MeshoptDecoder);
+    const isDesktop =
+      typeof window !== 'undefined' &&
+      Boolean((window as unknown as { nbDesktop?: unknown }).nbDesktop);
+    const timeoutMs = isDesktop ? 5000 : 15000;
+
+    const tasks = REALM_GLB_KEYS.map((key) => {
+      const url = resolvePublicAssetUrl(`models/${key}.glb`);
+      return new Promise<void>((resolve) => {
+        const timer = window.setTimeout(() => resolve(), timeoutMs);
+        loader
+          .loadAsync(url)
+          .then((gltf) => {
+            window.clearTimeout(timer);
+            const root = gltf.scene;
+            root.name = key;
+            root.updateMatrixWorld(true);
+            tagRealmSharedObject(root);
+            realmGlbScenes.set(key, root);
+            const bounds = computeObjectBounds(root);
+            if (bounds) realmGlbBounds.set(key, bounds);
+            resolve();
+          })
+          .catch(() => {
+            window.clearTimeout(timer);
+            resolve();
+          });
+      });
+    });
+
+    void Promise.allSettled(tasks).then(() => {
+      realmGlbReady = true;
+      for (const listener of realmGlbReadyCallbacks) {
+        try {
+          listener();
+        } catch {
+          // Isolate listener errors
+        }
+      }
+      realmGlbReadyCallbacks.clear();
+    });
+  }
+  return () => {
+    if (cb) realmGlbReadyCallbacks.delete(cb);
+  };
+}
+
+function cloneRealmGlb(
+  key: RealmGlbKey,
+  matMap?: Record<string, THREE.Material>,
+  options?: { castShadow?: boolean; receiveShadow?: boolean }
+): THREE.Group | null {
+  const proto = realmGlbScenes.get(key);
+  if (!proto) return null;
+
+  const clone = proto.clone(true);
+  clone.userData.sharedAsset = false;
+  const castShadow = options?.castShadow ?? true;
+  const receiveShadow = options?.receiveShadow ?? true;
+
+  clone.traverse((node) => {
+    node.userData.sharedAsset = false;
+    const mesh = node as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.castShadow = castShadow;
+    mesh.receiveShadow = receiveShadow;
+    if (mesh.geometry) {
+      mesh.geometry.userData.sharedAsset = true;
+    }
+    const mapMat = (srcMat: THREE.Material): THREE.Material => {
+      if (matMap && srcMat.name && matMap[srcMat.name]) {
+        return matMap[srcMat.name];
+      }
+      if (matMap && srcMat.name) {
+        const baseName = srcMat.name.split('.')[0];
+        if (matMap[baseName]) {
+          return matMap[baseName];
+        }
+      }
+      if (isSoftwareGpuDetected() && srcMat instanceof THREE.MeshPhysicalMaterial) {
+        const std = new THREE.MeshStandardMaterial({
+          color: srcMat.color.clone(),
+          emissive: srcMat.emissive.clone(),
+          emissiveIntensity: srcMat.emissiveIntensity,
+          roughness: srcMat.roughness,
+          metalness: srcMat.metalness,
+          map: srcMat.map,
+          transparent: srcMat.transparent,
+          opacity: srcMat.opacity,
+          side: srcMat.side,
+          vertexColors: srcMat.vertexColors,
+        });
+        std.userData.sharedAsset = false;
+        return std;
+      }
+      const cloned = srcMat.clone();
+      cloned.userData.sharedAsset = false;
+      return cloned;
+    };
+    if (Array.isArray(mesh.material)) {
+      mesh.material = mesh.material.map(mapMat);
+    } else if (mesh.material) {
+      mesh.material = mapMat(mesh.material);
+    }
+  });
+
+  return clone;
+}
+
+function extractSubMeshInfo(
+  proto: THREE.Object3D | null,
+  meshName: string
+): { geometry: THREE.BufferGeometry; localMatrix: THREE.Matrix4 } | null {
+  if (!proto) return null;
+  proto.updateMatrixWorld(true);
+  const targetLower = meshName.toLowerCase();
+  let found: { geometry: THREE.BufferGeometry; localMatrix: THREE.Matrix4 } | null = null;
+  proto.traverse((node) => {
+    if (found) return;
+    const mesh = node as THREE.Mesh;
+    if (mesh.isMesh && mesh.geometry) {
+      const nameLower = (mesh.name || '').toLowerCase();
+      if (nameLower === targetLower || nameLower.startsWith(targetLower)) {
+        mesh.geometry.userData.sharedAsset = true;
+        found = {
+          geometry: mesh.geometry,
+          localMatrix: mesh.matrixWorld.clone(),
+        };
+      }
+    }
+  });
+  return found;
+}
 
 export interface ExploreRampSpec {
   id: string;
@@ -42,6 +271,8 @@ export interface ExploreRampSpec {
   width: number;
   length: number;
   height: number;
+  realmId?: ExploreRealmId;
+  accentHex?: string;
 }
 
 export interface ExploreRampSample {
@@ -103,6 +334,7 @@ export interface ExploreBuddyActor {
   velY: number;
   velZ: number;
   isAirborne: boolean;
+  realmId?: ExploreRealmId;
 }
 
 export interface ExploreBouncePadSample {
@@ -129,11 +361,25 @@ export interface ExploreWeightPadActor {
 export interface ExploreShrineActor {
   spec: ExploreRealmShrineSpec;
   group: THREE.Group;
-  crystalMesh: THREE.Mesh;
+  templeSlot: THREE.Group;
+  crystalMesh: THREE.Object3D;
   beaconGroup: THREE.Group;
   uncompletedMarker: THREE.Object3D;
   completedMarker: THREE.Object3D;
   ringMat: THREE.MeshStandardMaterial;
+  completed: boolean;
+  hasGlbTemple: boolean;
+}
+
+interface ExploreRealmHostActor {
+  spec: ExploreRealmHostSpec;
+  pedestalGroup: THREE.Group;
+  rig: NumberblockRig;
+  currentYaw: number;
+  beaconGroup: THREE.Group;
+  uncompletedMarker: THREE.Object3D;
+  completedMarker: THREE.Object3D;
+  baseBeaconY: number;
   completed: boolean;
 }
 
@@ -144,12 +390,19 @@ interface ExploreRealmBuild {
   sealedGateGroup: THREE.Group;
   barrierBeam: THREE.Mesh;
   foamRing: THREE.Mesh;
+  landmarkGroup: THREE.Group;
   landmarkSpinObj: THREE.Object3D | null;
   landmarkFloatObj: THREE.Object3D | null;
   landmarkFloatBaseY: number;
+  transformAuraRing: THREE.Mesh | null;
+  transformBeamGroup: THREE.Group | null;
+  transformBurstMats: THREE.MeshStandardMaterial[];
   unlocked: boolean;
   unlockProgress: number;
+  transformed: boolean;
+  transformProgress: number;
   shrines: ExploreShrineActor[];
+  hostActor: ExploreRealmHostActor | null;
 }
 
 interface ExploreNpcActor {
@@ -175,15 +428,20 @@ interface ExploreChestActor {
   questionMark: THREE.Object3D;
   shimmerRing: THREE.Mesh;
   treasureGem: THREE.Mesh;
+  realmId?: ExploreRealmId;
 }
 
 interface ExploreBalloon {
   group: THREE.Group;
+  centerX: number;
+  centerZ: number;
   angle: number;
   radius: number;
   baseY: number;
   speed: number;
   phase: number;
+  color: string;
+  hasGlb: boolean;
 }
 
 interface ExploreButterfly {
@@ -229,6 +487,8 @@ interface ExploreBouncePadActor {
   noteSprite: THREE.Sprite;
   reboundTimer: number;
   phase: number;
+  realmId?: ExploreRealmId;
+  color: string;
 }
 
 interface BrookSamplePoint {
@@ -325,6 +585,73 @@ const FALLBACK_EXPLORE_WEIGHT_PADS: ExploreWeightPadSpec[] = [
 const RESOLVED_WEIGHT_PADS: ExploreWeightPadSpec[] =
   (exploreCurriculum as unknown as { EXPLORE_WEIGHT_PADS?: ExploreWeightPadSpec[] })
     .EXPLORE_WEIGHT_PADS ?? FALLBACK_EXPLORE_WEIGHT_PADS;
+
+const ALL_WEIGHT_PADS: ExploreWeightPadSpec[] = [
+  ...RESOLVED_WEIGHT_PADS,
+  ...EXPLORE_REALM_WEIGHT_PADS,
+];
+
+// Satellite Realm Stunt Ramps (2 per realm = 16) + Hub Ramps (4) = 20 total
+const REALM_RAMPS: ExploreRampSpec[] = EXPLORE_REALMS.flatMap((realm) => {
+  const rad = 29.5;
+  const angL = realm.angleRad - 2.15;
+  const angR = realm.angleRad + 2.15;
+  return [
+    {
+      id: `${realm.id}-ramp-l`,
+      x: Math.round((realm.centerX + Math.sin(angL) * rad) * 100) / 100,
+      z: Math.round((realm.centerZ + Math.cos(angL) * rad) * 100) / 100,
+      yawRad: angL + Math.PI * 0.52,
+      width: 5.4,
+      length: 7.6,
+      height: 1.8,
+      realmId: realm.id,
+      accentHex: realm.accentHex,
+    },
+    {
+      id: `${realm.id}-ramp-r`,
+      x: Math.round((realm.centerX + Math.sin(angR) * rad) * 100) / 100,
+      z: Math.round((realm.centerZ + Math.cos(angR) * rad) * 100) / 100,
+      yawRad: angR - Math.PI * 0.52,
+      width: 5.4,
+      length: 7.6,
+      height: 1.8,
+      realmId: realm.id,
+      accentHex: realm.accentHex,
+    },
+  ];
+});
+
+const ALL_EXPLORE_RAMPS: ExploreRampSpec[] = [...EXPLORE_RAMPS, ...REALM_RAMPS];
+
+// Satellite Realm Musical Bounce Pads (2 per realm = 16)
+const REALM_BOUNCE_PAD_SPOTS: ReadonlyArray<{
+  x: number;
+  z: number;
+  radius: number;
+  realmId: ExploreRealmId;
+  color: string;
+}> = EXPLORE_REALMS.flatMap((realm) => {
+  const rad = 29.5;
+  const angA = realm.angleRad - 0.52;
+  const angB = realm.angleRad + 1.62;
+  return [
+    {
+      x: Math.round((realm.centerX + Math.sin(angA) * rad) * 100) / 100,
+      z: Math.round((realm.centerZ + Math.cos(angA) * rad) * 100) / 100,
+      radius: 2.25,
+      realmId: realm.id,
+      color: realm.accentHex,
+    },
+    {
+      x: Math.round((realm.centerX + Math.sin(angB) * rad) * 100) / 100,
+      z: Math.round((realm.centerZ + Math.cos(angB) * rad) * 100) / 100,
+      radius: 2.25,
+      realmId: realm.id,
+      color: realm.accentHex,
+    },
+  ];
+});
 
 // Key bridges & canyon coordinates
 const BRIDGE_NORTH = {
@@ -480,6 +807,16 @@ const FLAT_ZONES: FlatZone[] = (() => {
   for (const bp of BOUNCE_PAD_SPOTS) {
     zones.push(buildFlatZone(bp.x, bp.z, 4.5, 8.5));
   }
+  for (const realm of EXPLORE_REALMS) {
+    zones.push(
+      buildFlatZone(
+        Math.sin(realm.angleRad) * realm.bridgeStartR,
+        Math.cos(realm.angleRad) * realm.bridgeStartR,
+        6.5,
+        11.0
+      )
+    );
+  }
   return zones;
 })();
 
@@ -619,6 +956,7 @@ export class ExploreWorld {
   private readonly bouncePads: ExploreBouncePadActor[] = [];
   private readonly realms: ExploreRealmBuild[] = [];
   public readonly shrines: ExploreShrineActor[] = [];
+  private readonly realmHosts: ExploreRealmHostActor[] = [];
   private readonly unlockedRealms = new Set<ExploreRealmId>();
 
   private footprintCursor = 0;
@@ -626,6 +964,7 @@ export class ExploreWorld {
 
   private waterShaderMat: THREE.ShaderMaterial | null = null;
   private coastalFoamMat: THREE.ShaderMaterial | null = null;
+  private satCoastalFoamMat: THREE.ShaderMaterial | null = null;
   private brookWaterMat: THREE.ShaderMaterial | null = null;
   private waterfallShaderMat: THREE.ShaderMaterial | null = null;
   private waterfallPoolMat: THREE.ShaderMaterial | null = null;
@@ -650,7 +989,40 @@ export class ExploreWorld {
     colorIdx: number;
   }> = [];
 
+  private satLanternGroup: THREE.Group | null = null;
+  private satFlowerGroup: THREE.Group | null = null;
+  private satBoulderGroup: THREE.Group | null = null;
+  private hasSculptedSatLanterns = false;
+  private hasSculptedSatFlowers = false;
+  private hasSculptedSatBoulders = false;
+  private hasSculptedSatRamps = false;
+  private readonly satLanternPlacements: Array<{
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+  }> = [];
+  private readonly satFlowerPlacements: Array<{
+    x: number;
+    y: number;
+    z: number;
+    scale: number;
+    rotY: number;
+    accentHex: string;
+  }> = [];
+  private readonly satBoulderPlacements: Array<{
+    x: number;
+    y: number;
+    z: number;
+    scale: number;
+    rotY: number;
+    tiltZ: number;
+  }> = [];
+  private readonly satRampUpgrades: Array<{ group: THREE.Group; spec: ExploreRampSpec }> = [];
+  private readonly pendingRealmUpgrades: Array<() => boolean> = [];
+
   private grassMaterial: THREE.MeshStandardMaterial | null = null;
+  private satelliteTerrainMaterial: THREE.MeshStandardMaterial | null = null;
   private cobbleMaterial: THREE.MeshStandardMaterial | null = null;
   private hasPbrApplied = false;
 
@@ -708,8 +1080,10 @@ export class ExploreWorld {
   private dialogueGroup: THREE.Group | null = null;
   private dialogueBasePos = new THREE.Vector3();
   private readonly dialogueCubePool: THREE.Mesh[] = [];
+  private readonly dialogueCrossMeshes: THREE.Mesh[] = [];
   private readonly dialogueColorMats = new Map<string, THREE.MeshStandardMaterial>();
   private dialogueEmptySlotMat: THREE.MeshStandardMaterial | null = null;
+  private dialogueSubtractedMat: THREE.MeshStandardMaterial | null = null;
   private dialogueGoldMat: THREE.MeshStandardMaterial | null = null;
   private dialogueDiceMesh: THREE.Mesh | null = null;
   private readonly dialogueDiceMatSets: THREE.MeshStandardMaterial[][] = [];
@@ -732,6 +1106,7 @@ export class ExploreWorld {
   private readonly scratchMat4 = new THREE.Matrix4();
   private readonly scratchVecA = new THREE.Vector3();
   private readonly onAssetReadyUnsub: () => void;
+  private readonly onRealmGlbReadyUnsub: () => void;
   private disposed = false;
   private configuredRoamingCount = 12;
   private buddyCollisionMode: ExploreBuddyCollisionMode = 'combine';
@@ -750,6 +1125,7 @@ export class ExploreWorld {
     this.buildCobblestoneRoads();
     this.buildCentralFountain();
     this.buildMagicMorphPad();
+    this.buildExpandedRealms();
     this.buildWeightPads();
     this.buildStuntRamps();
     this.buildBiomeLandmarks();
@@ -759,11 +1135,15 @@ export class ExploreWorld {
     this.buildNpcs();
     this.buildMysteryChests();
     this.buildCollectibleBlobs();
-    this.buildExpandedRealms();
     this.buildWanderingBuddies();
     this.buildDialogueBlockPool();
 
     this.onAssetReadyUnsub = AssetLibrary.onReady(() => {
+      if (!this.disposed) {
+        this.refreshLoadedAssets();
+      }
+    });
+    this.onRealmGlbReadyUnsub = ensureRealmGlbsPreloaded(() => {
       if (!this.disposed) {
         this.refreshLoadedAssets();
       }
@@ -901,8 +1281,8 @@ export class ExploreWorld {
       y -= 2.45 * s;
     }
 
-    // Satellite Realm Islands (centered at R = 160m, radius 35m)
-    if (r > 120.0) {
+    // Satellite Realm Islands (centered at R = 178m, radius 48m)
+    if (r > 122.0) {
       for (let i = 0; i < EXPLORE_REALMS.length; i++) {
         const satY = this.sampleSatelliteIslandGround(x, z, EXPLORE_REALMS[i]);
         if (satY > y) y = satY;
@@ -912,8 +1292,9 @@ export class ExploreWorld {
   }
 
   public getRampInfoAt(x: number, z: number): ExploreRampSample | null {
-    for (let i = 0; i < EXPLORE_RAMPS.length; i++) {
-      const ramp = EXPLORE_RAMPS[i];
+    for (let i = 0; i < ALL_EXPLORE_RAMPS.length; i++) {
+      const ramp = ALL_EXPLORE_RAMPS[i];
+      if (ramp.realmId && !this.unlockedRealms.has(ramp.realmId)) continue;
       const dx = x - ramp.x;
       const dz = z - ramp.z;
       const cosY = Math.cos(ramp.yawRad);
@@ -1039,14 +1420,16 @@ export class ExploreWorld {
   }
 
   public checkBouncePadAt(x: number, z: number): ExploreBouncePadSample | null {
-    if (!this.bouncePadsActive) return null;
     for (let i = 0; i < this.bouncePads.length; i++) {
       const pad = this.bouncePads[i];
+      if (pad.realmId ? !this.unlockedRealms.has(pad.realmId) : !this.bouncePadsActive) {
+        continue;
+      }
       const dx = x - pad.x;
       const dz = z - pad.z;
       if (dx * dx + dz * dz <= pad.radius * pad.radius) {
         pad.reboundTimer = 0.45;
-        return { active: true, boostVy: 19.5, noteIndex: i + 1, color: '#29B6F6' };
+        return { active: true, boostVy: 19.5, noteIndex: i + 1, color: pad.color || '#29B6F6' };
       }
     }
     return null;
@@ -1151,7 +1534,7 @@ export class ExploreWorld {
     this.configuredRoamingCount = clamped;
     for (let i = 0; i < this.buddies.length; i++) {
       const b = this.buddies[i];
-      if (!b || b.isSplitSpawned) continue;
+      if (!b || b.isSplitSpawned || b.realmId) continue;
       const shouldShow = b.index < clamped && !b.consumed;
       b.active = shouldShow;
       b.rig.group.visible = shouldShow;
@@ -1221,7 +1604,7 @@ export class ExploreWorld {
       }
     }
 
-    if (!slot && this.buddies.length >= 34) {
+    if (!slot && this.buddies.length >= 50) {
       // Recycle oldest consumed split buddy (disposing its previous rig cleanly)
       for (let i = 0; i < this.buddies.length; i++) {
         const b = this.buddies[i];
@@ -1396,6 +1779,7 @@ export class ExploreWorld {
         }
         for (let i = 0; i < this.bouncePads.length; i++) {
           const bp = this.bouncePads[i];
+          if (bp.realmId) continue;
           bp.starMat.emissive.set('#00E5FF');
           bp.starMat.emissiveIntensity = 1.85;
           bp.pulseRing.visible = true;
@@ -1420,6 +1804,34 @@ export class ExploreWorld {
         if (!animate || alreadyDone) {
           this.twelveProgress = 1;
           this.syncTwelveVisuals(0);
+        }
+        break;
+      }
+      case 'realm-one':
+      case 'realm-three':
+      case 'realm-four':
+      case 'realm-five':
+      case 'realm-six':
+      case 'realm-seven':
+      case 'realm-ten':
+      case 'realm-twelve': {
+        for (let i = 0; i < this.realms.length; i++) {
+          const realm = this.realms[i];
+          if (realm.spec.id !== districtId) continue;
+          const wasTransformed = realm.transformed;
+          realm.transformed = true;
+          if (realm.transformAuraRing) realm.transformAuraRing.visible = true;
+          if (realm.transformBeamGroup) realm.transformBeamGroup.visible = true;
+          for (let m = 0; m < realm.transformBurstMats.length; m++) {
+            realm.transformBurstMats[m].emissiveIntensity = Math.max(
+              realm.transformBurstMats[m].emissiveIntensity,
+              1.95
+            );
+          }
+          if (!animate || wasTransformed) {
+            realm.transformProgress = 1;
+          }
+          break;
         }
         break;
       }
@@ -1457,6 +1869,39 @@ export class ExploreWorld {
       }
       break;
     }
+    for (let i = 0; i < this.buddies.length; i++) {
+      const b = this.buddies[i];
+      if (b.realmId !== realmId) continue;
+      if (b.isSplitSpawned) {
+        if (!unlocked) {
+          b.active = false;
+          b.rig.group.visible = false;
+          b.shadowMesh.visible = false;
+          b.badgeSprite.visible = false;
+        }
+        continue;
+      }
+      const shouldShow = unlocked && !b.consumed;
+      b.active = shouldShow;
+      b.rig.group.visible = shouldShow;
+      b.shadowMesh.visible = shouldShow;
+      b.badgeSprite.visible = shouldShow;
+    }
+    for (let i = 0; i < this.bouncePads.length; i++) {
+      const bp = this.bouncePads[i];
+      if (bp.realmId !== realmId) continue;
+      if (unlocked) {
+        bp.starMat.emissive.set('#00E5FF');
+        bp.starMat.emissiveIntensity = 1.85;
+        bp.pulseRing.visible = true;
+        bp.noteSprite.visible = true;
+      } else {
+        bp.starMat.emissive.set(bp.color || '#0277BD');
+        bp.starMat.emissiveIntensity = 0.25;
+        bp.pulseRing.visible = false;
+        bp.noteSprite.visible = false;
+      }
+    }
   }
 
   public setShrineCompleted(shrineId: string, completed: boolean): void {
@@ -1466,6 +1911,32 @@ export class ExploreWorld {
         sh.completed = completed;
         sh.uncompletedMarker.visible = !completed;
         sh.completedMarker.visible = completed;
+        break;
+      }
+    }
+  }
+
+  public setRealmHostCompleted(hostId: string, completed: boolean): void {
+    for (let i = 0; i < this.realmHosts.length; i++) {
+      const h = this.realmHosts[i];
+      if (h.spec.id === hostId || h.spec.realmId === hostId) {
+        h.completed = completed;
+        h.uncompletedMarker.visible = !completed;
+        h.completedMarker.visible = completed;
+        break;
+      }
+    }
+  }
+
+  public setRealmChestOpened(chestId: string, opened: boolean): void {
+    for (let i = 0; i < this.chests.length; i++) {
+      const ch = this.chests[i];
+      if (ch.id === chestId) {
+        ch.lidAngle = opened ? -1.45 : 0;
+        ch.lidPivot.rotation.x = ch.lidAngle;
+        ch.questionMark.visible = !opened;
+        ch.shimmerRing.visible = !opened;
+        ch.treasureGem.visible = opened;
         break;
       }
     }
@@ -1492,7 +1963,7 @@ export class ExploreWorld {
       const across = -x * cosA + z * sinA;
       if (
         along >= realm.bridgeStartR - 1.0 &&
-        along <= realm.bridgeEndR + 1.0 &&
+        along <= realm.bridgeEndR + 2.5 &&
         Math.abs(across) <= 4.15
       ) {
         return { clamped: false, blockedLockedRealm: null };
@@ -1559,7 +2030,7 @@ export class ExploreWorld {
       const clampedAlong = THREE.MathUtils.clamp(
         along,
         realm.bridgeStartR - 1.0,
-        realm.bridgeEndR + 1.0
+        realm.bridgeEndR + 2.5
       );
       const clampedAcross = THREE.MathUtils.clamp(across, -4.15, 4.15);
       const bx = clampedAlong * sinA - clampedAcross * cosA;
@@ -1590,15 +2061,30 @@ export class ExploreWorld {
     this.dialogueGroup.visible = true;
 
     let cursor = 0;
-    const placeCube = (x: number, y: number, z: number, colorHex: string, isEmpty = false): void => {
+    let crossCursor = 0;
+    const placeCube = (
+      x: number,
+      y: number,
+      z: number,
+      colorHex: string,
+      isEmpty = false,
+      isSubtracted = false
+    ): void => {
       if (cursor >= this.dialogueCubePool.length) return;
       const cube = this.dialogueCubePool[cursor++];
       cube.position.set(x, y, z);
-      cube.scale.setScalar(1);
+      cube.scale.setScalar(isSubtracted ? 0.92 : 1);
       cube.material = isEmpty
         ? (this.dialogueEmptySlotMat as THREE.Material)
-        : this.getDialogueColorMat(colorHex);
+        : isSubtracted
+          ? (this.dialogueSubtractedMat as THREE.Material)
+          : this.getDialogueColorMat(colorHex);
       cube.visible = true;
+      if (isSubtracted && crossCursor < this.dialogueCrossMeshes.length) {
+        const cross = this.dialogueCrossMeshes[crossCursor++];
+        cross.position.set(x, y, z + 0.155);
+        cross.visible = true;
+      }
     };
 
     const placeQuestion = (x: number, y: number, z: number): void => {
@@ -1638,16 +2124,18 @@ export class ExploreWorld {
       }
 
       case 'array-grid': {
-        const rows = Math.max(1, Math.min(5, Math.round(visual.rows ?? 2)));
-        const cols = Math.max(1, Math.min(6, Math.round(visual.cols ?? 3)));
+        const rows = Math.max(1, Math.min(10, Math.round(visual.rows ?? 2)));
+        const cols = Math.max(1, Math.min(10, Math.round(visual.cols ?? 3)));
         const prodId = clampBlockId(visual.totalNum ?? rows * cols);
         const colHex = NUMBERBLOCK_SPECS[prodId].primaryColor;
-        const spacing = 0.33;
-        for (let r = 0; r < rows; r++) {
-          for (let c = 0; c < cols; c++) {
+        const spacing = Math.max(cols, rows) > 6 ? 0.24 : 0.32;
+        let drawn = 0;
+        for (let r = 0; r < rows && drawn < 25; r++) {
+          for (let c = 0; c < cols && drawn < 25; c++) {
             const px = (c - (cols - 1) * 0.5) * spacing;
-            const py = (r - (rows - 1) * 0.5) * spacing + 0.2;
+            const py = (r - (rows - 1) * 0.5) * spacing + 0.22;
             placeCube(px, py, 0, colHex, false);
+            drawn++;
           }
         }
         break;
@@ -1655,61 +2143,80 @@ export class ExploreWorld {
 
       case 'fair-share': {
         const parts = visual.parts && visual.parts.length > 0 ? visual.parts : [2, 2];
-        const groupCount = Math.min(5, parts.length);
-        const groupSpacing = 0.56;
+        const groupCount = Math.min(6, parts.length);
+        const groupSpacing = groupCount >= 5 ? 0.42 : 0.54;
         for (let g = 0; g < groupCount; g++) {
-          const val = Math.max(1, Math.min(6, Math.round(parts[g])));
+          const val = Math.max(1, Math.min(10, Math.round(parts[g])));
           const colHex = NUMBERBLOCK_SPECS[clampBlockId(val)].primaryColor;
           const gx = (g - (groupCount - 1) * 0.5) * groupSpacing;
+          const vSpacing = val > 6 ? 0.23 : 0.3;
           for (let k = 0; k < val; k++) {
-            placeCube(gx, (k - (val - 1) * 0.5) * 0.31 + 0.2, 0, colHex, false);
+            placeCube(gx, (k - (val - 1) * 0.5) * vSpacing + 0.25, 0, colHex, false);
           }
         }
         break;
       }
 
       case 'equation-blocks': {
-        const left = Math.max(1, Math.min(10, Math.round(visual.leftNum ?? 3)));
-        const right = Math.max(1, Math.min(10, Math.round(visual.rightNum ?? 2)));
+        const left = Math.max(1, Math.min(20, Math.round(visual.leftNum ?? 3)));
+        const right = Math.max(0, Math.min(20, Math.round(visual.rightNum ?? 2)));
         const leftCol = NUMBERBLOCK_SPECS[clampBlockId(left)].primaryColor;
-        const rightCol = NUMBERBLOCK_SPECS[clampBlockId(right)].primaryColor;
+        if (visual.op === '-') {
+          const take = Math.min(left, right);
+          const keep = left - take;
+          const cols = left > 12 ? 5 : left > 5 ? 2 : 1;
+          const rows = Math.ceil(left / cols);
+          const step = left > 12 ? 0.28 : 0.32;
+          for (let i = 0; i < left; i++) {
+            const c = i % cols;
+            const r = Math.floor(i / cols);
+            const px = (c - (cols - 1) * 0.5) * step;
+            const py = (r - (rows - 1) * 0.5) * step + 0.24;
+            placeCube(px, py, 0, leftCol, false, i >= keep);
+          }
+          break;
+        }
+        const rightSafe = Math.max(1, right);
+        const rightCol = NUMBERBLOCK_SPECS[clampBlockId(rightSafe)].primaryColor;
         const placeStack = (count: number, offsetX: number, colHex: string) => {
-          const cols = count > 5 ? 2 : 1;
+          const cols = count > 10 ? 4 : count > 5 ? 2 : 1;
           const rows = Math.ceil(count / cols);
+          const step = count > 10 ? 0.26 : 0.32;
           for (let i = 0; i < count; i++) {
             const c = i % cols;
             const r = Math.floor(i / cols);
             placeCube(
-              offsetX + (c - (cols - 1) * 0.5) * 0.32,
-              (r - (rows - 1) * 0.5) * 0.32 + 0.2,
+              offsetX + (c - (cols - 1) * 0.5) * step,
+              (r - (rows - 1) * 0.5) * step + 0.22,
               0,
               colHex,
               false
             );
           }
         };
-        placeStack(left, -0.68, leftCol);
-        placeStack(right, 0.68, rightCol);
+        placeStack(left, -0.78, leftCol);
+        placeStack(rightSafe, 0.78, rightCol);
         break;
       }
 
       case 'number-bond': {
-        const known = Math.max(1, Math.min(10, Math.round(visual.leftNum ?? visual.parts?.[0] ?? 4)));
+        const known = Math.max(1, Math.min(20, Math.round(visual.leftNum ?? visual.parts?.[0] ?? 4)));
         const colHex = NUMBERBLOCK_SPECS[clampBlockId(known)].primaryColor;
-        const cols = known > 5 ? 2 : 1;
+        const cols = known > 10 ? 4 : known > 5 ? 2 : 1;
         const rows = Math.ceil(known / cols);
+        const step = known > 10 ? 0.26 : 0.32;
         for (let i = 0; i < known; i++) {
           const c = i % cols;
           const r = Math.floor(i / cols);
           placeCube(
-            -0.62 + (c - (cols - 1) * 0.5) * 0.32,
-            (r - (rows - 1) * 0.5) * 0.32 + 0.2,
+            -0.68 + (c - (cols - 1) * 0.5) * step,
+            (r - (rows - 1) * 0.5) * step + 0.22,
             0,
             colHex,
             false
           );
         }
-        placeQuestion(0.62, 0.2, 0);
+        placeQuestion(0.68, 0.22, 0);
         break;
       }
 
@@ -1725,9 +2232,10 @@ export class ExploreWorld {
           } else {
             const id = clampBlockId(v);
             const colHex = NUMBERBLOCK_SPECS[id].primaryColor;
-            const stackH = Math.min(4, Math.max(1, Math.round(v / 3) || 1));
+            const stackH = v <= 8 ? Math.max(1, Math.round(v)) : Math.min(8, Math.ceil(v / 2));
+            const step = stackH > 5 ? 0.23 : 0.3;
             for (let k = 0; k < stackH; k++) {
-              placeCube(px, k * 0.31, 0, colHex, false);
+              placeCube(px, k * step, 0, colHex, false);
             }
           }
         }
@@ -1735,43 +2243,49 @@ export class ExploreWorld {
       }
 
       case 'place-value': {
-        const ones = Math.max(1, Math.min(9, Math.round(visual.rightNum ?? 3)));
-        const onesCol = NUMBERBLOCK_SPECS[clampBlockId(ones)].primaryColor;
-        // 2x5 Ten block on left
-        for (let r = 0; r < 5; r++) {
-          for (let c = 0; c < 2; c++) {
-            placeCube(-0.72 + (c - 0.5) * 0.31, (r - 2) * 0.31 + 0.3, 0, '#FFFFFF', false);
+        const tensCount = Math.max(1, Math.min(2, Math.round((visual.leftNum ?? 10) / 10)));
+        const ones = Math.max(0, Math.min(9, Math.round(visual.rightNum ?? 3)));
+        const onesCol = NUMBERBLOCK_SPECS[clampBlockId(Math.max(1, ones))].primaryColor;
+        for (let t = 0; t < tensCount; t++) {
+          const baseX = tensCount === 2 ? -1.05 + t * 0.72 : -0.72;
+          for (let r = 0; r < 5; r++) {
+            for (let c = 0; c < 2; c++) {
+              placeCube(baseX + (c - 0.5) * 0.29, (r - 2) * 0.29 + 0.3, 0, '#FFFFFF', false);
+            }
           }
         }
-        // Ones column on right
-        const oCols = ones > 5 ? 2 : 1;
-        const oRows = Math.ceil(ones / oCols);
-        for (let i = 0; i < ones; i++) {
-          const c = i % oCols;
-          const r = Math.floor(i / oCols);
-          placeCube(
-            0.66 + (c - (oCols - 1) * 0.5) * 0.31,
-            (r - (oRows - 1) * 0.5) * 0.31 + 0.2,
-            0,
-            onesCol,
-            false
-          );
+        if (ones > 0) {
+          const oCols = ones > 5 ? 2 : 1;
+          const oRows = Math.ceil(ones / oCols);
+          const onesX = tensCount === 2 ? 0.78 : 0.66;
+          for (let i = 0; i < ones; i++) {
+            const c = i % oCols;
+            const r = Math.floor(i / oCols);
+            placeCube(
+              onesX + (c - (oCols - 1) * 0.5) * 0.3,
+              (r - (oRows - 1) * 0.5) * 0.3 + 0.2,
+              0,
+              onesCol,
+              false
+            );
+          }
         }
         break;
       }
 
       case 'counting':
       default: {
-        const total = Math.max(1, Math.min(12, Math.round(visual.totalNum ?? 4)));
+        const total = Math.max(1, Math.min(20, Math.round(visual.totalNum ?? 4)));
         const colHex = NUMBERBLOCK_SPECS[clampBlockId(total)].primaryColor;
         const cols = Math.min(5, total);
         const rows = Math.ceil(total / cols);
+        const step = total > 10 ? 0.28 : 0.34;
         for (let i = 0; i < total; i++) {
           const c = i % cols;
           const r = Math.floor(i / cols);
           placeCube(
-            (c - (cols - 1) * 0.5) * 0.34,
-            (r - (rows - 1) * 0.5) * 0.34 + 0.18,
+            (c - (cols - 1) * 0.5) * step,
+            (r - (rows - 1) * 0.5) * step + 0.2,
             0,
             colHex,
             false
@@ -1787,6 +2301,9 @@ export class ExploreWorld {
     this.dialogueGroup.visible = false;
     for (let i = 0; i < this.dialogueCubePool.length; i++) {
       this.dialogueCubePool[i].visible = false;
+    }
+    for (let i = 0; i < this.dialogueCrossMeshes.length; i++) {
+      this.dialogueCrossMeshes[i].visible = false;
     }
     if (this.dialogueDiceMesh) this.dialogueDiceMesh.visible = false;
     if (this.dialogueQuestionMesh) this.dialogueQuestionMesh.visible = false;
@@ -2201,22 +2718,71 @@ export class ExploreWorld {
   // Island Terrain, Ocean Water & Coastal Foam Ring
   // =========================================================================
 
+  private createCoastalFoamMaterial(
+    radius: number,
+    timeUniform: { value: number }
+  ): THREE.ShaderMaterial {
+    return this.trackMat(
+      new THREE.ShaderMaterial({
+        uniforms: {
+          uTime: timeUniform,
+          uRadius: { value: radius },
+        },
+        transparent: true,
+        depthWrite: false,
+        vertexShader: /* glsl */ `
+          varying vec2 vUv;
+          varying vec3 vPos;
+          void main() {
+            vUv = uv;
+            vPos = position;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform float uTime;
+          uniform float uRadius;
+          varying vec2 vUv;
+          varying vec3 vPos;
+          void main() {
+            float ang = atan(vPos.y, vPos.x);
+            float r = length(vPos.xy);
+            float wave = sin(ang * 18.0 + uTime * 2.2) * 0.45 + cos(ang * 11.0 - uTime * 1.6) * 0.35;
+            float band = 1.0 - smoothstep(0.3, 1.8, abs(r - (uRadius + wave)));
+            float froth = 0.55 + 0.45 * sin(ang * 36.0 - uTime * 3.1 + r * 2.5);
+            float alpha = clamp(band * froth * 0.88, 0.0, 0.9);
+            gl_FragColor = vec4(0.95, 0.99, 1.0, alpha);
+          }
+        `,
+      })
+    );
+  }
+
   private buildOceanWaterSkirt(): void {
+    const realmCenters = EXPLORE_REALMS.map((r) => new THREE.Vector2(r.centerX, r.centerZ));
     const waterShaderMat = new THREE.ShaderMaterial({
       uniforms: {
         uDeepColor: { value: new THREE.Color('#0288D1') },
         uShallowColor: { value: new THREE.Color('#26C6DA') },
         uFoamColor: { value: new THREE.Color('#E8FBFF') },
         uTime: { value: 0 },
+        uRealmCenters: { value: realmCenters },
       },
       vertexShader: /* glsl */ `
         varying vec3 vWorldPos;
         uniform float uTime;
+        uniform vec2 uRealmCenters[8];
         void main() {
           vec4 wp = modelMatrix * vec4(position, 1.0);
           float r = length(wp.xz);
+          float satMinDist = 999.0;
+          for (int i = 0; i < 8; i++) {
+            float d = length(wp.xz - uRealmCenters[i]);
+            if (d < satMinDist) satMinDist = d;
+          }
+          float shoreDamp = min(smoothstep(88.0, 114.0, r), smoothstep(45.0, 62.0, satMinDist));
           float wave = sin(wp.x * 0.14 + uTime * 1.9) * 0.08 + cos(wp.z * 0.12 - uTime * 1.5) * 0.07;
-          wp.y += wave * smoothstep(88.0, 140.0, r);
+          wp.y += wave * shoreDamp;
           vWorldPos = wp.xyz;
           gl_Position = projectionMatrix * viewMatrix * wp;
         }
@@ -2226,6 +2792,7 @@ export class ExploreWorld {
         uniform vec3 uShallowColor;
         uniform vec3 uFoamColor;
         uniform float uTime;
+        uniform vec2 uRealmCenters[8];
         varying vec3 vWorldPos;
 
         float hash(vec2 p) {
@@ -2244,21 +2811,38 @@ export class ExploreWorld {
 
         void main() {
           float r = length(vWorldPos.xz);
+          float satMinDist = 999.0;
+          float satAng = 0.0;
+          for (int i = 0; i < 8; i++) {
+            vec2 delta = vWorldPos.xz - uRealmCenters[i];
+            float d = length(delta);
+            if (d < satMinDist) {
+              satMinDist = d;
+              satAng = atan(delta.y, delta.x);
+            }
+          }
+
           vec2 flowA = vWorldPos.xz * 0.08 + vec2(uTime * 0.18, uTime * 0.12);
           vec2 flowB = vWorldPos.xz * 0.13 - vec2(uTime * 0.14, uTime * 0.16);
           float nA = noise(flowA);
           float nB = noise(flowB);
           float caustic = smoothstep(0.62, 0.90, nA * 0.55 + nB * 0.52);
 
-          float shallow = 1.0 - smoothstep(94.0, 140.0, r);
+          float hubShallow = 1.0 - smoothstep(94.0, 140.0, r);
+          float satShallow = 1.0 - smoothstep(46.0, 68.0, satMinDist);
+          float shallow = max(hubShallow, satShallow);
           vec3 col = mix(uDeepColor, uShallowColor, clamp(shallow * 0.8 + nA * 0.2, 0.0, 1.0));
           col = mix(col, uFoamColor, caustic * 0.34);
 
-          // Animated shoreline surf lapping around the island shore (r ~ 95m)
+          // Animated shoreline surf lapping around Hub (r ~ 95.4m) & all 8 Satellite shores (r ~ 47.8m)
           float shoreWave = sin(atan(vWorldPos.z, vWorldPos.x) * 14.0 + uTime * 1.9) * 0.85;
           float shoreDist = abs(r - (95.4 + shoreWave));
           float shoreFoam = 1.0 - smoothstep(0.25, 2.5, shoreDist);
-          col = mix(col, uFoamColor, shoreFoam * 0.85);
+
+          float satWave = sin(satAng * 12.0 + uTime * 2.1) * 0.65;
+          float satShoreDist = abs(satMinDist - (47.8 + satWave));
+          float satFoam = 1.0 - smoothstep(0.25, 2.2, satShoreDist);
+          col = mix(col, uFoamColor, max(shoreFoam, satFoam) * 0.85);
 
           vec3 viewDir = normalize(cameraPosition - vWorldPos);
           float fresnel = pow(1.0 - max(viewDir.y, 0.0), 3.0);
@@ -2270,7 +2854,7 @@ export class ExploreWorld {
     });
 
     this.waterShaderMat = this.trackMat(waterShaderMat);
-    const geo = this.trackGeo(new THREE.RingGeometry(82, 540, 96, 8));
+    const geo = this.trackGeo(new THREE.RingGeometry(82, 540, 128, 12));
     const waterMesh = new THREE.Mesh(geo, waterShaderMat);
     waterMesh.rotation.x = -Math.PI / 2;
     waterMesh.position.y = -1.35;
@@ -2278,40 +2862,14 @@ export class ExploreWorld {
     waterMesh.receiveShadow = false;
     this.root.add(waterMesh);
 
-    // Dedicated animated Coastal Water Foam Ring around r ≈ 95m
-    const coastalFoamMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uTime: { value: 0 },
-      },
-      transparent: true,
-      depthWrite: false,
-      vertexShader: /* glsl */ `
-        varying vec2 vUv;
-        varying vec3 vPos;
-        void main() {
-          vUv = uv;
-          vPos = position;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uTime;
-        varying vec2 vUv;
-        varying vec3 vPos;
-        void main() {
-          float ang = atan(vPos.y, vPos.x);
-          float r = length(vPos.xy);
-          float wave = sin(ang * 18.0 + uTime * 2.2) * 0.45 + cos(ang * 11.0 - uTime * 1.6) * 0.35;
-          float band = 1.0 - smoothstep(0.3, 1.8, abs(r - (95.2 + wave)));
-          float froth = 0.55 + 0.45 * sin(ang * 36.0 - uTime * 3.1 + r * 2.5);
-          float alpha = clamp(band * froth * 0.88, 0.0, 0.9);
-          gl_FragColor = vec4(0.95, 0.99, 1.0, alpha);
-        }
-      `,
-    });
-    this.coastalFoamMat = this.trackMat(coastalFoamMat);
+    // Dedicated animated Coastal Water Foam Ring around Hub r ≈ 95.2m & Satellite template r ≈ 47.6m
+    this.coastalFoamMat = this.createCoastalFoamMaterial(95.2, { value: 0 });
+    this.satCoastalFoamMat = this.createCoastalFoamMaterial(
+      47.6,
+      this.coastalFoamMat.uniforms.uTime
+    );
     const foamRingGeo = this.trackGeo(new THREE.RingGeometry(92.4, 98.2, 128, 2));
-    const foamRingMesh = new THREE.Mesh(foamRingGeo, coastalFoamMat);
+    const foamRingMesh = new THREE.Mesh(foamRingGeo, this.coastalFoamMat);
     foamRingMesh.rotation.x = -Math.PI / 2;
     foamRingMesh.position.y = -1.26;
     foamRingMesh.userData.skipAO = true;
@@ -3249,7 +3807,7 @@ export class ExploreWorld {
     );
     const crystalGeo = this.trackGeo(new THREE.OctahedronGeometry(0.26, 0));
 
-    for (const spec of RESOLVED_WEIGHT_PADS) {
+    for (const spec of ALL_WEIGHT_PADS) {
       const groundY = this.sampleBaseGroundHeight(spec.worldX, spec.worldZ);
       const radius = Math.max(2.6, spec.radius);
       const group = new THREE.Group();
@@ -3348,6 +3906,55 @@ export class ExploreWorld {
   // Stunt Ramps
   // =========================================================================
 
+  private disposeVisualChildren(parent: THREE.Object3D): void {
+    parent.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.isMesh) {
+        if (mesh.geometry && !AssetLibrary.isSharedAsset(mesh.geometry)) {
+          mesh.geometry.dispose();
+        }
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          if (m && !AssetLibrary.isSharedAsset(m)) {
+            m.dispose();
+          }
+        }
+      }
+    });
+    parent.clear();
+  }
+
+  private applyRampWedgeGlb(visualGroup: THREE.Group, r: ExploreRampSpec): boolean {
+    if (isSoftwareGpuDetected()) return false;
+    const bounds = getAssetBounds('ramp_wedge');
+    if (!bounds) return false;
+    const glb = AssetLibrary.getModelClone(
+      'ramp_wedge',
+      {
+        Mat_Wood: this.trackMat(new THREE.MeshStandardMaterial({ color: '#B87A4B', roughness: 0.5 })),
+        Mat_Body: this.trackMat(new THREE.MeshStandardMaterial({ color: '#FFB300', roughness: 0.34 })),
+        Mat_Accent: this.trackMat(
+          new THREE.MeshStandardMaterial({
+            color: r.accentHex || '#FFE082',
+            emissive: r.accentHex || '#FFC400',
+            emissiveIntensity: 1.45,
+            roughness: 0.2,
+          })
+        ),
+      },
+      { castShadow: true, receiveShadow: true }
+    );
+    if (!glb) return false;
+    this.disposeVisualChildren(visualGroup);
+    const sx = r.width / Math.max(0.01, bounds.size.x);
+    const sy = r.height / Math.max(0.01, bounds.size.y);
+    const sz = r.length / Math.max(0.01, bounds.size.z);
+    glb.scale.set(sx, sy, sz);
+    glb.position.set(-bounds.center.x * sx, -bounds.minY * sy, -bounds.center.z * sz);
+    visualGroup.add(glb);
+    return true;
+  }
+
   private buildStuntRamps(): void {
     const rampTex = this.trackTex(createWoodRampTexture());
     const arrowTex = this.createArrowDecalTexture();
@@ -3384,7 +3991,8 @@ export class ExploreWorld {
       deckMat.roughnessMap = woodPbr.roughness;
     }
 
-    for (const r of EXPLORE_RAMPS) {
+    let allSatUpgraded = true;
+    for (const r of ALL_EXPLORE_RAMPS) {
       const groundY = this.sampleBaseGroundHeight(r.x, r.z);
       const group = new THREE.Group();
       group.position.set(r.x, groundY, r.z);
@@ -3394,54 +4002,76 @@ export class ExploreWorld {
       const hl = r.length * 0.5;
       const h = r.height;
 
-      const shape = new THREE.Shape();
-      shape.moveTo(-hl, 0);
-      shape.lineTo(hl, 0);
-      shape.lineTo(hl, h);
-      shape.closePath();
+      const visualGroup = new THREE.Group();
+      group.add(visualGroup);
 
-      const bodyGeo = this.trackGeo(
-        new THREE.ExtrudeGeometry(shape, { depth: r.width - 0.16, bevelEnabled: false })
-      );
-      bodyGeo.translate(0, 0, -(r.width - 0.16) * 0.5);
-      const bodyMesh = new THREE.Mesh(bodyGeo, railMat);
-      bodyMesh.rotation.y = -Math.PI / 2;
-      bodyMesh.castShadow = true;
-      bodyMesh.receiveShadow = true;
-      group.add(bodyMesh);
-
-      const slopeLen = Math.hypot(r.length, h);
-      const slopeAngle = Math.atan2(h, r.length);
-      const deckGeo = this.trackGeo(new THREE.PlaneGeometry(r.width - 0.24, slopeLen));
-      const deckMesh = new THREE.Mesh(deckGeo, deckMat);
-      deckMesh.position.set(0, h * 0.5 + 0.02, 0);
-      deckMesh.rotation.order = 'YXZ';
-      deckMesh.rotation.x = -Math.PI / 2 - slopeAngle;
-      deckMesh.rotation.z = Math.PI;
-      deckMesh.receiveShadow = true;
-      group.add(deckMesh);
-
-      for (const side of [-1, 1]) {
-        const rail = new THREE.Mesh(
-          this.trackGeo(new THREE.BoxGeometry(0.24, 0.28, slopeLen)),
-          glowMat
-        );
-        rail.position.set(side * (hw - 0.12), h * 0.5 + 0.12, 0);
-        rail.rotation.x = -slopeAngle;
-        group.add(rail);
+      const upgraded = r.realmId ? this.applyRampWedgeGlb(visualGroup, r) : false;
+      if (r.realmId && !upgraded) {
+        allSatUpgraded = false;
+        this.satRampUpgrades.push({ group: visualGroup, spec: r });
       }
 
-      const barGeo = this.trackGeo(new THREE.BoxGeometry(r.width * 0.28, 0.07, 0.24));
-      for (const frac of [0.28, 0.54, 0.8]) {
-        const lz = THREE.MathUtils.lerp(-hl, hl, frac);
-        const ly = frac * h + 0.05;
+      if (!upgraded) {
+        const rampAccentMat = r.accentHex
+          ? this.trackMat(
+              new THREE.MeshStandardMaterial({
+                color: '#FFFFFF',
+                emissive: r.accentHex,
+                emissiveIntensity: 1.7,
+                roughness: 0.18,
+              })
+            )
+          : glowMat;
+
+        const shape = new THREE.Shape();
+        shape.moveTo(-hl, 0);
+        shape.lineTo(hl, 0);
+        shape.lineTo(hl, h);
+        shape.closePath();
+
+        const bodyGeo = this.trackGeo(
+          new THREE.ExtrudeGeometry(shape, { depth: r.width - 0.16, bevelEnabled: false })
+        );
+        bodyGeo.translate(0, 0, -(r.width - 0.16) * 0.5);
+        const bodyMesh = new THREE.Mesh(bodyGeo, railMat);
+        bodyMesh.rotation.y = -Math.PI / 2;
+        bodyMesh.castShadow = true;
+        bodyMesh.receiveShadow = true;
+        visualGroup.add(bodyMesh);
+
+        const slopeLen = Math.hypot(r.length, h);
+        const slopeAngle = Math.atan2(h, r.length);
+        const deckGeo = this.trackGeo(new THREE.PlaneGeometry(r.width - 0.24, slopeLen));
+        const deckMesh = new THREE.Mesh(deckGeo, deckMat);
+        deckMesh.position.set(0, h * 0.5 + 0.02, 0);
+        deckMesh.rotation.order = 'YXZ';
+        deckMesh.rotation.x = -Math.PI / 2 - slopeAngle;
+        deckMesh.rotation.z = Math.PI;
+        deckMesh.receiveShadow = true;
+        visualGroup.add(deckMesh);
+
         for (const side of [-1, 1]) {
-          const bar = new THREE.Mesh(barGeo, glowMat);
-          bar.position.set(side * (r.width * 0.11), ly, lz);
-          bar.rotation.order = 'XYZ';
-          bar.rotation.y = side * 0.55;
-          bar.rotation.x = -slopeAngle;
-          group.add(bar);
+          const rail = new THREE.Mesh(
+            this.trackGeo(new THREE.BoxGeometry(0.24, 0.28, slopeLen)),
+            rampAccentMat
+          );
+          rail.position.set(side * (hw - 0.12), h * 0.5 + 0.12, 0);
+          rail.rotation.x = -slopeAngle;
+          visualGroup.add(rail);
+        }
+
+        const barGeo = this.trackGeo(new THREE.BoxGeometry(r.width * 0.28, 0.07, 0.24));
+        for (const frac of [0.28, 0.54, 0.8]) {
+          const lz = THREE.MathUtils.lerp(-hl, hl, frac);
+          const ly = frac * h + 0.05;
+          for (const side of [-1, 1]) {
+            const bar = new THREE.Mesh(barGeo, rampAccentMat);
+            bar.position.set(side * (r.width * 0.11), ly, lz);
+            bar.rotation.order = 'XYZ';
+            bar.rotation.y = side * 0.55;
+            bar.rotation.x = -slopeAngle;
+            visualGroup.add(bar);
+          }
         }
       }
 
@@ -3458,6 +4088,7 @@ export class ExploreWorld {
 
       this.root.add(group);
     }
+    this.hasSculptedSatRamps = allSatUpgraded && this.satRampUpgrades.length === 0;
   }
 
   private isPosClearForProp(x: number, z: number, minPad = 5.0): boolean {
@@ -3493,6 +4124,69 @@ export class ExploreWorld {
     }
     for (const ramp of EXPLORE_RAMPS) {
       if (Math.hypot(x - ramp.x, z - ramp.z) < 8.5) return false;
+    }
+    return true;
+  }
+
+  private isSatellitePosClearForProp(
+    x: number,
+    z: number,
+    realm: ExploreRealmSpec,
+    minPad = 5.0
+  ): boolean {
+    const dx = x - realm.centerX;
+    const dz = z - realm.centerZ;
+    const rd = Math.hypot(dx, dz);
+    if (rd < 11.5 || rd > 39.5) return false;
+    // Keep Cobblestone Ring Road (r = 21m, width ~4.2m) clear
+    if (rd > 18.2 && rd < 23.8) return false;
+
+    const sinA = Math.sin(realm.angleRad);
+    const cosA = Math.cos(realm.angleRad);
+    const along = dx * sinA + dz * cosA;
+    const across = -dx * cosA + dz * sinA;
+    // Bridge arrival avenue (-dir from bridge landing -44 to central plaza)
+    if (along < 0 && Math.abs(across) < 5.0) return false;
+
+    // Three radial shrine paths (-1.05, 0, +1.05)
+    for (const offset of [-1.05, 0, 1.05]) {
+      const pa = realm.angleRad + offset;
+      const px = Math.sin(pa);
+      const pz = Math.cos(pa);
+      const pAlong = dx * px + dz * pz;
+      const pAcross = Math.abs(-dx * pz + dz * px);
+      if (pAlong >= 0 && pAlong <= 26.5 && pAcross < 3.4) return false;
+    }
+
+    for (const sh of EXPLORE_REALM_SHRINES) {
+      if (sh.realmId === realm.id && Math.hypot(x - sh.worldX, z - sh.worldZ) < minPad + 1.5) {
+        return false;
+      }
+    }
+    for (const h of EXPLORE_REALM_HOSTS) {
+      if (h.realmId === realm.id && Math.hypot(x - h.worldX, z - h.worldZ) < minPad + 1.2) {
+        return false;
+      }
+    }
+    for (const ch of EXPLORE_REALM_CHESTS) {
+      if (ch.realmId === realm.id && Math.hypot(x - ch.worldX, z - ch.worldZ) < minPad + 1.0) {
+        return false;
+      }
+    }
+    for (const wp of EXPLORE_REALM_WEIGHT_PADS) {
+      if (wp.realmId === realm.id && Math.hypot(x - wp.worldX, z - wp.worldZ) < wp.radius + 2.6) {
+        return false;
+      }
+    }
+    for (const ramp of REALM_RAMPS) {
+      if (ramp.realmId === realm.id && Math.hypot(x - ramp.x, z - ramp.z) < 8.5) {
+        return false;
+      }
+    }
+    for (const bp of REALM_BOUNCE_PAD_SPOTS) {
+      if (bp.realmId === realm.id && Math.hypot(x - bp.x, z - bp.z) < bp.radius + 3.0) {
+        return false;
+      }
     }
     return true;
   }
@@ -4029,6 +4723,7 @@ export class ExploreWorld {
         noteSprite,
         reboundTimer: 0,
         phase: i * 1.1,
+        color: '#29B6F6',
       });
     }
 
@@ -4493,6 +5188,41 @@ export class ExploreWorld {
       this.colliders.push({ x, z, radius: 1.05 * scale, kind: 'tree' });
     }
 
+    // Satellite Realm Islands (~10 oak & pine trees per island in scenic outer meadows)
+    for (let rIdx = 0; rIdx < EXPLORE_REALMS.length; rIdx++) {
+      const realm = EXPLORE_REALMS[rIdx];
+      let placed = 0;
+      for (let t = 0; t < 70 && placed < 10; t++) {
+        const ang = rand() * Math.PI * 2;
+        const rad = 13.0 + rand() * 25.5;
+        const x = realm.centerX + Math.cos(ang) * rad;
+        const z = realm.centerZ + Math.sin(ang) * rad;
+        if (!this.isSatellitePosClearForProp(x, z, realm, 4.6)) continue;
+
+        let tooClose = false;
+        for (let j = 0; j < this.treePlacements.length; j++) {
+          const tp = this.treePlacements[j];
+          if (Math.hypot(x - tp.x, z - tp.z) < 5.6) {
+            tooClose = true;
+            break;
+          }
+        }
+        if (tooClose) continue;
+
+        const scale = 0.82 + rand() * 0.36;
+        this.treePlacements.push({
+          x,
+          z,
+          scale,
+          rotY: rand() * Math.PI * 2,
+          isOak: (placed + rIdx) % 2 === 0,
+          colorIdx: rIdx + placed,
+        });
+        this.colliders.push({ x, z, radius: 1.0 * scale, kind: 'tree' });
+        placed++;
+      }
+    }
+
     this.treesGroup = new THREE.Group();
     this.root.add(this.treesGroup);
     this.populateTrees();
@@ -4626,6 +5356,28 @@ export class ExploreWorld {
       grassCols.push(new THREE.Color(grassPalette[i % grassPalette.length]));
     }
 
+    // Satellite Realm swaying grass tufts
+    const satGrassTarget = isSoftwareGpuDetected() ? 10 : 24;
+    for (let rIdx = 0; rIdx < EXPLORE_REALMS.length; rIdx++) {
+      const realm = EXPLORE_REALMS[rIdx];
+      let placedGrass = 0;
+      for (let i = 0; i < satGrassTarget * 4 && placedGrass < satGrassTarget; i++) {
+        const ang = rand() * Math.PI * 2;
+        const rad = 12.0 + rand() * 26.5;
+        const gx = realm.centerX + Math.cos(ang) * rad;
+        const gz = realm.centerZ + Math.sin(ang) * rad;
+        if (!this.isSatellitePosClearForProp(gx, gz, realm, 2.0)) continue;
+        const gy = this.sampleBaseGroundHeight(gx, gz);
+        this.scratchDummy.position.set(gx, gy, gz);
+        this.scratchDummy.rotation.set(0, rand() * Math.PI * 2, 0);
+        this.scratchDummy.scale.setScalar(0.75 + rand() * 0.5);
+        this.scratchDummy.updateMatrix();
+        grassMatrices.push(this.scratchDummy.matrix.clone());
+        grassCols.push(new THREE.Color(grassPalette[(i + rIdx) % grassPalette.length]));
+        placedGrass++;
+      }
+    }
+
     if (grassMatrices.length > 0) {
       const grassInst = new THREE.InstancedMesh(grassGeo, grassMat, grassMatrices.length);
       grassInst.castShadow = false;
@@ -4639,7 +5391,7 @@ export class ExploreWorld {
       this.root.add(grassInst);
     }
 
-    // 14 Fluttering 3D Butterflies orbiting flower clusters (10 on software GPU)
+    // 14 Fluttering 3D Butterflies orbiting Hub flower clusters + 2 per Satellite Realm
     const butterflyCount = isSoftwareGpuDetected() ? 10 : 14;
     const bodyGeo = this.trackGeo(new THREE.BoxGeometry(0.05, 0.05, 0.24));
     const bodyMat = this.trackMat(new THREE.MeshStandardMaterial({ color: '#1E293B', roughness: 0.5 }));
@@ -4658,16 +5410,12 @@ export class ExploreWorld {
       )
     );
 
-    for (let i = 0; i < butterflyCount; i++) {
-      const cluster =
-        flowerClusterCenters.length > 0
-          ? flowerClusterCenters[(i * 3) % flowerClusterCenters.length]
-          : { x: Math.cos(i * 1.1) * 26, z: Math.sin(i * 1.1) * 26 };
+    const addButterfly = (cx: number, cz: number, idx: number) => {
       const bGroup = new THREE.Group();
       const body = new THREE.Mesh(bodyGeo, bodyMat);
       bGroup.add(body);
 
-      const wMat = wingMats[i % wingMats.length];
+      const wMat = wingMats[idx % wingMats.length];
       const leftWing = new THREE.Mesh(wingGeo, wMat);
       leftWing.rotation.x = -Math.PI / 2;
       bGroup.add(leftWing);
@@ -4677,12 +5425,12 @@ export class ExploreWorld {
       rightWing.scale.x = -1;
       bGroup.add(rightWing);
 
-      const baseY = this.sampleBaseGroundHeight(cluster.x, cluster.z) + 1.35 + (i % 3) * 0.35;
-      const angle = (i / butterflyCount) * Math.PI * 2;
-      const rx = 1.6 + (i % 3) * 0.7;
-      const rz = 1.4 + ((i + 1) % 3) * 0.7;
+      const baseY = this.sampleBaseGroundHeight(cx, cz) + 1.35 + (idx % 3) * 0.35;
+      const angle = (idx * 0.78) % (Math.PI * 2);
+      const rx = 1.6 + (idx % 3) * 0.7;
+      const rz = 1.4 + ((idx + 1) % 3) * 0.7;
 
-      bGroup.position.set(cluster.x + Math.cos(angle) * rx, baseY, cluster.z + Math.sin(angle) * rz);
+      bGroup.position.set(cx + Math.cos(angle) * rx, baseY, cz + Math.sin(angle) * rz);
       bGroup.userData.skipAO = true;
       this.root.add(bGroup);
 
@@ -4690,15 +5438,40 @@ export class ExploreWorld {
         group: bGroup,
         leftWing,
         rightWing,
-        centerX: cluster.x,
-        centerZ: cluster.z,
+        centerX: cx,
+        centerZ: cz,
         baseY,
         rx,
         rz,
         angle,
-        speed: 0.85 + (i % 4) * 0.22,
-        phase: i * 1.37,
+        speed: 0.85 + (idx % 4) * 0.22,
+        phase: idx * 1.37,
       });
+    };
+
+    for (let i = 0; i < butterflyCount; i++) {
+      const cluster =
+        flowerClusterCenters.length > 0
+          ? flowerClusterCenters[(i * 3) % flowerClusterCenters.length]
+          : { x: Math.cos(i * 1.1) * 26, z: Math.sin(i * 1.1) * 26 };
+      addButterfly(cluster.x, cluster.z, i);
+    }
+
+    for (let rIdx = 0; rIdx < EXPLORE_REALMS.length; rIdx++) {
+      const realm = EXPLORE_REALMS[rIdx];
+      const satFlowers = this.satFlowerPlacements.filter(
+        (fp) => Math.hypot(fp.x - realm.centerX, fp.z - realm.centerZ) < realm.islandRadius
+      );
+      for (let k = 0; k < 2; k++) {
+        const spot =
+          satFlowers.length > 0
+            ? satFlowers[(k * 3) % satFlowers.length]
+            : {
+                x: realm.centerX + Math.sin(realm.angleRad + (k === 0 ? -0.55 : 0.55)) * 16.5,
+                z: realm.centerZ + Math.cos(realm.angleRad + (k === 0 ? -0.55 : 0.55)) * 16.5,
+              };
+        addButterfly(spot.x, spot.z, butterflyCount + rIdx * 2 + k);
+      }
     }
   }
 
@@ -4947,12 +5720,29 @@ export class ExploreWorld {
   }
 
   private buildSkyBalloons(): void {
-    const specs = [
-      { col: '#E53935', angle: 0.5, rad: 78, y: 34, speed: 0.032 },
-      { col: '#FDD835', angle: 1.8, rad: 88, y: 40, speed: 0.025 },
-      { col: '#29B6F6', angle: 3.1, rad: 74, y: 36, speed: 0.029 },
-      { col: '#43A047', angle: 4.5, rad: 92, y: 44, speed: 0.022 },
-      { col: '#AB47BC', angle: 5.6, rad: 82, y: 38, speed: 0.027 },
+    const specs: Array<{
+      col: string;
+      centerX: number;
+      centerZ: number;
+      angle: number;
+      rad: number;
+      y: number;
+      speed: number;
+    }> = [
+      { col: '#E53935', centerX: 0, centerZ: 0, angle: 0.5, rad: 78, y: 34, speed: 0.032 },
+      { col: '#FDD835', centerX: 0, centerZ: 0, angle: 1.8, rad: 88, y: 40, speed: 0.025 },
+      { col: '#29B6F6', centerX: 0, centerZ: 0, angle: 3.1, rad: 74, y: 36, speed: 0.029 },
+      { col: '#43A047', centerX: 0, centerZ: 0, angle: 4.5, rad: 92, y: 44, speed: 0.022 },
+      { col: '#AB47BC', centerX: 0, centerZ: 0, angle: 5.6, rad: 82, y: 38, speed: 0.027 },
+      ...EXPLORE_REALMS.map((realm, idx) => ({
+        col: realm.accentHex,
+        centerX: realm.centerX,
+        centerZ: realm.centerZ,
+        angle: realm.angleRad + idx * 0.65,
+        rad: 21 + (idx % 3) * 3,
+        y: 27 + (idx % 3) * 3.5,
+        speed: 0.024 + (idx % 4) * 0.004,
+      })),
     ];
 
     const lathePts = [
@@ -4978,7 +5768,7 @@ export class ExploreWorld {
           })
         : null;
       if (glb) {
-        glb.scale.setScalar(1.6);
+        glb.scale.setScalar(bs.centerX === 0 && bs.centerZ === 0 ? 1.6 : 1.45);
         grp.add(glb);
       } else {
         const envMat = this.trackMat(
@@ -4992,16 +5782,24 @@ export class ExploreWorld {
         basket.position.y = -1.6;
         grp.add(basket);
       }
-      grp.position.set(Math.cos(bs.angle) * bs.rad, bs.y, Math.sin(bs.angle) * bs.rad);
+      grp.position.set(
+        bs.centerX + Math.cos(bs.angle) * bs.rad,
+        bs.y,
+        bs.centerZ + Math.sin(bs.angle) * bs.rad
+      );
       grp.userData.skipAO = true;
       this.root.add(grp);
       this.balloons.push({
         group: grp,
+        centerX: bs.centerX,
+        centerZ: bs.centerZ,
         angle: bs.angle,
         radius: bs.rad,
         baseY: bs.y,
         speed: bs.speed,
         phase: idx * 1.3,
+        color: bs.col,
+        hasGlb: Boolean(glb),
       });
     });
   }
@@ -5171,16 +5969,25 @@ export class ExploreWorld {
     const lockGeo = this.trackGeo(new THREE.BoxGeometry(0.28, 0.32, 0.12));
     const gemGeo = this.trackGeo(new THREE.OctahedronGeometry(0.32, 0));
 
-    for (const spot of EXPLORE_CHEST_SPOTS) {
-      const groundY = this.sampleBaseGroundHeight(spot.worldX, spot.worldZ);
+    const addChestMesh = (
+      id: string,
+      title: string,
+      worldX: number,
+      worldZ: number,
+      accentHex: string,
+      lookX: number,
+      lookZ: number,
+      realmId?: ExploreRealmId
+    ): void => {
+      const groundY = this.sampleBaseGroundHeight(worldX, worldZ);
       const group = new THREE.Group();
-      group.position.set(spot.worldX, groundY, spot.worldZ);
-      group.lookAt(0, groundY, 0);
+      group.position.set(worldX, groundY, worldZ);
+      group.lookAt(lookX, groundY, lookZ);
 
       const shimmerMat = this.trackMat(
         new THREE.MeshStandardMaterial({
           color: '#FFFFFF',
-          emissive: spot.accentHex,
+          emissive: accentHex,
           emissiveIntensity: 1.65,
           roughness: 0.2,
         })
@@ -5229,7 +6036,7 @@ export class ExploreWorld {
       treasureGem.visible = false;
       group.add(treasureGem);
 
-      const qTex = this.createQuestionBadgeTexture(spot.accentHex);
+      const qTex = this.createQuestionBadgeTexture(accentHex);
       const qMat = this.trackMat(
         new THREE.SpriteMaterial({ map: qTex, transparent: true, depthWrite: false })
       );
@@ -5241,23 +6048,41 @@ export class ExploreWorld {
 
       this.root.add(group);
       this.chests.push({
-        id: spot.id,
-        title: spot.title,
-        x: spot.worldX,
-        z: spot.worldZ,
-        accentHex: spot.accentHex,
+        id,
+        title,
+        x: worldX,
+        z: worldZ,
+        accentHex,
         group,
         lidPivot,
         lidAngle: 0,
         questionMark,
         shimmerRing,
         treasureGem,
+        realmId,
       });
+    };
+
+    for (const spot of EXPLORE_CHEST_SPOTS) {
+      addChestMesh(spot.id, spot.title, spot.worldX, spot.worldZ, spot.accentHex, 0, 0);
+    }
+    for (const rChest of EXPLORE_REALM_CHESTS) {
+      const realm = EXPLORE_REALMS.find((r) => r.id === rChest.realmId);
+      addChestMesh(
+        rChest.id,
+        rChest.title,
+        rChest.worldX,
+        rChest.worldZ,
+        rChest.accentHex,
+        realm ? realm.centerX : 0,
+        realm ? realm.centerZ : 0,
+        rChest.realmId
+      );
     }
   }
 
   // =========================================================================
-  // 24 Floating Spinning Collectibles & 12 Wandering +1/+2/+3 Combine Buddies
+  // 56 Floating Spinning Collectibles (24 Hub + 32 Satellite) & Buddies
   // =========================================================================
 
   private createBlobFaceMat(colorHex: string): THREE.MeshStandardMaterial {
@@ -5315,7 +6140,7 @@ export class ExploreWorld {
       })
     );
 
-    const spots: Array<{ x: number; z: number }> = [];
+    const spots: Array<{ x: number; z: number; id?: string; realmId?: ExploreRealmId }> = [];
     for (let i = 0; i < 12; i++) {
       const a = (i / 12) * Math.PI * 2 + 0.22;
       spots.push({ x: Math.cos(a) * 54, z: Math.sin(a) * 54 });
@@ -5327,7 +6152,27 @@ export class ExploreWorld {
     }
     spots.push({ x: 8.5, z: 22 }, { x: -8.5, z: 22 }, { x: 10, z: -10 }, { x: -10, z: -10 });
 
-    for (let i = 0; i < 24 && i < spots.length; i++) {
+    // 4 Golden Numberblobs per Satellite Realm (32 realm + 24 hub = 56 total)
+    for (let rIdx = 0; rIdx < EXPLORE_REALMS.length; rIdx++) {
+      const realm = EXPLORE_REALMS[rIdx];
+      const offsets: Array<{ ang: number; rad: number }> = [
+        { ang: realm.angleRad - 0.52, rad: 12.2 },
+        { ang: realm.angleRad + 0.52, rad: 12.2 },
+        { ang: realm.angleRad - 1.55, rad: 21.0 },
+        { ang: realm.angleRad + 1.55, rad: 21.0 },
+      ];
+      for (let b = 0; b < offsets.length; b++) {
+        const o = offsets[b];
+        spots.push({
+          x: Math.round((realm.centerX + Math.sin(o.ang) * o.rad) * 100) / 100,
+          z: Math.round((realm.centerZ + Math.cos(o.ang) * o.rad) * 100) / 100,
+          id: `${realm.id}-blob-${b + 1}`,
+          realmId: realm.id,
+        });
+      }
+    }
+
+    for (let i = 0; i < spots.length; i++) {
       const s = spots[i];
       const baseY = this.sampleTerrainHeight(s.x, s.z) + 0.65;
       const colorIdx = i % colors.length;
@@ -5344,7 +6189,7 @@ export class ExploreWorld {
       earR.position.set(0.4, 0.5, 0);
       mesh.add(earL, earR);
 
-      if (i % 3 === 0) {
+      if (i % 3 === 0 || s.realmId) {
         const ring = new THREE.Mesh(ringGeo, goldGlowMat);
         ring.rotation.x = Math.PI / 2;
         ring.position.y = -0.35;
@@ -5352,10 +6197,13 @@ export class ExploreWorld {
       }
 
       mesh.position.set(s.x, baseY, s.z);
+      if (s.realmId) {
+        mesh.visible = false;
+      }
       this.root.add(mesh);
 
       this.blobs.push({
-        id: `explore-blob-${i + 1}`,
+        id: s.id ?? `explore-blob-${i + 1}`,
         index: i,
         x: s.x,
         z: s.z,
@@ -5364,6 +6212,7 @@ export class ExploreWorld {
         collected: false,
         mesh,
         phase: i * 0.72,
+        realmId: s.realmId,
       });
     }
   }
@@ -5376,36 +6225,71 @@ export class ExploreWorld {
     const dx = x - realm.centerX;
     const dz = z - realm.centerZ;
     const rd = Math.hypot(dx, dz);
-    if (rd > realm.islandRadius + 2.5) return -3.0;
+    if (rd > realm.islandRadius + 4.8) return -3.0;
 
-    // Smooth island plateau at y = 0.35m out to rd = 28m, then golden beach drop into ocean
-    let flatMask = 1.0;
-    if (rd < 10.5) {
-      flatMask = smoothstep01((rd - 5.5) / 5.0);
+    const sinA = Math.sin(realm.angleRad);
+    const cosA = Math.cos(realm.angleRad);
+    const along = dx * sinA + dz * cosA;
+    const across = Math.abs(-dx * cosA + dz * sinA);
+
+    // Flat central courtyard, ring road (r=21m), bridge landing, paths & interactive spots
+    let flatMask = smoothstep01((rd - 24.0) / 6.2);
+    if (along < 0 && across < 7.8) {
+      flatMask *= smoothstep01((across - 4.6) / 3.2);
     }
-    const bridgeEntryX = realm.centerX - Math.sin(realm.angleRad) * 27.5;
-    const bridgeEntryZ = realm.centerZ - Math.cos(realm.angleRad) * 27.5;
-    const entryDist = Math.hypot(x - bridgeEntryX, z - bridgeEntryZ);
-    if (entryDist < 9.5) {
-      flatMask *= smoothstep01((entryDist - 5.0) / 4.5);
+    for (let s = 0; s < 3; s++) {
+      const pa = realm.angleRad + (s - 1) * 1.05;
+      const px = Math.sin(pa);
+      const pz = Math.cos(pa);
+      const pAlong = dx * px + dz * pz;
+      const pAcross = Math.abs(-dx * pz + dz * px);
+      if (pAlong >= 0 && pAlong <= 26.5 && pAcross < 5.5) {
+        flatMask *= smoothstep01((pAcross - 3.0) / 2.5);
+      }
     }
     for (let i = 0; i < EXPLORE_REALM_SHRINES.length; i++) {
       const sh = EXPLORE_REALM_SHRINES[i];
       if (sh.realmId !== realm.id) continue;
       const sd = Math.hypot(x - sh.worldX, z - sh.worldZ);
-      if (sd < 7.5) {
-        flatMask *= smoothstep01((sd - 4.0) / 3.5);
-      }
+      if (sd < 7.8) flatMask *= smoothstep01((sd - 4.5) / 3.3);
+    }
+    for (let i = 0; i < EXPLORE_REALM_CHESTS.length; i++) {
+      const ch = EXPLORE_REALM_CHESTS[i];
+      if (ch.realmId !== realm.id) continue;
+      const cd = Math.hypot(x - ch.worldX, z - ch.worldZ);
+      if (cd < 7.5) flatMask *= smoothstep01((cd - 4.2) / 3.3);
+    }
+    for (let i = 0; i < REALM_RAMPS.length; i++) {
+      const rp = REALM_RAMPS[i];
+      if (rp.realmId !== realm.id) continue;
+      const rDist = Math.hypot(x - rp.x, z - rp.z);
+      if (rDist < 8.8) flatMask *= smoothstep01((rDist - 5.5) / 3.3);
+    }
+    for (let i = 0; i < REALM_BOUNCE_PAD_SPOTS.length; i++) {
+      const bp = REALM_BOUNCE_PAD_SPOTS[i];
+      if (bp.realmId !== realm.id) continue;
+      const bpDist = Math.hypot(x - bp.x, z - bp.z);
+      if (bpDist < 6.4) flatMask *= smoothstep01((bpDist - 3.8) / 2.6);
     }
 
-    const gentleHill =
-      Math.max(0, Math.sin(x * 0.085) * Math.cos(z * 0.075) * 0.42 + 0.16) *
-      flatMask *
-      (1 - smoothstep01((rd - 21.0) / 6.0));
-    let y = 0.35 + gentleHill;
-    if (rd > 28.5) {
-      const beachT = smoothstep01((rd - 28.5) / 7.2);
-      y -= 2.25 * beachT;
+    const outerBand =
+      smoothstep01((rd - 24.5) / 5.0) * (1 - smoothstep01((rd - 38.2) / 3.6));
+    const localAng = Math.atan2(dx, dz) - realm.angleRad;
+    const ridgeWave =
+      1.35 +
+      1.05 * Math.sin(localAng * 3.0 + realm.numberId) +
+      0.65 * Math.cos(localAng * 5.0 - realm.numberId * 0.7);
+    const gentleHill = Math.max(0, ridgeWave) * flatMask * outerBand;
+
+    let y = 0.35 + Math.min(2.65, gentleHill);
+    if (rd > 42.4) {
+      let beachT = smoothstep01((rd - 42.4) / 9.0);
+      if (along <= -34.0 && along >= -46.0 && across <= 7.8) {
+        const acrossFade = 1 - smoothstep01((across - 4.4) / 3.4);
+        const tailFade = 1 - smoothstep01((-along - 44.2) / 1.5);
+        beachT *= 1 - acrossFade * tailFade;
+      }
+      y -= 2.35 * beachT;
     }
     return y;
   }
@@ -5425,13 +6309,13 @@ export class ExploreWorld {
     if (across > 4.6) return -999;
     const span = realm.bridgeEndR - realm.bridgeStartR;
     const u = THREE.MathUtils.clamp((along - realm.bridgeStartR) / span, 0, 1);
-    return 0.15 * (1 - u) + 0.35 * u + Math.sin(u * Math.PI) * 1.9;
+    return 0.15 * (1 - u) + 0.35 * u + Math.sin(u * Math.PI) * 2.35;
   }
 
   private buildSatelliteIslandTerrainMesh(realm: ExploreRealmSpec): THREE.Mesh {
-    const radialSegs = 48;
-    const ringSegs = 22;
-    const maxR = realm.islandRadius + 1.2;
+    const radialSegs = 64;
+    const ringSegs = 30;
+    const maxR = realm.islandRadius + 4.0;
     const vCount = (ringSegs + 1) * (radialSegs + 1);
     const positions = new Float32Array(vCount * 3);
     const colors = new Float32Array(vCount * 3);
@@ -5439,9 +6323,12 @@ export class ExploreWorld {
     const indices: number[] = [];
 
     const colInner = new THREE.Color(realm.groundHex);
-    const colOuter = new THREE.Color('#81C784').lerp(new THREE.Color(realm.accentHex), 0.14);
+    const colOuter = new THREE.Color('#74C668').lerp(new THREE.Color(realm.accentHex), 0.12);
+    const colRock = new THREE.Color('#A8B5C2');
     const colSand = new THREE.Color('#FDE68A');
     const tmpCol = new THREE.Color();
+    const sinA = Math.sin(realm.angleRad);
+    const cosA = Math.cos(realm.angleRad);
 
     let v = 0;
     for (let rIdx = 0; rIdx <= ringSegs; rIdx++) {
@@ -5458,10 +6345,18 @@ export class ExploreWorld {
         positions[v * 3 + 1] = wy;
         positions[v * 3 + 2] = wz;
 
-        if (rad < 27.5) {
-          tmpCol.copy(colInner).lerp(colOuter, THREE.MathUtils.clamp(rad / 27.5, 0, 1));
+        const dx = wx - realm.centerX;
+        const dz = wz - realm.centerZ;
+        const along = dx * sinA + dz * cosA;
+        const across = Math.abs(-dx * cosA + dz * sinA);
+
+        if (rad < 41.2 || (along <= -36.0 && across <= 5.0)) {
+          tmpCol.copy(colInner).lerp(colOuter, THREE.MathUtils.clamp(rad / 38.0, 0, 1));
+          if (wy > 1.15) {
+            tmpCol.lerp(colRock, THREE.MathUtils.clamp((wy - 1.15) * 0.28, 0, 0.48));
+          }
         } else {
-          const sandMix = smoothstep01((rad - 27.5) / 3.8);
+          const sandMix = smoothstep01((rad - 41.2) / 3.8);
           tmpCol.copy(colOuter).lerp(colSand, sandMix);
         }
         colors[v * 3] = tmpCol.r;
@@ -5492,17 +6387,58 @@ export class ExploreWorld {
     geo.setIndex(indices);
     geo.computeVertexNormals();
 
-    const mat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        vertexColors: true,
-        roughness: 0.78,
-        metalness: 0.02,
-      })
-    );
-    const mesh = new THREE.Mesh(geo, mat);
+    if (!this.satelliteTerrainMaterial) {
+      const grassTex = this.trackTex(createGrassTexture());
+      this.satelliteTerrainMaterial = this.trackMat(
+        new THREE.MeshStandardMaterial({
+          map: grassTex,
+          vertexColors: true,
+          roughness: 0.78,
+          metalness: 0.02,
+        })
+      );
+    }
+    const mesh = new THREE.Mesh(geo, this.satelliteTerrainMaterial);
     mesh.receiveShadow = true;
     mesh.userData.skipAO = true;
     return mesh;
+  }
+
+  private createFallbackLanternMesh(
+    stoneMat: THREE.Material,
+    ironMat: THREE.Material,
+    glowMat: THREE.Material
+  ): THREE.Group {
+    const g = new THREE.Group();
+    const base = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.28, 0.36, 0.5, 8)), stoneMat);
+    base.position.y = 0.25;
+    g.add(base);
+    const post = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.08, 0.1, 2.45, 8)), ironMat);
+    post.position.y = 1.65;
+    g.add(post);
+    const arm = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.1, 0.1, 0.65)), ironMat);
+    arm.position.set(0, 2.82, 0.28);
+    g.add(arm);
+    const globe = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.24, 10, 8)), glowMat);
+    globe.position.set(0, 2.6, 0.56);
+    g.add(globe);
+    return g;
+  }
+
+  private mountLanternGlbInSlot(slot: THREE.Group): boolean {
+    if (isSoftwareGpuDetected()) return false;
+    const bounds = getRealmBounds('realm_lantern_post');
+    const glb = cloneRealmGlb('realm_lantern_post', undefined, {
+      castShadow: true,
+      receiveShadow: true,
+    });
+    if (!glb || !bounds) return false;
+    this.disposeVisualChildren(slot);
+    const scale = 3.25 / Math.max(0.01, bounds.size.y);
+    glb.scale.setScalar(scale);
+    glb.position.set(-bounds.center.x * scale, -bounds.minY * scale, -bounds.center.z * scale);
+    slot.add(glb);
+    return true;
   }
 
   private buildRealmCauseway(realm: ExploreRealmSpec): {
@@ -5515,7 +6451,7 @@ export class ExploreWorld {
 
     const bridgeGroup = new THREE.Group();
     const span = realm.bridgeEndR - realm.bridgeStartR;
-    const segs = 12;
+    const segs = 14;
     const segLen = span / segs + 0.35;
 
     const stoneMat = this.trackMat(
@@ -5532,11 +6468,14 @@ export class ExploreWorld {
         roughness: 0.28,
       })
     );
+    const ironMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.45, metalness: 0.55 })
+    );
     const lanternGlowMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: '#FFFBEB',
         emissive: '#FACC15',
-        emissiveIntensity: 1.55,
+        emissiveIntensity: 1.65,
         roughness: 0.16,
       })
     );
@@ -5545,16 +6484,16 @@ export class ExploreWorld {
     );
 
     const deckGeo = this.trackGeo(new RoundedBoxGeometry(9.0, 0.45, segLen, 2, 0.08));
-    const railGeo = this.trackGeo(new THREE.BoxGeometry(0.45, 0.62, segLen));
-    const pierGeo = this.trackGeo(new THREE.CylinderGeometry(0.48, 0.62, 4.2, 8));
-    const lanternGeo = this.trackGeo(new THREE.SphereGeometry(0.28, 10, 8));
+    const railGeo = this.trackGeo(new THREE.BoxGeometry(0.45, 0.65, segLen));
+    const pierGeo = this.trackGeo(new THREE.CylinderGeometry(0.55, 0.72, 5.2, 8));
+    const pierCapGeo = this.trackGeo(new RoundedBoxGeometry(1.4, 0.42, 1.4, 2, 0.06));
 
     for (let s = 0; s < segs; s++) {
       const u = (s + 0.5) / segs;
       const rMid = realm.bridgeStartR + u * span;
-      const deckY = 0.15 * (1 - u) + 0.35 * u + Math.sin(u * Math.PI) * 1.9;
+      const deckY = 0.15 * (1 - u) + 0.35 * u + Math.sin(u * Math.PI) * 2.35;
       const slopeTan =
-        (0.2 + Math.cos(u * Math.PI) * Math.PI * 1.9) / Math.max(1, span);
+        (0.2 + Math.cos(u * Math.PI) * Math.PI * 2.35) / Math.max(1, span);
       const slopePitch = Math.atan(slopeTan);
 
       const segNode = new THREE.Group();
@@ -5570,20 +6509,29 @@ export class ExploreWorld {
 
       for (const side of [-4.35, 4.35]) {
         const rail = new THREE.Mesh(railGeo, trimMat);
-        rail.position.set(side, 0.25, 0);
+        rail.position.set(side, 0.26, 0);
         rail.rotation.x = -slopePitch;
         segNode.add(rail);
       }
 
-      if (s % 3 === 1) {
+      if (s === 2 || s === 5 || s === 8 || s === 11) {
         for (const side of [-4.35, 4.35]) {
           const pier = new THREE.Mesh(pierGeo, pillarMat);
-          pier.position.set(side * 0.9, -2.05, 0);
+          pier.position.set(side * 0.92, -2.55, 0);
           segNode.add(pier);
 
-          const lamp = new THREE.Mesh(lanternGeo, lanternGlowMat);
-          lamp.position.set(side, 0.78, 0);
-          segNode.add(lamp);
+          const cap = new THREE.Mesh(pierCapGeo, stoneMat);
+          cap.position.set(side * 0.96, 0.05, 0);
+          segNode.add(cap);
+
+          const lanternSlot = new THREE.Group();
+          lanternSlot.position.set(side, 0.45, 0);
+          lanternSlot.rotation.y = side < 0 ? Math.PI / 2 : -Math.PI / 2;
+          if (!this.mountLanternGlbInSlot(lanternSlot)) {
+            lanternSlot.add(this.createFallbackLanternMesh(stoneMat, ironMat, lanternGlowMat));
+            this.pendingRealmUpgrades.push(() => this.mountLanternGlbInSlot(lanternSlot));
+          }
+          segNode.add(lanternSlot);
         }
       }
       bridgeGroup.add(segNode);
@@ -5654,18 +6602,69 @@ export class ExploreWorld {
     return { bridgeGroup, sealedGateGroup, barrierBeam };
   }
 
+  private mountAssetGlbInSlot(
+    slot: THREE.Group,
+    key: ModelKey,
+    targetHeight: number,
+    matMap?: Record<string, THREE.Material>,
+    options?: { castShadow?: boolean; receiveShadow?: boolean }
+  ): boolean {
+    if (isSoftwareGpuDetected()) return false;
+    const bounds = getAssetBounds(key);
+    const glb = AssetLibrary.getModelClone(key, matMap, options);
+    if (!glb || !bounds) return false;
+    this.disposeVisualChildren(slot);
+    const scale = targetHeight / Math.max(0.01, bounds.size.y);
+    glb.scale.setScalar(scale);
+    glb.position.set(-bounds.center.x * scale, -bounds.minY * scale, -bounds.center.z * scale);
+    slot.add(glb);
+    return true;
+  }
+
+  private mountRealmGlbInSlot(
+    slot: THREE.Group,
+    key: RealmGlbKey,
+    targetHeight: number,
+    matMap?: Record<string, THREE.Material>,
+    options?: { castShadow?: boolean; receiveShadow?: boolean }
+  ): boolean {
+    if (isSoftwareGpuDetected()) return false;
+    const bounds = getRealmBounds(key);
+    const glb = cloneRealmGlb(key, matMap, options);
+    if (!glb || !bounds) return false;
+    this.disposeVisualChildren(slot);
+    const scale = targetHeight / Math.max(0.01, bounds.size.y);
+    glb.scale.setScalar(scale);
+    glb.position.set(-bounds.center.x * scale, -bounds.minY * scale, -bounds.center.z * scale);
+    slot.add(glb);
+    return true;
+  }
+
   private buildRealmLandmark(realm: ExploreRealmSpec): {
     group: THREE.Group;
     spinObj: THREE.Object3D | null;
     floatObj: THREE.Object3D | null;
     floatBaseY: number;
+    transformAuraRing: THREE.Mesh;
+    transformBeamGroup: THREE.Group;
+    transformBurstMats: THREE.MeshStandardMaterial[];
   } {
     const group = new THREE.Group();
     const baseY = this.sampleSatelliteIslandGround(realm.centerX, realm.centerZ, realm);
     group.position.set(realm.centerX, baseY, realm.centerZ);
 
+    const sinA = Math.sin(realm.angleRad);
+    const cosA = Math.cos(realm.angleRad);
+    const dirX = sinA;
+    const dirZ = cosA;
+    const tanX = cosA;
+    const tanZ = -sinA;
+
     const whiteStoneMat = this.trackMat(
       new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.36 })
+    );
+    const darkStoneMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: '#64748B', roughness: 0.65 })
     );
     const accentMat = this.trackMat(
       new THREE.MeshStandardMaterial({
@@ -5673,6 +6672,14 @@ export class ExploreWorld {
         emissive: realm.accentHex,
         emissiveIntensity: 0.45,
         roughness: 0.25,
+      })
+    );
+    const burstAccentMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: realm.accentHex,
+        emissive: realm.accentHex,
+        emissiveIntensity: 0.55,
+        roughness: 0.22,
       })
     );
     const goldMat = this.trackMat(
@@ -5684,79 +6691,324 @@ export class ExploreWorld {
         metalness: 0.45,
       })
     );
+    const transformBurstMats: THREE.MeshStandardMaterial[] = [burstAccentMat];
 
     // Central circular courtyard plinth
     const plinth = new THREE.Mesh(
-      this.trackGeo(new THREE.CylinderGeometry(5.6, 6.4, 0.4, 28)),
+      this.trackGeo(new THREE.CylinderGeometry(5.8, 6.6, 0.42, 32)),
       whiteStoneMat
     );
-    plinth.position.y = 0.2;
+    plinth.position.y = 0.21;
     plinth.receiveShadow = true;
     group.add(plinth);
 
     const plinthRing = new THREE.Mesh(
-      this.trackGeo(new THREE.TorusGeometry(5.65, 0.16, 10, 36)),
-      accentMat
+      this.trackGeo(new THREE.TorusGeometry(5.85, 0.17, 10, 36)),
+      burstAccentMat
     );
     plinthRing.rotation.x = Math.PI / 2;
-    plinthRing.position.y = 0.4;
+    plinthRing.position.y = 0.42;
     group.add(plinthRing);
+
+    // Weight-Pad Activation Monument Aura & Vertical Sky Beam
+    const auraMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#FFFBEB',
+        emissive: realm.accentHex,
+        emissiveIntensity: 2.0,
+        transparent: true,
+        opacity: 0.78,
+        roughness: 0.15,
+      })
+    );
+    const transformAuraRing = new THREE.Mesh(
+      this.trackGeo(new THREE.TorusGeometry(6.8, 0.22, 10, 48)),
+      auraMat
+    );
+    transformAuraRing.rotation.x = Math.PI / 2;
+    transformAuraRing.position.y = 0.48;
+    transformAuraRing.visible = false;
+    transformAuraRing.userData.skipAO = true;
+    group.add(transformAuraRing);
+
+    const transformBeamGroup = new THREE.Group();
+    transformBeamGroup.visible = false;
+    const beamMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: realm.accentHex,
+        transparent: true,
+        opacity: 0.28,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    const beamCone = new THREE.Mesh(
+      this.trackGeo(new THREE.CylinderGeometry(2.6, 5.4, 18.0, 24, 1, true)),
+      beamMat
+    );
+    beamCone.position.y = 9.2;
+    beamCone.userData.skipAO = true;
+    transformBeamGroup.add(beamCone);
+    for (let k = 0; k < 2; k++) {
+      const halo = new THREE.Mesh(
+        this.trackGeo(new THREE.TorusGeometry(4.2 - k * 1.1, 0.14, 8, 36)),
+        auraMat
+      );
+      halo.rotation.x = Math.PI / 2;
+      halo.position.y = 8.0 + k * 4.5;
+      halo.userData.skipAO = true;
+      transformBeamGroup.add(halo);
+    }
+    group.add(transformBeamGroup);
+
+    const mountSideScenery = (
+      localX: number,
+      localZ: number,
+      yaw: number,
+      key: ModelKey,
+      targetH: number,
+      colliderR: number,
+      fallbackFn: (slot: THREE.Group) => void,
+      matMap?: Record<string, THREE.Material>
+    ): void => {
+      const wx = realm.centerX + localX;
+      const wz = realm.centerZ + localZ;
+      const wy = this.sampleSatelliteIslandGround(wx, wz, realm);
+      const slot = new THREE.Group();
+      slot.position.set(localX, wy - baseY, localZ);
+      slot.rotation.y = yaw;
+      if (!this.mountAssetGlbInSlot(slot, key, targetH, matMap, { castShadow: true, receiveShadow: true })) {
+        fallbackFn(slot);
+        this.pendingRealmUpgrades.push(() =>
+          this.mountAssetGlbInSlot(slot, key, targetH, matMap, { castShadow: true, receiveShadow: true })
+        );
+      }
+      group.add(slot);
+      if (colliderR > 0) {
+        this.colliders.push({ x: wx, z: wz, radius: colliderR, kind: 'landmark' });
+      }
+    };
+
+    const mountScenicWaterfall = (): void => {
+      const wfAng = realm.angleRad - 1.58;
+      const lx = Math.sin(wfAng) * 31.0;
+      const lz = Math.cos(wfAng) * 31.0;
+      const yaw = Math.atan2(-lx, -lz);
+      mountSideScenery(
+        lx,
+        lz,
+        yaw,
+        'waterfall_cliff',
+        10.5,
+        4.2,
+        (slot) => {
+          const rock = new THREE.Mesh(
+            this.trackGeo(new THREE.DodecahedronGeometry(4.2, 1)),
+            darkStoneMat
+          );
+          rock.position.y = 3.2;
+          rock.scale.set(1.2, 1.5, 0.9);
+          rock.castShadow = true;
+          slot.add(rock);
+          const waterMat = this.trackMat(
+            new THREE.MeshStandardMaterial({
+              color: '#38BDF8',
+              emissive: '#0284C7',
+              emissiveIntensity: 0.75,
+              roughness: 0.16,
+            })
+          );
+          const fall = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(2.6, 7.6, 0.4)), waterMat);
+          fall.position.set(0, 3.8, 2.8);
+          slot.add(fall);
+          const pool = new THREE.Mesh(this.trackGeo(new THREE.CircleGeometry(4.2, 24)), waterMat);
+          pool.rotation.x = -Math.PI / 2;
+          pool.position.set(0, 0.08, 4.4);
+          slot.add(pool);
+        },
+        {
+          Mat_Rock: darkStoneMat,
+          Mat_Stone: whiteStoneMat,
+          Mat_Canopy: this.trackMat(new THREE.MeshStandardMaterial({ color: '#4CAF50', roughness: 0.6 })),
+          Mat_Water: this.trackMat(
+            new THREE.MeshStandardMaterial({
+              color: '#38BDF8',
+              emissive: '#0284C7',
+              emissiveIntensity: 0.75,
+              roughness: 0.18,
+            })
+          ),
+          Mat_Stripe: this.trackMat(new THREE.MeshStandardMaterial({ color: '#E0F7FA', roughness: 0.25 })),
+        }
+      );
+    };
+
+    const mountGrandstand = (dist: number, angOffset: number): void => {
+      const gAng = realm.angleRad + angOffset;
+      const lx = Math.sin(gAng) * dist;
+      const lz = Math.cos(gAng) * dist;
+      const yaw = Math.atan2(-lx, -lz);
+      mountSideScenery(
+        lx,
+        lz,
+        yaw,
+        'grandstand_crowd',
+        4.4,
+        2.8,
+        (slot) => {
+          for (let row = 0; row < 3; row++) {
+            const bench = new THREE.Mesh(
+              this.trackGeo(new RoundedBoxGeometry(6.4, 0.75, 1.15, 2, 0.08)),
+              row % 2 === 0 ? whiteStoneMat : burstAccentMat
+            );
+            bench.position.set(0, 0.55 + row * 0.85, -row * 1.15);
+            bench.castShadow = true;
+            slot.add(bench);
+          }
+        }
+      );
+    };
+
+    const mountCrystalSpireRing = (colors: string[], rad: number, arcStart: number, arcStep: number): void => {
+      for (let i = 0; i < colors.length; i++) {
+        const a = realm.angleRad + arcStart + i * arcStep;
+        const lx = Math.sin(a) * rad;
+        const lz = Math.cos(a) * rad;
+        const spireSlot = new THREE.Group();
+        spireSlot.position.set(lx, 0.42, lz);
+        spireSlot.rotation.y = a;
+        const cHex = colors[i];
+        const crystalMat = this.trackMat(
+          new THREE.MeshStandardMaterial({
+            color: cHex,
+            emissive: cHex,
+            emissiveIntensity: 0.9,
+            roughness: 0.16,
+          })
+        );
+        transformBurstMats.push(crystalMat);
+        const spireMatMap = {
+          Mat_Rock: darkStoneMat,
+          Mat_Accent: crystalMat,
+          Mat_Gold: goldMat,
+        };
+        const buildFallback = (s: THREE.Group) => {
+          const baseRock = new THREE.Mesh(
+            this.trackGeo(new THREE.DodecahedronGeometry(0.65, 0)),
+            darkStoneMat
+          );
+          baseRock.position.y = 0.35;
+          s.add(baseRock);
+          const crystal = new THREE.Mesh(
+            this.trackGeo(new THREE.ConeGeometry(0.44, 2.4, 6)),
+            crystalMat
+          );
+          crystal.position.y = 1.65;
+          crystal.castShadow = true;
+          s.add(crystal);
+        };
+        if (!this.mountRealmGlbInSlot(spireSlot, 'realm_crystal_spire', 3.0, spireMatMap, { castShadow: true })) {
+          buildFallback(spireSlot);
+          this.pendingRealmUpgrades.push(() =>
+            this.mountRealmGlbInSlot(spireSlot, 'realm_crystal_spire', 3.0, spireMatMap, { castShadow: true })
+          );
+        }
+        group.add(spireSlot);
+      }
+    };
 
     let spinObj: THREE.Object3D | null = null;
     let floatObj: THREE.Object3D | null = null;
-    let floatBaseY = 4.0;
+    let floatBaseY = 4.6;
 
     switch (realm.numberId) {
       case 1: {
-        // Giant Golden Trophy Arch & Crown Star
-        const archTorus = new THREE.Mesh(
-          this.trackGeo(new THREE.TorusGeometry(4.2, 0.45, 12, 32, Math.PI)),
-          accentMat
-        );
-        archTorus.position.y = 1.6;
-        group.add(archTorus);
+        // Giant Trophy Cup Monument + Crown Star + Scenic Waterfall Cliff
+        const trophySlot = new THREE.Group();
+        trophySlot.position.y = 0.42;
+        trophySlot.rotation.y = realm.angleRad + Math.PI;
+        const trophyMatMap = { Mat_Gold: goldMat, Mat_Stone: whiteStoneMat };
+        const buildFallback = (s: THREE.Group) => {
+          const cup = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(1.4, 0.75, 2.4, 16)), goldMat);
+          cup.position.y = 2.0;
+          s.add(cup);
+          const archTorus = new THREE.Mesh(
+            this.trackGeo(new THREE.TorusGeometry(4.0, 0.38, 12, 32, Math.PI)),
+            burstAccentMat
+          );
+          archTorus.position.y = 1.5;
+          s.add(archTorus);
+        };
+        if (!this.mountAssetGlbInSlot(trophySlot, 'trophy_cup', 5.2, trophyMatMap, { castShadow: true })) {
+          buildFallback(trophySlot);
+          this.pendingRealmUpgrades.push(() =>
+            this.mountAssetGlbInSlot(trophySlot, 'trophy_cup', 5.2, trophyMatMap, { castShadow: true })
+          );
+        }
+        group.add(trophySlot);
 
         const star = new THREE.Mesh(
           this.trackGeo(
-            new THREE.ExtrudeGeometry(createStarShape(1.55, 0.72, 5), {
-              depth: 0.45,
+            new THREE.ExtrudeGeometry(createStarShape(1.35, 0.62, 5), {
+              depth: 0.38,
               bevelEnabled: true,
-              bevelThickness: 0.1,
-              bevelSize: 0.1,
+              bevelThickness: 0.08,
+              bevelSize: 0.08,
               bevelSegments: 2,
             })
           ),
           goldMat
         );
         star.geometry.center();
-        star.position.y = 4.6;
+        star.position.y = 6.6;
         group.add(star);
         spinObj = star;
         floatObj = star;
-        floatBaseY = 4.6;
-        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 1.4, kind: 'landmark' });
+        floatBaseY = 6.6;
+        mountScenicWaterfall();
+        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 1.9, kind: 'landmark' });
         break;
       }
+
       case 3: {
-        // 3-Ring Big Top Tent & Juggling Hoops
-        const tentCone = new THREE.Mesh(
-          this.trackGeo(new THREE.ConeGeometry(4.8, 4.6, 12)),
-          accentMat
-        );
-        tentCone.position.y = 5.4;
-        tentCone.castShadow = true;
-        group.add(tentCone);
-        for (let p = 0; p < 3; p++) {
-          const a = (p / 3) * Math.PI * 2;
-          const post = new THREE.Mesh(
-            this.trackGeo(new THREE.CylinderGeometry(0.32, 0.36, 3.2, 10)),
-            whiteStoneMat
+        // Circus Big Top Gazebo Tent + Grandstand + Spinning Juggling Hoops
+        const gazeboSlot = new THREE.Group();
+        gazeboSlot.position.y = 0.42;
+        gazeboSlot.rotation.y = realm.angleRad;
+        const gazeboMatMap = {
+          Mat_Wood: this.trackMat(new THREE.MeshStandardMaterial({ color: '#9C6B3B', roughness: 0.65 })),
+          Mat_Gold: goldMat,
+          Mat_Body: burstAccentMat,
+          Mat_Stripe: this.trackMat(new THREE.MeshStandardMaterial({ color: '#E53935', roughness: 0.32 })),
+        };
+        const buildFallback = (s: THREE.Group) => {
+          const tentCone = new THREE.Mesh(
+            this.trackGeo(new THREE.ConeGeometry(4.8, 4.6, 12)),
+            burstAccentMat
           );
-          post.position.set(Math.cos(a) * 3.4, 1.8, Math.sin(a) * 3.4);
-          group.add(post);
+          tentCone.position.y = 5.0;
+          tentCone.castShadow = true;
+          s.add(tentCone);
+          for (let p = 0; p < 3; p++) {
+            const a = (p / 3) * Math.PI * 2;
+            const post = new THREE.Mesh(
+              this.trackGeo(new THREE.CylinderGeometry(0.32, 0.36, 3.2, 10)),
+              whiteStoneMat
+            );
+            post.position.set(Math.cos(a) * 3.4, 1.6, Math.sin(a) * 3.4);
+            s.add(post);
+          }
+        };
+        if (!this.mountRealmGlbInSlot(gazeboSlot, 'realm_gazebo_tent', 7.4, gazeboMatMap, { castShadow: true })) {
+          buildFallback(gazeboSlot);
+          this.pendingRealmUpgrades.push(() =>
+            this.mountRealmGlbInSlot(gazeboSlot, 'realm_gazebo_tent', 7.4, gazeboMatMap, { castShadow: true })
+          );
         }
+        group.add(gazeboSlot);
+
         const hoopCluster = new THREE.Group();
-        hoopCluster.position.y = 8.4;
+        hoopCluster.position.y = 8.8;
         for (let h = 0; h < 3; h++) {
           const hoop = new THREE.Mesh(
             this.trackGeo(new THREE.TorusGeometry(1.15, 0.12, 8, 24)),
@@ -5769,44 +7021,88 @@ export class ExploreWorld {
         group.add(hoopCluster);
         spinObj = hoopCluster;
         floatObj = hoopCluster;
-        floatBaseY = 8.4;
-        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 2.0, kind: 'landmark' });
+        floatBaseY = 8.8;
+        mountGrandstand(14.0, -1.58);
+        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 2.1, kind: 'landmark' });
         break;
       }
+
       case 4: {
-        // 2x2 Square Emerald Castle & Turrets
+        // 4-Turret Emerald Citadel + Arch Pillars + 4x4 Tiled Square Courtyard
+        const tileGeo = this.trackGeo(new RoundedBoxGeometry(1.85, 0.16, 1.85, 2, 0.05));
+        for (let r = 0; r < 4; r++) {
+          for (let c = 0; c < 4; c++) {
+            const tx = (c - 1.5) * 2.0;
+            const tz = (r - 1.5) * 2.0;
+            const tile = new THREE.Mesh(tileGeo, (r + c) % 2 === 0 ? burstAccentMat : whiteStoneMat);
+            tile.position.set(tx, 0.44, tz);
+            group.add(tile);
+          }
+        }
         const castleColors = ['#43A047', '#66BB6A', '#2E7D32', '#81C784'];
         let ci = 0;
-        for (const ox of [-2.4, 2.4]) {
-          for (const oz of [-2.4, 2.4]) {
-            const tower = new THREE.Mesh(
-              this.trackGeo(new RoundedBoxGeometry(1.85, 4.4, 1.85, 2, 0.12)),
-              this.trackMat(
-                new THREE.MeshStandardMaterial({ color: castleColors[ci++ % 4], roughness: 0.32 })
-              )
+        for (const ox of [-2.85, 2.85]) {
+          for (const oz of [-2.85, 2.85]) {
+            const towerMat = this.trackMat(
+              new THREE.MeshStandardMaterial({
+                color: castleColors[ci++ % 4],
+                emissive: '#1B5E20',
+                emissiveIntensity: 0.2,
+                roughness: 0.32,
+              })
             );
-            tower.position.set(ox, 2.4, oz);
+            transformBurstMats.push(towerMat);
+            const tower = new THREE.Mesh(
+              this.trackGeo(new RoundedBoxGeometry(1.75, 4.6, 1.75, 2, 0.12)),
+              towerMat
+            );
+            tower.position.set(ox, 2.6, oz);
             tower.castShadow = true;
             group.add(tower);
           }
         }
+        // Gateway Arch Pillars aligned with arrival avenue
+        for (const side of [-1, 1]) {
+          const archSlot = new THREE.Group();
+          archSlot.position.set(dirX * side * 4.5, 0.42, dirZ * side * 4.5);
+          archSlot.rotation.y = realm.angleRad;
+          const archMap = { Mat_Stone: whiteStoneMat, Mat_Body: burstAccentMat, Mat_Gold: goldMat };
+          if (!this.mountAssetGlbInSlot(archSlot, 'arch_pillar', 5.2, archMap, { castShadow: true })) {
+            const lintel = new THREE.Mesh(this.trackGeo(new RoundedBoxGeometry(3.8, 0.65, 0.9, 2, 0.08)), burstAccentMat);
+            lintel.position.y = 4.6;
+            archSlot.add(lintel);
+            this.pendingRealmUpgrades.push(() =>
+              this.mountAssetGlbInSlot(archSlot, 'arch_pillar', 5.2, archMap, { castShadow: true })
+            );
+          }
+          group.add(archSlot);
+        }
         const cubeCenter = new THREE.Mesh(
-          this.trackGeo(new RoundedBoxGeometry(2.1, 2.1, 2.1, 2, 0.14)),
+          this.trackGeo(new RoundedBoxGeometry(2.15, 2.15, 2.15, 2, 0.14)),
           goldMat
         );
-        cubeCenter.position.y = 5.4;
+        cubeCenter.position.y = 6.2;
         group.add(cubeCenter);
         spinObj = cubeCenter;
         floatObj = cubeCenter;
-        floatBaseY = 5.4;
-        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 1.9, kind: 'landmark' });
+        floatBaseY = 6.2;
+        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 2.0, kind: 'landmark' });
         break;
       }
+
       case 5: {
-        // Starlight Stage & Giant 5-Point Glowing Star
+        // Starlight Concert Amphitheater + Grandstand + 5 Crystal Spires
+        const stageDeck = new THREE.Mesh(
+          this.trackGeo(new THREE.CylinderGeometry(4.4, 4.9, 0.6, 5)),
+          burstAccentMat
+        );
+        stageDeck.position.y = 0.72;
+        stageDeck.rotation.y = realm.angleRad;
+        group.add(stageDeck);
+
         const star = new THREE.Mesh(
           this.trackGeo(
-            new THREE.ExtrudeGeometry(createStarShape(2.4, 1.05, 5), {
+            new THREE.ExtrudeGeometry(createStarShape(2.45, 1.05, 5), {
               depth: 0.5,
               bevelEnabled: true,
               bevelThickness: 0.1,
@@ -5814,19 +7110,67 @@ export class ExploreWorld {
               bevelSegments: 2,
             })
           ),
-          accentMat
+          burstAccentMat
         );
         star.geometry.center();
-        star.position.y = 4.6;
+        star.position.y = 4.9;
         group.add(star);
         spinObj = star;
         floatObj = star;
-        floatBaseY = 4.6;
-        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 1.5, kind: 'landmark' });
+        floatBaseY = 4.9;
+        mountCrystalSpireRing(
+          ['#29B6F6', '#00E5FF', '#38BDF8', '#4FC3F7', '#0288D1'],
+          5.2,
+          0,
+          (Math.PI * 2) / 5
+        );
+        mountGrandstand(14.2, -1.58);
+        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 1.7, kind: 'landmark' });
         break;
       }
+
       case 6: {
-        // Giant Spinning Indigo 6-Sided Die Monument
+        // 6-Column Dice Rotunda + Spinning Indigo 6-Sided Die
+        const entablature = new THREE.Mesh(
+          this.trackGeo(new THREE.TorusGeometry(4.85, 0.34, 8, 6)),
+          whiteStoneMat
+        );
+        entablature.rotation.x = Math.PI / 2;
+        entablature.rotation.z = realm.angleRad;
+        entablature.position.y = 4.55;
+        group.add(entablature);
+
+        for (let k = 0; k < 6; k++) {
+          const a = realm.angleRad + (k / 6) * Math.PI * 2;
+          const lx = Math.sin(a) * 4.85;
+          const lz = Math.cos(a) * 4.85;
+          const colSlot = new THREE.Group();
+          colSlot.position.set(lx, 0.42, lz);
+          colSlot.rotation.y = a;
+          const colMesh = new THREE.Mesh(
+            this.trackGeo(new THREE.CylinderGeometry(0.36, 0.44, 4.15, 12)),
+            whiteStoneMat
+          );
+          colMesh.position.y = 2.08;
+          colMesh.castShadow = true;
+          colSlot.add(colMesh);
+          const cap = new THREE.Mesh(
+            this.trackGeo(new THREE.CylinderGeometry(0.56, 0.4, 0.36, 12)),
+            burstAccentMat
+          );
+          cap.position.y = 4.15;
+          colSlot.add(cap);
+          group.add(colSlot);
+
+          // 6 inlaid dice pips around plinth floor
+          const pip = new THREE.Mesh(
+            this.trackGeo(new THREE.CylinderGeometry(0.48, 0.48, 0.08, 16)),
+            burstAccentMat
+          );
+          pip.position.set(Math.sin(a) * 2.8, 0.44, Math.cos(a) * 2.8);
+          group.add(pip);
+        }
+
         const diePillar = new THREE.Mesh(
           this.trackGeo(new THREE.CylinderGeometry(1.25, 1.65, 2.8, 12)),
           whiteStoneMat
@@ -5843,57 +7187,131 @@ export class ExploreWorld {
           );
         });
         const bigDie = new THREE.Mesh(
-          this.trackGeo(new THREE.BoxGeometry(2.6, 2.6, 2.6)),
+          this.trackGeo(new THREE.BoxGeometry(2.65, 2.65, 2.65)),
           faceMats
         );
-        bigDie.position.y = 5.2;
+        bigDie.position.y = 5.4;
         bigDie.castShadow = true;
         group.add(bigDie);
         spinObj = bigDie;
         floatObj = bigDie;
-        floatBaseY = 5.2;
-        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 1.85, kind: 'landmark' });
+        floatBaseY = 5.4;
+        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 1.9, kind: 'landmark' });
         break;
       }
+
       case 7: {
-        // 7-Band Luminous Crystal Rainbow Sanctuary
+        // Sculpted Rainbow Arch + Scenic Waterfall Cliff + 7 Rainbow Crystal Spires
         const rainbowHexes = ['#E53935', '#FB8C00', '#FDD835', '#43A047', '#29B6F6', '#5C6BC0', '#AB47BC'];
-        for (let b = 0; b < 7; b++) {
-          const band = new THREE.Mesh(
-            this.trackGeo(new THREE.TorusGeometry(5.2 - b * 0.42, 0.2, 8, 32, Math.PI)),
-            this.trackMat(
-              new THREE.MeshStandardMaterial({
-                color: rainbowHexes[b],
-                emissive: rainbowHexes[b],
-                emissiveIntensity: 0.65,
-                roughness: 0.2,
-              })
-            )
+        const archSlot = new THREE.Group();
+        archSlot.position.y = 0.42;
+        archSlot.rotation.y = realm.angleRad;
+        const buildFallbackArch = (s: THREE.Group) => {
+          for (let b = 0; b < 7; b++) {
+            const band = new THREE.Mesh(
+              this.trackGeo(new THREE.TorusGeometry(5.2 - b * 0.42, 0.2, 8, 32, Math.PI)),
+              this.trackMat(
+                new THREE.MeshStandardMaterial({
+                  color: rainbowHexes[b],
+                  emissive: rainbowHexes[b],
+                  emissiveIntensity: 0.65,
+                  roughness: 0.2,
+                })
+              )
+            );
+            band.position.y = 0.3;
+            s.add(band);
+          }
+        };
+        if (!this.mountAssetGlbInSlot(archSlot, 'rainbow_arch_prop', 7.2, undefined, { castShadow: true })) {
+          buildFallbackArch(archSlot);
+          this.pendingRealmUpgrades.push(() =>
+            this.mountAssetGlbInSlot(archSlot, 'rainbow_arch_prop', 7.2, undefined, { castShadow: true })
           );
-          band.position.y = 0.5;
-          group.add(band);
         }
+        group.add(archSlot);
+
         const prism = new THREE.Mesh(
-          this.trackGeo(new THREE.OctahedronGeometry(1.25, 0)),
+          this.trackGeo(new THREE.OctahedronGeometry(1.3, 0)),
           goldMat
         );
-        prism.position.y = 2.6;
+        prism.position.y = 2.8;
         group.add(prism);
         spinObj = prism;
         floatObj = prism;
-        floatBaseY = 2.6;
-        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 1.4, kind: 'landmark' });
+        floatBaseY = 2.8;
+
+        mountCrystalSpireRing(rainbowHexes, 6.4, -1.2, 0.4);
+        mountScenicWaterfall();
+        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 1.5, kind: 'landmark' });
         break;
       }
+
       case 10: {
-        // Ten's Spaceport Gantry & White-Red Ten Rocket Tower
+        // Ten's Spaceport Gantry + Countdown Runway + Twin Mesas
+        const redTrimMat = this.trackMat(
+          new THREE.MeshStandardMaterial({
+            color: '#E53935',
+            emissive: '#B71C1C',
+            emissiveIntensity: 0.45,
+            roughness: 0.28,
+          })
+        );
+        transformBurstMats.push(redTrimMat);
+        // Gantry Side Towers & Crossbar
+        for (const gx of [-2.4, 2.4]) {
+          const gantryPost = new THREE.Mesh(
+            this.trackGeo(new RoundedBoxGeometry(0.55, 8.2, 0.55, 2, 0.06)),
+            darkStoneMat
+          );
+          gantryPost.position.set(tanX * gx, 4.3, tanZ * gx);
+          gantryPost.castShadow = true;
+          group.add(gantryPost);
+        }
+        const gantryArm = new THREE.Mesh(
+          this.trackGeo(new RoundedBoxGeometry(5.6, 0.55, 0.85, 2, 0.06)),
+          redTrimMat
+        );
+        gantryArm.position.y = 7.4;
+        gantryArm.rotation.y = realm.angleRad;
+        group.add(gantryArm);
+
+        // Countdown Runway Bars leading along arrival avenue
+        for (let step = 0; step < 5; step++) {
+          const bar = new THREE.Mesh(
+            this.trackGeo(new RoundedBoxGeometry(5.2, 0.14, 0.65, 2, 0.04)),
+            step % 2 === 0 ? redTrimMat : goldMat
+          );
+          const dist = -8.0 - step * 3.0;
+          bar.position.set(dirX * dist, 0.12, dirZ * dist);
+          bar.rotation.y = realm.angleRad;
+          group.add(bar);
+        }
+
+        // Flanking Spaceport Mesas
+        const mesaMat = this.trackMat(
+          new THREE.MeshStandardMaterial({ color: '#C2593F', roughness: 0.85 })
+        );
+        for (const side of [-1, 1]) {
+          const mesa = new THREE.Mesh(
+            this.trackGeo(new THREE.CylinderGeometry(3.2, 5.2, 4.4, 7)),
+            mesaMat
+          );
+          const mx = tanX * side * 14.5 + dirX * 5.0;
+          const mz = tanZ * side * 14.5 + dirZ * 5.0;
+          mesa.position.set(mx, 2.1, mz);
+          mesa.castShadow = true;
+          group.add(mesa);
+          this.colliders.push({ x: realm.centerX + mx, z: realm.centerZ + mz, radius: 4.5, kind: 'landmark' });
+        }
+
         const towerBody = new THREE.Mesh(
           this.trackGeo(new RoundedBoxGeometry(1.6, 6.2, 1.6, 2, 0.14)),
           this.trackMat(
             new THREE.MeshStandardMaterial({
               color: '#FFFFFF',
               emissive: '#E53935',
-              emissiveIntensity: 0.18,
+              emissiveIntensity: 0.22,
               roughness: 0.22,
             })
           )
@@ -5915,17 +7333,37 @@ export class ExploreWorld {
         orbitRing.position.y = 4.6;
         group.add(orbitRing);
         spinObj = orbitRing;
-        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 1.8, kind: 'landmark' });
+        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 1.9, kind: 'landmark' });
         break;
       }
+
       case 12:
       default: {
-        // Twelve's 3x4 Super Rectangle Array Pergola & Sun Clock
+        // Botanical Conservatory Colonnade + 3x4 Super Rectangle Array + Parterres
+        const canopyRing = new THREE.Mesh(
+          this.trackGeo(new THREE.TorusGeometry(5.15, 0.26, 8, 24)),
+          whiteStoneMat
+        );
+        canopyRing.rotation.x = Math.PI / 2;
+        canopyRing.position.y = 4.4;
+        group.add(canopyRing);
+
+        for (let k = 0; k < 6; k++) {
+          const a = realm.angleRad + (k / 6) * Math.PI * 2 + 0.3;
+          const col = new THREE.Mesh(
+            this.trackGeo(new THREE.CylinderGeometry(0.28, 0.35, 4.0, 10)),
+            whiteStoneMat
+          );
+          col.position.set(Math.sin(a) * 5.15, 2.4, Math.cos(a) * 5.15);
+          col.castShadow = true;
+          group.add(col);
+        }
+
         for (let r = 0; r < 3; r++) {
           for (let c = 0; c < 4; c++) {
             const tile = new THREE.Mesh(
               this.trackGeo(new RoundedBoxGeometry(1.15, 0.24, 1.15, 2, 0.06)),
-              r === 0 || r === 2 || c === 0 || c === 3 ? accentMat : goldMat
+              r === 0 || r === 2 || c === 0 || c === 3 ? burstAccentMat : goldMat
             );
             tile.position.set((c - 1.5) * 1.4, 0.45, (r - 1.0) * 1.4);
             group.add(tile);
@@ -5944,22 +7382,246 @@ export class ExploreWorld {
           goldMat
         );
         sunStar.geometry.center();
-        sunStar.position.y = 5.4;
+        sunStar.position.y = 5.6;
         group.add(sunStar);
         spinObj = sunStar;
         floatObj = sunStar;
-        floatBaseY = 5.4;
-        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 1.5, kind: 'landmark' });
+        floatBaseY = 5.6;
+        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 1.65, kind: 'landmark' });
         break;
       }
     }
 
-    return { group, spinObj, floatObj, floatBaseY };
+    return {
+      group,
+      spinObj,
+      floatObj,
+      floatBaseY,
+      transformAuraRing,
+      transformBeamGroup,
+      transformBurstMats,
+    };
+  }
+
+  private populateSatelliteLanterns(): void {
+    if (!this.satLanternGroup || this.satLanternPlacements.length === 0) return;
+    const proto = !isSoftwareGpuDetected() ? realmGlbScenes.get('realm_lantern_post') ?? null : null;
+    const plinthInfo = extractSubMeshInfo(proto, 'StonePlinth');
+    const postInfo = extractSubMeshInfo(proto, 'IronScrollPost');
+    const globeInfo = extractSubMeshInfo(proto, 'LanternGlobe');
+    const bounds = getRealmBounds('realm_lantern_post');
+    const useSculpted = Boolean(plinthInfo && postInfo && globeInfo && bounds);
+    this.hasSculptedSatLanterns = useSculpted;
+
+    this.satLanternGroup.traverse((obj) => {
+      if (obj instanceof THREE.InstancedMesh) {
+        if (obj.geometry && !AssetLibrary.isSharedAsset(obj.geometry)) obj.geometry.dispose();
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) if (m && !AssetLibrary.isSharedAsset(m)) m.dispose();
+      }
+    });
+    this.satLanternGroup.clear();
+
+    const stoneMat = new THREE.MeshStandardMaterial({ color: '#CBD5E1', roughness: 0.6 });
+    const ironMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.42, metalness: 0.55 });
+    const glowMat = new THREE.MeshStandardMaterial({
+      color: '#FFFBEB',
+      emissive: '#FACC15',
+      emissiveIntensity: 1.75,
+      roughness: 0.16,
+    });
+
+    if (useSculpted && plinthInfo && postInfo && globeInfo && bounds) {
+      const s = 3.2 / Math.max(0.01, bounds.size.y);
+      const count = this.satLanternPlacements.length;
+      const plinthInst = new THREE.InstancedMesh(plinthInfo.geometry, stoneMat, count);
+      const postInst = new THREE.InstancedMesh(postInfo.geometry, ironMat, count);
+      const globeInst = new THREE.InstancedMesh(globeInfo.geometry, glowMat, count);
+      postInst.castShadow = true;
+
+      for (let i = 0; i < count; i++) {
+        const lp = this.satLanternPlacements[i];
+        this.scratchDummy.position.set(lp.x, lp.y - bounds.minY * s, lp.z);
+        this.scratchDummy.rotation.set(0, lp.yaw, 0);
+        this.scratchDummy.scale.setScalar(s);
+        this.scratchDummy.updateMatrix();
+        plinthInst.setMatrixAt(i, this.scratchMat4.multiplyMatrices(this.scratchDummy.matrix, plinthInfo.localMatrix));
+        postInst.setMatrixAt(i, this.scratchMat4.multiplyMatrices(this.scratchDummy.matrix, postInfo.localMatrix));
+        globeInst.setMatrixAt(i, this.scratchMat4.multiplyMatrices(this.scratchDummy.matrix, globeInfo.localMatrix));
+      }
+      plinthInst.instanceMatrix.needsUpdate = true;
+      postInst.instanceMatrix.needsUpdate = true;
+      globeInst.instanceMatrix.needsUpdate = true;
+      this.satLanternGroup.add(plinthInst, postInst, globeInst);
+      return;
+    }
+
+    const count = this.satLanternPlacements.length;
+    const baseGeo = new THREE.CylinderGeometry(0.24, 0.32, 0.45, 8);
+    baseGeo.translate(0, 0.225, 0);
+    const poleGeo = new THREE.CylinderGeometry(0.07, 0.09, 2.35, 8);
+    poleGeo.translate(0, 1.5, 0);
+    const globeGeo = new THREE.SphereGeometry(0.22, 10, 8);
+    globeGeo.translate(0, 2.7, 0);
+
+    const baseInst = new THREE.InstancedMesh(baseGeo, stoneMat, count);
+    const poleInst = new THREE.InstancedMesh(poleGeo, ironMat, count);
+    const globeInst = new THREE.InstancedMesh(globeGeo, glowMat, count);
+    for (let i = 0; i < count; i++) {
+      const lp = this.satLanternPlacements[i];
+      this.scratchDummy.position.set(lp.x, lp.y, lp.z);
+      this.scratchDummy.rotation.set(0, lp.yaw, 0);
+      this.scratchDummy.scale.setScalar(1);
+      this.scratchDummy.updateMatrix();
+      baseInst.setMatrixAt(i, this.scratchDummy.matrix);
+      poleInst.setMatrixAt(i, this.scratchDummy.matrix);
+      globeInst.setMatrixAt(i, this.scratchDummy.matrix);
+    }
+    baseInst.instanceMatrix.needsUpdate = true;
+    poleInst.instanceMatrix.needsUpdate = true;
+    globeInst.instanceMatrix.needsUpdate = true;
+    this.satLanternGroup.add(baseInst, poleInst, globeInst);
+  }
+
+  private populateSatelliteFlowers(): void {
+    if (!this.satFlowerGroup || this.satFlowerPlacements.length === 0) return;
+    const proto = !isSoftwareGpuDetected() ? realmGlbScenes.get('realm_flower_cluster') ?? null : null;
+    const leafInfo = extractSubMeshInfo(proto, 'ClusterLeavesAndStems');
+    const petalInfo = extractSubMeshInfo(proto, 'ClusterPetals');
+    const centerInfo = extractSubMeshInfo(proto, 'ClusterCenters');
+    const bounds = getRealmBounds('realm_flower_cluster');
+    const useSculpted = Boolean(leafInfo && petalInfo && centerInfo && bounds);
+    this.hasSculptedSatFlowers = useSculpted;
+
+    this.satFlowerGroup.traverse((obj) => {
+      if (obj instanceof THREE.InstancedMesh) {
+        if (obj.geometry && !AssetLibrary.isSharedAsset(obj.geometry)) obj.geometry.dispose();
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) if (m && !AssetLibrary.isSharedAsset(m)) m.dispose();
+      }
+    });
+    this.satFlowerGroup.clear();
+
+    const leafMat = new THREE.MeshStandardMaterial({ color: '#43A047', roughness: 0.65 });
+    const petalMat = new THREE.MeshStandardMaterial({ color: '#FFFFFF', roughness: 0.42 });
+    const centerMat = new THREE.MeshStandardMaterial({
+      color: '#FDD835',
+      emissive: '#F59E0B',
+      emissiveIntensity: 0.25,
+      roughness: 0.35,
+    });
+    const count = this.satFlowerPlacements.length;
+
+    if (useSculpted && leafInfo && petalInfo && centerInfo && bounds) {
+      const sBase = 0.85 / Math.max(0.01, bounds.size.y);
+      const leafInst = new THREE.InstancedMesh(leafInfo.geometry, leafMat, count);
+      const petalInst = new THREE.InstancedMesh(petalInfo.geometry, petalMat, count);
+      const centerInst = new THREE.InstancedMesh(centerInfo.geometry, centerMat, count);
+
+      for (let i = 0; i < count; i++) {
+        const fp = this.satFlowerPlacements[i];
+        const s = sBase * fp.scale;
+        this.scratchDummy.position.set(fp.x, fp.y - bounds.minY * s, fp.z);
+        this.scratchDummy.rotation.set(0, fp.rotY, 0);
+        this.scratchDummy.scale.setScalar(s);
+        this.scratchDummy.updateMatrix();
+        leafInst.setMatrixAt(i, this.scratchMat4.multiplyMatrices(this.scratchDummy.matrix, leafInfo.localMatrix));
+        petalInst.setMatrixAt(i, this.scratchMat4.multiplyMatrices(this.scratchDummy.matrix, petalInfo.localMatrix));
+        centerInst.setMatrixAt(i, this.scratchMat4.multiplyMatrices(this.scratchDummy.matrix, centerInfo.localMatrix));
+        petalInst.setColorAt(i, new THREE.Color(fp.accentHex));
+      }
+      leafInst.instanceMatrix.needsUpdate = true;
+      petalInst.instanceMatrix.needsUpdate = true;
+      centerInst.instanceMatrix.needsUpdate = true;
+      if (petalInst.instanceColor) petalInst.instanceColor.needsUpdate = true;
+      this.satFlowerGroup.add(leafInst, petalInst, centerInst);
+      return;
+    }
+
+    const bushGeo = new THREE.DodecahedronGeometry(0.65, 0);
+    bushGeo.scale(1.2, 0.55, 1.2);
+    bushGeo.translate(0, 0.22, 0);
+    const bloomGeo = new THREE.SphereGeometry(0.24, 7, 5);
+    bloomGeo.scale(1.3, 0.65, 1.3);
+    bloomGeo.translate(0, 0.56, 0);
+
+    const bushInst = new THREE.InstancedMesh(bushGeo, leafMat, count);
+    const bloomInst = new THREE.InstancedMesh(bloomGeo, petalMat, count);
+    for (let i = 0; i < count; i++) {
+      const fp = this.satFlowerPlacements[i];
+      this.scratchDummy.position.set(fp.x, fp.y, fp.z);
+      this.scratchDummy.rotation.set(0, fp.rotY, 0);
+      this.scratchDummy.scale.setScalar(fp.scale);
+      this.scratchDummy.updateMatrix();
+      bushInst.setMatrixAt(i, this.scratchDummy.matrix);
+      bloomInst.setMatrixAt(i, this.scratchDummy.matrix);
+      bloomInst.setColorAt(i, new THREE.Color(fp.accentHex));
+    }
+    bushInst.instanceMatrix.needsUpdate = true;
+    bloomInst.instanceMatrix.needsUpdate = true;
+    if (bloomInst.instanceColor) bloomInst.instanceColor.needsUpdate = true;
+    this.satFlowerGroup.add(bushInst, bloomInst);
+  }
+
+  private populateSatelliteBoulders(): void {
+    if (!this.satBoulderGroup || this.satBoulderPlacements.length === 0) return;
+    const proto = !isSoftwareGpuDetected() ? AssetLibrary.getModelScene('boulder_split') : null;
+    const rockInfo = extractSubMeshInfo(proto, '');
+    const bounds = getAssetBounds('boulder_split');
+    const useSculpted = Boolean(rockInfo && bounds);
+    this.hasSculptedSatBoulders = useSculpted;
+
+    this.satBoulderGroup.traverse((obj) => {
+      if (obj instanceof THREE.InstancedMesh) {
+        if (obj.geometry && !AssetLibrary.isSharedAsset(obj.geometry)) obj.geometry.dispose();
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) if (m && !AssetLibrary.isSharedAsset(m)) m.dispose();
+      }
+    });
+    this.satBoulderGroup.clear();
+
+    const rockMat = new THREE.MeshStandardMaterial({ color: '#94A3B8', roughness: 0.88 });
+    const count = this.satBoulderPlacements.length;
+
+    if (useSculpted && rockInfo && bounds) {
+      const sBase = 1.4 / Math.max(0.01, bounds.size.y);
+      const rockInst = new THREE.InstancedMesh(rockInfo.geometry, rockMat, count);
+      rockInst.castShadow = true;
+      rockInst.receiveShadow = true;
+      for (let i = 0; i < count; i++) {
+        const bp = this.satBoulderPlacements[i];
+        const s = sBase * bp.scale;
+        this.scratchDummy.position.set(bp.x, bp.y - bounds.minY * s - 0.15, bp.z);
+        this.scratchDummy.rotation.set(0, bp.rotY, bp.tiltZ);
+        this.scratchDummy.scale.setScalar(s);
+        this.scratchDummy.updateMatrix();
+        rockInst.setMatrixAt(i, this.scratchMat4.multiplyMatrices(this.scratchDummy.matrix, rockInfo.localMatrix));
+      }
+      rockInst.instanceMatrix.needsUpdate = true;
+      this.satBoulderGroup.add(rockInst);
+      return;
+    }
+
+    const fallbackGeo = new THREE.DodecahedronGeometry(1.0, 0);
+    const rockInst = new THREE.InstancedMesh(fallbackGeo, rockMat, count);
+    rockInst.castShadow = true;
+    rockInst.receiveShadow = true;
+    for (let i = 0; i < count; i++) {
+      const bp = this.satBoulderPlacements[i];
+      this.scratchDummy.position.set(bp.x, bp.y + 0.35 * bp.scale, bp.z);
+      this.scratchDummy.rotation.set(0, bp.rotY, bp.tiltZ);
+      this.scratchDummy.scale.set(bp.scale * 1.15, bp.scale * 0.72, bp.scale);
+      this.scratchDummy.updateMatrix();
+      rockInst.setMatrixAt(i, this.scratchDummy.matrix);
+    }
+    rockInst.instanceMatrix.needsUpdate = true;
+    this.satBoulderGroup.add(rockInst);
   }
 
   private buildExpandedRealms(): void {
-    const shrineBaseGeo = this.trackGeo(new THREE.CylinderGeometry(1.45, 1.75, 0.32, 20));
-    const shrineRingGeo = this.trackGeo(new THREE.TorusGeometry(1.52, 0.09, 8, 28));
+    const rand = mulberry32(7331);
+    const shrineBaseGeo = this.trackGeo(new THREE.CylinderGeometry(1.75, 2.05, 0.36, 20));
+    const shrineRingGeo = this.trackGeo(new THREE.TorusGeometry(1.92, 0.11, 8, 28));
     const crystalGeo = this.trackGeo(new THREE.OctahedronGeometry(0.62, 0));
     const starGeo = this.trackGeo(
       new THREE.ExtrudeGeometry(createStarShape(0.46, 0.22, 5), {
@@ -5971,6 +7633,10 @@ export class ExploreWorld {
       })
     );
     starGeo.center();
+    const exclamationTex = this.createQuestExclamationTexture();
+    const exclamationMat = this.trackMat(
+      new THREE.SpriteMaterial({ map: exclamationTex, transparent: true, depthWrite: false })
+    );
     const whiteMat = this.trackMat(
       new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.32 })
     );
@@ -5990,56 +7656,148 @@ export class ExploreWorld {
         roughness: 0.15,
       })
     );
-    const foamMat = this.trackMat(
-      new THREE.MeshBasicMaterial({
-        color: '#E0F7FA',
-        transparent: true,
-        opacity: 0.55,
-        depthWrite: false,
+    const satCobbleMat = this.cobbleMaterial ??
+      this.trackMat(
+        new THREE.MeshStandardMaterial({
+          color: '#D6CFC7',
+          roughness: 0.72,
+          metalness: 0.05,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
+        })
+      );
+    const foamMat =
+      this.satCoastalFoamMat ??
+      this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: '#E0F7FA',
+          transparent: true,
+          opacity: 0.55,
+          depthWrite: false,
+        })
+      );
+    const bounceRimMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: '#0F172A', roughness: 0.45, metalness: 0.3 })
+    );
+    const bounceNoteTex = this.createMusicNoteTexture();
+    const bounceNoteMat = this.trackMat(
+      new THREE.SpriteMaterial({ map: bounceNoteTex, transparent: true, depthWrite: false })
+    );
+    const bounceStarShape = createStarShape(1.55, 0.78, 5);
+    const bounceStarGeo = this.trackGeo(
+      new THREE.ExtrudeGeometry(bounceStarShape, {
+        depth: 0.12,
+        bevelEnabled: true,
+        bevelThickness: 0.03,
+        bevelSize: 0.03,
+        bevelSegments: 1,
       })
     );
+    bounceStarGeo.rotateX(Math.PI / 2);
 
-    const blobColors = ['#FF5252', '#FF9800', '#FFEB3B', '#4CAF50', '#29B6F6', '#7E57C2', '#EC407A'];
-    const blobFaceMats = blobColors.map((c) => this.createBlobFaceMat(c));
-    const blobEarMats = blobColors.map((c) =>
-      this.trackMat(new THREE.MeshStandardMaterial({ color: c, roughness: 0.24 }))
-    );
-    const blobBodyGeo = this.trackGeo(new THREE.SphereGeometry(0.62, 12, 10));
-    const blobEarGeo = this.trackGeo(new THREE.SphereGeometry(0.19, 8, 6));
+    this.satLanternPlacements.length = 0;
+    this.satFlowerPlacements.length = 0;
+    this.satBoulderPlacements.length = 0;
 
     for (let rIdx = 0; rIdx < EXPLORE_REALMS.length; rIdx++) {
       const realmSpec = EXPLORE_REALMS[rIdx];
       const realmRoot = new THREE.Group();
       realmRoot.name = `explore-${realmSpec.id}`;
 
-      // 1. Sculpted Satellite Island Terrain + White Surf Ring
+      const sinA = Math.sin(realmSpec.angleRad);
+      const cosA = Math.cos(realmSpec.angleRad);
+      const dirX = sinA;
+      const dirZ = cosA;
+      const tanX = cosA;
+      const tanZ = -sinA;
+
+      // 1. Sculpted 48m Satellite Island Terrain + Animated Surf Foam Ring
       const terrainMesh = this.buildSatelliteIslandTerrainMesh(realmSpec);
       realmRoot.add(terrainMesh);
 
       const foamRing = new THREE.Mesh(
-        this.trackGeo(new THREE.RingGeometry(realmSpec.islandRadius - 2.6, realmSpec.islandRadius - 0.6, 48, 1)),
+        this.trackGeo(new THREE.RingGeometry(45.0, 50.2, 96, 2)),
         foamMat
       );
       foamRing.rotation.x = -Math.PI / 2;
-      foamRing.position.set(realmSpec.centerX, -1.24, realmSpec.centerZ);
+      foamRing.position.set(realmSpec.centerX, -1.26, realmSpec.centerZ);
       foamRing.userData.skipAO = true;
       realmRoot.add(foamRing);
 
-      // 2. Causeway Bridge & Shoreline Portal Gate
+      // 2. Cobblestone Central Plaza, Ring Road (r=21m), Bridge Avenue & 3 Radial Shrine Paths
+      const roadY = 0.376;
+      const centralPlaza = new THREE.Mesh(
+        this.trackGeo(new THREE.CircleGeometry(9.6, 36)),
+        satCobbleMat
+      );
+      centralPlaza.rotation.x = -Math.PI / 2;
+      centralPlaza.position.set(realmSpec.centerX, roadY + 0.004, realmSpec.centerZ);
+      centralPlaza.receiveShadow = true;
+      centralPlaza.userData.skipAO = true;
+      realmRoot.add(centralPlaza);
+
+      const ringRoad = new THREE.Mesh(
+        this.trackGeo(new THREE.RingGeometry(18.9, 23.1, 64, 1)),
+        satCobbleMat
+      );
+      ringRoad.rotation.x = -Math.PI / 2;
+      ringRoad.position.set(realmSpec.centerX, roadY, realmSpec.centerZ);
+      ringRoad.receiveShadow = true;
+      ringRoad.userData.skipAO = true;
+      realmRoot.add(ringRoad);
+
+      const arrivalAve = new THREE.Mesh(
+        this.trackGeo(new THREE.PlaneGeometry(6.6, 36.2)),
+        satCobbleMat
+      );
+      arrivalAve.rotation.order = 'YXZ';
+      arrivalAve.rotation.y = realmSpec.angleRad;
+      arrivalAve.rotation.x = -Math.PI / 2;
+      arrivalAve.position.set(
+        realmSpec.centerX - dirX * 26.8,
+        roadY - 0.002,
+        realmSpec.centerZ - dirZ * 26.8
+      );
+      arrivalAve.receiveShadow = true;
+      arrivalAve.userData.skipAO = true;
+      realmRoot.add(arrivalAve);
+
+      for (const offset of [-1.05, 0, 1.05]) {
+        const pAng = realmSpec.angleRad + offset;
+        const pMid = 15.6;
+        const pMesh = new THREE.Mesh(
+          this.trackGeo(new THREE.PlaneGeometry(4.0, 13.8)),
+          satCobbleMat
+        );
+        pMesh.rotation.order = 'YXZ';
+        pMesh.rotation.y = pAng;
+        pMesh.rotation.x = -Math.PI / 2;
+        pMesh.position.set(
+          realmSpec.centerX + Math.sin(pAng) * pMid,
+          roadY + 0.002,
+          realmSpec.centerZ + Math.cos(pAng) * pMid
+        );
+        pMesh.receiveShadow = true;
+        pMesh.userData.skipAO = true;
+        realmRoot.add(pMesh);
+      }
+
+      // 3. Causeway Bridge (85->134m) & Shoreline Portal Gate
       const { bridgeGroup, sealedGateGroup, barrierBeam } = this.buildRealmCauseway(realmSpec);
       realmRoot.add(bridgeGroup, sealedGateGroup);
 
-      // 3. Themed Numberblock Landmark Monument
+      // 4. Bespoke Themed Numberblock Landmark Monument
       const lm = this.buildRealmLandmark(realmSpec);
       realmRoot.add(lm.group);
 
-      // 4. 3 Puzzle Shrines per Realm (24 total)
+      // 5. 3 Sculpted Temple Shrines per Realm (24 total)
       const realmShrines: ExploreShrineActor[] = [];
       const shrineAccentMat = this.trackMat(
         new THREE.MeshStandardMaterial({
           color: realmSpec.accentHex,
           emissive: realmSpec.accentHex,
-          emissiveIntensity: 1.15,
+          emissiveIntensity: 1.25,
           roughness: 0.2,
         })
       );
@@ -6053,24 +7811,75 @@ export class ExploreWorld {
         const groundY = this.sampleSatelliteIslandGround(shSpec.worldX, shSpec.worldZ, realmSpec);
         const sGroup = new THREE.Group();
         sGroup.position.set(shSpec.worldX, groundY, shSpec.worldZ);
+        sGroup.lookAt(realmSpec.centerX, groundY, realmSpec.centerZ);
 
         const pedestal = new THREE.Mesh(shrineBaseGeo, whiteMat);
-        pedestal.position.y = 0.16;
+        pedestal.position.y = 0.18;
         pedestal.receiveShadow = true;
         pedestal.castShadow = true;
         sGroup.add(pedestal);
 
         const ring = new THREE.Mesh(shrineRingGeo, shrineAccentMat);
         ring.rotation.x = Math.PI / 2;
-        ring.position.y = 0.34;
+        ring.position.y = 0.36;
         sGroup.add(ring);
 
+        const templeSlot = new THREE.Group();
+        templeSlot.position.y = 0.34;
+        const shrineMatMap = {
+          Mat_Stone: whiteMat,
+          Mat_Accent: shrineAccentMat,
+          Mat_Gold: goldBeaconMat,
+        };
+        const buildFallbackPavilion = (slot: THREE.Group) => {
+          for (let p = 0; p < 4; p++) {
+            const pa = (p / 4) * Math.PI * 2 + Math.PI / 4;
+            const col = new THREE.Mesh(
+              this.trackGeo(new THREE.CylinderGeometry(0.16, 0.2, 2.75, 10)),
+              whiteMat
+            );
+            col.position.set(Math.cos(pa) * 1.4, 1.4, Math.sin(pa) * 1.4);
+            col.castShadow = true;
+            slot.add(col);
+          }
+          const roof = new THREE.Mesh(
+            this.trackGeo(new THREE.ConeGeometry(2.2, 1.05, 4)),
+            shrineAccentMat
+          );
+          roof.position.y = 3.25;
+          roof.rotation.y = Math.PI / 4;
+          roof.castShadow = true;
+          slot.add(roof);
+        };
+        const hasGlbTemple = this.mountRealmGlbInSlot(
+          templeSlot,
+          'realm_shrine_temple',
+          4.2,
+          shrineMatMap,
+          { castShadow: true, receiveShadow: true }
+        );
+        if (!hasGlbTemple) {
+          buildFallbackPavilion(templeSlot);
+          this.pendingRealmUpgrades.push(() => {
+            const ok = this.mountRealmGlbInSlot(
+              templeSlot,
+              'realm_shrine_temple',
+              4.2,
+              shrineMatMap,
+              { castShadow: true, receiveShadow: true }
+            );
+            if (ok) actor.hasGlbTemple = true;
+            return ok;
+          });
+        }
+        sGroup.add(templeSlot);
+
         const crystalMesh = new THREE.Mesh(crystalGeo, shrineAccentMat);
-        crystalMesh.position.y = 1.65;
+        crystalMesh.position.y = 2.05;
         sGroup.add(crystalMesh);
 
         const beaconGroup = new THREE.Group();
-        beaconGroup.position.y = 3.25;
+        beaconGroup.position.y = 5.05;
         const uncomp = new THREE.Group();
         const diamond = new THREE.Mesh(
           this.trackGeo(new THREE.OctahedronGeometry(0.36, 0)),
@@ -6079,7 +7888,7 @@ export class ExploreWorld {
         diamond.scale.set(0.85, 1.35, 0.85);
         uncomp.add(diamond);
         const qSp = new THREE.Sprite(qSpriteMat);
-        qSp.position.y = 0.8;
+        qSp.position.y = 0.85;
         qSp.scale.set(0.75, 0.75, 1);
         qSp.userData.skipAO = true;
         uncomp.add(qSp);
@@ -6094,58 +7903,226 @@ export class ExploreWorld {
         this.colliders.push({
           x: shSpec.worldX,
           z: shSpec.worldZ,
-          radius: 1.25,
+          radius: 1.55,
           kind: 'landmark',
         });
 
         const actor: ExploreShrineActor = {
           spec: shSpec,
           group: sGroup,
+          templeSlot,
           crystalMesh,
           beaconGroup,
           uncompletedMarker: uncomp,
           completedMarker: compStar,
           ringMat: shrineAccentMat,
           completed: false,
+          hasGlbTemple,
         };
         realmShrines.push(actor);
         this.shrines.push(actor);
       }
 
-      // 5. 2 Golden Numberblobs per Realm (visible once unlocked)
-      for (let b = 0; b < 2; b++) {
-        const ang = realmSpec.angleRad + (b === 0 ? -0.52 : 0.52);
-        const bx = realmSpec.centerX + Math.sin(ang) * 10.5;
-        const bz = realmSpec.centerZ + Math.cos(ang) * 10.5;
-        const by = this.sampleSatelliteIslandGround(bx, bz, realmSpec) + 0.65;
-        const cIdx = (rIdx * 2 + b) % blobColors.length;
+      // 6. Realm Host Numberblock Guide beside arrival plaza
+      let hostActor: ExploreRealmHostActor | null = null;
+      const hostSpec = EXPLORE_REALM_HOSTS.find((h) => h.realmId === realmSpec.id);
+      if (hostSpec) {
+        const hy = this.sampleSatelliteIslandGround(hostSpec.worldX, hostSpec.worldZ, realmSpec);
+        const pedGroup = new THREE.Group();
+        pedGroup.position.set(hostSpec.worldX, hy, hostSpec.worldZ);
 
-        const bMesh = new THREE.Group();
-        const body = new THREE.Mesh(blobBodyGeo, blobFaceMats[cIdx]);
-        body.scale.set(1.05, 0.92, 1.0);
-        body.rotation.y = -Math.PI / 2;
-        bMesh.add(body);
-        const earL = new THREE.Mesh(blobEarGeo, blobEarMats[cIdx]);
-        earL.position.set(-0.4, 0.5, 0);
-        const earR = new THREE.Mesh(blobEarGeo, blobEarMats[cIdx]);
-        earR.position.set(0.4, 0.5, 0);
-        bMesh.add(earL, earR);
-        bMesh.position.set(bx, by, bz);
-        bMesh.visible = false;
-        this.root.add(bMesh);
+        const basePed = new THREE.Mesh(
+          this.trackGeo(new THREE.CylinderGeometry(1.5, 1.78, 0.34, 24)),
+          whiteMat
+        );
+        basePed.position.y = 0.16;
+        basePed.receiveShadow = true;
+        pedGroup.add(basePed);
 
-        this.blobs.push({
-          id: `${realmSpec.id}-blob-${b + 1}`,
-          index: this.blobs.length,
-          x: bx,
-          z: bz,
-          baseY: by,
-          color: blobColors[cIdx],
-          collected: false,
-          mesh: bMesh,
-          phase: (rIdx * 2 + b) * 0.72,
-          realmId: realmSpec.id,
+        const pedTrim = new THREE.Mesh(
+          this.trackGeo(new THREE.TorusGeometry(1.6, 0.09, 8, 28)),
+          shrineAccentMat
+        );
+        pedTrim.rotation.x = Math.PI / 2;
+        pedTrim.position.y = 0.32;
+        pedGroup.add(pedTrim);
+
+        const rig = this.trackRig(new NumberblockRig(hostSpec.numberId, 0.42, undefined, 'grid'));
+        rig.group.position.set(0, 0.34, 0);
+        rig.group.rotation.y = hostSpec.facingRad;
+        pedGroup.add(rig.group);
+
+        const baseBeaconY = 0.34 + rig.totalHeight + 1.05;
+        const beaconGroup = new THREE.Group();
+        beaconGroup.position.set(0, baseBeaconY, 0);
+
+        const uncomp = new THREE.Group();
+        const diam = new THREE.Mesh(
+          this.trackGeo(new THREE.OctahedronGeometry(0.4, 0)),
+          goldBeaconMat
+        );
+        diam.scale.set(0.85, 1.4, 0.85);
+        uncomp.add(diam);
+        const exc = new THREE.Sprite(exclamationMat);
+        exc.position.set(0, 0.88, 0);
+        exc.scale.set(0.76, 0.76, 1);
+        exc.userData.skipAO = true;
+        uncomp.add(exc);
+        beaconGroup.add(uncomp);
+
+        const compStar = new THREE.Mesh(starGeo, greenStarMat);
+        compStar.visible = false;
+        beaconGroup.add(compStar);
+
+        pedGroup.add(beaconGroup);
+        realmRoot.add(pedGroup);
+        this.colliders.push({
+          x: hostSpec.worldX,
+          z: hostSpec.worldZ,
+          radius: 1.5,
+          kind: 'npc',
         });
+
+        hostActor = {
+          spec: hostSpec,
+          pedestalGroup: pedGroup,
+          rig,
+          currentYaw: hostSpec.facingRad,
+          beaconGroup,
+          uncompletedMarker: uncomp,
+          completedMarker: compStar,
+          baseBeaconY,
+          completed: false,
+        };
+        this.realmHosts.push(hostActor);
+      }
+
+      // 7. 2 Musical Bounce Pads per Satellite Realm (dimmed until unlocked)
+      for (const spot of REALM_BOUNCE_PAD_SPOTS) {
+        if (spot.realmId !== realmSpec.id) continue;
+        const by = this.sampleSatelliteIslandGround(spot.x, spot.z, realmSpec);
+        const bpGroup = new THREE.Group();
+        bpGroup.position.set(spot.x, by, spot.z);
+
+        const rim = new THREE.Mesh(
+          this.trackGeo(new THREE.CylinderGeometry(spot.radius, spot.radius + 0.25, 0.16, 18)),
+          bounceRimMat
+        );
+        rim.position.y = 0.06;
+        rim.receiveShadow = true;
+        bpGroup.add(rim);
+
+        const starMat = this.trackMat(
+          new THREE.MeshStandardMaterial({
+            color: spot.color,
+            emissive: spot.color,
+            emissiveIntensity: 0.25,
+            roughness: 0.2,
+          })
+        );
+        const starPad = new THREE.Mesh(bounceStarGeo, starMat);
+        starPad.position.y = 0.2;
+        bpGroup.add(starPad);
+
+        const pulseRing = new THREE.Mesh(
+          this.trackGeo(new THREE.RingGeometry(spot.radius * 0.72, spot.radius * 0.96, 24)),
+          this.trackMat(
+            new THREE.MeshBasicMaterial({
+              color: '#80D8FF',
+              transparent: true,
+              opacity: 0.65,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+            })
+          )
+        );
+        pulseRing.rotation.x = -Math.PI / 2;
+        pulseRing.position.y = 0.16;
+        pulseRing.visible = false;
+        pulseRing.userData.skipAO = true;
+        bpGroup.add(pulseRing);
+
+        const noteSprite = new THREE.Sprite(bounceNoteMat);
+        noteSprite.position.set(0, 1.5, 0);
+        noteSprite.scale.set(0.95, 0.95, 1);
+        noteSprite.visible = false;
+        noteSprite.userData.skipAO = true;
+        bpGroup.add(noteSprite);
+
+        realmRoot.add(bpGroup);
+        this.bouncePads.push({
+          x: spot.x,
+          z: spot.z,
+          radius: spot.radius,
+          group: bpGroup,
+          starPad,
+          starMat,
+          pulseRing,
+          noteSprite,
+          reboundTimer: 0,
+          phase: this.bouncePads.length * 1.4,
+          realmId: realmSpec.id,
+          color: spot.color,
+        });
+      }
+
+      // 8. 6 Lantern Posts, 6 Flower Cluster Beds & 5 Hillside Boulders per Realm
+      const lanternCoords: Array<{ along: number; across: number; yawOffset: number }> = [
+        { along: -41.5, across: -4.2, yawOffset: Math.PI / 2 },
+        { along: -41.5, across: 4.2, yawOffset: -Math.PI / 2 },
+        { along: -18.5, across: -4.2, yawOffset: Math.PI / 2 },
+        { along: -18.5, across: 4.2, yawOffset: -Math.PI / 2 },
+        { along: 8.2, across: -9.5, yawOffset: Math.PI / 2 },
+        { along: 8.2, across: 9.5, yawOffset: -Math.PI / 2 },
+      ];
+      for (const lc of lanternCoords) {
+        const lx = realmSpec.centerX + dirX * lc.along + tanX * lc.across;
+        const lz = realmSpec.centerZ + dirZ * lc.along + tanZ * lc.across;
+        const ly = this.sampleSatelliteIslandGround(lx, lz, realmSpec);
+        this.satLanternPlacements.push({
+          x: lx,
+          y: ly,
+          z: lz,
+          yaw: realmSpec.angleRad + lc.yawOffset,
+        });
+      }
+
+      let flowersAdded = 0;
+      for (let f = 0; f < 45 && flowersAdded < 6; f++) {
+        const ang = rand() * Math.PI * 2;
+        const rad = 11.8 + rand() * 18.0;
+        const fx = realmSpec.centerX + Math.cos(ang) * rad;
+        const fz = realmSpec.centerZ + Math.sin(ang) * rad;
+        if (!this.isSatellitePosClearForProp(fx, fz, realmSpec, 3.2)) continue;
+        this.satFlowerPlacements.push({
+          x: fx,
+          y: this.sampleSatelliteIslandGround(fx, fz, realmSpec),
+          z: fz,
+          scale: 0.9 + rand() * 0.4,
+          rotY: rand() * Math.PI * 2,
+          accentHex: flowersAdded % 2 === 0 ? realmSpec.accentHex : '#FF7043',
+        });
+        flowersAdded++;
+      }
+
+      let bouldersAdded = 0;
+      for (let b = 0; b < 50 && bouldersAdded < 5; b++) {
+        const ang = rand() * Math.PI * 2;
+        const rad = 26.5 + rand() * 11.5;
+        const bx = realmSpec.centerX + Math.cos(ang) * rad;
+        const bz = realmSpec.centerZ + Math.sin(ang) * rad;
+        if (!this.isSatellitePosClearForProp(bx, bz, realmSpec, 4.2)) continue;
+        const scale = 0.85 + rand() * 0.65;
+        this.satBoulderPlacements.push({
+          x: bx,
+          y: this.sampleSatelliteIslandGround(bx, bz, realmSpec),
+          z: bz,
+          scale,
+          rotY: rand() * Math.PI * 2,
+          tiltZ: (rand() - 0.5) * 0.22,
+        });
+        this.colliders.push({ x: bx, z: bz, radius: 1.05 * scale, kind: 'landmark' });
+        bouldersAdded++;
       }
 
       this.root.add(realmRoot);
@@ -6156,14 +8133,29 @@ export class ExploreWorld {
         sealedGateGroup,
         barrierBeam,
         foamRing,
+        landmarkGroup: lm.group,
         landmarkSpinObj: lm.spinObj,
         landmarkFloatObj: lm.floatObj,
         landmarkFloatBaseY: lm.floatBaseY,
+        transformAuraRing: lm.transformAuraRing,
+        transformBeamGroup: lm.transformBeamGroup,
+        transformBurstMats: lm.transformBurstMats,
         unlocked: false,
         unlockProgress: 0,
+        transformed: false,
+        transformProgress: 0,
         shrines: realmShrines,
+        hostActor,
       });
     }
+
+    this.satLanternGroup = new THREE.Group();
+    this.satFlowerGroup = new THREE.Group();
+    this.satBoulderGroup = new THREE.Group();
+    this.root.add(this.satLanternGroup, this.satFlowerGroup, this.satBoulderGroup);
+    this.populateSatelliteLanterns();
+    this.populateSatelliteFlowers();
+    this.populateSatelliteBoulders();
   }
 
   private buildWanderingBuddies(): void {
@@ -6178,7 +8170,7 @@ export class ExploreWorld {
     );
     const shadowGeo = this.trackGeo(new THREE.PlaneGeometry(1.2, 1.2));
 
-    // Up to 20 ring-road & meadow patrols (+1..+5 mix), toggled live by configuredRoamingCount
+    // 20 Hub patrols (+1..+5 mix), toggled live by configuredRoamingCount
     const buddySpecs: Array<{
       numberId: NumberblockId;
       patrolMode: 'ring' | 'circle';
@@ -6187,6 +8179,7 @@ export class ExploreWorld {
       radius: number;
       angle: number;
       speed: number;
+      realmId?: ExploreRealmId;
     }> = [
       { numberId: 1, patrolMode: 'ring', centerX: 0, centerZ: 0, radius: 51.5, angle: 0.35, speed: 0.042 },
       { numberId: 2, patrolMode: 'ring', centerX: 0, centerZ: 0, radius: 56.5, angle: 1.15, speed: -0.036 },
@@ -6212,9 +8205,48 @@ export class ExploreWorld {
       { numberId: 1, patrolMode: 'circle', centerX: -18, centerZ: 54, radius: 4.2, angle: 5.1, speed: -0.31 },
     ];
 
+    // 2 Roaming Combine Buddies per Satellite Realm (16 total; strictly hidden/inactive until realm unlocks)
+    const satPairNumbers: Array<[NumberblockId, NumberblockId]> = [
+      [1, 2],
+      [2, 3],
+      [1, 4],
+      [2, 5],
+      [3, 3],
+      [1, 6],
+      [5, 5],
+      [2, 4],
+    ];
+    for (let rIdx = 0; rIdx < EXPLORE_REALMS.length; rIdx++) {
+      const realm = EXPLORE_REALMS[rIdx];
+      const pair = satPairNumbers[rIdx % satPairNumbers.length];
+      buddySpecs.push(
+        {
+          numberId: pair[0],
+          patrolMode: 'circle',
+          centerX: realm.centerX,
+          centerZ: realm.centerZ,
+          radius: 17.5,
+          angle: realm.angleRad - 0.85,
+          speed: 0.14,
+          realmId: realm.id,
+        },
+        {
+          numberId: pair[1],
+          patrolMode: 'circle',
+          centerX: realm.centerX,
+          centerZ: realm.centerZ,
+          radius: 21.2,
+          angle: realm.angleRad + 0.95,
+          speed: -0.125,
+          realmId: realm.id,
+        }
+      );
+    }
+
     for (let i = 0; i < buddySpecs.length; i++) {
       const sp = buddySpecs[i];
-      const activeByCount = i < this.configuredRoamingCount;
+      const isRealmBuddy = Boolean(sp.realmId);
+      const activeInitially = isRealmBuddy ? false : i < this.configuredRoamingCount;
       const rig = this.trackRig(new NumberblockRig(sp.numberId, 0.38, undefined, 'grid'));
       const x = sp.centerX + Math.cos(sp.angle) * sp.radius;
       const z = sp.centerZ + Math.sin(sp.angle) * sp.radius;
@@ -6224,32 +8256,32 @@ export class ExploreWorld {
 
       rig.group.position.set(x, y, z);
       rig.group.rotation.y = walkYaw;
-      rig.group.visible = activeByCount;
+      rig.group.visible = activeInitially;
       this.root.add(rig.group);
 
       const shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
       shadowMesh.rotation.x = -Math.PI / 2;
       shadowMesh.position.set(x, y + 0.05, z);
       shadowMesh.userData.skipAO = true;
-      shadowMesh.visible = activeByCount;
+      shadowMesh.visible = activeInitially;
       this.root.add(shadowMesh);
 
       const badgeSprite = new THREE.Sprite(this.getOrCreatePlusBadgeMaterial(sp.numberId));
       badgeSprite.position.set(x, y + rig.totalHeight + 0.85, z);
       badgeSprite.scale.set(0.76, 0.46, 1);
       badgeSprite.userData.skipAO = true;
-      badgeSprite.visible = activeByCount;
+      badgeSprite.visible = activeInitially;
       this.root.add(badgeSprite);
 
       this.buddies.push({
-        id: `explore-buddy-${i + 1}`,
+        id: isRealmBuddy ? `${sp.realmId}-buddy-${i + 1}` : `explore-buddy-${i + 1}`,
         index: i,
         numberId: sp.numberId,
         x,
         y,
         z,
         consumed: false,
-        active: activeByCount,
+        active: activeInitially,
         pickupCooldown: 0,
         spawnCooldown: 0,
         rig,
@@ -6271,6 +8303,7 @@ export class ExploreWorld {
         velY: 0,
         velZ: 0,
         isAirborne: false,
+        realmId: sp.realmId,
       });
     }
   }
@@ -6290,6 +8323,16 @@ export class ExploreWorld {
         roughness: 0.5,
       })
     );
+    this.dialogueSubtractedMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#FCA5A5',
+        emissive: '#B71C1C',
+        emissiveIntensity: 0.3,
+        transparent: true,
+        opacity: 0.38,
+        roughness: 0.45,
+      })
+    );
     this.dialogueGoldMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: '#FFF9C4',
@@ -6300,13 +8343,45 @@ export class ExploreWorld {
     );
 
     const defaultMat = this.getDialogueColorMat('#29B6F6');
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 64; i++) {
       const m = new THREE.Mesh(cubeGeo, defaultMat);
       m.visible = false;
       m.castShadow = true;
       m.userData.skipAO = true;
       group.add(m);
       this.dialogueCubePool.push(m);
+    }
+
+    const cw = 0.032;
+    const cL = 0.135;
+    const crossShape = new THREE.Shape();
+    crossShape.moveTo(-cw, cL);
+    crossShape.lineTo(cw, cL);
+    crossShape.lineTo(cw, cw);
+    crossShape.lineTo(cL, cw);
+    crossShape.lineTo(cL, -cw);
+    crossShape.lineTo(cw, -cw);
+    crossShape.lineTo(cw, -cL);
+    crossShape.lineTo(-cw, -cL);
+    crossShape.lineTo(-cw, -cw);
+    crossShape.lineTo(-cL, -cw);
+    crossShape.lineTo(-cL, cw);
+    crossShape.lineTo(-cw, cw);
+    crossShape.closePath();
+    const crossGeo = this.trackGeo(new THREE.ShapeGeometry(crossShape));
+    crossGeo.rotateZ(Math.PI / 4);
+    const crossMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: '#FF1744',
+        side: THREE.DoubleSide,
+      })
+    );
+    for (let i = 0; i < 24; i++) {
+      const xm = new THREE.Mesh(crossGeo, crossMat);
+      xm.visible = false;
+      xm.userData.skipAO = true;
+      group.add(xm);
+      this.dialogueCrossMeshes.push(xm);
     }
 
     // 6-pip Dice mesh sets (1..6) for subitize-dice puzzles
@@ -6468,6 +8543,50 @@ export class ExploreWorld {
       }
     }
 
+    if (!this.hasSculptedSatLanterns) {
+      this.populateSatelliteLanterns();
+    }
+    if (!this.hasSculptedSatFlowers) {
+      this.populateSatelliteFlowers();
+    }
+    if (!this.hasSculptedSatBoulders) {
+      this.populateSatelliteBoulders();
+    }
+    if (!this.hasSculptedSatRamps && this.satRampUpgrades.length > 0) {
+      for (let i = this.satRampUpgrades.length - 1; i >= 0; i--) {
+        const entry = this.satRampUpgrades[i];
+        if (this.applyRampWedgeGlb(entry.group, entry.spec)) {
+          this.satRampUpgrades.splice(i, 1);
+        }
+      }
+      if (this.satRampUpgrades.length === 0) {
+        this.hasSculptedSatRamps = true;
+      }
+    }
+    if (this.pendingRealmUpgrades.length > 0) {
+      for (let i = this.pendingRealmUpgrades.length - 1; i >= 0; i--) {
+        if (this.pendingRealmUpgrades[i]()) {
+          this.pendingRealmUpgrades.splice(i, 1);
+        }
+      }
+    }
+    if (!isSoftwareGpuDetected() && AssetLibrary.getModelScene('hot_air_balloon')) {
+      for (let i = 0; i < this.balloons.length; i++) {
+        const b = this.balloons[i];
+        if (b.hasGlb) continue;
+        const glb = AssetLibrary.getModelClone('hot_air_balloon', undefined, {
+          castShadow: false,
+          receiveShadow: false,
+        });
+        if (glb) {
+          this.disposeVisualChildren(b.group);
+          glb.scale.setScalar(b.centerX === 0 && b.centerZ === 0 ? 1.6 : 1.45);
+          b.group.add(glb);
+          b.hasGlb = true;
+        }
+      }
+    }
+
     if (!this.hasPbrApplied && !isSoftwareGpuDetected()) {
       const grassPbr = AssetLibrary.getPbrSet('grass');
       if (grassPbr && this.grassMaterial) {
@@ -6476,6 +8595,13 @@ export class ExploreWorld {
         this.grassMaterial.roughnessMap = grassPbr.roughness;
         this.grassMaterial.roughness = 0.9;
         this.grassMaterial.needsUpdate = true;
+      }
+      if (grassPbr && this.satelliteTerrainMaterial) {
+        this.satelliteTerrainMaterial.normalMap = grassPbr.normal;
+        this.satelliteTerrainMaterial.normalScale.set(0.48, 0.48);
+        this.satelliteTerrainMaterial.roughnessMap = grassPbr.roughness;
+        this.satelliteTerrainMaterial.roughness = 0.88;
+        this.satelliteTerrainMaterial.needsUpdate = true;
       }
       const stonePbr = AssetLibrary.getPbrSet('stone');
       if (stonePbr && this.cobbleMaterial) {
@@ -6502,7 +8628,9 @@ export class ExploreWorld {
     activatedPadsOrCb?: ReadonlySet<string> | ((buddyPos: THREE.Vector3) => void),
     dialogueHighlightPos?: THREE.Vector3 | null,
     onGreetBuddyCb?: (buddyPos: THREE.Vector3) => void,
-    completedShrines?: ReadonlySet<string>
+    completedShrines?: ReadonlySet<string>,
+    openedRealmChests?: ReadonlySet<string>,
+    completedRealmHosts?: ReadonlySet<string>
   ): void {
     if (this.disposed) return;
     const clampedDt = Math.min(Math.max(dt, 0), 0.05);
@@ -6567,14 +8695,15 @@ export class ExploreWorld {
 
     for (let i = 0; i < this.bouncePads.length; i++) {
       const bp = this.bouncePads[i];
+      const padActive = bp.realmId ? this.unlockedRealms.has(bp.realmId) : this.bouncePadsActive;
       if (bp.reboundTimer > 0) {
         bp.reboundTimer = Math.max(0, bp.reboundTimer - clampedDt);
         const bounceOffset = Math.sin((bp.reboundTimer / 0.45) * Math.PI * 2) * 0.16;
         bp.starPad.position.y = 0.24 + bounceOffset;
       } else {
-        bp.starPad.position.y = 0.24 + (this.bouncePadsActive ? Math.sin(time * 4.0 + bp.phase) * 0.035 : 0);
+        bp.starPad.position.y = 0.24 + (padActive ? Math.sin(time * 4.0 + bp.phase) * 0.035 : 0);
       }
-      if (this.bouncePadsActive) {
+      if (padActive) {
         const ringScale = 1 + Math.sin(time * 4.2 + bp.phase) * 0.08;
         bp.pulseRing.scale.set(ringScale, ringScale, 1);
         bp.noteSprite.position.y = 1.35 + Math.sin(time * 3.4 + bp.phase) * 0.25;
@@ -6615,14 +8744,14 @@ export class ExploreWorld {
       this.syncTwelveVisuals(time);
     }
 
-    // 6. Floating Sky Balloons
+    // 6. Floating Sky Balloons (Hub + Satellite Realms)
     for (let i = 0; i < this.balloons.length; i++) {
       const b = this.balloons[i];
       b.angle += b.speed * clampedDt;
       b.group.position.set(
-        Math.cos(b.angle) * b.radius,
+        b.centerX + Math.cos(b.angle) * b.radius,
         b.baseY + Math.sin(time * 0.65 + b.phase) * 2.2,
-        Math.sin(b.angle) * b.radius
+        b.centerZ + Math.sin(b.angle) * b.radius
       );
       b.group.rotation.y += 0.12 * clampedDt;
     }
@@ -6693,11 +8822,13 @@ export class ExploreWorld {
       npc.beaconGroup.rotation.y = time * 1.4 + i * 0.6;
     }
 
-    // 11. 6 Mystery Math Chests
+    // 11. 14 Mystery Math Chests (6 Hub + 8 Satellite Realms)
     const lidLerp = 1 - Math.exp(-8.5 * clampedDt);
     for (let i = 0; i < this.chests.length; i++) {
       const chest = this.chests[i];
-      const opened = openedChests.has(chest.id);
+      const opened = chest.realmId
+        ? Boolean(openedChests.has(chest.id) || openedRealmChests?.has(chest.id))
+        : openedChests.has(chest.id);
       const targetAngle = opened ? -1.48 : 0;
       chest.lidAngle += (targetAngle - chest.lidAngle) * lidLerp;
       chest.lidPivot.rotation.x = chest.lidAngle;
@@ -6718,7 +8849,7 @@ export class ExploreWorld {
       }
     }
 
-    // 12. 24+16 Collectible Numberblobs
+    // 12. 56 Collectible Numberblobs (24 Hub + 32 Satellite Realms)
     for (let i = 0; i < this.blobs.length; i++) {
       const blob = this.blobs[i];
       if (blob.collected) continue;
@@ -6731,7 +8862,7 @@ export class ExploreWorld {
       blob.mesh.rotation.y += 1.45 * clampedDt;
     }
 
-    // 12b. 8 Satellite Realms, Rising Causeway Bridges & 24 Puzzle Shrines
+    // 12b. 8 Satellite Realms, Rising Causeway Bridges, Monument Transforms & 24 Shrines
     for (let i = 0; i < this.realms.length; i++) {
       const realm = this.realms[i];
       if (realm.unlocked) {
@@ -6750,6 +8881,19 @@ export class ExploreWorld {
         const pulse = 1 + Math.sin(time * 3.5 + i) * 0.08;
         realm.barrierBeam.scale.set(1, pulse, 1);
       }
+      if (realm.transformed) {
+        if (realm.transformProgress < 1) {
+          realm.transformProgress = Math.min(1, realm.transformProgress + clampedDt / 1.1);
+        }
+        if (realm.transformAuraRing) {
+          const aScale = (0.65 + realm.transformProgress * 0.35) * (1 + Math.sin(time * 3.5 + i) * 0.06);
+          realm.transformAuraRing.scale.set(aScale, aScale, 1);
+        }
+        if (realm.transformBeamGroup) {
+          realm.transformBeamGroup.scale.setScalar(0.5 + realm.transformProgress * 0.5);
+          realm.transformBeamGroup.rotation.y = time * 0.48 + i;
+        }
+      }
       if (realm.landmarkSpinObj) {
         realm.landmarkSpinObj.rotation.y = time * 0.85 + i * 0.7;
       }
@@ -6757,9 +8901,7 @@ export class ExploreWorld {
         realm.landmarkFloatObj.position.y =
           realm.landmarkFloatBaseY + Math.sin(time * 2.1 + i * 0.8) * 0.28;
       }
-      realm.foamRing.rotation.z = time * 0.18 + i;
-      const foamS = 1 + Math.sin(time * 2.2 + i) * 0.014;
-      realm.foamRing.scale.set(foamS, foamS, 1);
+      realm.foamRing.rotation.z = time * 0.14 + i;
     }
 
     for (let i = 0; i < this.shrines.length; i++) {
@@ -6769,23 +8911,57 @@ export class ExploreWorld {
       sh.uncompletedMarker.visible = !done;
       sh.completedMarker.visible = done;
       sh.crystalMesh.rotation.y = time * 1.4 + i * 0.5;
-      sh.crystalMesh.position.y = 1.65 + Math.sin(time * 2.8 + i * 0.7) * 0.16;
-      sh.beaconGroup.position.y = 3.25 + Math.sin(time * 3.1 + i * 0.9) * 0.18;
+      sh.crystalMesh.position.y = (sh.hasGlbTemple ? 2.15 : 1.75) + Math.sin(time * 2.8 + i * 0.7) * 0.14;
+      sh.beaconGroup.position.y = 5.15 + Math.sin(time * 3.1 + i * 0.9) * 0.18;
       sh.beaconGroup.rotation.y = time * 1.45 + i * 0.6;
     }
 
-    // 13. Wandering & Split-Spawned +1/+2/+3 Combine Buddies
+    // 12c. 8 Satellite Realm Host Guides
+    for (let i = 0; i < this.realmHosts.length; i++) {
+      const host = this.realmHosts[i];
+      const dx = playerPos.x - host.spec.worldX;
+      const dz = playerPos.z - host.spec.worldZ;
+      const distSq = dx * dx + dz * dz;
+      const isNearWave = distSq <= 144;
+      const isNearLook = distSq <= 196;
+
+      const targetYaw = isNearLook ? Math.atan2(dx, dz) : host.spec.facingRad;
+      let diff = targetYaw - host.currentYaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      host.currentYaw += diff * yawLerp;
+      host.rig.group.rotation.y = host.currentYaw;
+
+      const anim = resolveExploreAnimState(isNearWave ? 'wave' : 'happy');
+      host.rig.update(clampedDt, time, anim, 0);
+
+      const done = completedRealmHosts
+        ? completedRealmHosts.has(host.spec.id) || completedRealmHosts.has(host.spec.realmId)
+        : host.completed;
+      host.completed = done;
+      host.uncompletedMarker.visible = !done;
+      host.completedMarker.visible = done;
+      host.beaconGroup.position.y = host.baseBeaconY + Math.sin(time * 3.1 + i * 0.9) * 0.18;
+      host.beaconGroup.rotation.y = time * 1.4 + i * 0.6;
+    }
+
+    // 13. Wandering & Split-Spawned +1..+6 Combine Buddies (Hub + Unlocked Realms)
     for (let i = 0; i < this.buddies.length; i++) {
       const b = this.buddies[i];
 
-      if (!b.isSplitSpawned && b.index >= this.configuredRoamingCount) {
-        if (b.active || b.rig.group.visible) {
-          b.active = false;
-          b.rig.group.visible = false;
-          b.shadowMesh.visible = false;
-          b.badgeSprite.visible = false;
+      if (!b.isSplitSpawned) {
+        const allowed = b.realmId
+          ? this.unlockedRealms.has(b.realmId)
+          : b.index < this.configuredRoamingCount;
+        if (!allowed) {
+          if (b.active || b.rig.group.visible) {
+            b.active = false;
+            b.rig.group.visible = false;
+            b.shadowMesh.visible = false;
+            b.badgeSprite.visible = false;
+          }
+          continue;
         }
-        continue;
       }
 
       if (b.consumed) {
@@ -6814,11 +8990,11 @@ export class ExploreWorld {
         b.z += b.velZ * clampedDt;
         b.y += b.velY * clampedDt;
 
-        const rClamp = Math.hypot(b.x, b.z);
-        if (rClamp > 88.0) {
-          b.x *= 88.0 / rClamp;
-          b.z *= 88.0 / rClamp;
-        }
+        this.scratchVecA.set(b.x, b.y, b.z);
+        this.clampPlayablePosition(this.scratchVecA, this.unlockedRealms);
+        b.x = this.scratchVecA.x;
+        b.z = this.scratchVecA.z;
+
         const groundY = this.sampleTerrainHeight(b.x, b.z);
         if (b.y <= groundY) {
           b.y = groundY;
@@ -6939,6 +9115,7 @@ export class ExploreWorld {
     if (this.disposed) return;
     this.disposed = true;
     this.onAssetReadyUnsub();
+    this.onRealmGlbReadyUnsub();
 
     this.root.removeFromParent();
 
@@ -7004,6 +9181,7 @@ export class ExploreWorld {
     this.bouncePads.length = 0;
     this.realms.length = 0;
     this.shrines.length = 0;
+    this.realmHosts.length = 0;
     this.unlockedRealms.clear();
     this.colliders.length = 0;
     this.morphRings.length = 0;
@@ -7016,20 +9194,31 @@ export class ExploreWorld {
     this.twelvePillars.length = 0;
     this.twelveBlossoms.length = 0;
     this.dialogueCubePool.length = 0;
+    this.dialogueCrossMeshes.length = 0;
     this.dialogueColorMats.clear();
     this.dialogueDiceMatSets.length = 0;
     this.buddyBadgeMaterials.clear();
     this.transformedDistricts.clear();
+    this.satLanternPlacements.length = 0;
+    this.satFlowerPlacements.length = 0;
+    this.satBoulderPlacements.length = 0;
+    this.satRampUpgrades.length = 0;
+    this.pendingRealmUpgrades.length = 0;
 
     this.waterShaderMat = null;
     this.coastalFoamMat = null;
+    this.satCoastalFoamMat = null;
     this.brookWaterMat = null;
     this.waterfallShaderMat = null;
     this.waterfallPoolMat = null;
     this.fountainWaterMat = null;
     this.grassMaterial = null;
+    this.satelliteTerrainMaterial = null;
     this.cobbleMaterial = null;
     this.treesGroup = null;
+    this.satLanternGroup = null;
+    this.satFlowerGroup = null;
+    this.satBoulderGroup = null;
     this.fourBridgeGroup = null;
     this.tenRocketBodyGroup = null;
     this.tenRocketFlame = null;
@@ -7038,6 +9227,7 @@ export class ExploreWorld {
     this.twelvePillarMat = null;
     this.dialogueGroup = null;
     this.dialogueEmptySlotMat = null;
+    this.dialogueSubtractedMat = null;
     this.dialogueGoldMat = null;
     this.dialogueDiceMesh = null;
     this.dialogueQuestionMesh = null;

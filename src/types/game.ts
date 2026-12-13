@@ -418,6 +418,10 @@ export interface ExploreRealmSpec {
   teleportZ: number;
   accentHex: string;
   groundHex: string;
+  hostNumber?: NumberblockId;
+  hostName?: string;
+  weightPadTarget?: NumberblockId;
+  chestId?: string;
 }
 
 export interface ExploreRealmShrineSpec {
@@ -432,9 +436,33 @@ export interface ExploreRealmShrineSpec {
   accentHex: string;
 }
 
+export interface ExploreRealmHostSpec {
+  id: string;
+  realmId: ExploreRealmId;
+  numberId: NumberblockId;
+  name: string;
+  role: string;
+  biomeName: string;
+  worldX: number;
+  worldZ: number;
+  facingRad: number;
+  accentHex: string;
+}
+
+export interface ExploreRealmChestSpec {
+  id: string;
+  realmId: ExploreRealmId;
+  numberId: NumberblockId;
+  title: string;
+  biomeName: string;
+  worldX: number;
+  worldZ: number;
+  accentHex: string;
+}
+
 export interface ExploreTeleportPoint {
   id: string;
-  kind: 'hub' | 'npc' | 'realm' | 'shrine';
+  kind: 'hub' | 'npc' | 'realm' | 'shrine' | 'realm-host' | 'realm-chest' | 'pad';
   label: string;
   subtitle: string;
   x: number;
@@ -452,6 +480,7 @@ export interface ExploreTeleportPoint {
 
 export interface ExploreVisualModel {
   kind: ExploreVisualKind;
+  op?: MathOperator;
   leftNum?: number;
   rightNum?: number;
   targetNum?: number;
@@ -494,6 +523,9 @@ export interface ExploreSaveData {
   lastNumberId: NumberblockId;
   unlockedRealmIds?: ExploreRealmId[];
   completedShrineIds?: string[];
+  askedQuestionIds?: Record<string, string[]>;
+  activatedRealmPads?: string[];
+  openedRealmChests?: string[];
 }
 
 export interface MathProgressSummary {
@@ -513,6 +545,7 @@ export interface ExploreWeightPadSpec {
   targetNumber?: NumberblockId;
   validNumbers: NumberblockId[];
   districtId: string;
+  realmId?: ExploreRealmId;
   biomeName: string;
   worldX: number;
   worldZ: number;
@@ -527,7 +560,7 @@ export interface ExploreWeightPadSpec {
 export interface ExplorePuzzle {
   id: string;
   title: string;
-  npcId?: ExploreNpcId | 'chest' | 'morph' | 'shrine';
+  npcId?: ExploreNpcId | 'chest' | 'morph' | 'shrine' | 'realm-host' | 'realm-chest';
   realmId?: ExploreRealmId;
   shrineId?: string;
   speakerNumber: NumberblockId;
@@ -563,7 +596,19 @@ export interface ExploreNpcSpec {
 
 export interface ExploreMinimapMarker {
   id: string;
-  kind: 'player' | 'kart' | 'npc' | 'chest' | 'morph' | 'blob' | 'fountain' | 'pad' | 'shrine' | 'realm';
+  kind:
+    | 'player'
+    | 'kart'
+    | 'npc'
+    | 'chest'
+    | 'morph'
+    | 'blob'
+    | 'fountain'
+    | 'pad'
+    | 'shrine'
+    | 'realm'
+    | 'realm-host'
+    | 'realm-chest';
   x: number;
   z: number;
   numberId?: NumberblockId;
@@ -586,7 +631,9 @@ export interface ExplorePromptAction {
     | 'combine-buddy'
     | 'weight-pad'
     | 'solve-shrine'
-    | 'locked-realm';
+    | 'locked-realm'
+    | 'talk-realm-host'
+    | 'open-realm-chest';
   targetId?: string;
   label: string;
   keyHint: string;

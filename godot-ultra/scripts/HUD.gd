@@ -29,6 +29,7 @@ signal explore_toggle_vehicle()
 signal explore_interact()
 signal explore_summon_kart()
 signal explore_answer_puzzle(choice: int)
+signal explore_replay_puzzle()
 signal explore_close_puzzle()
 signal explore_morph_number(num_id: int)
 signal explore_close_morph_pad()
@@ -122,6 +123,9 @@ class ExploreMinimapWidget:
 	var pad_markers: Array[Dictionary] = []
 	var realm_markers: Array[Dictionary] = []
 	var shrine_markers: Array[Dictionary] = []
+	var realm_host_markers: Array[Dictionary] = []
+	var realm_chest_markers: Array[Dictionary] = []
+	var realm_pad_markers: Array[Dictionary] = []
 	var player_color: Color = Color("#43A047")
 
 	func _ready() -> void:
@@ -165,12 +169,24 @@ class ExploreMinimapWidget:
 		for s_item in data.get("shrines", []):
 			if s_item is Dictionary:
 				shrine_markers.append(s_item as Dictionary)
+		realm_host_markers.clear()
+		for rh_item in data.get("realm_hosts", []):
+			if rh_item is Dictionary:
+				realm_host_markers.append(rh_item as Dictionary)
+		realm_chest_markers.clear()
+		for rc_item in data.get("realm_chests", []):
+			if rc_item is Dictionary:
+				realm_chest_markers.append(rc_item as Dictionary)
+		realm_pad_markers.clear()
+		for rp_item in data.get("realm_pads", data.get("realm_weight_pads", [])):
+			if rp_item is Dictionary:
+				realm_pad_markers.append(rp_item as Dictionary)
 		queue_redraw()
 
 	func _get_extent() -> float:
 		for rm in realm_markers:
 			if bool(rm.get("unlocked", false)):
-				return 206.0
+				return 236.0
 		return 102.0
 
 	func _to_map(world_xz: Vector2) -> Vector2:
@@ -195,12 +211,12 @@ class ExploreMinimapWidget:
 			var ang: float = float(rm.get("angle_rad", 0.0))
 			var dir2 := Vector2(sin(ang), cos(ang))
 			var b0: Vector2 = _to_map(dir2 * float(rm.get("bridge_start_r", 85.0)))
-			var b1: Vector2 = _to_map(dir2 * float(rm.get("bridge_end_r", 131.0)))
+			var b1: Vector2 = _to_map(dir2 * float(rm.get("bridge_end_r", 134.0)))
 			var rcol: Color = rm.get("color", Color("#FACC15")) as Color
 			draw_line(b0, b1, Color.WHITE, 4.5, true)
 			draw_line(b0, b1, rcol, 2.5, true)
 			var rp: Vector2 = _to_map(rm.get("pos", Vector2.ZERO) as Vector2)
-			var sr: float = float(rm.get("radius", 35.0)) * scale_f
+			var sr: float = float(rm.get("radius", 48.0)) * scale_f
 			draw_circle(rp, sr + 1.5, Color("#FDE68A"))
 			draw_circle(rp, sr, rm.get("ground_color", Color("#66BB6A")) as Color)
 
@@ -235,10 +251,10 @@ class ExploreMinimapWidget:
 				continue
 			var sp: Vector2 = _to_map(sm.get("pos", Vector2.ZERO) as Vector2)
 			var sdone: bool = bool(sm.get("done", false))
-			draw_circle(sp, 4.0, Color("#0F172A"))
-			draw_circle(sp, 2.8, Color("#10B981") if sdone else Color("#FACC15"))
+			draw_circle(sp, 3.8, Color("#0F172A"))
+			draw_circle(sp, 2.6, Color("#10B981") if sdone else Color("#FACC15"))
 
-		# Weight Pads
+		# Weight Pads (Hub + Unlocked Realms)
 		for pm in pad_markers:
 			var wp: Vector2 = _to_map(pm.get("pos", Vector2.ZERO) as Vector2)
 			var done: bool = bool(pm.get("done", false))
@@ -254,7 +270,24 @@ class ExploreMinimapWidget:
 				wp + Vector2(0.0, ri), wp + Vector2(-ri, 0.0),
 			]), pcol)
 
-		# Chests
+		for rpm in realm_pad_markers:
+			if not bool(rpm.get("unlocked", false)):
+				continue
+			var rwp: Vector2 = _to_map(rpm.get("pos", Vector2.ZERO) as Vector2)
+			var rpdone: bool = bool(rpm.get("done", false))
+			var rpcol: Color = Color("#00E5FF") if rpdone else (rpm.get("color", Color("#FFCA28")) as Color)
+			var ro2: float = 4.2
+			var ri2: float = 2.8
+			draw_colored_polygon(PackedVector2Array([
+				rwp + Vector2(0.0, -ro2), rwp + Vector2(ro2, 0.0),
+				rwp + Vector2(0.0, ro2), rwp + Vector2(-ro2, 0.0),
+			]), Color("#0F172A"))
+			draw_colored_polygon(PackedVector2Array([
+				rwp + Vector2(0.0, -ri2), rwp + Vector2(ri2, 0.0),
+				rwp + Vector2(0.0, ri2), rwp + Vector2(-ri2, 0.0),
+			]), rpcol)
+
+		# Chests (Hub + Unlocked Realms)
 		for cm in chest_markers:
 			var cp: Vector2 = _to_map(cm.get("pos", Vector2.ZERO) as Vector2)
 			var done: bool = bool(cm.get("done", false))
@@ -262,13 +295,31 @@ class ExploreMinimapWidget:
 			draw_rect(Rect2(cp - Vector2(3.0, 3.0), Vector2(6.0, 6.0)), Color("#0F172A"))
 			draw_rect(Rect2(cp - Vector2(2.0, 2.0), Vector2(4.0, 4.0)), col)
 
-		# NPCs
+		for rcm in realm_chest_markers:
+			if not bool(rcm.get("unlocked", false)):
+				continue
+			var rcp: Vector2 = _to_map(rcm.get("pos", Vector2.ZERO) as Vector2)
+			var rcdone: bool = bool(rcm.get("done", false))
+			var rccol: Color = Color("#94A3B8") if rcdone else Color("#FFB300")
+			draw_rect(Rect2(rcp - Vector2(3.0, 3.0), Vector2(6.0, 6.0)), Color("#0F172A"))
+			draw_rect(Rect2(rcp - Vector2(2.0, 2.0), Vector2(4.0, 4.0)), rccol)
+
+		# NPCs & Unlocked Realm Hosts
 		for nm in npc_markers:
 			var np: Vector2 = _to_map(nm.get("pos", Vector2.ZERO) as Vector2)
 			var done: bool = bool(nm.get("done", false))
 			var col: Color = nm.get("color", Color("#FFFFFF")) as Color
 			draw_circle(np, 4.8, Color("#10B981") if done else Color("#FACC15"))
 			draw_circle(np, 3.3, col)
+
+		for rhm in realm_host_markers:
+			if not bool(rhm.get("unlocked", false)):
+				continue
+			var rhp: Vector2 = _to_map(rhm.get("pos", Vector2.ZERO) as Vector2)
+			var rhdone: bool = bool(rhm.get("done", false))
+			var rhcol: Color = rhm.get("color", Color("#FACC15")) as Color
+			draw_circle(rhp, 4.5, Color("#10B981") if rhdone else Color("#FFCA28"))
+			draw_circle(rhp, 3.0, rhcol)
 
 		# Parked Kart icon
 		var kp: Vector2 = _to_map(kart_pos)
@@ -304,6 +355,9 @@ class ExploreWorldMapCanvas:
 	signal point_selected(target_id: String)
 	signal point_activated(target_id: String)
 
+	const WORLD_ORBIT_R: float = 178.0
+	const WORLD_MAX_R: float = 238.0
+
 	var player_pos: Vector2 = Vector2.ZERO
 	var heading_rad: float = PI
 	var kart_pos: Vector2 = Vector2(0.0, 56.0)
@@ -336,14 +390,12 @@ class ExploreWorldMapCanvas:
 		teleport_points = (data.get("teleport_points", []) as Array).duplicate()
 		queue_redraw()
 
-	func _to_canvas(world_xz: Vector2) -> Vector2:
-		var side: float = maxf(80.0, minf(size.x, size.y))
-		var scale_f: float = (side - 44.0) / 424.0
-		return size * 0.5 + world_xz * scale_f
-
 	func _get_scale_f() -> float:
 		var side: float = maxf(80.0, minf(size.x, size.y))
-		return (side - 44.0) / 424.0
+		return (side - 44.0) / (WORLD_MAX_R * 2.0)
+
+	func _to_canvas(world_xz: Vector2) -> Vector2:
+		return size * 0.5 + world_xz * _get_scale_f()
 
 	func _draw_centered_str(pos: Vector2, txt: String, fsz: int, col: Color) -> void:
 		var font: Font = ThemeDB.fallback_font
@@ -379,7 +431,7 @@ class ExploreWorldMapCanvas:
 		var scale_f: float = _get_scale_f()
 
 		draw_rect(Rect2(Vector2.ZERO, size), Color("#0C2344"))
-		draw_arc(center, 160.0 * scale_f, 0.0, TAU, 72, Color(0.73, 0.90, 0.99, 0.2), 1.5, true)
+		draw_arc(center, WORLD_ORBIT_R * scale_f, 0.0, TAU, 72, Color(0.73, 0.90, 0.99, 0.2), 1.5, true)
 		_draw_centered_str(Vector2(center.x, 12.0), "N", 12, Color("#93C5FD"))
 		_draw_centered_str(Vector2(center.x, size.y - 12.0), "S", 12, Color("#93C5FD"))
 		_draw_centered_str(Vector2(14.0, center.y), "W", 12, Color("#93C5FD"))
@@ -390,7 +442,7 @@ class ExploreWorldMapCanvas:
 			var ang: float = float(rm.get("angle_rad", 0.0))
 			var dir2 := Vector2(sin(ang), cos(ang))
 			var b0: Vector2 = _to_canvas(dir2 * float(rm.get("bridge_start_r", 85.0)))
-			var b1: Vector2 = _to_canvas(dir2 * float(rm.get("bridge_end_r", 131.0)))
+			var b1: Vector2 = _to_canvas(dir2 * float(rm.get("bridge_end_r", 134.0)))
 			if bool(rm.get("unlocked", false)):
 				var acol: Color = rm.get("color", Color("#FACC15")) as Color
 				draw_line(b0, b1, Color.WHITE, 9.0, true)
@@ -410,7 +462,7 @@ class ExploreWorldMapCanvas:
 			var rid: String = str(rm.get("id", ""))
 			var unl: bool = bool(rm.get("unlocked", false))
 			var rp: Vector2 = _to_canvas(rm.get("pos", Vector2.ZERO) as Vector2)
-			var sr: float = float(rm.get("radius", 35.0)) * scale_f
+			var sr: float = float(rm.get("radius", 48.0)) * scale_f
 			var is_sel: bool = (rid == selected_id)
 			if unl:
 				draw_circle(rp, sr + 3.0, Color("#F59E0B") if is_sel else Color("#FDE68A"))
@@ -427,30 +479,45 @@ class ExploreWorldMapCanvas:
 			_draw_centered_str(rp + Vector2(0.0, sr + 10.0), str(rm.get("name", "")), 9, Color.WHITE if unl else Color("#94A3B8"))
 			_hit_targets.append({"id": rid, "pos": rp, "r": maxf(20.0, sr * 0.8)})
 
-		# Teleport Points (Hub, NPCs, Unlocked Shrines)
+		# Teleport Points (Hub, NPCs, Unlocked Shrines, Realm Hosts, Realm Chests, Realm Pads)
 		for pt_v in teleport_points:
 			var pt: Dictionary = pt_v as Dictionary
 			var kind: String = str(pt.get("kind", ""))
 			if kind == "realm":
 				continue
-			if kind == "shrine" and not bool(pt.get("unlocked", false)):
+			if kind in ["shrine", "realm-host", "realm-chest", "pad"] and not bool(pt.get("unlocked", false)):
 				continue
 			var pt_id: String = str(pt.get("id", ""))
 			var p2: Vector2 = _to_canvas(pt.get("canvas_pos", Vector2.ZERO) as Vector2)
 			var is_sel: bool = (pt_id == selected_id)
-			var pr: float = 7.5 if kind == "shrine" else (9.5 if kind == "npc" else 8.0)
+			var pr: float = 7.5 if kind == "shrine" else (9.5 if kind in ["npc", "realm-host"] else 8.0)
 			if is_sel:
 				draw_circle(p2, pr + 4.0, Color("#F59E0B"))
 			if kind == "shrine":
 				var sdone: bool = bool(pt.get("done", false))
 				draw_circle(p2, pr, Color("#10B981") if sdone else Color("#FACC15"))
 				draw_arc(p2, pr, 0.0, TAU, 20, Color("#0F172A"), 1.5, true)
-				_draw_centered_str(p2, "✓" if sdone else "★", 9, Color("#0F172A"))
-			elif kind == "npc":
+				_draw_centered_str(p2, "✓" if sdone else "★", 9, Color("#FFFFFF") if sdone else Color("#0F172A"))
+			elif kind == "npc" or kind == "realm-host":
 				var ncol: Color = pt.get("color", Color("#FACC15")) as Color
 				draw_circle(p2, pr, ncol)
 				draw_arc(p2, pr, 0.0, TAU, 20, Color("#10B981") if bool(pt.get("done", false)) else Color.WHITE, 2.2, true)
 				_draw_centered_str(p2, str(int(pt.get("num", 1))), 10, Color("#0F172A") if ncol.get_luminance() > 0.65 else Color.WHITE)
+			elif kind == "realm-chest":
+				var cdone: bool = bool(pt.get("done", false))
+				draw_rect(Rect2(p2 - Vector2(6.5, 5.5), Vector2(13.0, 11.0)), Color("#FFFFFF"))
+				draw_rect(Rect2(p2 - Vector2(5.0, 4.0), Vector2(10.0, 8.0)), Color("#94A3B8") if cdone else Color("#FFB300"))
+			elif kind == "pad":
+				var pdone: bool = bool(pt.get("done", false))
+				var pcol: Color = Color("#00E5FF") if pdone else Color("#FFCA28")
+				draw_colored_polygon(PackedVector2Array([
+					p2 + Vector2(0.0, -7.5), p2 + Vector2(7.5, 0.0),
+					p2 + Vector2(0.0, 7.5), p2 + Vector2(-7.5, 0.0),
+				]), Color("#FFFFFF"))
+				draw_colored_polygon(PackedVector2Array([
+					p2 + Vector2(0.0, -5.8), p2 + Vector2(5.8, 0.0),
+					p2 + Vector2(0.0, 5.8), p2 + Vector2(-5.8, 0.0),
+				]), pcol)
 			else:
 				draw_circle(p2, pr, Color("#29B6F6"))
 				draw_arc(p2, pr, 0.0, TAU, 20, Color.WHITE, 1.8, true)
@@ -600,6 +667,7 @@ var _exp_puz_count_btn: Button
 var _exp_puz_choice_btns: Array[Button] = []
 var _exp_puz_feedback_panel: PanelContainer
 var _exp_puz_feedback_lbl: Label
+var _exp_puz_replay_btn: Button
 var _exp_puz_continue_btn: Button
 var _exp_modal_edu_btns: Dictionary = {}
 var _exp_puz_focus_idx: int = 0
@@ -4328,9 +4396,22 @@ func _build_explore_puzzle_modal() -> void:
 		_exp_puz_ch_hb.add_child(cb)
 		_exp_puz_choice_btns.append(cb)
 
+	_exp_puz_replay_btn = Button.new()
+	_exp_puz_replay_btn.text = "↻ New Q"
+	_exp_puz_replay_btn.custom_minimum_size = Vector2(130, 56)
+	_exp_puz_replay_btn.focus_mode = Control.FOCUS_NONE
+	_exp_puz_replay_btn.visible = false
+	_exp_puz_replay_btn.add_theme_font_override("font", _font_display)
+	_exp_puz_replay_btn.add_theme_font_size_override("font_size", 17)
+	_exp_puz_replay_btn.add_theme_color_override("font_color", Color("#FFFFFF"))
+	_exp_puz_replay_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#0284C7"), Color("#FFFFFF"), 18, 2, 5))
+	_exp_puz_replay_btn.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#0EA5E9"), Color("#FFFFFF"), 18, 2, 5))
+	_exp_puz_replay_btn.pressed.connect(func() -> void: explore_replay_puzzle.emit())
+	_exp_puz_ch_hb.add_child(_exp_puz_replay_btn)
+
 	_exp_puz_continue_btn = Button.new()
 	_exp_puz_continue_btn.text = "Awesome! Continue [E]"
-	_exp_puz_continue_btn.custom_minimum_size = Vector2(240, 56)
+	_exp_puz_continue_btn.custom_minimum_size = Vector2(230, 56)
 	_exp_puz_continue_btn.focus_mode = Control.FOCUS_NONE
 	_exp_puz_continue_btn.visible = false
 	_exp_puz_continue_btn.add_theme_font_override("font", _font_display)
@@ -4655,13 +4736,16 @@ func _rebuild_explore_world_map_list(points: Array) -> void:
 					continue
 				var sid_str: String = str(spt.get("id", ""))
 				var sdone: bool = bool(spt.get("done", false))
+				var sh_short: String = str(spt.get("label", "")).replace(" Shrine", "")
 				var sb := Button.new()
 				sb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				sb.custom_minimum_size = Vector2(68, 32)
+				sb.custom_minimum_size = Vector2(68, 42)
 				sb.focus_mode = Control.FOCUS_NONE
-				sb.text = "%s %s" % ["✓" if sdone else "★", str(spt.get("label", "")).replace(" Shrine", "")]
+				sb.text = ("✓ %s\n✓ Solved • Tap for New Q" % sh_short) if sdone else ("★ %s" % sh_short)
+				if sdone:
+					sb.tooltip_text = "✓ Solved • Tap for New Q"
 				sb.add_theme_font_override("font", _font_body_bold)
-				sb.add_theme_font_size_override("font_size", 11)
+				sb.add_theme_font_size_override("font_size", 10 if sdone else 11)
 				sb.add_theme_color_override("font_color", Color("#166534") if sdone else Color("#4C1D95"))
 				sb.add_theme_stylebox_override(
 					"normal",
@@ -4674,6 +4758,56 @@ func _rebuild_explore_world_map_list(points: Array) -> void:
 				sh_hb.add_child(sb)
 				_exp_wm_item_btns[sid_str] = sb
 			_exp_wm_list_vb.add_child(sh_hb)
+
+			var extra_hb := HBoxContainer.new()
+			extra_hb.add_theme_constant_override("separation", 4)
+			var extra_count: int = 0
+			for ex_v in points:
+				var ept: Dictionary = ex_v as Dictionary
+				var ekind: String = str(ept.get("kind", ""))
+				if str(ept.get("realm_id", "")) != rid_str:
+					continue
+				if ekind != "realm-host" and ekind != "realm-chest" and ekind != "pad":
+					continue
+				var eid_str: String = str(ept.get("id", ""))
+				var edone: bool = bool(ept.get("done", false))
+				var eb := Button.new()
+				eb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				eb.custom_minimum_size = Vector2(60, 28)
+				eb.focus_mode = Control.FOCUS_NONE
+				var icon_txt: String = "👋"
+				var fill_c: Color = Color("#F0F9FF")
+				var bdr_c: Color = Color("#7DD3FC")
+				var txt_c: Color = Color("#0369A1")
+				if ekind == "realm-chest":
+					icon_txt = "✓" if edone else "🎁"
+					fill_c = Color("#FEF9C3") if not edone else Color("#DCFCE7")
+					bdr_c = Color("#FACC15") if not edone else Color("#86EFAC")
+					txt_c = Color("#92400E") if not edone else Color("#166534")
+				elif ekind == "pad":
+					icon_txt = "✓" if edone else "⬡"
+					fill_c = Color("#FCE7F3") if not edone else Color("#DCFCE7")
+					bdr_c = Color("#F472B6") if not edone else Color("#86EFAC")
+					txt_c = Color("#9D174D") if not edone else Color("#166534")
+				elif edone:
+					icon_txt = "✓"
+					fill_c = Color("#DCFCE7")
+					bdr_c = Color("#86EFAC")
+					txt_c = Color("#166534")
+				eb.text = "%s %s" % [icon_txt, str(ept.get("short_label", ept.get("label", "")))]
+				eb.add_theme_font_override("font", _font_body_bold)
+				eb.add_theme_font_size_override("font_size", 10)
+				eb.add_theme_color_override("font_color", txt_c)
+				eb.add_theme_stylebox_override("normal", _make_toy_tile_style(fill_c, bdr_c, 8, 2, 1))
+				eb.pressed.connect(func() -> void:
+					_exp_wm_selected_id = eid_str
+					explore_teleport_requested.emit(eid_str)
+				)
+				extra_hb.add_child(eb)
+				_exp_wm_item_btns[eid_str] = eb
+				extra_count += 1
+			if extra_count > 0:
+				_exp_wm_list_vb.add_child(extra_hb)
 
 
 func _sync_explore_world_map_footer(points: Array) -> void:
@@ -4693,10 +4827,16 @@ func _sync_explore_world_map_footer(points: Array) -> void:
 		_exp_wm_go_btn.set_meta("target_id", "")
 		return
 	if bool(found.get("unlocked", false)):
+		var fkind: String = str(found.get("kind", ""))
+		var fdone: bool = bool(found.get("done", false))
 		_exp_wm_detail_title.text = str(found.get("label", ""))
-		_exp_wm_detail_sub.text = str(found.get("subtitle", ""))
+		if fkind == "shrine" and fdone:
+			_exp_wm_detail_sub.text = "✓ Solved • Tap for New Q"
+			_exp_wm_go_btn.text = "Warp for New Q!"
+		else:
+			_exp_wm_detail_sub.text = str(found.get("subtitle", ""))
+			_exp_wm_go_btn.text = "Teleport Here!"
 		_exp_wm_go_btn.disabled = false
-		_exp_wm_go_btn.text = "Teleport Here!"
 		_exp_wm_go_btn.set_meta("target_id", str(found.get("id", "")))
 		_exp_wm_go_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#22C55E"), Color("#FFFFFF"), 14, 2, 4))
 	else:
@@ -4734,7 +4874,7 @@ func _build_explore_world_map_modal() -> void:
 	_explore_world_map_modal.add_child(center_c)
 
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(920, 620)
+	card.custom_minimum_size = Vector2(960, 620)
 	card.add_theme_stylebox_override("panel", _make_white_card_style(Color("#38BDF8"), 28, 4, 8))
 	center_c.add_child(card)
 
@@ -4950,6 +5090,9 @@ func show_explore_puzzle(puzzle: Dictionary, solved: bool = false, feedback: Str
 		else:
 			btn.visible = false
 
+	var allow_replay: bool = solved and bool(puzzle.get("can_replay", true))
+	if is_instance_valid(_exp_puz_replay_btn):
+		_exp_puz_replay_btn.visible = allow_replay
 	if solved:
 		_exp_puz_feedback_panel.visible = true
 		_exp_puz_feedback_panel.add_theme_stylebox_override("panel", _make_pill_flat(Color("#DCFCE7"), 14))
@@ -5122,45 +5265,68 @@ func _rebuild_explore_puzzle_visual(puzzle: Dictionary) -> void:
 	var tnum: int = int(puzzle.get("target_num", tot))
 
 	match vkind:
-		"count-blocks":
-			var cnt: int = clampi(tot, 1, 10)
-			var base_col: Color = _to_color(_get_spec_safe(cnt).get("primary_color", Color("#43A047")))
+		"count-blocks", "counting":
+			var cnt: int = clampi(tot, 1, 20)
+			var cnt_spec: Dictionary = _get_spec_safe(cnt)
+			var base_col: Color = _to_color(cnt_spec.get("primary_color", Color("#43A047")))
+			var b_cols: Array = cnt_spec.get("block_colors", []) as Array
+			var b_bdrs: Array = cnt_spec.get("block_borders", []) as Array
 			var rainbow_hex: Array[String] = ["#E53935", "#FB8C00", "#FDD835", "#43A047", "#29B6F6", "#5C6BC0", "#AB47BC"]
+			var use_grid: bool = cnt > 8
+			var cube_sz: int = 36 if not use_grid else (32 if cnt <= 10 else 28)
+			var target_container: Control = _exp_puz_visual_box
+			if use_grid:
+				var cgrid := GridContainer.new()
+				cgrid.columns = 5
+				cgrid.add_theme_constant_override("h_separation", 6)
+				cgrid.add_theme_constant_override("v_separation", 6)
+				_exp_puz_visual_box.add_child(cgrid)
+				target_container = cgrid
 			for i in range(cnt):
-				var bc: Color = Color(rainbow_hex[i % 7]) if cnt == 7 else base_col
+				var bc: Color = _to_color(b_cols[i]) if i < b_cols.size() else (Color(rainbow_hex[i % 7]) if cnt == 7 else base_col)
+				var bdr: Color = _to_color(b_bdrs[i]) if i < b_bdrs.size() else bc.darkened(0.22)
 				var blk := PanelContainer.new()
-				blk.custom_minimum_size = Vector2(36, 36)
-				blk.add_theme_stylebox_override("panel", _make_toy_tile_style(bc, bc.darkened(0.22), 10, 2, 4))
-				_exp_puz_visual_box.add_child(blk)
+				blk.custom_minimum_size = Vector2(cube_sz, cube_sz)
+				blk.add_theme_stylebox_override("panel", _make_toy_tile_style(bc, bdr, 9, 2, 3))
+				target_container.add_child(blk)
 				_exp_puz_visual_items.append(blk)
 
 		"dice-dots":
-			var die := PanelContainer.new()
-			die.custom_minimum_size = Vector2(88, 88)
-			die.add_theme_stylebox_override("panel", _make_toy_tile_style(Color("#7E57C2"), Color("#FFFFFF"), 18, 3, 5))
-			_exp_puz_visual_box.add_child(die)
-			var dgrid := GridContainer.new()
-			dgrid.columns = 3
-			dgrid.add_theme_constant_override("h_separation", 7)
-			dgrid.add_theme_constant_override("v_separation", 7)
-			die.add_child(CenterContainer.new())
-			(die.get_child(0) as CenterContainer).add_child(dgrid)
-			var pips: int = clampi(lnum, 1, 6)
-			var slots: Array[bool] = [false, false, false, false, false, false, false, false, false]
-			match pips:
-				1: slots[4] = true
-				2: slots[0] = true; slots[8] = true
-				3: slots[0] = true; slots[4] = true; slots[8] = true
-				4: slots[0] = true; slots[2] = true; slots[6] = true; slots[8] = true
-				5: slots[0] = true; slots[2] = true; slots[4] = true; slots[6] = true; slots[8] = true
-				6: slots[0] = true; slots[2] = true; slots[3] = true; slots[5] = true; slots[6] = true; slots[8] = true
-			for s_on in slots:
-				var cell := PanelContainer.new()
-				cell.custom_minimum_size = Vector2(16, 16)
-				cell.add_theme_stylebox_override("panel", _make_pill_flat(Color("#FFFFFF") if s_on else Color(0, 0, 0, 0), 8))
-				dgrid.add_child(cell)
-				if s_on:
-					_exp_puz_visual_items.append(cell)
+			var dice_vals: Array[int] = [clampi(lnum, 1, 6)]
+			if rnum > 0:
+				dice_vals.append(clampi(rnum, 1, 6))
+			var die_sz: int = 88 if dice_vals.size() == 1 else 76
+			var pip_sz: int = 16 if dice_vals.size() == 1 else 13
+			for di in range(dice_vals.size()):
+				if di > 0:
+					_exp_puz_visual_box.add_child(_make_op_label("+", Color("#22C55E")))
+				var die := PanelContainer.new()
+				die.custom_minimum_size = Vector2(die_sz, die_sz)
+				die.add_theme_stylebox_override("panel", _make_toy_tile_style(Color("#7E57C2"), Color("#FFFFFF"), 18, 3, 5))
+				_exp_puz_visual_box.add_child(die)
+				var dgrid := GridContainer.new()
+				dgrid.columns = 3
+				dgrid.add_theme_constant_override("h_separation", 6)
+				dgrid.add_theme_constant_override("v_separation", 6)
+				var cc := CenterContainer.new()
+				die.add_child(cc)
+				cc.add_child(dgrid)
+				var pips: int = dice_vals[di]
+				var slots: Array[bool] = [false, false, false, false, false, false, false, false, false]
+				match pips:
+					1: slots[4] = true
+					2: slots[0] = true; slots[8] = true
+					3: slots[0] = true; slots[4] = true; slots[8] = true
+					4: slots[0] = true; slots[2] = true; slots[6] = true; slots[8] = true
+					5: slots[0] = true; slots[2] = true; slots[4] = true; slots[6] = true; slots[8] = true
+					6: slots[0] = true; slots[2] = true; slots[3] = true; slots[5] = true; slots[6] = true; slots[8] = true
+				for s_on in slots:
+					var cell := PanelContainer.new()
+					cell.custom_minimum_size = Vector2(pip_sz, pip_sz)
+					cell.add_theme_stylebox_override("panel", _make_pill_flat(Color("#FFFFFF") if s_on else Color(0, 0, 0, 0), 8))
+					dgrid.add_child(cell)
+					if s_on:
+						_exp_puz_visual_items.append(cell)
 
 		"sequence":
 			var seq: Array = puzzle.get("pattern_seq", [1, 2, -1])
@@ -5176,59 +5342,75 @@ func _rebuild_explore_puzzle_visual(puzzle: Dictionary) -> void:
 					_exp_puz_visual_items.append(nt)
 
 		"ten-frame":
-			var frame := PanelContainer.new()
-			frame.add_theme_stylebox_override("panel", _make_white_card_style(Color("#334155"), 14, 3, 4))
-			_exp_puz_visual_box.add_child(frame)
-			var grid := GridContainer.new()
-			grid.columns = 5
-			grid.add_theme_constant_override("h_separation", 5)
-			grid.add_theme_constant_override("v_separation", 5)
-			frame.add_child(_pad_hv(grid, 8, 8))
-			var fill_col: Color = _to_color(_get_spec_safe(clampi(lnum, 1, 10)).get("primary_color", Color("#29B6F6")))
-			for i in range(10):
-				if i < lnum:
-					var cell := PanelContainer.new()
-					cell.custom_minimum_size = Vector2(36, 36)
-					cell.add_theme_stylebox_override("panel", _make_toy_tile_style(fill_col, fill_col.darkened(0.2), 9, 2, 3))
-					grid.add_child(cell)
-					_exp_puz_visual_items.append(cell)
-				else:
-					var slot_idx: int = i - lnum
-					var slot_btn := Button.new()
-					slot_btn.custom_minimum_size = Vector2(36, 36)
-					slot_btn.focus_mode = Control.FOCUS_NONE
-					var is_filled: bool = slot_idx < _exp_puz_tap_count
-					slot_btn.text = "●" if is_filled else "?"
-					slot_btn.add_theme_font_override("font", _font_display)
-					slot_btn.add_theme_font_size_override("font_size", 16)
-					slot_btn.add_theme_color_override("font_color", Color("#FFFFFF") if is_filled else Color("#94A3B8"))
-					slot_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#F59E0B") if is_filled else Color("#F8FAFC"), Color("#D97706") if is_filled else Color("#94A3B8"), 9, 2, 2))
-					slot_btn.pressed.connect(func() -> void:
-						if _exp_puz_solved:
-							return
-						_exp_puz_tap_count = (_exp_puz_tap_count + 1) % maxi(2, (10 - lnum) + 1)
-						_rebuild_explore_puzzle_visual(_exp_puz_current_data)
-					)
-					grid.add_child(slot_btn)
-					_exp_puz_visual_items.append(slot_btn)
-			_setup_tap_fill_bar(10 - lnum)
+			var cap: int = 10
+			if tot == 20 or tnum == 20 or lnum > 10:
+				cap = 20
+			elif tot == 5 or (tnum == 5 and tot <= 5) or (rows_v == 1 and cols_v == 5):
+				cap = 5
+			var filled_cnt: int = clampi(lnum, 0, cap)
+			var missing_cnt: int = maxi(0, cap - filled_cnt)
+			var frame_count: int = 2 if cap == 20 else 1
+			var per_frame: int = 5 if cap == 5 else 10
+			var cell_sz: int = 28 if cap == 20 else 36
+			var fill_col: Color = _to_color(_get_spec_safe(clampi(filled_cnt, 1, 20)).get("primary_color", Color("#29B6F6")))
+			if fill_col.get_luminance() > 0.85:
+				fill_col = Color("#29B6F6")
+			for f_idx in range(frame_count):
+				var frame := PanelContainer.new()
+				frame.add_theme_stylebox_override("panel", _make_white_card_style(Color("#334155"), 14, 3, 4))
+				_exp_puz_visual_box.add_child(frame)
+				var grid := GridContainer.new()
+				grid.columns = 5
+				grid.add_theme_constant_override("h_separation", 4 if cap == 20 else 5)
+				grid.add_theme_constant_override("v_separation", 4 if cap == 20 else 5)
+				frame.add_child(_pad_hv(grid, 7 if cap == 20 else 8, 7 if cap == 20 else 8))
+				for j in range(per_frame):
+					var idx: int = f_idx * 10 + j
+					if idx < filled_cnt:
+						var cell := PanelContainer.new()
+						cell.custom_minimum_size = Vector2(cell_sz, cell_sz)
+						cell.add_theme_stylebox_override("panel", _make_toy_tile_style(fill_col, fill_col.darkened(0.2), 8, 2, 3))
+						grid.add_child(cell)
+						_exp_puz_visual_items.append(cell)
+					else:
+						var slot_idx: int = idx - filled_cnt
+						var slot_btn := Button.new()
+						slot_btn.custom_minimum_size = Vector2(cell_sz, cell_sz)
+						slot_btn.focus_mode = Control.FOCUS_NONE
+						var is_filled: bool = slot_idx < _exp_puz_tap_count
+						slot_btn.text = "●" if is_filled else "?"
+						slot_btn.add_theme_font_override("font", _font_display)
+						slot_btn.add_theme_font_size_override("font_size", 14 if cap == 20 else 16)
+						slot_btn.add_theme_color_override("font_color", Color("#FFFFFF") if is_filled else Color("#94A3B8"))
+						slot_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#F59E0B") if is_filled else Color("#F8FAFC"), Color("#D97706") if is_filled else Color("#94A3B8"), 8, 2, 2))
+						slot_btn.pressed.connect(func() -> void:
+							if _exp_puz_solved:
+								return
+							_exp_puz_tap_count = (_exp_puz_tap_count + 1) % maxi(2, missing_cnt + 1)
+							_rebuild_explore_puzzle_visual(_exp_puz_current_data)
+						)
+						grid.add_child(slot_btn)
+						_exp_puz_visual_items.append(slot_btn)
+			_setup_tap_fill_bar(missing_cnt)
 
 		"number-bond":
 			var lt := _make_nb_mini_tile(clampi(lnum, 1, 20), 46, 22)
 			_exp_puz_visual_box.add_child(lt)
 			_exp_puz_visual_box.add_child(_make_op_label("+", Color("#22C55E")))
-			var max_slots: int = clampi(tot - lnum + 1, 2, 8)
+			var missing_bond: int = maxi(0, tot - lnum)
+			var max_slots: int = clampi(missing_bond + 1, 2, 10)
+			var slot_w: int = 24 if max_slots > 6 else 28
 			var slot_row := HBoxContainer.new()
-			slot_row.add_theme_constant_override("separation", 4)
+			slot_row.add_theme_constant_override("separation", 3 if max_slots > 6 else 4)
 			_exp_puz_visual_box.add_child(slot_row)
 			for si in range(max_slots):
 				var sb := Button.new()
-				sb.custom_minimum_size = Vector2(28, 36)
+				sb.custom_minimum_size = Vector2(slot_w, 36)
 				sb.focus_mode = Control.FOCUS_NONE
 				var on_s: bool = si < _exp_puz_tap_count
 				sb.text = "+" if not on_s else "1"
 				sb.add_theme_font_override("font", _font_display)
-				sb.add_theme_font_size_override("font_size", 14)
+				sb.add_theme_font_size_override("font_size", 13 if max_slots > 6 else 14)
 				sb.add_theme_color_override("font_color", Color("#FFFFFF") if on_s else Color("#64748B"))
 				sb.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#F59E0B") if on_s else Color("#F1F5F9"), Color("#D97706") if on_s else Color("#CBD5E1"), 8, 2, 2))
 				sb.pressed.connect(func() -> void:
@@ -5241,23 +5423,55 @@ func _rebuild_explore_puzzle_visual(puzzle: Dictionary) -> void:
 				_exp_puz_visual_items.append(sb)
 			_exp_puz_visual_box.add_child(_make_op_label("=", Color("#334155")))
 			_exp_puz_visual_box.add_child(_make_nb_mini_tile(clampi(tot, 1, 20), 50, 24, Color("#F59E0B")))
-			_setup_tap_fill_bar(tot - lnum)
+			_setup_tap_fill_bar(missing_bond)
 
 		"take-away":
-			var ta_l := _make_nb_mini_tile(clampi(lnum, 1, 20), 48, 22)
-			_exp_puz_visual_box.add_child(ta_l)
-			_exp_puz_visual_items.append(ta_l)
+			var l_cnt: int = clampi(lnum, 1, 20)
+			var r_cnt: int = clampi(rnum, 0, l_cnt)
+			var rem_cnt: int = maxi(0, l_cnt - r_cnt)
+			var l_spec: Dictionary = _get_spec_safe(l_cnt)
+			var l_col: Color = _to_color(l_spec.get("primary_color", Color("#43A047")))
+			var l_b_cols: Array = l_spec.get("block_colors", []) as Array
+			var l_b_bdrs: Array = l_spec.get("block_borders", []) as Array
+			var ta_grid := GridContainer.new()
+			ta_grid.columns = mini(l_cnt, 5) if l_cnt <= 10 else 10
+			ta_grid.add_theme_constant_override("h_separation", 4)
+			ta_grid.add_theme_constant_override("v_separation", 4)
+			_exp_puz_visual_box.add_child(ta_grid)
+			var ta_cube_sz: int = 26 if l_cnt <= 8 else (22 if l_cnt <= 12 else 18)
+			for i in range(l_cnt):
+				var is_taken: bool = i >= rem_cnt
+				var cube := PanelContainer.new()
+				cube.custom_minimum_size = Vector2(ta_cube_sz, ta_cube_sz)
+				if is_taken:
+					cube.modulate = Color(1.0, 1.0, 1.0, 0.58)
+					cube.add_theme_stylebox_override("panel", _make_toy_tile_style(Color("#FEE2E2"), Color("#EF4444"), 6, 2, 1))
+					var x_lbl := Label.new()
+					x_lbl.text = "×"
+					x_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+					x_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+					x_lbl.add_theme_font_override("font", _font_display)
+					x_lbl.add_theme_font_size_override("font_size", 14 if ta_cube_sz >= 22 else 11)
+					x_lbl.add_theme_color_override("font_color", Color("#DC2626"))
+					cube.add_child(x_lbl)
+				else:
+					var bc: Color = _to_color(l_b_cols[i]) if i < l_b_cols.size() else l_col
+					var bdr: Color = _to_color(l_b_bdrs[i]) if i < l_b_bdrs.size() else bc.darkened(0.22)
+					cube.add_theme_stylebox_override("panel", _make_toy_tile_style(bc, bdr, 6, 2, 2))
+				ta_grid.add_child(cube)
+				_exp_puz_visual_items.append(cube)
 			_exp_puz_visual_box.add_child(_make_op_label("−", Color("#EF4444")))
-			var ta_r := _make_nb_mini_tile(clampi(rnum, 1, 20), 48, 22)
+			var ta_r := _make_nb_mini_tile(clampi(rnum, 1, 20), 44, 20, Color("#EF4444"))
+			ta_r.modulate = Color(1.0, 1.0, 1.0, 0.72)
 			_exp_puz_visual_box.add_child(ta_r)
 			_exp_puz_visual_items.append(ta_r)
 			_exp_puz_visual_box.add_child(_make_op_label("=", Color("#334155")))
-			_exp_puz_visual_box.add_child(_make_question_tile(50))
+			_exp_puz_visual_box.add_child(_make_question_tile(48))
 
 		"array-grid":
-			var cell_sz: int = 18 if rows_v <= 4 else 14
+			var cell_sz: int = 18 if (rows_v <= 4 and cols_v <= 5) else (13 if (rows_v > 6 or cols_v > 7) else 15)
 			var grid := GridContainer.new()
-			grid.columns = clampi(cols_v, 1, 8)
+			grid.columns = clampi(cols_v, 1, 10)
 			grid.add_theme_constant_override("h_separation", 3)
 			grid.add_theme_constant_override("v_separation", 3)
 			var arr_col: Color = _to_color(_get_spec_safe(clampi(tot, 1, 20)).get("primary_color", Color("#FB8C00")))
@@ -5271,7 +5485,7 @@ func _rebuild_explore_puzzle_visual(puzzle: Dictionary) -> void:
 				_exp_puz_visual_items.append(c)
 			_exp_puz_visual_box.add_child(grid)
 			var dim_lbl := Label.new()
-			if tnum > 0 and tnum < tot:
+			if tnum > 0 and tnum == cols_v and tnum < tot:
 				dim_lbl.text = "%d × ? = %d" % [rows_v, tot]
 			else:
 				dim_lbl.text = "%d × %d = ?" % [rows_v, cols_v]
@@ -5282,12 +5496,12 @@ func _rebuild_explore_puzzle_visual(puzzle: Dictionary) -> void:
 
 			if imode == "array-reshape" and tot >= 4 and tot <= 20:
 				_exp_puz_manip_bar.visible = true
-				var cap := Label.new()
-				cap.text = "Reshape:"
-				cap.add_theme_font_override("font", _font_body_bold)
-				cap.add_theme_font_size_override("font_size", 12)
-				cap.add_theme_color_override("font_color", Color("#475569"))
-				_exp_puz_manip_bar.add_child(cap)
+				var cap_lbl := Label.new()
+				cap_lbl.text = "Reshape:"
+				cap_lbl.add_theme_font_override("font", _font_body_bold)
+				cap_lbl.add_theme_font_size_override("font_size", 12)
+				cap_lbl.add_theme_color_override("font_color", Color("#475569"))
+				_exp_puz_manip_bar.add_child(cap_lbl)
 				var added: int = 0
 				for rr in range(2, tot + 1):
 					if tot % rr == 0 and added < 4:
@@ -5297,7 +5511,7 @@ func _rebuild_explore_puzzle_visual(puzzle: Dictionary) -> void:
 							var r_pick: int = rr
 							var c_pick: int = cc
 							var rb := Button.new()
-							rb.text = "%d×%d" % [c_pick, r_pick]
+							rb.text = "%d×%d" % [r_pick, c_pick]
 							rb.custom_minimum_size = Vector2(54, 28)
 							rb.focus_mode = Control.FOCUS_NONE
 							rb.add_theme_font_override("font", _font_display_med)
@@ -5313,7 +5527,7 @@ func _rebuild_explore_puzzle_visual(puzzle: Dictionary) -> void:
 							_exp_puz_manip_bar.add_child(rb)
 
 		"fair-share":
-			var groups: int = clampi(rnum, 2, 5)
+			var groups: int = clampi(rnum, 2, 6)
 			if _exp_puz_baskets.size() != groups:
 				_exp_puz_baskets.clear()
 				for _gi in range(groups):
@@ -5330,11 +5544,11 @@ func _rebuild_explore_puzzle_visual(puzzle: Dictionary) -> void:
 			for g in range(groups):
 				var gi: int = g
 				var b_btn := Button.new()
-				b_btn.custom_minimum_size = Vector2(76, 56)
+				b_btn.custom_minimum_size = Vector2(66 if groups >= 6 else 76, 56)
 				b_btn.focus_mode = Control.FOCUS_NONE
 				b_btn.text = "Basket %d\n[%d]" % [g + 1, _exp_puz_baskets[g]]
 				b_btn.add_theme_font_override("font", _font_body_bold)
-				b_btn.add_theme_font_size_override("font_size", 12)
+				b_btn.add_theme_font_size_override("font_size", 11 if groups >= 6 else 12)
 				b_btn.add_theme_color_override("font_color", Color("#0369A1"))
 				b_btn.add_theme_stylebox_override("normal", _make_white_card_style(Color("#38BDF8"), 12, 2, 3))
 				b_btn.add_theme_stylebox_override("hover", _make_white_card_style(Color("#0284C7"), 12, 3, 3))
@@ -5387,11 +5601,14 @@ func _rebuild_explore_puzzle_visual(puzzle: Dictionary) -> void:
 				_exp_puz_manip_bar.add_child(chk_b)
 
 		"place-value":
-			var pv_l := _make_nb_mini_tile(10, 50, 24, Color("#E53935"))
+			var pv_tens: int = clampi(lnum if lnum > 0 else 10, 1, 20)
+			var pv_ones: int = clampi(rnum, 1, 20)
+			var pv_col: Color = Color("#E53935") if pv_tens == 10 else _to_color(_get_spec_safe(pv_tens).get("primary_color", Color("#FB8C00")))
+			var pv_l := _make_nb_mini_tile(pv_tens, 50, 24, pv_col)
 			_exp_puz_visual_box.add_child(pv_l)
 			_exp_puz_visual_items.append(pv_l)
 			_exp_puz_visual_box.add_child(_make_op_label("+", Color("#22C55E")))
-			var pv_r := _make_nb_mini_tile(clampi(rnum, 1, 9), 48, 22)
+			var pv_r := _make_nb_mini_tile(pv_ones, 48, 22)
 			_exp_puz_visual_box.add_child(pv_r)
 			_exp_puz_visual_items.append(pv_r)
 			_exp_puz_visual_box.add_child(_make_op_label("=", Color("#334155")))

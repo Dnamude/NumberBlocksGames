@@ -177,6 +177,10 @@ var _explore_puz_focus_idx: int = 0
 var _explore_morph_focus_id: int = 4
 var _explore_unlocked_realms: Dictionary = {}
 var _explore_completed_shrines: Dictionary = {}
+var _explore_asked_questions: Dictionary = {}
+var _explore_opened_realm_chests: Dictionary = {}
+var _explore_activated_realm_pads: Dictionary = {}
+var _explore_talked_realm_hosts: Dictionary = {}
 var _explore_world_map_open: bool = false
 var _prev_tab_pressed: bool = false
 
@@ -238,9 +242,12 @@ func _ready() -> void:
 	_drama.prewarm_fx()
 
 	var bench_mode: bool = _has_cli_flag("--bench-perf")
+	var qa_realms_dir: String = _get_qa_realms_arg()
 	var qa_dir: String = _get_qa_arg()
 	if bench_mode:
 		call_deferred("_run_perf_benchmark", qa_dir)
+	elif not qa_realms_dir.is_empty():
+		call_deferred("_run_qa_realms_capture", qa_realms_dir)
 	elif not qa_dir.is_empty():
 		call_deferred("_run_qa_capture", qa_dir)
 
@@ -460,6 +467,7 @@ func _connect_hud_signals() -> void:
 	_hud.explore_interact.connect(_on_explore_interact)
 	_hud.explore_summon_kart.connect(_summon_explore_kart)
 	_hud.explore_answer_puzzle.connect(_on_explore_answer_puzzle)
+	_hud.explore_replay_puzzle.connect(_on_explore_replay_puzzle)
 	_hud.explore_close_puzzle.connect(_on_explore_close_puzzle)
 	_hud.explore_morph_number.connect(_on_explore_morph_number)
 	_hud.explore_close_morph_pad.connect(_on_explore_close_morph_pad)
@@ -2309,13 +2317,24 @@ func _get_int_arg(flag: String, default_val: int) -> int:
 	return default_val
 
 
-func _get_qa_arg() -> String:
-	var all_args: PackedStringArray = OS.get_cmdline_user_args()
-	for arg_list in [all_args, OS.get_cmdline_args()]:
-		for i in range(arg_list.size() - 1):
-			if arg_list[i] == "--capture-qa":
-				return arg_list[i + 1]
+func _get_str_arg(flag: String) -> String:
+	var prefix: String = flag + "="
+	for arg_list in [OS.get_cmdline_user_args(), OS.get_cmdline_args()]:
+		for i in range(arg_list.size()):
+			var a: String = str(arg_list[i])
+			if a.begins_with(prefix):
+				return a.substr(prefix.length())
+			if a == flag and i + 1 < arg_list.size():
+				return str(arg_list[i + 1])
 	return ""
+
+
+func _get_qa_arg() -> String:
+	return _get_str_arg("--capture-qa")
+
+
+func _get_qa_realms_arg() -> String:
+	return _get_str_arg("--qa-realms")
 
 
 func _compute_perf_stats(frames: Array[float], phys: Array[float]) -> Dictionary:
@@ -2580,6 +2599,101 @@ func _run_qa_capture(out_dir: String) -> void:
 	get_tree().quit(0)
 
 
+func _run_qa_realms_capture(out_dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(out_dir)
+	if DisplayServer.get_name() != "headless":
+		DisplayServer.window_set_size(Vector2i(1280, 720))
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+	_selected_racer = 4
+	_start_explore()
+	for _i in range(6):
+		await get_tree().process_frame
+
+	if is_instance_valid(_explore_world):
+		for rm in _explore_world.realms:
+			var rid: String = str(rm.get("id", ""))
+			if not rid.is_empty():
+				_explore_unlocked_realms[rid] = true
+				_explore_world.set_realm_unlocked(rid, true, false)
+		_push_explore_hud()
+
+	# 01) Hub Island overview
+	_on_explore_teleport("hub-fountain")
+	for _f in range(6):
+		await get_tree().process_frame
+	_save_root_png(out_dir.path_join("01_hub_island.png"))
+
+	# 02..05) Unlocked Realms 1, 4, 5, 7
+	var realm_shots: Array[Array] = [
+		[1, "02_ones_meadow_isle.png"],
+		[4, "03_fours_square_fortress.png"],
+		[5, "04_fives_starlight_atoll.png"],
+		[7, "05_sevens_rainbow_sanctuary.png"],
+	]
+	var realm1_id: String = ""
+	if is_instance_valid(_explore_world):
+		for shot in realm_shots:
+			var target_num: int = int(shot[0])
+			var fname: String = str(shot[1])
+			var found_rid: String = ""
+			for rm in _explore_world.realms:
+				if int(rm.get("number_id", -1)) == target_num:
+					found_rid = str(rm.get("id", ""))
+					break
+			if target_num == 1:
+				realm1_id = found_rid
+			if not found_rid.is_empty():
+				_on_explore_teleport(found_rid)
+				for _f in range(6):
+					await get_tree().process_frame
+				_save_root_png(out_dir.path_join(fname))
+
+	# 06) World Map modal showing R=178m archipelago
+	_on_explore_world_map_toggled(true)
+	for _f in range(4):
+		await get_tree().process_frame
+	_save_root_png(out_dir.path_join("06_world_map.png"))
+	_on_explore_world_map_toggled(false)
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+	# 07) Open a Counting Shrine puzzle modal (and trigger spoken prompt telemetry)
+	if is_instance_valid(_explore_world) and _explore_world.shrines.size() > 0:
+		var target_sid: String = ""
+		for sh in _explore_world.shrines:
+			var sid_c: String = str(sh.get("id", ""))
+			var rid_c: String = str(sh.get("realm_id", ""))
+			var tag_c: String = str(sh.get("topic_tag", "")).to_lower()
+			if (realm1_id.is_empty() or rid_c == realm1_id) and ("count" in tag_c):
+				target_sid = sid_c
+				break
+		if target_sid.is_empty():
+			for sh in _explore_world.shrines:
+				if not realm1_id.is_empty() and str(sh.get("realm_id", "")) == realm1_id:
+					target_sid = str(sh.get("id", ""))
+					break
+		if target_sid.is_empty():
+			target_sid = str(_explore_world.shrines[0].get("id", ""))
+		if not target_sid.is_empty():
+			_on_explore_teleport(target_sid)
+			for _f in range(3):
+				await get_tree().process_frame
+			_update_explore_proximity(_get_explore_focus_pos())
+			_on_explore_interact()
+			for _f in range(5):
+				await get_tree().process_frame
+			_save_root_png(out_dir.path_join("07_counting_shrine_puzzle.png"))
+
+	print("QA_REALMS_COMPLETE:", out_dir)
+	if is_instance_valid(_audio):
+		_audio.shutdown()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	get_tree().quit(0)
+
+
 func _save_root_png(file_path: String) -> void:
 	var img: Image = get_viewport().get_texture().get_image()
 	if img != null:
@@ -2675,11 +2789,15 @@ func _start_explore() -> void:
 	_explore_blobs = 0
 	_explore_befriended.clear()
 	_explore_opened_chests.clear()
+	_explore_opened_realm_chests.clear()
 	_explore_activated_pads.clear()
+	_explore_activated_realm_pads.clear()
+	_explore_talked_realm_hosts.clear()
 	_explore_transformed_districts.clear()
 	_explore_collected_blob_ids.clear()
 	_explore_unlocked_realms.clear()
 	_explore_completed_shrines.clear()
+	_explore_asked_questions.clear()
 	_explore_world_map_open = false
 	_hud.set_explore_world_map_open(false)
 
@@ -2695,11 +2813,15 @@ func _start_explore() -> void:
 			_selected_racer = _explore_player_id
 		_restore_dict_flags(saved.get("befriended", {}), _explore_befriended)
 		_restore_dict_flags(saved.get("opened_chests", {}), _explore_opened_chests)
+		_restore_dict_flags(saved.get("opened_realm_chests", {}), _explore_opened_realm_chests)
 		_restore_dict_flags(saved.get("activated_pads", {}), _explore_activated_pads)
+		_restore_dict_flags(saved.get("activated_realm_pads", {}), _explore_activated_realm_pads)
+		_restore_dict_flags(saved.get("talked_realm_hosts", {}), _explore_talked_realm_hosts)
 		_restore_dict_flags(saved.get("transformed_districts", {}), _explore_transformed_districts)
 		_restore_dict_flags(saved.get("collected_blobs", {}), _explore_collected_blob_ids)
 		_restore_dict_flags(saved.get("unlocked_realms", {}), _explore_unlocked_realms)
 		_restore_dict_flags(saved.get("completed_shrines", {}), _explore_completed_shrines)
+		_restore_asked_questions(saved.get("asked_questions", {}))
 		for nid in _explore_befriended.keys():
 			var rm_n: Dictionary = _explore_world.get_realm_by_npc(str(nid))
 			if not rm_n.is_empty():
@@ -2710,6 +2832,12 @@ func _start_explore() -> void:
 		_explore_blobs = _explore_collected_blob_ids.size()
 		for pid in _explore_activated_pads.keys():
 			_explore_world.set_pad_activated(str(pid), true)
+		for rpid in _explore_activated_realm_pads.keys():
+			if bool(_explore_activated_realm_pads[rpid]):
+				_explore_world.set_realm_pad_activated(str(rpid), true, false)
+		for rcid in _explore_opened_realm_chests.keys():
+			if bool(_explore_opened_realm_chests[rcid]):
+				_explore_world.set_realm_chest_opened(str(rcid), true)
 		for did in _explore_transformed_districts.keys():
 			_explore_world.apply_district_transform(str(did), false)
 		for rid in _explore_unlocked_realms.keys():
@@ -2785,6 +2913,55 @@ func _restore_dict_flags(raw_val: Variant, target: Dictionary) -> void:
 			target[str(item)] = true
 
 
+func _restore_asked_questions(raw: Variant) -> void:
+	_explore_asked_questions.clear()
+	if raw is Dictionary:
+		for k in (raw as Dictionary).keys():
+			var v_arr: Variant = (raw as Dictionary)[k]
+			if v_arr is Array:
+				var cleaned: Array = []
+				for item in (v_arr as Array):
+					var s: String = str(item)
+					if not s.is_empty():
+						cleaned.append(s)
+				if not cleaned.is_empty():
+					_explore_asked_questions[str(k)] = cleaned
+
+
+func _get_asked_ids(source_key: String) -> Array:
+	if _explore_asked_questions.has(source_key):
+		return (_explore_asked_questions[source_key] as Array).duplicate()
+	return []
+
+
+func _record_asked_id(source_key: String, puzzle: Dictionary) -> void:
+	var qid: String = str(puzzle.get("id", ""))
+	if qid.is_empty() or source_key.is_empty():
+		return
+	var arr: Array = (_explore_asked_questions.get(source_key, []) as Array).duplicate()
+	if not (qid in arr):
+		arr.append(qid)
+	if arr.size() > 24:
+		arr.pop_front()
+	_explore_asked_questions[source_key] = arr
+
+
+func _get_combined_chests() -> Dictionary:
+	var out: Dictionary = _explore_opened_chests.duplicate()
+	for k in _explore_opened_realm_chests.keys():
+		if bool(_explore_opened_realm_chests[k]):
+			out[str(k)] = true
+	return out
+
+
+func _get_combined_pads() -> Dictionary:
+	var out: Dictionary = _explore_activated_pads.duplicate()
+	for k in _explore_activated_realm_pads.keys():
+		if bool(_explore_activated_realm_pads[k]):
+			out[str(k)] = true
+	return out
+
+
 func _save_explore_progress() -> void:
 	if _gd() == null:
 		return
@@ -2796,11 +2973,15 @@ func _save_explore_progress() -> void:
 		"player_id": _explore_player_id,
 		"befriended": _explore_befriended.duplicate(true),
 		"opened_chests": _explore_opened_chests.duplicate(true),
+		"opened_realm_chests": _explore_opened_realm_chests.duplicate(true),
 		"activated_pads": _explore_activated_pads.duplicate(true),
+		"activated_realm_pads": _explore_activated_realm_pads.duplicate(true),
+		"talked_realm_hosts": _explore_talked_realm_hosts.duplicate(true),
 		"transformed_districts": _explore_transformed_districts.duplicate(true),
 		"collected_blobs": _explore_collected_blob_ids.duplicate(true),
 		"unlocked_realms": _explore_unlocked_realms.duplicate(true),
 		"completed_shrines": _explore_completed_shrines.duplicate(true),
+		"asked_questions": _explore_asked_questions.duplicate(true),
 	})
 
 
@@ -2870,15 +3051,27 @@ func _on_education_level_changed(level: String) -> void:
 		return
 	if _hud.is_explore_puzzle_open() and not _explore_active_puzzle_solved and not _explore_active_target_id.is_empty():
 		var weakest: String = _gd().get_weakest_skill(level) if _gd() != null else ""
+		var skey: String = ""
 		if _explore_active_target_kind == "npc":
-			_explore_active_puzzle = _explore_world.pick_adaptive_npc_puzzle(_explore_active_target_id, level, weakest)
+			skey = "npc:%s" % _explore_active_target_id
+			_explore_active_puzzle = _explore_world.pick_adaptive_npc_puzzle(_explore_active_target_id, level, weakest, _get_asked_ids(skey))
 		elif _explore_active_target_kind == "chest":
 			_explore_active_puzzle = _explore_world.get_chest_puzzle(_explore_active_target_id, level)
+		elif _explore_active_target_kind == "realm-chest":
+			_explore_active_puzzle = _explore_world.get_realm_chest_puzzle(_explore_active_target_id, level)
+		elif _explore_active_target_kind == "realm-host" and not _explore_active_realm_id.is_empty():
+			skey = "realm-host:%s" % _explore_active_realm_id
+			_explore_active_puzzle = _explore_world.get_realm_host_puzzle(_explore_active_realm_id, level, _get_asked_ids(skey))
 		elif _explore_active_target_kind == "shrine":
-			_explore_active_puzzle = _explore_world.get_shrine_puzzle(_explore_active_target_id, level)
+			skey = "shrine:%s" % _explore_active_target_id
+			_explore_active_puzzle = _explore_world.get_shrine_puzzle(_explore_active_target_id, level, _get_asked_ids(skey))
+		_explore_active_puzzle["can_replay"] = (_explore_active_target_kind in ["npc", "shrine", "realm-host"])
+		if not skey.is_empty():
+			_record_asked_id(skey, _explore_active_puzzle)
 		_explore_puz_focus_idx = 0
 		_count_along_active = false
 		_hud.set_explore_count_along_step(0, 0)
+		_speak_active_puzzle_prompt(_explore_active_puzzle)
 		_hud.show_explore_puzzle(_explore_active_puzzle, false, "", 0)
 		if _explore_active_npc_pos != Vector3.ZERO:
 			var mid_p: Vector3 = (_get_explore_focus_pos() + _explore_active_npc_pos) * 0.5
@@ -3002,12 +3195,22 @@ func _update_explore(dt: float) -> void:
 		_update_explore_p2_camera(dt)
 
 	var p_pos: Vector3 = _get_explore_focus_pos()
-	_explore_world.update_world(dt, _explore_elapsed, p_pos, _explore_befriended, _explore_opened_chests, _explore_completed_shrines)
+	_explore_world.update_world(dt, _explore_elapsed, p_pos, _explore_befriended, _get_combined_chests(), _explore_completed_shrines, _get_combined_pads())
 	_check_explore_blob_collection(p_pos)
 	_check_explore_buddy_combine()
 	_check_explore_weight_pads()
 	_update_explore_proximity(p_pos)
 	_push_explore_hud()
+
+
+func _speak_active_puzzle_prompt(puzzle: Dictionary) -> void:
+	if puzzle.is_empty() or not is_instance_valid(_audio):
+		return
+	var speaker_num: int = clampi(int(puzzle.get("speaker_number", 4)), 1, 20)
+	var greeting: String = str(puzzle.get("greeting", "")).strip_edges()
+	var prompt_txt: String = str(puzzle.get("prompt", "")).strip_edges()
+	var full_speech: String = prompt_txt if greeting.is_empty() else ("%s %s" % [greeting, prompt_txt])
+	_audio.speak_character_prompt(speaker_num, full_speech)
 
 
 func _update_count_along(dt: float) -> void:
@@ -3032,9 +3235,9 @@ func _update_count_along(dt: float) -> void:
 func _on_explore_speak_prompt() -> void:
 	if _screen != "explore" or _explore_active_puzzle.is_empty():
 		return
-	var speaker_num: int = int(_explore_active_puzzle.get("speaker_number", 4))
+	var speaker_num: int = clampi(int(_explore_active_puzzle.get("speaker_number", 4)), 1, 20)
 	if not _explore_active_puzzle_solved:
-		_audio.play_catchphrase(speaker_num)
+		_speak_active_puzzle_prompt(_explore_active_puzzle)
 		return
 	var lnum: int = int(_explore_active_puzzle.get("left_num", 1))
 	var rnum: int = int(_explore_active_puzzle.get("right_num", 0))
@@ -3045,7 +3248,7 @@ func _on_explore_speak_prompt() -> void:
 	elif vkind == "take-away" and rnum > 0:
 		_audio.play_equation_voice(clampi(lnum, 1, 20), "-", clampi(rnum, 1, 20), clampi(int(_explore_active_puzzle.get("correct_choice", 1)), 1, 20))
 	else:
-		_audio.play_character_celebration(speaker_num)
+		_audio.speak_character_celebration(speaker_num, str(_explore_active_puzzle.get("celebration", "Awesome!")))
 
 
 func _on_explore_count_along() -> void:
@@ -3860,7 +4063,7 @@ func _check_explore_weight_pads() -> void:
 			_explore_stars += rst
 			_grant_explore_xp(rxp)
 			_audio.play_sfx("victory")
-			_audio.play_catchphrase(_explore_player_id)
+			_audio.speak_character_celebration(_explore_player_id, str(pspec["unlock_msg"]))
 			_hud.show_explore_toast(
 				"★ %s!" % str(pspec["title"]),
 				str(pspec["unlock_msg"]) + " (+%d XP)" % rxp,
@@ -3875,6 +4078,55 @@ func _check_explore_weight_pads() -> void:
 		else:
 			_explore_pad_feedback = str(pspec["hint_prompt"])
 
+	for rpad in _explore_world.realm_weight_pads:
+		var rpid: String = str(rpad.get("id", ""))
+		var rrid: String = str(rpad.get("realm_id", ""))
+		if not rrid.is_empty() and not bool(_explore_unlocked_realms.get(rrid, false)):
+			continue
+		var rwpos: Vector3 = rpad.get("pos", Vector3.ZERO) as Vector3
+		var rd1: float = Vector2(p1_pos.x - rwpos.x, p1_pos.z - rwpos.z).length()
+		var rd2: float = Vector2(p2_pos.x - rwpos.x, p2_pos.z - rwpos.z).length() if _explore_p2_active else 999.0
+		var ron_1: bool = rd1 < 3.8
+		var ron_2: bool = _explore_p2_active and rd2 < 3.8
+		if not ron_1 and not ron_2:
+			continue
+
+		if bool(_explore_activated_realm_pads.get(rpid, false)):
+			_explore_pad_feedback = "✓ %s Unlocked!" % str(rpad.get("title", "Realm Pad"))
+			continue
+
+		var rvalid: Array = rpad.get("valid_numbers", []) as Array
+		var rmatched: bool = false
+		var rcoop: bool = false
+		if ron_1 and (_explore_player_id in rvalid):
+			rmatched = true
+		elif ron_2 and (_explore_p2_id in rvalid):
+			rmatched = true
+		elif ron_1 and ron_2 and ((_explore_player_id + _explore_p2_id) in rvalid):
+			rmatched = true
+			rcoop = true
+
+		if rmatched:
+			_explore_activated_realm_pads[rpid] = true
+			_explore_world.set_realm_pad_activated(rpid, true, true)
+			var r_xp: int = int(rpad.get("reward_xp", 40))
+			var r_st: int = int(rpad.get("reward_stars", 3))
+			_explore_stars += r_st
+			_grant_explore_xp(r_xp)
+			_audio.play_sfx("victory")
+			_audio.speak_character_celebration(_explore_player_id, str(rpad.get("unlock_msg", "Realm Weight Pad Activated!")))
+			_hud.show_explore_toast(
+				"★ %s!" % str(rpad.get("title", "Realm Pad")),
+				str(rpad.get("unlock_msg", "")) + " (+%d XP)" % r_xp,
+				Color("#EC4899")
+			)
+			_unlock_explore_sticker("pad-master", "Weight Pad Master Unlocked!", "Unlocked a Weight Pad with the exact Numberblock!")
+			if rcoop:
+				_unlock_explore_sticker("split-screen-team", "Co-Op Team Turbo Unlocked!", "Activated a Weight Pad together in 2P!")
+			_save_explore_progress()
+		else:
+			_explore_pad_feedback = str(rpad.get("hint_prompt", "Morph to match this Realm Weight Pad!"))
+
 
 func _update_explore_proximity(p_pos: Vector3) -> void:
 	_explore_prompt_kind = ""
@@ -3884,7 +4136,7 @@ func _update_explore_proximity(p_pos: Vector3) -> void:
 		return
 	var best_d: float = 999.0
 
-	# 1. Nearest NPC (within 5.2m)
+	# 1. Nearest Hub NPC (within 5.2m)
 	for n_entry in _explore_world.npcs:
 		var np: Vector3 = n_entry["pos"] as Vector3
 		var d: float = Vector2(p_pos.x - np.x, p_pos.z - np.z).length()
@@ -3894,7 +4146,7 @@ func _update_explore_proximity(p_pos: Vector3) -> void:
 			_explore_prompt_target = str(n_entry["id"])
 			_explore_prompt_label = "[E] Talk to %s" % str(n_entry["name"])
 
-	# 2. Nearest unopened Chest (within 4.6m)
+	# 2. Nearest unopened Hub Chest (within 4.6m)
 	if _explore_prompt_kind.is_empty():
 		for c_entry in _explore_world.chests:
 			var cid: String = str(c_entry["id"])
@@ -3916,23 +4168,50 @@ func _update_explore_proximity(p_pos: Vector3) -> void:
 			_explore_prompt_target = "morph"
 			_explore_prompt_label = "[E] Open Morph Pad (1–20)"
 
-	# 3a. Unlocked Realm Math Shrines (within 5.4m)
+	# 3a. Unlocked Realm Interactables (Shrines — including completed for practice — Realm Hosts, & Realm Chests)
 	if _explore_prompt_kind.is_empty():
-		var best_sd: float = 5.4
+		var best_realm_d: float = 5.4
 		for sh in _explore_world.shrines:
 			var sid: String = str(sh["id"])
 			var rid: String = str(sh["realm_id"])
 			if not bool(_explore_unlocked_realms.get(rid, false)):
 				continue
-			if bool(_explore_completed_shrines.get(sid, false)):
-				continue
 			var sp: Vector3 = sh["pos"] as Vector3
 			var sd: float = Vector2(p_pos.x - sp.x, p_pos.z - sp.z).length()
-			if sd < best_sd:
-				best_sd = sd
+			if sd < best_realm_d:
+				best_realm_d = sd
 				_explore_prompt_kind = "solve-shrine"
 				_explore_prompt_target = sid
-				_explore_prompt_label = "[E] Solve %s" % str(sh["title"])
+				var is_done_sh: bool = bool(_explore_completed_shrines.get(sid, false))
+				_explore_prompt_label = ("[E] Practice %s (New Q!)" if is_done_sh else "[E] Solve %s") % str(sh["title"])
+
+		for rh in _explore_world.realm_hosts:
+			var rh_id: String = str(rh["id"])
+			var rid: String = str(rh["realm_id"])
+			if not bool(_explore_unlocked_realms.get(rid, false)):
+				continue
+			var rp: Vector3 = rh["pos"] as Vector3
+			var rhd: float = Vector2(p_pos.x - rp.x, p_pos.z - rp.z).length()
+			if rhd < 5.2 and rhd < best_realm_d:
+				best_realm_d = rhd
+				_explore_prompt_kind = "talk-realm-host"
+				_explore_prompt_target = rh_id
+				_explore_prompt_label = "[E] Talk to %s" % str(rh["name"])
+
+		for rc in _explore_world.realm_chests:
+			var rcid: String = str(rc["id"])
+			var rid: String = str(rc["realm_id"])
+			if not bool(_explore_unlocked_realms.get(rid, false)):
+				continue
+			if bool(_explore_opened_realm_chests.get(rcid, false)):
+				continue
+			var rcp: Vector3 = rc["pos"] as Vector3
+			var rcd: float = Vector2(p_pos.x - rcp.x, p_pos.z - rcp.z).length()
+			if rcd < 4.6 and rcd < best_realm_d:
+				best_realm_d = rcd
+				_explore_prompt_kind = "open-realm-chest"
+				_explore_prompt_target = rcid
+				_explore_prompt_label = "[E] Open %s" % str(rc["title"])
 
 	# 3b. Combine Buddy prompt (in combine or ask modes)
 	if _explore_prompt_kind.is_empty() and str(_gd_settings().get("explore_buddy_collision", "combine")) in ["combine", "ask"]:
@@ -4004,17 +4283,23 @@ func _on_explore_interact() -> void:
 		"talk-npc":
 			_explore_active_target_kind = "npc"
 			_explore_active_target_id = _explore_prompt_target
+			_explore_active_realm_id = ""
 			_explore_active_puzzle_solved = false
 			_explore_active_npc_pos = Vector3.ZERO
 			for n_entry in _explore_world.npcs:
 				if str(n_entry["id"]) == _explore_prompt_target:
 					_explore_active_npc_pos = n_entry["pos"] as Vector3
 					break
-			_explore_active_puzzle = _explore_world.pick_adaptive_npc_puzzle(_explore_prompt_target, edu_lvl, weakest)
+			var npc_key: String = "npc:%s" % _explore_prompt_target
+			_explore_active_puzzle = _explore_world.pick_adaptive_npc_puzzle(_explore_prompt_target, edu_lvl, weakest, _get_asked_ids(npc_key))
+			if _explore_active_puzzle.is_empty():
+				return
+			_explore_active_puzzle["can_replay"] = true
+			_record_asked_id(npc_key, _explore_active_puzzle)
 			_explore_puz_focus_idx = 0
 			_count_along_active = false
 			_audio.play_sfx("click")
-			_audio.play_catchphrase(int(_explore_active_puzzle.get("speaker_number", 4)))
+			_speak_active_puzzle_prompt(_explore_active_puzzle)
 			_hud.show_explore_puzzle(_explore_active_puzzle, false, "", 0)
 			if _explore_active_npc_pos != Vector3.ZERO:
 				var mid_npc: Vector3 = (_get_explore_focus_pos() + _explore_active_npc_pos) * 0.5
@@ -4029,15 +4314,48 @@ func _on_explore_interact() -> void:
 			_explore_active_realm_id = str(sh_d.get("realm_id", ""))
 			_explore_active_puzzle_solved = false
 			_explore_active_npc_pos = sh_d.get("pos", Vector3.ZERO) as Vector3
-			_explore_active_puzzle = _explore_world.get_shrine_puzzle(_explore_prompt_target, edu_lvl)
+			var sh_key: String = "shrine:%s" % _explore_prompt_target
+			_explore_active_puzzle = _explore_world.get_shrine_puzzle(_explore_prompt_target, edu_lvl, _get_asked_ids(sh_key))
+			if _explore_active_puzzle.is_empty():
+				return
+			_explore_active_puzzle["can_replay"] = true
+			_record_asked_id(sh_key, _explore_active_puzzle)
 			_explore_puz_focus_idx = 0
 			_count_along_active = false
 			_audio.play_sfx("click")
-			_audio.play_catchphrase(int(_explore_active_puzzle.get("speaker_number", 1)))
+			_speak_active_puzzle_prompt(_explore_active_puzzle)
 			_hud.show_explore_puzzle(_explore_active_puzzle, false, "", 0)
 			if _explore_active_npc_pos != Vector3.ZERO:
 				var mid_sh: Vector3 = (_get_explore_focus_pos() + _explore_active_npc_pos) * 0.5
 				_explore_world.show_dialogue_blocks(mid_sh, _explore_active_puzzle)
+
+		"talk-realm-host":
+			var rh_d: Dictionary = {}
+			for rh in _explore_world.realm_hosts:
+				if str(rh.get("id", "")) == _explore_prompt_target:
+					rh_d = rh
+					break
+			if rh_d.is_empty():
+				return
+			_explore_active_target_kind = "realm-host"
+			_explore_active_target_id = _explore_prompt_target
+			_explore_active_realm_id = str(rh_d.get("realm_id", ""))
+			_explore_active_puzzle_solved = false
+			_explore_active_npc_pos = rh_d.get("pos", Vector3.ZERO) as Vector3
+			var rh_key: String = "realm-host:%s" % _explore_active_realm_id
+			_explore_active_puzzle = _explore_world.get_realm_host_puzzle(_explore_active_realm_id, edu_lvl, _get_asked_ids(rh_key))
+			if _explore_active_puzzle.is_empty():
+				return
+			_explore_active_puzzle["can_replay"] = true
+			_record_asked_id(rh_key, _explore_active_puzzle)
+			_explore_puz_focus_idx = 0
+			_count_along_active = false
+			_audio.play_sfx("click")
+			_speak_active_puzzle_prompt(_explore_active_puzzle)
+			_hud.show_explore_puzzle(_explore_active_puzzle, false, "", 0)
+			if _explore_active_npc_pos != Vector3.ZERO:
+				var mid_rh: Vector3 = (_get_explore_focus_pos() + _explore_active_npc_pos) * 0.5
+				_explore_world.show_dialogue_blocks(mid_rh, _explore_active_puzzle)
 
 		"locked-realm":
 			var rm_d: Dictionary = _explore_world.get_realm_by_id(_explore_prompt_target)
@@ -4049,6 +4367,7 @@ func _on_explore_interact() -> void:
 		"open-chest":
 			_explore_active_target_kind = "chest"
 			_explore_active_target_id = _explore_prompt_target
+			_explore_active_realm_id = ""
 			_explore_active_puzzle_solved = false
 			_explore_active_npc_pos = Vector3.ZERO
 			for c_entry in _explore_world.chests:
@@ -4056,14 +4375,43 @@ func _on_explore_interact() -> void:
 					_explore_active_npc_pos = c_entry["pos"] as Vector3
 					break
 			_explore_active_puzzle = _explore_world.get_chest_puzzle(_explore_prompt_target, edu_lvl)
+			if _explore_active_puzzle.is_empty():
+				return
+			_explore_active_puzzle["can_replay"] = false
 			_explore_puz_focus_idx = 0
 			_count_along_active = false
 			_audio.play_sfx("click")
-			_audio.play_catchphrase(int(_explore_active_puzzle.get("speaker_number", 4)))
+			_speak_active_puzzle_prompt(_explore_active_puzzle)
 			_hud.show_explore_puzzle(_explore_active_puzzle, false, "", 0)
 			if _explore_active_npc_pos != Vector3.ZERO:
 				var mid_ch: Vector3 = (_get_explore_focus_pos() + _explore_active_npc_pos) * 0.5
 				_explore_world.show_dialogue_blocks(mid_ch, _explore_active_puzzle)
+
+		"open-realm-chest":
+			var rc_d: Dictionary = {}
+			for rc in _explore_world.realm_chests:
+				if str(rc.get("id", "")) == _explore_prompt_target:
+					rc_d = rc
+					break
+			if rc_d.is_empty():
+				return
+			_explore_active_target_kind = "realm-chest"
+			_explore_active_target_id = _explore_prompt_target
+			_explore_active_realm_id = str(rc_d.get("realm_id", ""))
+			_explore_active_puzzle_solved = false
+			_explore_active_npc_pos = rc_d.get("pos", Vector3.ZERO) as Vector3
+			_explore_active_puzzle = _explore_world.get_realm_chest_puzzle(_explore_prompt_target, edu_lvl)
+			if _explore_active_puzzle.is_empty():
+				return
+			_explore_active_puzzle["can_replay"] = false
+			_explore_puz_focus_idx = 0
+			_count_along_active = false
+			_audio.play_sfx("click")
+			_speak_active_puzzle_prompt(_explore_active_puzzle)
+			_hud.show_explore_puzzle(_explore_active_puzzle, false, "", 0)
+			if _explore_active_npc_pos != Vector3.ZERO:
+				var mid_rc: Vector3 = (_get_explore_focus_pos() + _explore_active_npc_pos) * 0.5
+				_explore_world.show_dialogue_blocks(mid_rc, _explore_active_puzzle)
 
 		"morph-pad":
 			_explore_morph_focus_id = _explore_player_id
@@ -4075,6 +4423,40 @@ func _on_explore_interact() -> void:
 
 		"hop-in":
 			_on_explore_toggle_vehicle()
+
+
+func _on_explore_replay_puzzle() -> void:
+	if _screen != "explore" or not is_instance_valid(_explore_world) or _explore_active_target_id.is_empty():
+		return
+	var edu_lvl: String = str(_gd_settings().get("education_level", "builder-4-6"))
+	var weakest: String = _gd().get_weakest_skill(edu_lvl) if _gd() != null else ""
+	var new_puz: Dictionary = {}
+	var skey: String = ""
+	if _explore_active_target_kind == "npc":
+		skey = "npc:%s" % _explore_active_target_id
+		new_puz = _explore_world.pick_adaptive_npc_puzzle(_explore_active_target_id, edu_lvl, weakest, _get_asked_ids(skey))
+	elif _explore_active_target_kind == "shrine":
+		skey = "shrine:%s" % _explore_active_target_id
+		new_puz = _explore_world.get_shrine_puzzle(_explore_active_target_id, edu_lvl, _get_asked_ids(skey))
+	elif _explore_active_target_kind == "realm-host" and not _explore_active_realm_id.is_empty():
+		skey = "realm-host:%s" % _explore_active_realm_id
+		new_puz = _explore_world.get_realm_host_puzzle(_explore_active_realm_id, edu_lvl, _get_asked_ids(skey))
+	if new_puz.is_empty():
+		return
+	new_puz["can_replay"] = true
+	_explore_active_puzzle = new_puz
+	_explore_active_puzzle_solved = false
+	_explore_puz_focus_idx = 0
+	_count_along_active = false
+	if not skey.is_empty():
+		_record_asked_id(skey, _explore_active_puzzle)
+	_hud.set_explore_count_along_step(0, 0)
+	_audio.play_sfx("click")
+	_speak_active_puzzle_prompt(_explore_active_puzzle)
+	_hud.show_explore_puzzle(_explore_active_puzzle, false, "", 0)
+	if _explore_active_npc_pos != Vector3.ZERO:
+		var mid_p: Vector3 = (_get_explore_focus_pos() + _explore_active_npc_pos) * 0.5
+		_explore_world.show_dialogue_blocks(mid_p, _explore_active_puzzle)
 
 
 func _on_explore_toggle_vehicle() -> void:
@@ -4172,6 +4554,13 @@ func _on_explore_answer_puzzle(choice: int) -> void:
 		elif _explore_active_target_kind == "chest":
 			first_clear = not bool(_explore_opened_chests.get(_explore_active_target_id, false))
 			_explore_opened_chests[_explore_active_target_id] = true
+		elif _explore_active_target_kind == "realm-chest":
+			first_clear = not bool(_explore_opened_realm_chests.get(_explore_active_target_id, false))
+			_explore_opened_realm_chests[_explore_active_target_id] = true
+			_explore_world.set_realm_chest_opened(_explore_active_target_id, true)
+		elif _explore_active_target_kind == "realm-host":
+			first_clear = not bool(_explore_talked_realm_hosts.get(_explore_active_target_id, false))
+			_explore_talked_realm_hosts[_explore_active_target_id] = true
 		elif _explore_active_target_kind == "shrine":
 			first_clear = not bool(_explore_completed_shrines.get(_explore_active_target_id, false))
 			_explore_completed_shrines[_explore_active_target_id] = true
@@ -4182,7 +4571,11 @@ func _on_explore_answer_puzzle(choice: int) -> void:
 		_explore_stars += mult_stars
 		_grant_explore_xp(mult_xp)
 		_audio.play_sfx("success")
-		_audio.play_character_celebration(int(_explore_active_puzzle.get("speaker_number", clampi(correct, 1, 20))))
+		var speaker_num: int = clampi(int(_explore_active_puzzle.get("speaker_number", clampi(correct, 1, 20))), 1, 20)
+		var cele_speech: String = str(_explore_active_puzzle.get("celebration", "Awesome!"))
+		if not newly_opened_realm.is_empty():
+			cele_speech = "%s %s is now unlocked!" % [cele_speech, newly_opened_realm]
+		_audio.speak_character_celebration(speaker_num, cele_speech)
 		_hud.show_explore_puzzle(_explore_active_puzzle, true, "", _explore_puz_focus_idx)
 		if not newly_opened_realm.is_empty():
 			_hud.show_explore_toast(
@@ -4206,9 +4599,10 @@ func _on_explore_answer_puzzle(choice: int) -> void:
 		_push_explore_hud()
 	else:
 		_audio.play_sfx("error")
-		_audio.play_voice("pitstop_try_again", true)
-		_hud.mark_explore_choice_missed(choice)
+		var speaker_num: int = clampi(int(_explore_active_puzzle.get("speaker_number", 4)), 1, 20)
 		var hint: String = str(_explore_active_puzzle.get("hint", "Count carefully and try again!"))
+		_audio.speak_character_hint(speaker_num, hint)
+		_hud.mark_explore_choice_missed(choice)
 		_hud.show_explore_puzzle(_explore_active_puzzle, false, hint, _explore_puz_focus_idx)
 
 
@@ -4221,6 +4615,7 @@ func _on_explore_close_puzzle() -> void:
 	_explore_active_puzzle = {}
 	_explore_active_target_kind = ""
 	_explore_active_target_id = ""
+	_explore_active_realm_id = ""
 	_explore_active_npc_pos = Vector3.ZERO
 	_explore_active_puzzle_solved = false
 
@@ -4347,15 +4742,22 @@ func _push_explore_hud() -> void:
 	if not is_instance_valid(_explore_world):
 		return
 	var p_pos: Vector3 = _get_explore_focus_pos()
+	var p_yaw: float = _explore_actor_yaw if _explore_on_foot else _explore_kart_yaw
 	var edu_lvl: String = str(_gd_settings().get("education_level", "builder-4-6"))
+	var combined_chests: Dictionary = _get_combined_chests()
+	var combined_pads: Dictionary = _get_combined_pads()
 	var map_snap: Dictionary = _explore_world.get_minimap_snapshot(
+		p_pos,
+		p_yaw,
+		_explore_kart_pos,
 		_explore_befriended,
-		_explore_opened_chests,
+		combined_chests,
+		combined_pads,
 		_explore_unlocked_realms,
 		_explore_completed_shrines
 	)
 	map_snap["player_pos"] = Vector2(p_pos.x, p_pos.z)
-	map_snap["heading_rad"] = _explore_actor_yaw if _explore_on_foot else _explore_kart_yaw
+	map_snap["heading_rad"] = p_yaw
 	map_snap["kart_pos"] = Vector2(_explore_kart_pos.x, _explore_kart_pos.z)
 
 	var p2_pos: Vector3 = _explore_p2_actor_pos if _explore_p2_on_foot else _explore_p2_kart_pos
@@ -4448,8 +4850,8 @@ func _build_explore_teleport_points() -> Array[Dictionary]:
 			"kind": "hub",
 			"label": "Magic Morph Pad",
 			"subtitle": "Transform 1–20",
-			"canvas_pos": Vector2(ExploreWorldScript.MORPH_PAD_POS.x, ExploreWorldScript.MORPH_PAD_POS.z + 5.0),
-			"yaw": PI,
+			"canvas_pos": Vector2(ExploreWorldScript.MORPH_PAD_POS.x, ExploreWorldScript.MORPH_PAD_POS.z + 3.6),
+			"yaw": atan2(0.0, -3.6),
 			"unlocked": true,
 			"num": 0,
 			"color": Color("#AB47BC"),
@@ -4464,7 +4866,7 @@ func _build_explore_teleport_points() -> Array[Dictionary]:
 		var num_v: int = int(n_entry["num"])
 		var to_center := Vector2(-np.x, -np.z)
 		var dir_in := to_center.normalized() if to_center.length() > 0.1 else Vector2(0.0, 1.0)
-		var land_xz := Vector2(np.x, np.z) + dir_in * 4.0
+		var land_xz := Vector2(np.x, np.z) + dir_in * 3.6
 		var face_yaw: float = atan2(np.x - land_xz.x, np.z - land_xz.y)
 		pts.append({
 			"id": "hub-%s" % nid,
@@ -4506,6 +4908,39 @@ func _build_explore_teleport_points() -> Array[Dictionary]:
 			"locked_hint": "Help Numberblock %d on Hub Island to unlock %s!" % [num_v, str(rm["name"])],
 		})
 
+	for rh in _explore_world.realm_hosts:
+		var rh_id: String = str(rh["id"])
+		var rid: String = str(rh["realm_id"])
+		var rm: Dictionary = _explore_world.get_realm_by_id(rid)
+		var is_unl: bool = bool(_explore_unlocked_realms.get(rid, false))
+		var rpos: Vector3 = rh["pos"] as Vector3
+		var tp_v: Vector3 = rh.get("teleport_pos", rpos) as Vector3
+		var r_xz := Vector2(rpos.x, rpos.z)
+		var txz := Vector2(tp_v.x, tp_v.z)
+		var diff_h: Vector2 = r_xz - txz
+		if diff_h.length() > 3.8 or diff_h.length() < 1.8:
+			var rm_c := Vector2(float(rm.get("center_x", rpos.x)), float(rm.get("center_z", rpos.z)))
+			var dir_c := (rm_c - r_xz).normalized() if (rm_c - r_xz).length() > 0.2 else Vector2(0.0, 1.0)
+			txz = r_xz + dir_c * 3.4
+		var face_yaw: float = atan2(rpos.x - txz.x, rpos.z - txz.y)
+		var num_v: int = int(rh.get("num", 1))
+		pts.append({
+			"id": rh_id,
+			"kind": "realm-host",
+			"realm_id": rid,
+			"label": "%s Guide" % str(rh.get("name", "Host")),
+			"short_label": "Host #%d" % num_v,
+			"subtitle": "%s • Island Guide" % str(rm.get("name", rid)),
+			"canvas_pos": txz,
+			"yaw": face_yaw,
+			"unlocked": is_unl,
+			"done": bool(_explore_talked_realm_hosts.get(rh_id, false)),
+			"num": num_v,
+			"color": Color(str(rh.get("accent_hex", "#38BDF8"))),
+			"unlock_npc_tp": "hub-%s" % str(rm.get("npc_id", "npc-one")),
+			"locked_hint": "Unlock %s first by helping #%d on Hub!" % [str(rm.get("name", rid)), num_v],
+		})
+
 	for sh in _explore_world.shrines:
 		var sid: String = str(sh["id"])
 		var rid: String = str(sh["realm_id"])
@@ -4513,7 +4948,13 @@ func _build_explore_teleport_points() -> Array[Dictionary]:
 		var is_unl: bool = bool(_explore_unlocked_realms.get(rid, false))
 		var spos: Vector3 = sh["pos"] as Vector3
 		var tpos: Vector3 = sh["teleport_pos"] as Vector3
+		var sp_xz := Vector2(spos.x, spos.z)
 		var txz := Vector2(tpos.x, tpos.z)
+		var diff_s: Vector2 = sp_xz - txz
+		if diff_s.length() > 4.0 or diff_s.length() < 1.8:
+			var rm_c := Vector2(float(rm.get("center_x", spos.x)), float(rm.get("center_z", spos.z)))
+			var dir_c := (rm_c - sp_xz).normalized() if (rm_c - sp_xz).length() > 0.2 else Vector2(0.0, 1.0)
+			txz = sp_xz + dir_c * 3.5
 		var face_yaw: float = atan2(spos.x - txz.x, spos.z - txz.y)
 		var num_v: int = int(sh["number_id"])
 		pts.append({
@@ -4530,6 +4971,62 @@ func _build_explore_teleport_points() -> Array[Dictionary]:
 			"color": Color(str(sh["accent_hex"])),
 			"unlock_npc_tp": "hub-%s" % str(rm.get("npc_id", "npc-one")),
 			"locked_hint": "Unlock %s first by helping #%d on Hub!" % [str(rm.get("name", rid)), num_v],
+		})
+
+	for rc in _explore_world.realm_chests:
+		var cid: String = str(rc["id"])
+		var rid: String = str(rc["realm_id"])
+		var rm: Dictionary = _explore_world.get_realm_by_id(rid)
+		var is_unl: bool = bool(_explore_unlocked_realms.get(rid, false))
+		var cpos: Vector3 = rc["pos"] as Vector3
+		var cp_xz := Vector2(cpos.x, cpos.z)
+		var rm_c := Vector2(float(rm.get("center_x", cpos.x)), float(rm.get("center_z", cpos.z)))
+		var dir_c := (rm_c - cp_xz).normalized() if (rm_c - cp_xz).length() > 0.2 else Vector2(0.0, 1.0)
+		var txz: Vector2 = cp_xz + dir_c * 3.2
+		var face_yaw: float = atan2(cpos.x - txz.x, cpos.z - txz.y)
+		var rnum: int = int(rm.get("number_id", 1))
+		pts.append({
+			"id": cid,
+			"kind": "realm-chest",
+			"realm_id": rid,
+			"label": str(rc["title"]),
+			"short_label": "Chest",
+			"subtitle": "%s • Realm Treasure" % str(rm.get("name", rid)),
+			"canvas_pos": txz,
+			"yaw": face_yaw,
+			"unlocked": is_unl,
+			"done": bool(_explore_opened_realm_chests.get(cid, false)),
+			"num": rnum,
+			"color": Color(str(rc.get("accent_hex", "#FACC15"))),
+			"unlock_npc_tp": "hub-%s" % str(rm.get("npc_id", "npc-one")),
+			"locked_hint": "Unlock %s first by helping #%d on Hub!" % [str(rm.get("name", rid)), rnum],
+		})
+
+	for rp in _explore_world.realm_weight_pads:
+		var pid: String = str(rp["id"])
+		var rid: String = str(rp["realm_id"])
+		var rm: Dictionary = _explore_world.get_realm_by_id(rid)
+		var is_unl: bool = bool(_explore_unlocked_realms.get(rid, false))
+		var wpos: Vector3 = rp["pos"] as Vector3
+		var wp_xz := Vector2(wpos.x, wpos.z)
+		var rm_c := Vector2(float(rm.get("center_x", wpos.x)), float(rm.get("center_z", wpos.z)))
+		var face_yaw: float = atan2(rm_c.x - wp_xz.x, rm_c.y - wp_xz.y)
+		var rnum: int = int(rm.get("number_id", 1))
+		pts.append({
+			"id": pid,
+			"kind": "pad",
+			"realm_id": rid,
+			"label": str(rp["title"]),
+			"short_label": "Pad",
+			"subtitle": str(rp.get("hint_prompt", "Step on the pad as the matching Numberblock!")),
+			"canvas_pos": wp_xz,
+			"yaw": face_yaw,
+			"unlocked": is_unl,
+			"done": bool(_explore_activated_realm_pads.get(pid, false)),
+			"num": rnum,
+			"color": Color(str(rm.get("accent_hex", "#F472B6"))),
+			"unlock_npc_tp": "hub-%s" % str(rm.get("npc_id", "npc-one")),
+			"locked_hint": "Unlock %s first by helping #%d on Hub!" % [str(rm.get("name", rid)), rnum],
 		})
 	return pts
 
@@ -4590,6 +5087,7 @@ func _on_explore_teleport(target_id: String) -> bool:
 
 	_explore_cam_yaw = tyaw
 	_cam1_look_init = false
+	_update_explore_camera(0.0)
 	_explore_pad_feedback = ""
 	_audio.play_sfx("ability")
 	_hud.show_explore_toast("Teleported to %s!" % str(target.get("label", "Destination")), str(target.get("subtitle", "")), Color("#38BDF8"))

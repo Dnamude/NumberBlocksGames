@@ -5,10 +5,63 @@ extends Node
 ## kart engine + lateral-slip tire screech, synthesized joyful marimba/chime SFX,
 ## and upbeat procedural music with smooth drama ducking.
 
+const CHARACTER_VOICE_PROFILES: Dictionary = {
+	0: {"gender": "female", "slot": 0, "pitch": 1.24, "rate": 1.00}, # Announcer / Major Three
+	1: {"gender": "female", "slot": 0, "pitch": 1.48, "rate": 1.02},
+	2: {"gender": "male", "slot": 0, "pitch": 1.28, "rate": 1.00},
+	3: {"gender": "female", "slot": 1, "pitch": 1.32, "rate": 1.02},
+	4: {"gender": "male", "slot": 1, "pitch": 1.06, "rate": 0.96},
+	5: {"gender": "female", "slot": 2, "pitch": 1.18, "rate": 0.99},
+	6: {"gender": "female", "slot": 3, "pitch": 1.22, "rate": 1.01},
+	7: {"gender": "male", "slot": 2, "pitch": 1.16, "rate": 0.98},
+	8: {"gender": "male", "slot": 3, "pitch": 0.86, "rate": 0.95},
+	9: {"gender": "male", "slot": 4, "pitch": 0.92, "rate": 0.95},
+	10: {"gender": "female", "slot": 4, "pitch": 1.12, "rate": 1.00},
+	11: {"gender": "female", "slot": 1, "pitch": 1.26, "rate": 1.03},
+	12: {"gender": "female", "slot": 2, "pitch": 1.14, "rate": 0.97},
+	13: {"gender": "male", "slot": 0, "pitch": 1.24, "rate": 1.04},
+	14: {"gender": "male", "slot": 1, "pitch": 1.08, "rate": 1.02},
+	15: {"gender": "female", "slot": 3, "pitch": 1.16, "rate": 1.00},
+	16: {"gender": "female", "slot": 0, "pitch": 1.20, "rate": 1.01},
+	17: {"gender": "male", "slot": 2, "pitch": 1.13, "rate": 0.98},
+	18: {"gender": "male", "slot": 3, "pitch": 1.04, "rate": 1.05},
+	19: {"gender": "female", "slot": 4, "pitch": 1.19, "rate": 1.00},
+	20: {"gender": "male", "slot": 4, "pitch": 0.96, "rate": 0.98},
+}
+
+const FEMALE_VOICE_HINTS: Array[String] = [
+	"female", "woman", "girl", "martha", "serena", "kate", "libby", "sonia",
+	"maisie", "hazel", "susan", "stephanie", "fiona", "moira", "samantha",
+	"victoria", "karen", "tessa", "ava", "allison", "zoe", "nicky", "kathy",
+	"princess", "zira", "aria", "jenny", "ana", "emma", "clara", "amy",
+	"joanna", "kendra", "kimberly", "salli", "ivy", "olivia", "alice",
+	"shelley", "sandy", "ellen", "catherine", "en+f",
+]
+
+const MALE_VOICE_HINTS: Array[String] = [
+	"daniel", "arthur", "oliver", "ryan", "alfie", "thomas", "george",
+	"william", "graham", "malcolm", "alex", "fred", "ralph", "junior",
+	"bruce", "david", "mark", "guy", "christopher", "eric", "davis",
+	"jason", "tony", "steffan", "andrew", "brian", "roger", "matthew",
+	"justin", "joey", "russell", "eddy", "reed", "grandpa", "rocko",
+	"albert", "harry", "jack", "rishi", "lee", "en+m",
+]
+
 var _voice_clips: Dictionary = {}
 var _voice_queue: Array[String] = []
 var last_voice_keys: Array[String] = []
 var _voice_player: AudioStreamPlayer
+
+# Native OS TTS pools & QA/HUD Voice Telemetry
+var last_spoken_text: String = ""
+var last_spoken_speaker: int = 0
+var last_tts_used: bool = false
+var _tts_brit_female: Array[String] = []
+var _tts_brit_male: Array[String] = []
+var _tts_en_female: Array[String] = []
+var _tts_en_male: Array[String] = []
+var _tts_en_any: Array[String] = []
+var _tts_utterance_seq: int = 0
 
 var _engine_player: AudioStreamPlayer
 var _engine_hi_player: AudioStreamPlayer
@@ -49,6 +102,7 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_setup_players()
 	_load_voice_manifest()
+	_init_tts_voices()
 	_prebake_sfx()
 	_prebake_engine()
 	_prebake_music()
@@ -61,6 +115,8 @@ func _exit_tree() -> void:
 
 func shutdown() -> void:
 	set_process(false)
+	if not _tts_en_any.is_empty() and DisplayServer.has_method("tts_stop"):
+		DisplayServer.tts_stop()
 	for player in [_voice_player, _engine_player, _engine_hi_player, _screech_player, _music_player]:
 		if is_instance_valid(player):
 			player.stop()
@@ -84,6 +140,11 @@ func shutdown() -> void:
 	_music_tracks.clear()
 	_sfx_cache.clear()
 	_voice_clips.clear()
+	_tts_brit_female.clear()
+	_tts_brit_male.clear()
+	_tts_en_female.clear()
+	_tts_en_male.clear()
+	_tts_en_any.clear()
 
 
 func attach_3d_audio_parent(world_root: Node3D) -> void:
@@ -277,12 +338,291 @@ func update_engine(speed_mps: float, boost: bool, airborne: bool, lateral_slip: 
 	_eng_active = active
 
 
+func _init_tts_voices() -> void:
+	_tts_brit_female.clear()
+	_tts_brit_male.clear()
+	_tts_en_female.clear()
+	_tts_en_male.clear()
+	_tts_en_any.clear()
+	if not DisplayServer.has_method("tts_get_voices"):
+		return
+	var raw_voices: Array = DisplayServer.tts_get_voices()
+	if raw_voices.is_empty():
+		return
+
+	var brit_f: Array[Dictionary] = []
+	var brit_m: Array[Dictionary] = []
+	var us_f: Array[Dictionary] = []
+	var us_m: Array[Dictionary] = []
+	var oth_f: Array[Dictionary] = []
+	var oth_m: Array[Dictionary] = []
+	var brit_any: Array[Dictionary] = []
+	var us_any: Array[Dictionary] = []
+	var oth_any: Array[Dictionary] = []
+
+	for v_item in raw_voices:
+		if not (v_item is Dictionary):
+			continue
+		var v: Dictionary = v_item as Dictionary
+		var vid: String = str(v.get("id", ""))
+		var vname: String = str(v.get("name", vid))
+		var vlang: String = str(v.get("language", "")).to_lower().replace("_", "-")
+		if vid.is_empty():
+			continue
+		if not vlang.is_empty() and not vlang.begins_with("en"):
+			continue
+
+		var lower_name: String = vname.to_lower()
+		var is_brit: bool = vlang.begins_with("en-gb") or lower_name.contains("british") or lower_name.contains("united kingdom")
+		var is_us: bool = vlang.begins_with("en-us")
+		var gender: String = _classify_tts_voice_gender(lower_name)
+		var entry := {"id": vid, "name": lower_name}
+
+		if is_brit:
+			brit_any.append(entry)
+			if gender == "female":
+				brit_f.append(entry)
+			elif gender == "male":
+				brit_m.append(entry)
+		elif is_us:
+			us_any.append(entry)
+			if gender == "female":
+				us_f.append(entry)
+			elif gender == "male":
+				us_m.append(entry)
+		else:
+			oth_any.append(entry)
+			if gender == "female":
+				oth_f.append(entry)
+			elif gender == "male":
+				oth_m.append(entry)
+
+	_append_sorted_voice_ids(_tts_brit_female, brit_f)
+	_append_sorted_voice_ids(_tts_brit_male, brit_m)
+	_append_sorted_voice_ids(_tts_en_female, brit_f)
+	_append_sorted_voice_ids(_tts_en_female, us_f)
+	_append_sorted_voice_ids(_tts_en_female, oth_f)
+	_append_sorted_voice_ids(_tts_en_male, brit_m)
+	_append_sorted_voice_ids(_tts_en_male, us_m)
+	_append_sorted_voice_ids(_tts_en_male, oth_m)
+	_append_sorted_voice_ids(_tts_en_any, brit_any)
+	_append_sorted_voice_ids(_tts_en_any, us_any)
+	_append_sorted_voice_ids(_tts_en_any, oth_any)
+
+
+func _append_sorted_voice_ids(dst: Array[String], src: Array[Dictionary]) -> void:
+	if src.is_empty():
+		return
+	var copy: Array[Dictionary] = src.duplicate()
+	copy.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return str(a.get("name", "")) < str(b.get("name", ""))
+	)
+	for item in copy:
+		var vid: String = str(item.get("id", ""))
+		if not vid.is_empty() and not dst.has(vid):
+			dst.append(vid)
+
+
+func _classify_tts_voice_gender(lower_name: String) -> String:
+	for hint in FEMALE_VOICE_HINTS:
+		if lower_name.contains(hint):
+			return "female"
+	for hint in MALE_VOICE_HINTS:
+		if lower_name.contains(hint):
+			return "male"
+	return "unknown"
+
+
+func _select_tts_voice_for_speaker(speaker_id: int) -> Dictionary:
+	var key: int = speaker_id if CHARACTER_VOICE_PROFILES.has(speaker_id) else 0
+	var prof: Dictionary = CHARACTER_VOICE_PROFILES[key] as Dictionary
+	var want_gender: String = str(prof.get("gender", "female"))
+	var slot: int = maxi(0, int(prof.get("slot", 0)))
+	var pitch: float = clampf(float(prof.get("pitch", 1.0)), 0.78, 1.48)
+	var rate: float = clampf(float(prof.get("rate", 1.0)), 0.95, 1.05)
+
+	var voice_id: String = ""
+	if want_gender == "male":
+		if not _tts_brit_male.is_empty():
+			voice_id = _tts_brit_male[slot % _tts_brit_male.size()]
+		elif not _tts_en_male.is_empty():
+			voice_id = _tts_en_male[slot % _tts_en_male.size()]
+		elif not _tts_brit_female.is_empty():
+			voice_id = _tts_brit_female[slot % _tts_brit_female.size()]
+			pitch = clampf(pitch * 0.84, 0.72, 1.48)
+		elif not _tts_en_female.is_empty():
+			voice_id = _tts_en_female[slot % _tts_en_female.size()]
+			pitch = clampf(pitch * 0.84, 0.72, 1.48)
+		elif not _tts_en_any.is_empty():
+			voice_id = _tts_en_any[slot % _tts_en_any.size()]
+	else:
+		if not _tts_brit_female.is_empty():
+			voice_id = _tts_brit_female[slot % _tts_brit_female.size()]
+		elif not _tts_en_female.is_empty():
+			voice_id = _tts_en_female[slot % _tts_en_female.size()]
+		elif not _tts_brit_male.is_empty():
+			voice_id = _tts_brit_male[slot % _tts_brit_male.size()]
+			pitch = clampf(pitch * 1.16, 0.78, 1.65)
+		elif not _tts_en_male.is_empty():
+			voice_id = _tts_en_male[slot % _tts_en_male.size()]
+			pitch = clampf(pitch * 1.16, 0.78, 1.65)
+		elif not _tts_en_any.is_empty():
+			voice_id = _tts_en_any[slot % _tts_en_any.size()]
+
+	return {"voice_id": voice_id, "pitch": pitch, "rate": rate}
+
+
+func normalize_math_speech(text: String) -> String:
+	var out: String = text.strip_edges()
+	if out.is_empty():
+		return ""
+	var rx_achoo := RegEx.new()
+	rx_achoo.compile("(?i)ah-?choo")
+	out = rx_achoo.sub(out, "Achoo", true)
+
+	var rx_under := RegEx.new()
+	rx_under.compile("_{2,}")
+	out = rx_under.sub(out, " what number ", true)
+
+	var rx_ell_q := RegEx.new()
+	rx_ell_q.compile(",?\\s*\\.\\.\\.\\s*\\?")
+	out = rx_ell_q.sub(out, ", what number ", true)
+
+	var rx_q_before_op := RegEx.new()
+	rx_q_before_op.compile("\\?\\s*(?=[+\\-−×÷=])")
+	out = rx_q_before_op.sub(out, " what number ", true)
+
+	var rx_q_after_op := RegEx.new()
+	rx_q_after_op.compile("([+\\-−×÷=])\\s*\\?")
+	out = rx_q_after_op.sub(out, "$1 what number ", true)
+
+	var rx_ell := RegEx.new()
+	rx_ell.compile(",?\\s*\\.\\.\\.")
+	out = rx_ell.sub(out, ", ", true)
+
+	out = out.replace("+", " plus ")
+	out = out.replace("×", " times ")
+	out = out.replace("÷", " divided by ")
+	out = out.replace("−", " minus ")
+
+	var rx_hyphen_num := RegEx.new()
+	rx_hyphen_num.compile("\\b(\\d+)\\s*-\\s*(?=\\d+\\b|what number)")
+	out = rx_hyphen_num.sub(out, "$1 minus ", true)
+
+	var rx_spaced_hyphen := RegEx.new()
+	rx_spaced_hyphen.compile("\\s+-\\s+")
+	out = rx_spaced_hyphen.sub(out, " minus ", true)
+
+	out = out.replace("=", " equals ")
+
+	var rx_dbl_comma := RegEx.new()
+	rx_dbl_comma.compile(",\\s*,+")
+	out = rx_dbl_comma.sub(out, ",", true)
+
+	var rx_punct_sp := RegEx.new()
+	rx_punct_sp.compile("\\s+([,?!.])")
+	out = rx_punct_sp.sub(out, "$1", true)
+
+	var rx_ws := RegEx.new()
+	rx_ws.compile("\\s+")
+	out = rx_ws.sub(out, " ", true)
+	return out.strip_edges()
+
+
+func speak_character_prompt(speaker_id: int, text: String) -> void:
+	stop_voice()
+	var normalized: String = normalize_math_speech(text)
+	last_spoken_speaker = speaker_id
+	last_spoken_text = normalized
+	last_tts_used = false
+	if normalized.is_empty() or not _is_voice_enabled():
+		return
+
+	var sel: Dictionary = _select_tts_voice_for_speaker(speaker_id)
+	var voice_id: String = str(sel.get("voice_id", ""))
+	if not voice_id.is_empty() and DisplayServer.has_method("tts_speak"):
+		_tts_utterance_seq += 1
+		DisplayServer.tts_speak(
+			normalized,
+			voice_id,
+			92,
+			float(sel.get("pitch", 1.0)),
+			float(sel.get("rate", 1.0)),
+			_tts_utterance_seq,
+			true
+		)
+		last_tts_used = true
+	else:
+		play_sfx("count")
+		var cid: int = clampi(speaker_id, 1, 20)
+		if speaker_id >= 1:
+			play_number(cid)
+
+
+func speak_character_celebration(speaker_id: int, text: String) -> void:
+	stop_voice()
+	var normalized: String = normalize_math_speech(text)
+	last_spoken_speaker = speaker_id
+	last_spoken_text = normalized
+	last_tts_used = false
+	if normalized.is_empty() or not _is_voice_enabled():
+		return
+
+	var sel: Dictionary = _select_tts_voice_for_speaker(speaker_id)
+	var voice_id: String = str(sel.get("voice_id", ""))
+	if not voice_id.is_empty() and DisplayServer.has_method("tts_speak"):
+		_tts_utterance_seq += 1
+		DisplayServer.tts_speak(
+			normalized,
+			voice_id,
+			96,
+			clampf(float(sel.get("pitch", 1.0)) * 1.03, 0.78, 1.65),
+			float(sel.get("rate", 1.0)),
+			_tts_utterance_seq,
+			true
+		)
+		last_tts_used = true
+	else:
+		play_sfx("victory")
+		play_character_celebration(speaker_id)
+
+
+func speak_character_hint(speaker_id: int, text: String) -> void:
+	stop_voice()
+	var normalized: String = normalize_math_speech(text)
+	last_spoken_speaker = speaker_id
+	last_spoken_text = normalized
+	last_tts_used = false
+	if normalized.is_empty() or not _is_voice_enabled():
+		return
+
+	var sel: Dictionary = _select_tts_voice_for_speaker(speaker_id)
+	var voice_id: String = str(sel.get("voice_id", ""))
+	if not voice_id.is_empty() and DisplayServer.has_method("tts_speak"):
+		_tts_utterance_seq += 1
+		DisplayServer.tts_speak(
+			normalized,
+			voice_id,
+			90,
+			clampf(float(sel.get("pitch", 1.0)) * 0.98, 0.72, 1.55),
+			clampf(float(sel.get("rate", 1.0)) * 0.96, 0.90, 1.05),
+			_tts_utterance_seq,
+			true
+		)
+		last_tts_used = true
+	else:
+		play_sfx("click")
+		play_voice("pitstop_try_again", true)
+
+
 func play_voice(key: String, interrupt: bool = true) -> void:
 	if not _is_voice_enabled():
 		return
 	if not _voice_clips.has(key):
 		return
 	if interrupt:
+		if not _tts_en_any.is_empty() and DisplayServer.has_method("tts_stop"):
+			DisplayServer.tts_stop()
 		_voice_queue.clear()
 		_voice_player.stop()
 		last_voice_keys = [key]
@@ -303,6 +643,8 @@ func play_voice_sequence(keys: Array[String], interrupt: bool = true) -> void:
 	if valid_keys.is_empty():
 		return
 	if interrupt:
+		if not _tts_en_any.is_empty() and DisplayServer.has_method("tts_stop"):
+			DisplayServer.tts_stop()
 		_voice_queue.clear()
 		_voice_player.stop()
 		last_voice_keys = valid_keys.duplicate()
@@ -319,6 +661,8 @@ func stop_voice() -> void:
 	_voice_queue.clear()
 	if is_instance_valid(_voice_player):
 		_voice_player.stop()
+	if not _tts_en_any.is_empty() and DisplayServer.has_method("tts_stop"):
+		DisplayServer.tts_stop()
 
 
 func _append_number_voice_keys(seq: Array[String], n: int) -> void:

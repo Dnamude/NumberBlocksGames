@@ -1,19 +1,28 @@
 class_name ExploreWorld
 extends Node3D
 
-## AAA Forward+ Multi-Biome Numberland Island (220m x 220m) for Explore Mode.
-## Features sculpted island terrain with Poly Haven PBR textures & shader fallback,
-## cobalt/turquoise reflective ocean water, cobblestone ring road & crosspaths,
-## 4 driveable 3D stunt ramps, Golden Fountain, Magic Morph Pad, iconic landmarks,
-## 8 animated NumberblockBuilder NPCs with rotating quest beacons, 6 Mystery Math Chests,
-## 24 spinning golden Numberblobs, 6 wandering friendly One buddies, and a full
-## 3-tier math RPG curriculum generator (Ages 2-4, 4-6, 6-8).
+## AAA Forward+ Multi-Island Numberland Archipelago for Explore Mode.
+## Features sculpted 220m Hub Island + 8 unlockable Satellite Realms (R=178m, 48m islands)
+## with 40x40 SurfaceTool heightfields, unified 2K Poly Haven PBR terrain shader,
+## 1050x1050 archipelago ocean lagoon & surf foam shader, Blender .glb hero models &
+## MultiMesh forests/boulders/flowers/grass, Forward+ distance-faded lantern OmniLights,
+## 8 Hub NPCs, 6 Hub Chests, 8 Realm Hosts, 8 Realm Chests, 8 Realm Weight Pads,
+## 24 Math Shrines, 20 Stunt Ramps, 19 Musical Bounce Pads, 56 Golden Blobs,
+## 20 Hub + 16 gated Realm Combine Buddies, and 594 non-repeating curriculum puzzles.
 
 const ISLAND_HALF: float = 110.0
 const RING_RADIUS: float = 54.0
 const RING_HALF_WIDTH: float = 4.6
 const MAX_PLAYABLE_RADIUS: float = 90.0
 const WATER_Y: float = -0.65
+
+const REALM_ORBIT_RADIUS: float = 178.0
+const REALM_ISLAND_RADIUS: float = 48.0
+const REALM_PLAYABLE_RADIUS: float = 42.5
+const REALM_BRIDGE_START_R: float = 85.0
+const REALM_BRIDGE_END_R: float = 134.0
+const REALM_SHRINE_RADIUS: float = 22.0
+const REALM_RING_RADIUS: float = 21.0
 
 const FOUNTAIN_POS := Vector3(0.0, 0.0, 0.0)
 const MORPH_PAD_POS := Vector3(0.0, 0.0, 30.0)
@@ -29,6 +38,13 @@ const RAINBOW_COLORS: Array[Color] = [
 	Color("#5C6BC0"),
 	Color("#AB47BC"),
 ]
+
+const NB_COLORS := {
+	1: "#E53935", 2: "#FB8C00", 3: "#FDD835", 4: "#43A047", 5: "#29B6F6",
+	6: "#7E57C2", 7: "#AB47BC", 8: "#EC407A", 9: "#9E9E9E", 10: "#FFFFFF",
+	11: "#E53935", 12: "#FB8C00", 13: "#FDD835", 14: "#43A047", 15: "#29B6F6",
+	16: "#7E57C2", 17: "#AB47BC", 18: "#EC407A", 19: "#9E9E9E", 20: "#FFA726",
+}
 
 const NPC_SPECS: Array[Dictionary] = [
 	{"id": "npc-one", "num": 1, "name": "One", "biome": "Welcome Meadow", "pos": Vector3(8.0, 0.0, 68.0), "color": "#E53935"},
@@ -121,10 +137,20 @@ var blobs: Array[Dictionary] = []
 var buddies: Array[Dictionary] = []
 var ramps: Array[Dictionary] = []
 
+var realms: Array[Dictionary] = []
+var shrines: Array[Dictionary] = []
+var realm_hosts: Array[Dictionary] = []
+var realm_chests: Array[Dictionary] = []
+var realm_weight_pads: Array[Dictionary] = []
+
 var _configured_roaming_count: int = 12
 var _buddy_collision_mode: String = "combine"
 var _world_root: Node3D = null
 var _pbr_cache: Dictionary = {}
+var _glb_parts_cache: Dictionary = {}
+var _glb_scene_cache: Dictionary = {}
+var _terrain_shader_mat: Material = null
+
 var _fountain_crystal: Node3D = null
 var _morph_rings: Array[MeshInstance3D] = []
 var _morph_star: Node3D = null
@@ -139,6 +165,8 @@ var _bounce_pads: Array[Dictionary] = []
 var _weight_pads: Array[Dictionary] = []
 var _butterflies: Array[Dictionary] = []
 var _cloud_shadows: Array[Dictionary] = []
+var _realm_balloons: Array[Dictionary] = []
+var _realm_monument_fx: Dictionary = {}
 var _transformed_districts: Dictionary = {}
 var _district_anim_timers: Dictionary = {}
 
@@ -161,11 +189,16 @@ var _dialogue_block_items: Array[Node3D] = []
 var _dialogue_highlight_idx: int = -1
 var _dialogue_center: Vector3 = Vector3.ZERO
 
-# Expanded Satellite Realms & Math Shrines
-var realms: Array[Dictionary] = []
-var shrines: Array[Dictionary] = []
 var _unlocked_realms: Dictionary = {}
 var _completed_shrines: Dictionary = {}
+
+# Curated 594-Puzzle Bank Cache
+var _curated_bank_ready: bool = false
+var _npc_puzzle_bank: Dictionary = {}
+var _chest_puzzle_bank: Dictionary = {}
+var _shrine_puzzle_bank: Dictionary = {}
+var _realm_host_puzzle_bank: Dictionary = {}
+var _realm_chest_puzzle_bank: Dictionary = {}
 
 
 func build_island() -> void:
@@ -178,6 +211,7 @@ func build_island() -> void:
 	_init_brook_curve()
 	_define_ramps()
 	_define_bridges()
+	_init_realm_metadata()
 	_build_island_terrain()
 	_build_ocean_water()
 	_build_sparkle_brook()
@@ -205,6 +239,9 @@ func clear_world() -> void:
 	buddies.clear()
 	realms.clear()
 	shrines.clear()
+	realm_hosts.clear()
+	realm_chests.clear()
+	realm_weight_pads.clear()
 	_unlocked_realms.clear()
 	_completed_shrines.clear()
 	ramps.clear()
@@ -213,6 +250,8 @@ func clear_world() -> void:
 	_weight_pads.clear()
 	_butterflies.clear()
 	_cloud_shadows.clear()
+	_realm_balloons.clear()
+	_realm_monument_fx.clear()
 	_transformed_districts.clear()
 	_district_anim_timers.clear()
 	_three_rings.clear()
@@ -234,6 +273,9 @@ func clear_world() -> void:
 	_dialogue_blocks_root = null
 	_dialogue_highlight_idx = -1
 	_pbr_cache.clear()
+	_glb_parts_cache.clear()
+	_glb_scene_cache.clear()
+	_terrain_shader_mat = null
 	if is_instance_valid(_world_root):
 		remove_child(_world_root)
 		_world_root.queue_free()
@@ -281,12 +323,12 @@ func _define_ramps() -> void:
 		var ang: float = diag_angles[idx]
 		var cx: float = cos(ang) * RING_RADIUS
 		var cz: float = sin(ang) * RING_RADIUS
-		# Tangent around the ring road (CCW direction)
 		var fwd := Vector3(-sin(ang), 0.0, cos(ang)).normalized()
 		var right := Vector3(cos(ang), 0.0, sin(ang)).normalized()
 		ramps.append({
 			"id": "ramp-%d" % idx,
 			"center": Vector3(cx, 0.0, cz),
+			"base_y": 0.0,
 			"fwd": fwd,
 			"right": right,
 			"half_w": 3.4,
@@ -343,7 +385,6 @@ func _brook_sample(x: float, z: float) -> Dictionary:
 
 func _define_bridges() -> void:
 	_bridges.clear()
-	# 1. Wooden Arched Footbridge #1 on North Crosspath (0, -25)
 	_bridges.append({
 		"id": "wood-north",
 		"kind": "wood",
@@ -355,7 +396,6 @@ func _define_bridges() -> void:
 		"arch_h": 0.85,
 		"enabled": true,
 	})
-	# 2. Wooden Arched Footbridge #2 on East Crosspath (26, 0)
 	_bridges.append({
 		"id": "wood-east",
 		"kind": "wood",
@@ -367,7 +407,6 @@ func _define_bridges() -> void:
 		"arch_h": 0.85,
 		"enabled": true,
 	})
-	# 3. Four's Transformable Square Stone Bridge across Sparkle Brook (49, 23)
 	var f_ang: float = atan2(23.0, 49.0)
 	var f_fwd := Vector3(-sin(f_ang), 0.0, cos(f_ang)).normalized()
 	var f_right := Vector3(cos(f_ang), 0.0, sin(f_ang)).normalized()
@@ -382,7 +421,6 @@ func _define_bridges() -> void:
 		"arch_h": 0.92,
 		"enabled": false,
 	})
-	# 4. Seven's Transformable Driveable Rainbow Bridge across Sparkle Brook (-22, -49)
 	var s_ang: float = atan2(-49.0, -22.0)
 	var s_fwd := Vector3(-sin(s_ang), 0.0, cos(s_ang)).normalized()
 	var s_right := Vector3(cos(s_ang), 0.0, sin(s_ang)).normalized()
@@ -399,51 +437,262 @@ func _define_bridges() -> void:
 	})
 
 
+func _init_realm_metadata() -> void:
+	realms.clear()
+	var slot_offsets: Array[float] = [-1.05, 0.0, 1.05]
+	for rdef in _get_realm_definitions():
+		var rid: String = str(rdef["id"])
+		var num_id: int = int(rdef["number_id"])
+		var angle_rad: float = deg_to_rad(float(rdef["angle_deg"]))
+		var sin_a: float = sin(angle_rad)
+		var cos_a: float = cos(angle_rad)
+		var cx: float = REALM_ORBIT_RADIUS * sin_a
+		var cz: float = REALM_ORBIT_RADIUS * cos_a
+		var tp_x: float = cx - sin_a * 24.0
+		var tp_z: float = cz - cos_a * 24.0
+		var dir2 := Vector2(sin_a, cos_a)
+		var tan2 := Vector2(cos_a, -sin_a)
+
+		var host_x: float = snappedf(cx - dir2.x * 15.0 + tan2.x * 4.5, 0.01)
+		var host_z: float = snappedf(cz - dir2.y * 15.0 + tan2.y * 4.5, 0.01)
+		var pad_x: float = snappedf(cx + dir2.x * 14.5 - tan2.x * 5.0, 0.01)
+		var pad_z: float = snappedf(cz + dir2.y * 14.5 - tan2.y * 5.0, 0.01)
+		var chest_x: float = snappedf(cx + dir2.x * 29.5 + tan2.x * 14.5, 0.01)
+		var chest_z: float = snappedf(cz + dir2.y * 29.5 + tan2.y * 14.5, 0.01)
+
+		var flat_zones: Array[Dictionary] = [
+			{"pos": Vector2(cx, cz), "inner": 9.8, "outer": 13.8},
+			{"pos": Vector2(tp_x, tp_z), "inner": 5.5, "outer": 8.8},
+			{"pos": Vector2(host_x, host_z), "inner": 5.0, "outer": 8.2},
+			{"pos": Vector2(pad_x, pad_z), "inner": 5.0, "outer": 8.2},
+			{"pos": Vector2(chest_x, chest_z), "inner": 4.8, "outer": 7.8},
+		]
+
+		var shrine_coords: Array[Dictionary] = []
+		var shrine_defs: Array = rdef["shrines"] as Array
+		for sidx in range(mini(3, shrine_defs.size())):
+			var sdef: Dictionary = shrine_defs[sidx] as Dictionary
+			var sa: float = angle_rad + slot_offsets[sidx]
+			var sx_w: float = snappedf(cx + REALM_SHRINE_RADIUS * sin(sa), 0.01)
+			var sz_w: float = snappedf(cz + REALM_SHRINE_RADIUS * cos(sa), 0.01)
+			var tp_sx: float = snappedf(cx + 16.4 * sin(sa), 0.01)
+			var tp_sz: float = snappedf(cz + 16.4 * cos(sa), 0.01)
+			shrine_coords.append({
+				"def": sdef,
+				"sidx": sidx,
+				"sa": sa,
+				"x": sx_w,
+				"z": sz_w,
+				"tp_x": tp_sx,
+				"tp_z": tp_sz,
+			})
+			flat_zones.append({"pos": Vector2(sx_w, sz_w), "inner": 5.4, "outer": 8.6})
+
+		# 2 Stunt Ramps along the 21m ring road (clear of shrines and causeway)
+		var ramp_angles: Array[float] = [angle_rad + 2.05, angle_rad - 2.05]
+		var ramp_coords: Array[Vector2] = []
+		for r_i in range(ramp_angles.size()):
+			var ra: float = ramp_angles[r_i]
+			var rx: float = cx + sin(ra) * REALM_RING_RADIUS
+			var rz: float = cz + cos(ra) * REALM_RING_RADIUS
+			var rfwd := Vector3(cos(ra), 0.0, -sin(ra)).normalized()
+			if r_i == 1:
+				rfwd = -rfwd
+			var rright := Vector3(-rfwd.z, 0.0, rfwd.x).normalized()
+			ramps.append({
+				"id": "ramp-%s-%d" % [rid, r_i],
+				"realm_id": rid,
+				"center": Vector3(rx, 0.55, rz),
+				"base_y": 0.55,
+				"fwd": rfwd,
+				"right": rright,
+				"half_w": 2.6,
+				"half_len": 4.2,
+				"height": 1.95,
+				"yaw": atan2(rfwd.x, rfwd.z),
+			})
+			ramp_coords.append(Vector2(rx, rz))
+			flat_zones.append({"pos": Vector2(rx, rz), "inner": 6.4, "outer": 9.4})
+
+		# 2 Musical Bounce Pads in scenic side pockets
+		var bounce_coords: Array[Vector2] = []
+		for b_sign in [-1.0, 1.0]:
+			var ba: float = angle_rad + b_sign * 0.54
+			var bx: float = cx + sin(ba) * 27.5
+			var bz: float = cz + cos(ba) * 27.5
+			bounce_coords.append(Vector2(bx, bz))
+			flat_zones.append({"pos": Vector2(bx, bz), "inner": 4.2, "outer": 7.0})
+
+		# 4 Golden Numberblobs along scenic ring segments
+		var blob_offsets: Array[float] = [-2.55, -1.55, 1.55, 2.55]
+		var blob_coords: Array[Vector2] = []
+		for bo in blob_offsets:
+			var bla: float = angle_rad + bo
+			var blr: float = REALM_RING_RADIUS if absf(bo) < 2.0 else 16.5
+			var blx: float = cx + sin(bla) * blr
+			var blz: float = cz + cos(bla) * blr
+			blob_coords.append(Vector2(blx, blz))
+			flat_zones.append({"pos": Vector2(blx, blz), "inner": 2.4, "outer": 4.4})
+
+		realms.append({
+			"id": rid,
+			"npc_id": str(rdef["npc_id"]),
+			"number_id": num_id,
+			"name": str(rdef["name"]),
+			"subtitle": str(rdef["subtitle"]),
+			"focus_summary": str(rdef.get("focus_summary", "")),
+			"center_x": cx,
+			"center_z": cz,
+			"island_radius": REALM_ISLAND_RADIUS,
+			"playable_radius": REALM_PLAYABLE_RADIUS,
+			"angle_rad": angle_rad,
+			"sin_a": sin_a,
+			"cos_a": cos_a,
+			"bridge_start_r": REALM_BRIDGE_START_R,
+			"bridge_end_r": REALM_BRIDGE_END_R,
+			"teleport_x": tp_x,
+			"teleport_z": tp_z,
+			"host_pos": Vector2(host_x, host_z),
+			"pad_pos": Vector2(pad_x, pad_z),
+			"chest_pos": Vector2(chest_x, chest_z),
+			"shrine_coords": shrine_coords,
+			"ramp_coords": ramp_coords,
+			"bounce_coords": bounce_coords,
+			"blob_coords": blob_coords,
+			"flat_zones": flat_zones,
+			"rdef": rdef,
+			"accent_hex": str(rdef["accent_hex"]),
+			"ground_hex": str(rdef["ground_hex"]),
+			"unlocked": false,
+			"unlock_prog": 0.0,
+			"bridge_node": null,
+			"gate_node": null,
+			"gate_orb": null,
+			"spin_node": null,
+			"spin_base_y": 4.0,
+		})
+
+
+func _sample_satellite_terrain_height(x: float, z: float, rm: Dictionary) -> float:
+	var cx: float = float(rm["center_x"])
+	var cz: float = float(rm["center_z"])
+	var sin_a: float = float(rm["sin_a"])
+	var cos_a: float = float(rm["cos_a"])
+	var num_id: int = int(rm["number_id"])
+	var dx: float = x - cx
+	var dz: float = z - cz
+	var dv: float = sqrt(dx * dx + dz * dz)
+
+	var along_c: float = dx * sin_a + dz * cos_a
+	var across: float = -dx * cos_a + dz * sin_a
+
+	# Causeway landing corridor keeps flat 0.55m out to bridge_end_r (dv = 44m)
+	var causeway_keep: float = 0.0
+	if along_c < -12.0:
+		var lat_t: float = 1.0 - smoothstep(4.6, 7.6, absf(across))
+		var len_t: float = smoothstep(-10.0, -18.0, along_c)
+		causeway_keep = lat_t * len_t
+
+	# Flatness factor (0.0 = flat 0.55m, 1.0 = hills/bluffs allowed)
+	var flat_mask: float = 1.0
+	if dv < 14.0:
+		flat_mask = 0.0
+	elif dv < 18.0:
+		flat_mask = clampf((dv - 14.0) / 4.0, 0.0, 1.0)
+
+	# Ring road band (r = 21.0m)
+	var d_ring: float = absf(dv - REALM_RING_RADIUS)
+	if d_ring < 6.8:
+		flat_mask = minf(flat_mask, clampf((d_ring - 3.6) / 3.2, 0.0, 1.0))
+
+	# Causeway radial corridor
+	if along_c < 0.0 and absf(across) < 8.5:
+		flat_mask = minf(flat_mask, clampf((absf(across) - 4.8) / 3.7, 0.0, 1.0))
+
+	# Shrine radial corridors (center to 22m)
+	var sh_coords: Array = rm.get("shrine_coords", []) as Array
+	for sc in sh_coords:
+		var sd: Dictionary = sc as Dictionary
+		var sdir := Vector2(sin(float(sd["sa"])), cos(float(sd["sa"])))
+		var proj: float = clampf(dx * sdir.x + dz * sdir.y, 0.0, REALM_SHRINE_RADIUS)
+		var perp: float = Vector2(dx - sdir.x * proj, dz - sdir.y * proj).length()
+		if perp < 5.6:
+			flat_mask = minf(flat_mask, clampf((perp - 2.6) / 3.0, 0.0, 1.0))
+
+	# Dedicated flat zones (shrines, host, pad, chest, ramps, bounce pads, blobs)
+	var fzs: Array = rm.get("flat_zones", []) as Array
+	for fz in fzs:
+		var fzd: Dictionary = fz as Dictionary
+		var fp: Vector2 = fzd["pos"] as Vector2
+		var inn: float = float(fzd["inner"])
+		var out: float = float(fzd["outer"])
+		var d_fz: float = Vector2(x - fp.x, z - fp.y).length()
+		if d_fz < out:
+			flat_mask = minf(flat_mask, clampf((d_fz - inn) / maxf(0.1, out - inn), 0.0, 1.0))
+
+	# Rolling outer meadow bluffs & ridges (0.55m -> 3.60m)
+	var ridge_band: float = smoothstep(22.5, 30.5, dv) * (1.0 - smoothstep(38.5, 43.2, dv))
+	var wave_h: float = (
+		sin(dx * 0.14 + float(num_id) * 1.1) * cos(dz * 0.13 - float(num_id) * 0.7) * 1.18
+		+ cos((dx - dz) * 0.095 + float(num_id) * 0.5) * 0.85
+		+ 1.38
+	)
+	var back_bluff: float = smoothstep(14.0, 31.0, along_c) * (1.0 - smoothstep(37.0, 42.8, dv)) * 1.42
+	var bluff_h: float = clampf(maxf(0.0, wave_h * ridge_band + back_bluff), 0.0, 3.05) * flat_mask * (1.0 - causeway_keep)
+
+	var h: float = 0.55 + bluff_h
+
+	# Smooth sandy beach dipping cleanly beneath ocean water (-1.55m)
+	var beach_start: float = lerpf(42.5, 45.2, causeway_keep)
+	var beach_end: float = lerpf(48.5, 49.4, causeway_keep)
+	if dv > beach_start:
+		var bt: float = smoothstep(beach_start, beach_end, dv)
+		h = lerpf(h, -1.55, bt)
+	return h
+
+
 func _sample_terrain_base_height(x: float, z: float) -> float:
-	for rm in realms:
-		var cx: float = float(rm["center_x"])
-		var cz: float = float(rm["center_z"])
-		var dv: float = Vector2(x - cx, z - cz).length()
-		if dv <= 37.5:
-			if dv <= 34.5:
-				return 0.55
-			var rt: float = clampf((dv - 34.5) / 3.0, 0.0, 1.0)
-			return lerpf(0.55, -0.35, rt * rt * (3.0 - 2.0 * rt))
-		if bool(rm.get("unlocked", false)) or bool(_unlocked_realms.get(str(rm["id"]), false)):
-			var sin_a: float = sin(float(rm["angle_rad"]))
-			var cos_a: float = cos(float(rm["angle_rad"]))
-			var along: float = x * sin_a + z * cos_a
-			var across: float = -x * cos_a + z * sin_a
-			var b0: float = float(rm["bridge_start_r"])
-			var b1: float = float(rm["bridge_end_r"])
-			if along >= b0 - 0.8 and along <= b1 + 0.8 and absf(across) <= 4.35:
-				var bu: float = clampf((along - b0) / maxf(1.0, b1 - b0), 0.0, 1.0)
-				return 0.45 + sin(bu * PI) * 0.85
-	var r: float = sqrt(x * x + z * z)
-	# Beach & ocean slope outside 86m
+	var r2: float = x * x + z * z
+	if r2 >= 6972.25: # r >= 83.5m
+		for rm in realms:
+			var cx: float = float(rm["center_x"])
+			var cz: float = float(rm["center_z"])
+			var dx: float = x - cx
+			var dz: float = z - cz
+			var sat_h: float = -999.0
+			if dx * dx + dz * dz <= 50.5 * 50.5:
+				sat_h = _sample_satellite_terrain_height(x, z, rm)
+			if bool(rm.get("unlocked", false)) or bool(_unlocked_realms.get(str(rm["id"]), false)):
+				var sin_a: float = float(rm["sin_a"])
+				var cos_a: float = float(rm["cos_a"])
+				var along: float = x * sin_a + z * cos_a
+				var across: float = -x * cos_a + z * sin_a
+				var b0: float = float(rm["bridge_start_r"])
+				var b1: float = float(rm["bridge_end_r"])
+				if along >= b0 - 1.2 and along <= b1 + 1.8 and absf(across) <= 4.35:
+					var bu: float = clampf((along - b0) / maxf(1.0, b1 - b0), 0.0, 1.0)
+					var br_h: float = 0.25 * (1.0 - bu) + 0.55 * bu + sin(bu * PI) * 1.45
+					if br_h > sat_h:
+						sat_h = br_h
+			if sat_h > -900.0:
+				return sat_h
+
+	var r: float = sqrt(r2)
 	if r > 86.0:
 		var beach_t: float = clampf((r - 86.0) / 18.0, 0.0, 1.0)
 		return lerpf(0.0, -1.75, beach_t * beach_t * (3.0 - 2.0 * beach_t))
 
-	# Compute flatness factor so central plaza, crosspaths, ring road, NPCs, chests, weight pads, & ramps sit cleanly at y=0
-	var flat_dist: float = 0.0
-	if r < 38.0:
-		flat_dist = 0.0
-	else:
-		flat_dist = 1.0
+	var flat_dist: float = 0.0 if r < 38.0 else 1.0
 
-	# Ring road band
 	var d_ring: float = absf(r - RING_RADIUS)
 	if d_ring < 10.5:
 		flat_dist = minf(flat_dist, clampf((d_ring - 6.0) / 4.5, 0.0, 1.0))
 
-	# N-S and E-W crosspaths
 	if absf(x) < 9.0 and z >= -82.0 and z <= 74.0:
 		flat_dist = minf(flat_dist, clampf((absf(x) - 5.0) / 4.0, 0.0, 1.0))
 	if absf(z) < 9.0 and absf(x) <= 66.0:
 		flat_dist = minf(flat_dist, clampf((absf(z) - 5.0) / 4.0, 0.0, 1.0))
 
-	# Keep Arrival Meadow, Morph Pad, NPCs, Chests, Weight Pads, and Ramps level (~0.0)
 	var arr_d: float = Vector2(x - 1.6, z - 56.0).length()
 	if arr_d < 10.0:
 		flat_dist = minf(flat_dist, clampf((arr_d - 6.0) / 4.0, 0.0, 1.0))
@@ -467,12 +716,13 @@ func _sample_terrain_base_height(x: float, z: float) -> float:
 		if dw < 8.5:
 			flat_dist = minf(flat_dist, clampf((dw - 5.0) / 3.5, 0.0, 1.0))
 	for rcfg in ramps:
+		if rcfg.has("realm_id"):
+			continue
 		var rc: Vector3 = rcfg["center"] as Vector3
 		var dr: float = Vector2(x - rc.x, z - rc.z).length()
 		if dr < 10.5:
 			flat_dist = minf(flat_dist, clampf((dr - 6.0) / 4.5, 0.0, 1.0))
 
-	# Taper hills down smoothly before beach
 	var outer_taper: float = 1.0 - smoothstep(76.0, 86.5, r)
 	var outer_boost: float = smoothstep(58.0, 74.0, r)
 	var hill_raw: float = (
@@ -481,7 +731,6 @@ func _sample_terrain_base_height(x: float, z: float) -> float:
 		+ 1.15
 	) * (0.75 + 0.85 * outer_boost)
 
-	# NE Rocket Ridge bluff & NW Rainbow Overlook + Waterfall Cliff bluff
 	var ne_d: float = Vector2(x - 71.0, z + 67.0).length()
 	var ne_bluff: float = (1.0 - smoothstep(6.0, 21.0, ne_d)) * 7.2
 	var nw_d: float = Vector2(x + 70.0, z + 68.0).length()
@@ -491,7 +740,6 @@ func _sample_terrain_base_height(x: float, z: float) -> float:
 
 	var h: float = maxf(0.0, hill_raw + ne_bluff + nw_bluff + wf_bluff) * flat_dist * outer_taper
 
-	# Carve Winding Sparkle Brook channel (keeping bridge approaches flush)
 	var bs: Dictionary = _brook_sample(x, z)
 	var bd: float = float(bs["dist"])
 	if bd < 3.6 and r <= 87.0:
@@ -504,31 +752,36 @@ func sample_ground_height(x: float, z: float) -> float:
 	var h: float = _sample_terrain_base_height(x, z)
 	for rcfg in ramps:
 		var center: Vector3 = rcfg["center"] as Vector3
+		var dx: float = x - center.x
+		var dz: float = z - center.z
+		if dx * dx + dz * dz > 100.0:
+			continue
 		var fwd: Vector3 = rcfg["fwd"] as Vector3
 		var right: Vector3 = rcfg["right"] as Vector3
 		var hw: float = float(rcfg["half_w"])
 		var hl: float = float(rcfg["half_len"])
 		var rh: float = float(rcfg["height"])
-		var rel_x: float = x - center.x
-		var rel_z: float = z - center.z
-		var lx: float = rel_x * right.x + rel_z * right.z
-		var lz: float = rel_x * fwd.x + rel_z * fwd.z
+		var base_y: float = float(rcfg.get("base_y", 0.0))
+		var lx: float = dx * right.x + dz * right.z
+		var lz: float = dx * fwd.x + dz * fwd.z
 		if absf(lx) <= hw and lz >= -hl and lz <= hl:
 			var u: float = clampf((lz + hl) / (hl * 2.0), 0.0, 1.0)
-			var ramp_y: float = u * u * rh
+			var ramp_y: float = base_y + u * u * rh
 			if ramp_y > h:
 				h = ramp_y
 	for bcfg in _bridges:
 		if not bool(bcfg.get("enabled", false)):
 			continue
 		var center_b: Vector3 = bcfg["center"] as Vector3
+		var rel_bx: float = x - center_b.x
+		var rel_bz: float = z - center_b.z
+		if rel_bx * rel_bx + rel_bz * rel_bz > 144.0:
+			continue
 		var fwd_b: Vector3 = bcfg["fwd"] as Vector3
 		var right_b: Vector3 = bcfg["right"] as Vector3
 		var hw_b: float = float(bcfg["half_w"])
 		var hl_b: float = float(bcfg["half_len"])
 		var ah_b: float = float(bcfg["arch_h"])
-		var rel_bx: float = x - center_b.x
-		var rel_bz: float = z - center_b.z
 		var lbx: float = rel_bx * right_b.x + rel_bz * right_b.z
 		var lbz: float = rel_bx * fwd_b.x + rel_bz * fwd_b.z
 		if absf(lbx) <= hw_b and absf(lbz) <= hl_b:
@@ -544,12 +797,14 @@ func check_ramp_boost(x: float, z: float, move_dir: Vector3, speed: float) -> Di
 		return {"at_lip": false, "dir": Vector3.ZERO}
 	for rcfg in ramps:
 		var center: Vector3 = rcfg["center"] as Vector3
+		var rel_x: float = x - center.x
+		var rel_z: float = z - center.z
+		if rel_x * rel_x + rel_z * rel_z > 81.0:
+			continue
 		var fwd: Vector3 = rcfg["fwd"] as Vector3
 		var right: Vector3 = rcfg["right"] as Vector3
 		var hw: float = float(rcfg["half_w"])
 		var hl: float = float(rcfg["half_len"])
-		var rel_x: float = x - center.x
-		var rel_z: float = z - center.z
 		var lx: float = rel_x * right.x + rel_z * right.z
 		var lz: float = rel_x * fwd.x + rel_z * fwd.z
 		if absf(lx) <= hw + 0.4 and lz >= hl - 1.35 and lz <= hl + 0.65:
@@ -564,8 +819,8 @@ func get_biome_name(x: float, z: float) -> String:
 		var cz: float = float(rm["center_z"])
 		if Vector2(x - cx, z - cz).length() <= float(rm["island_radius"]) + 1.5:
 			return str(rm["name"])
-		var sin_a: float = sin(float(rm["angle_rad"]))
-		var cos_a: float = cos(float(rm["angle_rad"]))
+		var sin_a: float = float(rm["sin_a"])
+		var cos_a: float = float(rm["cos_a"])
 		var along: float = x * sin_a + z * cos_a
 		var across: float = -x * cos_a + z * sin_a
 		if along >= float(rm["bridge_start_r"]) - 1.0 and along <= float(rm["bridge_end_r"]) + 1.0 and absf(across) <= 5.0:
@@ -615,7 +870,7 @@ func get_rank_title(level: int) -> String:
 
 
 # ---------------------------------------------------------------------------
-# Terrain, Water, Cobblestone Roads & Ramps
+# PBR Textures, GLB Models & MultiMesh Batching Helpers
 # ---------------------------------------------------------------------------
 
 func _get_pbr_tex(surface: String, kind: String) -> Texture2D:
@@ -630,6 +885,295 @@ func _get_pbr_tex(surface: String, kind: String) -> Texture2D:
 			return res as Texture2D
 	return null
 
+
+func _load_glb_scene(model_key: String) -> PackedScene:
+	if _glb_scene_cache.has(model_key):
+		return _glb_scene_cache[model_key] as PackedScene
+	var path := "res://assets/models/%s.glb" % model_key
+	if ResourceLoader.exists(path):
+		var scene_res: Variant = ResourceLoader.load(path)
+		if scene_res is PackedScene:
+			_glb_scene_cache[model_key] = scene_res
+			return scene_res as PackedScene
+	return null
+
+
+func _get_glb_parts(model_key: String) -> Array[Dictionary]:
+	if _glb_parts_cache.has(model_key):
+		return _glb_parts_cache[model_key]
+	var parts: Array[Dictionary] = []
+	var scene_res: PackedScene = _load_glb_scene(model_key)
+	if scene_res != null:
+		var inst: Node = scene_res.instantiate()
+		_collect_mesh_parts(inst, Transform3D.IDENTITY, parts)
+		inst.free()
+	_glb_parts_cache[model_key] = parts
+	return parts
+
+
+func _collect_mesh_parts(node: Node, parent_xform: Transform3D, out_parts: Array[Dictionary]) -> void:
+	var xform := parent_xform
+	if node is Node3D:
+		xform = parent_xform * (node as Node3D).transform
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.mesh != null:
+			var mat_name: String = ""
+			var surf_mat: Material = mi.get_active_material(0)
+			if surf_mat != null:
+				mat_name = surf_mat.resource_name
+			out_parts.append({
+				"name": mi.name,
+				"mesh": mi.mesh,
+				"xform": xform,
+				"mat_name": mat_name,
+			})
+	for child in node.get_children():
+		_collect_mesh_parts(child, xform, out_parts)
+
+
+func _instantiate_glb_model(model_key: String, material_overrides: Dictionary = {}) -> Node3D:
+	var scene_res: PackedScene = _load_glb_scene(model_key)
+	if scene_res == null:
+		return null
+	var inst := scene_res.instantiate() as Node3D
+	if inst == null:
+		return null
+	_apply_glb_material_overrides(inst, material_overrides)
+	return inst
+
+
+func _apply_glb_material_overrides(node: Node, overrides: Dictionary) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		if mi.mesh != null and not overrides.is_empty():
+			if overrides.has(mi.name):
+				mi.material_override = overrides[mi.name]
+			else:
+				for s_idx in range(mi.mesh.get_surface_count()):
+					var mat: Material = mi.get_active_material(s_idx)
+					var mat_name := ""
+					if mat != null:
+						mat_name = mat.resource_name
+					if overrides.has(mat_name):
+						mi.set_surface_override_material(s_idx, overrides[mat_name])
+					elif overrides.has("*"):
+						mi.set_surface_override_material(s_idx, overrides["*"])
+	for child in node.get_children():
+		_apply_glb_material_overrides(child, overrides)
+
+
+func _compute_node_aabb(node: Node3D) -> AABB:
+	var combined := AABB()
+	var has_box := false
+	var stack: Array = [[node, Transform3D.IDENTITY]]
+	while not stack.is_empty():
+		var pair: Array = stack.pop_back()
+		var cur: Node = pair[0]
+		var xf: Transform3D = pair[1]
+		if cur is Node3D and cur != node:
+			xf = xf * (cur as Node3D).transform
+		if cur is MeshInstance3D:
+			var mi := cur as MeshInstance3D
+			if mi.mesh != null:
+				var local_bb: AABB = mi.mesh.get_aabb()
+				var world_bb: AABB = xf * local_bb
+				if not has_box:
+					combined = world_bb
+					has_box = true
+				else:
+					combined = combined.merge(world_bb)
+		for child in cur.get_children():
+			stack.append([child, xf])
+	return combined
+
+
+func _add_mm_batch(
+	batch_name: String,
+	mesh: Mesh,
+	mat: Material,
+	xforms: Array[Transform3D],
+	colors: Array[Color],
+	sub_xform: Transform3D,
+	parent_node: Node3D = null,
+	cast_shadows: bool = true
+) -> MultiMeshInstance3D:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	if not colors.is_empty():
+		mm.use_colors = true
+	mm.mesh = mesh
+	mm.instance_count = xforms.size()
+	for i in range(xforms.size()):
+		mm.set_instance_transform(i, xforms[i] * sub_xform)
+		if not colors.is_empty():
+			mm.set_instance_color(i, colors[i])
+	var mmi := MultiMeshInstance3D.new()
+	mmi.name = batch_name
+	mmi.multimesh = mm
+	if mat != null:
+		mmi.material_override = mat
+	if not cast_shadows:
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var target_parent: Node3D = parent_node if is_instance_valid(parent_node) else _world_root
+	target_parent.add_child(mmi)
+	return mmi
+
+
+func _spawn_glb_multimesh(
+	batch_name: String,
+	model_key: String,
+	xforms: Array[Transform3D],
+	part_materials: Dictionary = {},
+	colors_by_part: Dictionary = {},
+	parent_node: Node3D = null,
+	cast_shadows: bool = true
+) -> Array[MultiMeshInstance3D]:
+	var created: Array[MultiMeshInstance3D] = []
+	if xforms.is_empty():
+		return created
+	var parts: Array[Dictionary] = _get_glb_parts(model_key)
+	var empty_cols: Array[Color] = []
+	for part in parts:
+		var pname: String = str(part["name"])
+		var mname: String = str(part.get("mat_name", ""))
+		var mesh_res: Mesh = part["mesh"] as Mesh
+		var mat: Material = null
+		if part_materials.has(pname):
+			mat = part_materials[pname] as Material
+		elif part_materials.has(mname):
+			mat = part_materials[mname] as Material
+		elif part_materials.has("*"):
+			mat = part_materials["*"] as Material
+		elif mesh_res != null and mesh_res.get_surface_count() > 0:
+			mat = mesh_res.surface_get_material(0)
+
+		var cols: Array[Color] = empty_cols
+		if colors_by_part.has(pname):
+			cols = colors_by_part[pname] as Array[Color]
+		elif colors_by_part.has(mname):
+			cols = colors_by_part[mname] as Array[Color]
+		elif colors_by_part.has("*"):
+			cols = colors_by_part["*"] as Array[Color]
+
+		var mmi: MultiMeshInstance3D = _add_mm_batch(
+			"%s_%s" % [batch_name, pname],
+			mesh_res,
+			mat,
+			xforms,
+			cols,
+			part["xform"] as Transform3D,
+			parent_node,
+			cast_shadows
+		)
+		created.append(mmi)
+	return created
+
+
+func _make_tree_trunk_material() -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color("#8D5B3E")
+	mat.roughness = 0.78
+	var w_alb: Texture2D = _get_pbr_tex("wood", "albedo")
+	var w_nrm: Texture2D = _get_pbr_tex("wood", "normal")
+	if w_alb != null:
+		mat.albedo_texture = w_alb
+	if w_nrm != null:
+		mat.normal_enabled = true
+		mat.normal_texture = w_nrm
+		mat.normal_scale = 0.65
+	return mat
+
+
+func _make_tree_canopy_material() -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color("#FFFFFF")
+	mat.vertex_color_use_as_albedo = true
+	mat.roughness = 0.58
+	return mat
+
+
+func _make_rock_pbr_material(tint: Color = Color("#8A96A8")) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = tint
+	mat.roughness = 0.84
+	var r_alb: Texture2D = _get_pbr_tex("rock", "albedo")
+	var r_nrm: Texture2D = _get_pbr_tex("rock", "normal")
+	var r_rgh: Texture2D = _get_pbr_tex("rock", "roughness")
+	if r_alb != null:
+		mat.albedo_texture = r_alb
+	if r_nrm != null:
+		mat.normal_enabled = true
+		mat.normal_texture = r_nrm
+		mat.normal_scale = 0.85
+	if r_rgh != null:
+		mat.roughness_texture = r_rgh
+	mat.uv1_scale = Vector3(0.45, 0.45, 0.45)
+	mat.uv1_triplanar = true
+	mat.uv1_world_triplanar = true
+	return mat
+
+
+func _make_lantern_post_with_light(accent_col: Color, add_omni: bool = true) -> Node3D:
+	var globe_mat := StandardMaterial3D.new()
+	globe_mat.albedo_color = Color("#FFFBEB")
+	globe_mat.emission_enabled = true
+	globe_mat.emission = Color("#FDE68A").lerp(accent_col, 0.22)
+	globe_mat.emission_energy_multiplier = 2.4
+	globe_mat.roughness = 0.12
+
+	var frame_mat := StandardMaterial3D.new()
+	frame_mat.albedo_color = Color("#1E293B")
+	frame_mat.metallic = 0.45
+	frame_mat.roughness = 0.42
+
+	var stone_mat: StandardMaterial3D = _make_cobble_material(Color("#E2E8F0"))
+
+	var post: Node3D = _instantiate_glb_model("realm_lantern_post", {
+		"Mat_Stone": stone_mat,
+		"Mat_Frame": frame_mat,
+		"Mat_Headlight": globe_mat,
+	})
+	if post == null:
+		post = Node3D.new()
+		var pole := MeshInstance3D.new()
+		var pm := CylinderMesh.new()
+		pm.top_radius = 0.1
+		pm.bottom_radius = 0.14
+		pm.height = 3.2
+		pole.mesh = pm
+		pole.material_override = frame_mat
+		pole.position.y = 1.6
+		post.add_child(pole)
+		var bulb := MeshInstance3D.new()
+		var bm := SphereMesh.new()
+		bm.radius = 0.24
+		bm.height = 0.48
+		bulb.mesh = bm
+		bulb.material_override = globe_mat
+		bulb.position = Vector3(0.0, 2.75, 0.96)
+		post.add_child(bulb)
+
+	if add_omni:
+		var omni := OmniLight3D.new()
+		omni.name = "LanternLight"
+		omni.position = Vector3(0.0, 2.74, 0.96)
+		omni.light_color = Color("#FDE68A").lerp(accent_col, 0.18)
+		omni.light_energy = 1.65
+		omni.omni_range = 14.5
+		omni.omni_attenuation = 1.35
+		omni.shadow_enabled = false
+		omni.distance_fade_enabled = true
+		omni.distance_fade_begin = 55.0
+		omni.distance_fade_length = 20.0
+		post.add_child(omni)
+	return post
+
+
+# ---------------------------------------------------------------------------
+# Terrain, Archipelago Ocean Lagoon, Sparkle Brook, Roads & Ramps
+# ---------------------------------------------------------------------------
 
 func _build_island_terrain() -> void:
 	var grid_n: int = 116
@@ -689,16 +1233,15 @@ func _build_island_terrain() -> void:
 
 func _terrain_biome_color(x: float, z: float, h: float) -> Color:
 	var r: float = sqrt(x * x + z * z)
-	# Beach sand past 85m & sandy riverbed along Sparkle Brook
 	var sand_col := Color("#F6D57E")
 	var pebble_col := Color("#C9B99B")
 	var grass_col := Color("#5CC759")
 	if x < -15.0 and z > -25.0:
-		grass_col = grass_col.lerp(Color("#4CC2A8"), 0.28) # Starlight teal meadow
+		grass_col = grass_col.lerp(Color("#4CC2A8"), 0.28)
 	elif x > 18.0 and z < -18.0:
-		grass_col = grass_col.lerp(Color("#E0A95C"), 0.34) # Rocket warm savanna
+		grass_col = grass_col.lerp(Color("#E0A95C"), 0.34)
 	elif x < -12.0 and z < -28.0:
-		grass_col = grass_col.lerp(Color("#69D164"), 0.35) # Rainbow emerald highlands
+		grass_col = grass_col.lerp(Color("#69D164"), 0.35)
 
 	if h > 3.2:
 		var rock_t: float = clampf((h - 3.2) / 4.0, 0.0, 0.55)
@@ -716,11 +1259,34 @@ func _terrain_biome_color(x: float, z: float, h: float) -> Color:
 	return grass_col.lerp(sand_col, beach_t)
 
 
+func _get_realm_centers_array() -> PackedVector2Array:
+	var centers := PackedVector2Array()
+	if not realms.is_empty():
+		for i in range(mini(8, realms.size())):
+			var rm: Dictionary = realms[i]
+			centers.append(Vector2(float(rm["center_x"]), float(rm["center_z"])))
+	else:
+		for rdef in _get_realm_definitions():
+			var a: float = deg_to_rad(float(rdef["angle_deg"]))
+			centers.append(Vector2(snappedf(REALM_ORBIT_RADIUS * sin(a), 0.1), snappedf(REALM_ORBIT_RADIUS * cos(a), 0.1)))
+	while centers.size() < 8:
+		centers.append(Vector2(9999.0, 9999.0))
+	return centers
+
+
 func _make_terrain_material() -> Material:
+	if _terrain_shader_mat != null:
+		return _terrain_shader_mat
+
 	var g_alb: Texture2D = _get_pbr_tex("grass", "albedo")
 	var g_nrm: Texture2D = _get_pbr_tex("grass", "normal")
 	var g_rgh: Texture2D = _get_pbr_tex("grass", "roughness")
+	var r_alb: Texture2D = _get_pbr_tex("rock", "albedo")
+	var r_nrm: Texture2D = _get_pbr_tex("rock", "normal")
+	var r_rgh: Texture2D = _get_pbr_tex("rock", "roughness")
 	var s_alb: Texture2D = _get_pbr_tex("stone", "albedo")
+	var s_nrm: Texture2D = _get_pbr_tex("stone", "normal")
+	var s_rgh: Texture2D = _get_pbr_tex("stone", "roughness")
 
 	if g_alb != null and g_nrm != null:
 		var sh := Shader.new()
@@ -731,63 +1297,109 @@ render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_sc
 uniform sampler2D grass_alb : source_color, filter_linear_mipmap, repeat_enable;
 uniform sampler2D grass_nrm : hint_normal, filter_linear_mipmap, repeat_enable;
 uniform sampler2D grass_rgh : hint_default_white, filter_linear_mipmap, repeat_enable;
-uniform sampler2D sand_tex : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D rock_alb : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D rock_nrm : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform sampler2D rock_rgh : hint_default_white, filter_linear_mipmap, repeat_enable;
+uniform sampler2D stone_alb : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D stone_nrm : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform sampler2D stone_rgh : hint_default_white, filter_linear_mipmap, repeat_enable;
+uniform vec2 realm_centers[8];
 
 varying vec3 wpos;
+varying vec3 wnrm;
 
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wnrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 }
 
 void fragment() {
-	float r = length(wpos.xz);
-	float beach_mix = smoothstep(83.5, 89.5, r);
+	float r_hub = length(wpos.xz);
+	float min_sat = 9999.0;
+	for (int i = 0; i < 8; i++) {
+		min_sat = min(min_sat, length(wpos.xz - realm_centers[i]));
+	}
+	float is_sat = step(115.0, r_hub);
+	float hub_beach = smoothstep(83.5, 89.5, r_hub);
+	float sat_beach = smoothstep(44.5, 48.5, min_sat) * (1.0 - smoothstep(0.85, 1.9, wpos.y));
+	float beach_mix = mix(hub_beach, sat_beach, is_sat);
+
+	float slope = 1.0 - clamp(wnrm.y, 0.0, 1.0);
+	float high_rock = smoothstep(2.2, 3.4, wpos.y);
+	float slope_rock = smoothstep(0.18, 0.42, slope) * smoothstep(0.85, 1.55, wpos.y);
+	float rock_mix = clamp(max(high_rock, slope_rock) * (1.0 - beach_mix), 0.0, 1.0);
+
 	vec2 uv_g = wpos.xz * 0.095;
-	vec2 uv_s = wpos.xz * 0.14;
+	vec2 uv_r = wpos.xz * 0.115;
+	vec2 uv_s = wpos.xz * 0.145;
 
 	vec3 g_samp = texture(grass_alb, uv_g).rgb;
-	vec3 grass_col = COLOR.rgb * mix(0.84, 1.18, dot(g_samp, vec3(0.333)));
-	vec3 s_samp = texture(sand_tex, uv_s).rgb;
-	vec3 sand_col = COLOR.rgb * mix(0.90, 1.10, dot(s_samp, vec3(0.333)));
+	vec3 r_samp = texture(rock_alb, uv_r).rgb;
+	vec3 s_samp = texture(stone_alb, uv_s).rgb;
 
-	ALBEDO = mix(grass_col, sand_col, beach_mix);
-	NORMAL_MAP = mix(texture(grass_nrm, uv_g).rgb, vec3(0.5, 0.5, 1.0), beach_mix * 0.65);
-	NORMAL_MAP_DEPTH = mix(0.62, 0.25, beach_mix);
-	float gr = clamp(texture(grass_rgh, uv_g).r * 0.92, 0.58, 0.94);
-	ROUGHNESS = mix(gr, 0.86, beach_mix);
-	SPECULAR = 0.35;
+	vec3 vcol_lin = pow(clamp(COLOR.rgb, vec3(0.0), vec3(1.0)), vec3(2.2));
+	vec3 grass_tint = pow(vec3(0.76, 1.04, 0.72), vec3(2.2));
+	vec3 grass_pbr = g_samp * grass_tint;
+	vec3 grass_col = mix(grass_pbr, vcol_lin * mix(0.74, 1.14, dot(g_samp, vec3(0.333))), 0.42);
+	vec3 rock_col = mix(vcol_lin * 0.86, r_samp * pow(vec3(0.80, 0.84, 0.90), vec3(2.2)), 0.72);
+	vec3 sand_col = mix(vcol_lin, s_samp * pow(vec3(0.98, 0.86, 0.54), vec3(2.2)), 0.52);
+
+	vec3 col = mix(grass_col, rock_col, rock_mix);
+	col = mix(col, sand_col, beach_mix);
+
+	vec3 n_g = texture(grass_nrm, uv_g).rgb;
+	vec3 n_r = texture(rock_nrm, uv_r).rgb;
+	vec3 n_s = texture(stone_nrm, uv_s).rgb;
+	vec3 n_mix = mix(n_g, n_r, rock_mix);
+	n_mix = mix(n_mix, n_s, beach_mix * 0.72);
+
+	float rgh_g = clamp(texture(grass_rgh, uv_g).r * 0.92, 0.58, 0.94);
+	float rgh_r = clamp(texture(rock_rgh, uv_r).r * 0.95, 0.62, 0.94);
+	float rgh_s = clamp(texture(stone_rgh, uv_s).r * 0.90, 0.74, 0.92);
+
+	ALBEDO = col;
+	NORMAL_MAP = n_mix;
+	NORMAL_MAP_DEPTH = mix(mix(0.65, 0.95, rock_mix), 0.34, beach_mix);
+	ROUGHNESS = mix(mix(rgh_g, rgh_r, rock_mix), rgh_s, beach_mix);
+	SPECULAR = 0.30;
 }
 """
 		var smat := ShaderMaterial.new()
 		smat.shader = sh
 		smat.set_shader_parameter("grass_alb", g_alb)
 		smat.set_shader_parameter("grass_nrm", g_nrm)
-		if g_rgh != null:
-			smat.set_shader_parameter("grass_rgh", g_rgh)
-		if s_alb != null:
-			smat.set_shader_parameter("sand_tex", s_alb)
-		else:
-			smat.set_shader_parameter("sand_tex", g_alb)
+		smat.set_shader_parameter("grass_rgh", g_rgh if g_rgh != null else g_alb)
+		smat.set_shader_parameter("rock_alb", r_alb if r_alb != null else g_alb)
+		smat.set_shader_parameter("rock_nrm", r_nrm if r_nrm != null else g_nrm)
+		smat.set_shader_parameter("rock_rgh", r_rgh if r_rgh != null else (g_rgh if g_rgh != null else g_alb))
+		smat.set_shader_parameter("stone_alb", s_alb if s_alb != null else g_alb)
+		smat.set_shader_parameter("stone_nrm", s_nrm if s_nrm != null else g_nrm)
+		smat.set_shader_parameter("stone_rgh", s_rgh if s_rgh != null else (g_rgh if g_rgh != null else g_alb))
+		smat.set_shader_parameter("realm_centers", _get_realm_centers_array())
+		_terrain_shader_mat = smat
 		return smat
 
 	var fb := StandardMaterial3D.new()
 	fb.vertex_color_use_as_albedo = true
+	fb.vertex_color_is_srgb = true
 	fb.roughness = 0.86
 	fb.specular = 0.28
+	_terrain_shader_mat = fb
 	return fb
 
 
 func _build_ocean_water() -> void:
 	var plane := PlaneMesh.new()
-	plane.size = Vector2(920.0, 920.0)
-	plane.subdivide_width = 72
-	plane.subdivide_depth = 72
+	plane.size = Vector2(1050.0, 1050.0)
+	plane.subdivide_width = 112
+	plane.subdivide_depth = 112
 
 	var sh := Shader.new()
 	sh.code = """
 shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_schlick_ggx;
 
+uniform vec2 realm_centers[8];
 varying vec3 wpos;
 
 float hash21(vec2 p) {
@@ -807,26 +1419,35 @@ float noise2(vec2 p) {
 
 void vertex() {
 	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	float wave = sin(wp.x * 0.18 + TIME * 1.9) * 0.08 + cos(wp.z * 0.16 - TIME * 1.5) * 0.08;
+	float wave = sin(wp.x * 0.16 + TIME * 1.9) * 0.08 + cos(wp.z * 0.15 - TIME * 1.5) * 0.08;
 	VERTEX.y += wave;
 	wpos = wp;
 }
 
 void fragment() {
-	float r = length(wpos.xz);
+	float d_hub = length(wpos.xz) - 93.8;
+	float min_sat_d = 9999.0;
+	for (int i = 0; i < 8; i++) {
+		min_sat_d = min(min_sat_d, length(wpos.xz - realm_centers[i]) - 45.8);
+	}
+	float min_dist_to_any_island = min(d_hub, min_sat_d);
+
 	float t = TIME * 0.55;
 	float n1 = noise2(wpos.xz * 0.14 + vec2(t, t * 0.6));
 	float n2 = noise2(wpos.xz * 0.24 - vec2(t * 0.7, t * 0.9));
-	float caustic = smoothstep(0.56, 0.88, n1 * 0.55 + n2 * 0.50);
+	float caustic = smoothstep(0.55, 0.88, n1 * 0.55 + n2 * 0.50);
 
-	vec3 deep_cobalt = vec3(0.020, 0.44, 0.80);
-	vec3 shallow_turq = vec3(0.14, 0.78, 0.86);
-	float shallow_t = 1.0 - smoothstep(92.0, 118.0, r);
-	vec3 col = mix(deep_cobalt, shallow_turq, clamp(shallow_t * 0.82 + n1 * 0.16, 0.0, 1.0));
-	col = mix(col, vec3(0.92, 0.98, 1.0), caustic * 0.25);
+	vec3 deep_cobalt = vec3(0.020, 0.43, 0.80);
+	vec3 shallow_turq = vec3(0.14, 0.80, 0.88);
+	float shallow_t = 1.0 - smoothstep(-1.0, 26.0, min_dist_to_any_island);
+	vec3 col = mix(deep_cobalt, shallow_turq, clamp(shallow_t * 0.85 + n1 * 0.14, 0.0, 1.0));
+	col = mix(col, vec3(0.92, 0.98, 1.0), caustic * (0.24 + shallow_t * 0.22));
 
-	float shore_band = 1.0 - smoothstep(0.0, 3.6, abs(r - 94.8 + sin(atan(wpos.z, wpos.x) * 14.0 + TIME * 2.2) * 0.85));
-	col = mix(col, vec3(0.95, 0.99, 1.0), shore_band * 0.82);
+	float surf_noise = sin(wpos.x * 0.34 - TIME * 1.9) * cos(wpos.z * 0.34 + TIME * 1.6) * 0.72;
+	float shore_band = 1.0 - smoothstep(0.0, 2.8, abs(min_dist_to_any_island - 0.85 + surf_noise));
+	float wave_ripple = 1.0 - smoothstep(0.0, 1.35, abs(fract(min_dist_to_any_island * 0.20 - TIME * 0.34) - 0.5) * 4.4);
+	float foam = max(shore_band * 0.88, wave_ripple * shallow_t * 0.46);
+	col = mix(col, vec3(0.95, 0.99, 1.0), foam);
 
 	float eps = 0.25;
 	float h0 = noise2(wpos.xz * 0.35 + vec2(t * 1.4, -t * 0.8));
@@ -837,14 +1458,15 @@ void fragment() {
 	NORMAL_MAP = n_tan * 0.5 + 0.5;
 	NORMAL_MAP_DEPTH = 0.42;
 	ALBEDO = col;
-	ROUGHNESS = mix(0.07, 0.35, shore_band);
+	ROUGHNESS = mix(0.07, 0.36, foam);
 	METALLIC = 0.06;
 	SPECULAR = 0.92;
-	EMISSION = shallow_turq * (caustic * 0.18 + shallow_t * 0.08);
+	EMISSION = shallow_turq * (caustic * 0.18 + shallow_t * 0.10);
 }
 """
 	var mat := ShaderMaterial.new()
 	mat.shader = sh
+	mat.set_shader_parameter("realm_centers", _get_realm_centers_array())
 
 	var mi := MeshInstance3D.new()
 	mi.name = "OceanWater"
@@ -853,28 +1475,6 @@ void fragment() {
 	mi.position = Vector3(0.0, WATER_Y, 0.0)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_world_root.add_child(mi)
-
-	# Coastal shoreline foam ring
-	var foam_m := TorusMesh.new()
-	foam_m.inner_radius = 93.4
-	foam_m.outer_radius = 96.2
-	foam_m.rings = 72
-	foam_m.ring_segments = 8
-	var foam_mat := StandardMaterial3D.new()
-	foam_mat.albedo_color = Color(0.95, 0.99, 1.0, 0.56)
-	foam_mat.emission_enabled = true
-	foam_mat.emission = Color("#E0F7FA")
-	foam_mat.emission_energy_multiplier = 0.55
-	foam_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	foam_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	var foam_mi := MeshInstance3D.new()
-	foam_mi.name = "ShorelineFoamRing"
-	foam_mi.mesh = foam_m
-	foam_mi.material_override = foam_mat
-	foam_mi.scale = Vector3(1.0, 0.14, 1.0)
-	foam_mi.position = Vector3(0.0, WATER_Y + 0.08, 0.0)
-	foam_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_world_root.add_child(foam_mi)
 
 
 func _build_sparkle_brook() -> void:
@@ -958,37 +1558,30 @@ func _build_waterfall_cliff() -> void:
 	wf_root.position = Vector3(-34.0, 0.0, -82.5)
 	_world_root.add_child(wf_root)
 
-	var rock_mat := StandardMaterial3D.new()
-	rock_mat.albedo_color = Color("#7C8B9E")
-	rock_mat.roughness = 0.85
-	var r_alb: Texture2D = _get_pbr_tex("rock", "albedo")
-	var r_nrm: Texture2D = _get_pbr_tex("rock", "normal")
-	if r_alb != null:
-		rock_mat.albedo_texture = r_alb
-	if r_nrm != null:
-		rock_mat.normal_enabled = true
-		rock_mat.normal_texture = r_nrm
-	rock_mat.uv1_triplanar = true
-	rock_mat.uv1_world_triplanar = true
+	var wf_glb := _instantiate_glb_model("waterfall_cliff", {
+		"Mat_Rock": _make_rock_pbr_material(Color("#7C8B9E")),
+		"Mat_Stone": _make_cobble_material(Color("#CBD5E1")),
+	})
+	if wf_glb != null:
+		wf_glb.scale = Vector3(1.15, 1.05, 1.15)
+		wf_root.add_child(wf_glb)
+	else:
+		var rock_mat := _make_rock_pbr_material(Color("#7C8B9E"))
+		var rock_specs: Array[Dictionary] = [
+			{"pos": Vector3(-3.8, 3.6, -0.8), "sz": Vector3(5.2, 8.2, 4.6)},
+			{"pos": Vector3(3.8, 3.8, -0.8), "sz": Vector3(5.0, 8.6, 4.6)},
+			{"pos": Vector3(0.0, 4.2, -2.4), "sz": Vector3(7.6, 9.2, 4.2)},
+		]
+		for rs in rock_specs:
+			var blk := MeshInstance3D.new()
+			var bm := BoxMesh.new()
+			bm.size = rs["sz"] as Vector3
+			blk.mesh = bm
+			blk.material_override = rock_mat
+			blk.position = rs["pos"] as Vector3
+			wf_root.add_child(blk)
 
-	var rock_specs: Array[Dictionary] = [
-		{"pos": Vector3(-3.8, 3.6, -0.8), "sz": Vector3(5.2, 8.2, 4.6)},
-		{"pos": Vector3(3.8, 3.8, -0.8), "sz": Vector3(5.0, 8.6, 4.6)},
-		{"pos": Vector3(0.0, 4.2, -2.4), "sz": Vector3(7.6, 9.2, 4.2)},
-		{"pos": Vector3(-5.8, 2.0, 1.4), "sz": Vector3(3.6, 4.4, 3.6)},
-		{"pos": Vector3(5.8, 2.1, 1.4), "sz": Vector3(3.6, 4.6, 3.6)},
-	]
-	for rs in rock_specs:
-		var blk := MeshInstance3D.new()
-		var bm := BoxMesh.new()
-		bm.size = rs["sz"] as Vector3
-		blk.mesh = bm
-		blk.material_override = rock_mat
-		blk.position = rs["pos"] as Vector3
-		blk.rotation.y = 0.14
-		wf_root.add_child(blk)
-
-	# Animated waterfall curtain
+	# Animated waterfall curtain overlay for crisp flowing water
 	var wf_sh := Shader.new()
 	wf_sh.code = """
 shader_type spatial;
@@ -1000,22 +1593,20 @@ void fragment() {
 	float foam = smoothstep(0.70, 1.0, UV.y) + smoothstep(0.65, 0.98, streak) * 0.55;
 	vec3 col = mix(vec3(0.20, 0.78, 0.98), vec3(0.95, 0.99, 1.0), clamp(foam, 0.0, 1.0));
 	ALBEDO = col;
-	ALPHA = 0.88;
+	ALPHA = 0.82;
 }
 """
 	var wf_mat := ShaderMaterial.new()
 	wf_mat.shader = wf_sh
-
 	var wf_plane := PlaneMesh.new()
-	wf_plane.size = Vector2(4.2, 8.4)
+	wf_plane.size = Vector2(4.0, 8.2)
 	var wf_mi := MeshInstance3D.new()
 	wf_mi.mesh = wf_plane
 	wf_mi.material_override = wf_mat
-	wf_mi.position = Vector3(0.0, 4.1, 1.45)
+	wf_mi.position = Vector3(0.0, 4.2, 2.35)
 	wf_mi.rotation.x = PI * 0.5 - 0.14
 	wf_root.add_child(wf_mi)
 
-	# Plunge pool & mist foam ring
 	var pool_mat := StandardMaterial3D.new()
 	pool_mat.albedo_color = Color(0.24, 0.82, 0.98, 0.86)
 	pool_mat.emission_enabled = true
@@ -1031,22 +1622,6 @@ void fragment() {
 	pool_mi.material_override = pool_mat
 	pool_mi.position = Vector3(0.0, -0.14, 6.2)
 	wf_root.add_child(pool_mi)
-
-	var mist_mat := StandardMaterial3D.new()
-	mist_mat.albedo_color = Color(0.95, 0.99, 1.0, 0.62)
-	mist_mat.emission_enabled = true
-	mist_mat.emission = Color("#E0F2FE")
-	mist_mat.emission_energy_multiplier = 0.75
-	mist_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	for mi_i in range(5):
-		var puff := MeshInstance3D.new()
-		var sm := SphereMesh.new()
-		sm.radius = 0.95 + float(mi_i % 2) * 0.35
-		sm.height = sm.radius * 1.15
-		puff.mesh = sm
-		puff.material_override = mist_mat
-		puff.position = Vector3((float(mi_i) - 2.0) * 1.1, 0.25, 2.5 + float(mi_i % 2) * 0.55)
-		wf_root.add_child(puff)
 
 
 func _make_cobble_material(tint: Color = Color("#D8D0C2")) -> StandardMaterial3D:
@@ -1073,11 +1648,7 @@ func _make_cobble_material(tint: Color = Color("#D8D0C2")) -> StandardMaterial3D
 func _build_cobblestone_roads() -> void:
 	var road_mat: StandardMaterial3D = _make_cobble_material(Color("#DDD6C8"))
 	var plaza_mat: StandardMaterial3D = _make_cobble_material(Color("#EFE8D8"))
-	var curb_mat := StandardMaterial3D.new()
-	curb_mat.albedo_color = Color("#F5EFE6")
-	curb_mat.roughness = 0.55
 
-	# Ring road mesh (radius 54m, width 9.2m)
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var segs: int = 96
@@ -1104,7 +1675,6 @@ func _build_cobblestone_roads() -> void:
 	ring_mi.gi_mode = GeometryInstance3D.GI_MODE_STATIC
 	_world_root.add_child(ring_mi)
 
-	# Central Fountain Plaza disc & Morph Pad Plaza disc
 	var plaza_m := CylinderMesh.new()
 	plaza_m.top_radius = 15.5
 	plaza_m.bottom_radius = 16.0
@@ -1116,17 +1686,14 @@ func _build_cobblestone_roads() -> void:
 	plaza_mi.position = Vector3(0.0, 0.02, 0.0)
 	_world_root.add_child(plaza_mi)
 
-	# Crosspaths: N-S (-74..68) & E-W (-64..64)
-	_add_path_strip(Vector3(0.0, 0.0, -75.0), Vector3(0.0, 0.0, 68.0), 6.2, road_mat)
-	_add_path_strip(Vector3(-64.0, 0.0, 0.0), Vector3(64.0, 0.0, 0.0), 6.2, road_mat)
+	_add_path_strip(Vector3(0.0, 0.035, -75.0), Vector3(0.0, 0.035, 68.0), 6.2, road_mat)
+	_add_path_strip(Vector3(-64.0, 0.035, 0.0), Vector3(64.0, 0.035, 0.0), 6.2, road_mat)
 
-	# Cobblestone spurs out to each of the 8 NPC landmarks
 	for spec in NPC_SPECS:
 		var np: Vector3 = spec["pos"] as Vector3
 		var dir: Vector3 = Vector3(np.x, 0.0, np.z).normalized()
 		var ring_edge: Vector3 = dir * RING_RADIUS
-		_add_path_strip(ring_edge, np, 4.4, road_mat)
-		# Cozy round stone pad under each NPC
+		_add_path_strip(Vector3(ring_edge.x, 0.035, ring_edge.z), Vector3(np.x, 0.035, np.z), 4.4, road_mat)
 		var pad_m := CylinderMesh.new()
 		pad_m.top_radius = 4.6
 		pad_m.bottom_radius = 4.9
@@ -1138,12 +1705,12 @@ func _build_cobblestone_roads() -> void:
 		_world_root.add_child(pad_mi)
 
 
-func _add_path_strip(a: Vector3, b: Vector3, width: float, mat: Material) -> void:
+func _add_path_strip(a: Vector3, b: Vector3, width: float, mat: Material, parent_node: Node3D = null) -> void:
 	var delta := Vector3(b.x - a.x, 0.0, b.z - a.z)
 	var length: float = delta.length()
 	if length < 0.5:
 		return
-	var mid := Vector3((a.x + b.x) * 0.5, 0.035, (a.z + b.z) * 0.5)
+	var mid := Vector3((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, (a.z + b.z) * 0.5)
 	var bm := BoxMesh.new()
 	bm.size = Vector3(width, 0.06, length)
 	var mi := MeshInstance3D.new()
@@ -1152,7 +1719,8 @@ func _add_path_strip(a: Vector3, b: Vector3, width: float, mat: Material) -> voi
 	mi.position = mid
 	mi.rotation.y = atan2(delta.x, delta.z)
 	mi.gi_mode = GeometryInstance3D.GI_MODE_STATIC
-	_world_root.add_child(mi)
+	var target_parent: Node3D = parent_node if is_instance_valid(parent_node) else _world_root
+	target_parent.add_child(mi)
 
 
 func _build_bridges() -> void:
@@ -1225,7 +1793,6 @@ func _build_bridges() -> void:
 			plank.rotation.x = slope_ang
 			root.add_child(plank)
 
-		# Side posts & railings
 		for side_s in [-1.0, 1.0]:
 			var sx: float = side_s * (hw - 0.14)
 			for pi in range(5):
@@ -1251,16 +1818,9 @@ func _build_bridges() -> void:
 func _build_stunt_ramps() -> void:
 	var deck_mat := StandardMaterial3D.new()
 	deck_mat.albedo_color = Color("#FF9800")
-	deck_mat.roughness = 0.35
+	deck_mat.roughness = 0.32
 	deck_mat.clearcoat_enabled = true
-	deck_mat.clearcoat = 0.7
-
-	var side_mat := StandardMaterial3D.new()
-	side_mat.albedo_color = Color("#8D6E63")
-	side_mat.roughness = 0.75
-	var wood_alb: Texture2D = _get_pbr_tex("wood", "albedo")
-	if wood_alb != null:
-		side_mat.albedo_texture = wood_alb
+	deck_mat.clearcoat = 0.75
 
 	var glow_mat := StandardMaterial3D.new()
 	glow_mat.albedo_color = Color("#FACC15")
@@ -1270,13 +1830,14 @@ func _build_stunt_ramps() -> void:
 
 	for rcfg in ramps:
 		var center: Vector3 = rcfg["center"] as Vector3
+		var base_y: float = float(rcfg.get("base_y", 0.0))
 		var hw: float = float(rcfg["half_w"])
 		var hl: float = float(rcfg["half_len"])
 		var rh: float = float(rcfg["height"])
 		var yaw: float = float(rcfg["yaw"])
 
 		var ramp_node := Node3D.new()
-		ramp_node.position = center
+		ramp_node.position = Vector3(center.x, base_y, center.z)
 		ramp_node.rotation.y = yaw
 		_world_root.add_child(ramp_node)
 
@@ -1291,7 +1852,6 @@ func _build_stunt_ramps() -> void:
 			var y0: float = u0 * u0 * rh
 			var y1: float = u1 * u1 * rh
 
-			# Top deck
 			st.add_vertex(Vector3(-hw, y0, z0))
 			st.add_vertex(Vector3(hw, y0, z0))
 			st.add_vertex(Vector3(hw, y1, z1))
@@ -1299,7 +1859,6 @@ func _build_stunt_ramps() -> void:
 			st.add_vertex(Vector3(hw, y1, z1))
 			st.add_vertex(Vector3(-hw, y1, z1))
 
-			# Left & right side walls
 			st.add_vertex(Vector3(-hw, 0.0, z0))
 			st.add_vertex(Vector3(-hw, y0, z0))
 			st.add_vertex(Vector3(-hw, y1, z1))
@@ -1314,7 +1873,6 @@ func _build_stunt_ramps() -> void:
 			st.add_vertex(Vector3(hw, 0.0, z1))
 			st.add_vertex(Vector3(hw, y1, z1))
 
-		# Back vertical panel
 		st.add_vertex(Vector3(-hw, 0.0, hl))
 		st.add_vertex(Vector3(-hw, rh, hl))
 		st.add_vertex(Vector3(hw, rh, hl))
@@ -1328,7 +1886,6 @@ func _build_stunt_ramps() -> void:
 		mi.material_override = deck_mat
 		ramp_node.add_child(mi)
 
-		# Glowing chevron boost stripes & lip bar
 		for ci in range(3):
 			var u_c: float = 0.30 + float(ci) * 0.25
 			var z_c: float = lerpf(-hl, hl, u_c)
@@ -1344,7 +1901,7 @@ func _build_stunt_ramps() -> void:
 
 
 # ---------------------------------------------------------------------------
-# Scenic Landmarks & Props
+# Scenic Landmarks & Hub Props
 # ---------------------------------------------------------------------------
 
 func _build_golden_fountain() -> void:
@@ -1370,7 +1927,6 @@ func _build_golden_fountain() -> void:
 	pool_mat.emission = Color("#0284C7")
 	pool_mat.emission_energy_multiplier = 0.55
 
-	# Outer rim
 	var rim := MeshInstance3D.new()
 	var rm := TorusMesh.new()
 	rm.inner_radius = 4.0
@@ -1380,7 +1936,6 @@ func _build_golden_fountain() -> void:
 	rim.position.y = 0.42
 	f_root.add_child(rim)
 
-	# Water pool disc
 	var pool := MeshInstance3D.new()
 	var pm := CylinderMesh.new()
 	pm.top_radius = 4.3
@@ -1391,7 +1946,6 @@ func _build_golden_fountain() -> void:
 	pool.position.y = 0.30
 	f_root.add_child(pool)
 
-	# Tiered golden central column
 	var col_m := CylinderMesh.new()
 	col_m.top_radius = 0.75
 	col_m.bottom_radius = 1.25
@@ -1412,7 +1966,6 @@ func _build_golden_fountain() -> void:
 	bowl.position.y = 2.55
 	f_root.add_child(bowl)
 
-	# Swirling Crystal Ring & Floating Prism
 	_fountain_crystal = Node3D.new()
 	_fountain_crystal.position = Vector3(0.0, 4.35, 0.0)
 	f_root.add_child(_fountain_crystal)
@@ -1441,6 +1994,14 @@ func _build_golden_fountain() -> void:
 	gem.material_override = crystal_mat
 	gem.rotation = Vector3(0.7, 0.6, 0.7)
 	_fountain_crystal.add_child(gem)
+
+	# 4 Cozy Forward+ Plaza Lantern Posts flanking Fountain Plaza
+	for li in range(4):
+		var la: float = float(li) * PI * 0.5 + PI * 0.25
+		var lpost := _make_lantern_post_with_light(Color("#FACC15"), true)
+		lpost.position = Vector3(cos(la) * 14.2, 0.0, sin(la) * 14.2)
+		lpost.rotation.y = atan2(-cos(la), -sin(la))
+		_world_root.add_child(lpost)
 
 
 func _build_morph_pad() -> void:
@@ -1525,41 +2086,30 @@ func _build_landmarks() -> void:
 	arch_root.rotation.y = 0.65
 	_world_root.add_child(arch_root)
 
-	var cloud_mat := StandardMaterial3D.new()
-	cloud_mat.albedo_color = Color("#FFFFFF")
-	cloud_mat.roughness = 0.6
-	for side in [-1.0, 1.0]:
-		for s_i in range(3):
-			var puff := MeshInstance3D.new()
-			var sm := SphereMesh.new()
-			sm.radius = 1.65 - float(s_i) * 0.24
-			sm.height = sm.radius * 1.4
-			puff.mesh = sm
-			puff.material_override = cloud_mat
-			puff.position = Vector3(side * 5.8 + float(s_i - 1) * 0.9, 1.1, float(s_i % 2) * 0.6)
-			arch_root.add_child(puff)
+	var rb_glb := _instantiate_glb_model("rainbow_arch_prop")
+	if rb_glb != null:
+		rb_glb.scale = Vector3.ONE * 0.92
+		arch_root.add_child(rb_glb)
+	else:
+		for b_idx in range(RAINBOW_COLORS.size()):
+			var col: Color = RAINBOW_COLORS[b_idx]
+			var b_mat := StandardMaterial3D.new()
+			b_mat.albedo_color = col
+			b_mat.emission_enabled = true
+			b_mat.emission = col
+			b_mat.emission_energy_multiplier = 0.65
+			var rad: float = 6.8 - float(b_idx) * 0.42
+			for s in range(16):
+				var a: float = lerpf(0.08, PI - 0.08, float(s) / 15.0)
+				var cube := MeshInstance3D.new()
+				var bm := BoxMesh.new()
+				bm.size = Vector3(0.95, 0.48, 0.95)
+				cube.mesh = bm
+				cube.material_override = b_mat
+				cube.position = Vector3(cos(a) * rad, sin(a) * rad + 0.8, 0.0)
+				cube.rotation.z = a - PI * 0.5
+				arch_root.add_child(cube)
 
-	for b_idx in range(RAINBOW_COLORS.size()):
-		var col: Color = RAINBOW_COLORS[b_idx]
-		var b_mat := StandardMaterial3D.new()
-		b_mat.albedo_color = col
-		b_mat.emission_enabled = true
-		b_mat.emission = col
-		b_mat.emission_energy_multiplier = 0.65
-		var rad: float = 6.8 - float(b_idx) * 0.42
-		var seg_cnt: int = 16
-		for s in range(seg_cnt):
-			var a: float = lerpf(0.08, PI - 0.08, float(s) / float(seg_cnt - 1))
-			var cube := MeshInstance3D.new()
-			var bm := BoxMesh.new()
-			bm.size = Vector3(0.95, 0.48, 0.95)
-			cube.mesh = bm
-			cube.material_override = b_mat
-			cube.position = Vector3(cos(a) * rad, sin(a) * rad + 0.8, 0.0)
-			cube.rotation.z = a - PI * 0.5
-			arch_root.add_child(cube)
-
-	# Rainbow Spire crystal tower beside Rainbow Overlook
 	var spire_root := Node3D.new()
 	spire_root.name = "SevenRainbowSpire"
 	spire_root.position = Vector3(-60.0, sample_ground_height(-60.0, -68.0), -68.0)
@@ -1629,35 +2179,10 @@ func _build_landmarks() -> void:
 	pav_dome.position.y = 5.95
 	dice_root.add_child(pav_dome)
 
-	var die_mat := StandardMaterial3D.new()
-	die_mat.albedo_color = Color("#7E57C2")
-	die_mat.clearcoat_enabled = true
-	die_mat.clearcoat = 0.85
-	die_mat.roughness = 0.18
-	_dice_sculpture_die = MeshInstance3D.new()
-	var dm := BoxMesh.new()
-	dm.size = Vector3(2.3, 2.3, 2.3)
-	_dice_sculpture_die.mesh = dm
-	_dice_sculpture_die.material_override = die_mat
+	_dice_sculpture_die = _create_giant_die_mesh(Color("#7E57C2"))
 	_dice_sculpture_die.position.y = 2.35
 	_dice_sculpture_die.rotation = Vector3(0.28, 0.62, 0.22)
 	dice_root.add_child(_dice_sculpture_die)
-
-	var pip_mat := StandardMaterial3D.new()
-	pip_mat.albedo_color = Color("#FFFFFF")
-	pip_mat.emission_enabled = true
-	pip_mat.emission = Color("#FFFFFF")
-	pip_mat.emission_energy_multiplier = 0.5
-	for px in [-0.54, 0.54]:
-		for py in [-0.62, 0.0, 0.62]:
-			var pip := MeshInstance3D.new()
-			var pm := SphereMesh.new()
-			pm.radius = 0.19
-			pm.height = 0.38
-			pip.mesh = pm
-			pip.material_override = pip_mat
-			pip.position = Vector3(px, py, 1.14)
-			_dice_sculpture_die.add_child(pip)
 
 	# 3. Five's Starlight Concert Stage + 3 Luminous Musical Bounce Pads near (-64, -10)
 	var stage_root := Node3D.new()
@@ -1746,54 +2271,7 @@ func _build_landmarks() -> void:
 	var pad_cols: Array[Color] = [Color("#29B6F6"), Color("#FACC15"), Color("#EC407A")]
 	for bi in range(pad_coords.size()):
 		var bp: Vector3 = pad_coords[bi]
-		var bcol: Color = pad_cols[bi]
-		var bp_root := Node3D.new()
-		bp_root.position = Vector3(bp.x, sample_ground_height(bp.x, bp.z), bp.z)
-		_world_root.add_child(bp_root)
-
-		var base_m := CylinderMesh.new()
-		base_m.top_radius = 1.75
-		base_m.bottom_radius = 2.05
-		base_m.height = 0.24
-		var base_mi := MeshInstance3D.new()
-		base_mi.mesh = base_m
-		base_mi.material_override = _make_cobble_material(Color("#1E293B"))
-		base_mi.position.y = 0.12
-		bp_root.add_child(base_mi)
-
-		var glow_mat := StandardMaterial3D.new()
-		glow_mat.albedo_color = bcol
-		glow_mat.emission_enabled = true
-		glow_mat.emission = bcol
-		glow_mat.emission_energy_multiplier = 1.7
-		glow_mat.roughness = 0.18
-		var disc_m := CylinderMesh.new()
-		disc_m.top_radius = 1.45
-		disc_m.bottom_radius = 1.45
-		disc_m.height = 0.14
-		var disc_mi := MeshInstance3D.new()
-		disc_mi.mesh = disc_m
-		disc_mi.material_override = glow_mat
-		disc_mi.position.y = 0.24
-		bp_root.add_child(disc_mi)
-
-		var ring_m := TorusMesh.new()
-		ring_m.inner_radius = 1.50
-		ring_m.outer_radius = 1.72
-		var ring_mi := MeshInstance3D.new()
-		ring_mi.mesh = ring_m
-		ring_mi.material_override = glow_mat
-		ring_mi.position.y = 0.30
-		bp_root.add_child(ring_mi)
-
-		_bounce_pads.append({
-			"pos": bp_root.position,
-			"radius": 2.15,
-			"root": bp_root,
-			"ring": ring_mi,
-			"mat": glow_mat,
-			"phase": float(bi) * 1.4,
-		})
+		_spawn_bounce_pad(bp.x, bp.z, pad_cols[bi], float(bi) * 1.4, _world_root)
 
 	# 4. Ten's Rocket Launchpad & 3D Rocket near (46, -68)
 	var rkt_root := Node3D.new()
@@ -1889,48 +2367,32 @@ func _build_landmarks() -> void:
 	_ten_launch_ring.visible = false
 	rkt_root.add_child(_ten_launch_ring)
 
-	# 5. Three's Big Top Tent near (-46, 52)
+	# 5. Three's Big Top Tent near (-46, 52) using realm_gazebo_tent.glb
 	var tent_root := Node3D.new()
 	tent_root.name = "ThreeBigTopTent"
 	tent_root.position = Vector3(-55.0, 0.0, 58.0)
 	_world_root.add_child(tent_root)
 
-	var tent_base := MeshInstance3D.new()
-	var tbm := CylinderMesh.new()
-	tbm.top_radius = 4.4
-	tbm.bottom_radius = 4.8
-	tbm.height = 2.6
-	tbm.radial_segments = 12
-	tent_base.mesh = tbm
-	tent_base.material_override = white_mat
-	tent_base.position.y = 1.3
-	tent_root.add_child(tent_base)
-
 	var yel_mat := StandardMaterial3D.new()
 	yel_mat.albedo_color = Color("#FDD835")
 	yel_mat.roughness = 0.35
-	var tent_roof := MeshInstance3D.new()
-	var trm := CylinderMesh.new()
-	trm.top_radius = 0.15
-	trm.bottom_radius = 5.3
-	trm.height = 3.4
-	trm.radial_segments = 12
-	tent_roof.mesh = trm
-	tent_roof.material_override = red_mat
-	tent_roof.position.y = 4.3
-	tent_root.add_child(tent_roof)
-
-	for si in range(6):
-		var sang: float = float(si) * TAU / 6.0
-		var stripe := MeshInstance3D.new()
-		var sm := BoxMesh.new()
-		sm.size = Vector3(0.65, 3.3, 0.25)
-		stripe.mesh = sm
-		stripe.material_override = yel_mat
-		stripe.position = Vector3(sin(sang) * 2.55, 4.2, cos(sang) * 2.55)
-		stripe.rotation.y = sang
-		stripe.rotation.x = -0.68
-		tent_root.add_child(stripe)
+	var tent_glb := _instantiate_glb_model("realm_gazebo_tent", {
+		"Mat_Body": red_mat,
+		"Mat_Stripe": yel_mat,
+	})
+	if tent_glb != null:
+		tent_glb.scale = Vector3.ONE * 0.92
+		tent_root.add_child(tent_glb)
+	else:
+		var tent_base := MeshInstance3D.new()
+		var tbm := CylinderMesh.new()
+		tbm.top_radius = 4.4
+		tbm.bottom_radius = 4.8
+		tbm.height = 2.6
+		tent_base.mesh = tbm
+		tent_base.material_override = white_mat
+		tent_base.position.y = 1.3
+		tent_root.add_child(tent_base)
 
 	_three_banners_root = Node3D.new()
 	_three_banners_root.name = "ThreeBanners"
@@ -2047,6 +2509,118 @@ func _build_landmarks() -> void:
 		_twelve_blooms.append(bl)
 
 
+func _create_giant_die_mesh(die_col: Color) -> MeshInstance3D:
+	var die_mat := StandardMaterial3D.new()
+	die_mat.albedo_color = die_col
+	die_mat.clearcoat_enabled = true
+	die_mat.clearcoat = 0.85
+	die_mat.roughness = 0.18
+	var die_mi := MeshInstance3D.new()
+	var dm := BoxMesh.new()
+	dm.size = Vector3(2.3, 2.3, 2.3)
+	die_mi.mesh = dm
+	die_mi.material_override = die_mat
+
+	var pip_mat := StandardMaterial3D.new()
+	pip_mat.albedo_color = Color("#FFFFFF")
+	pip_mat.emission_enabled = true
+	pip_mat.emission = Color("#FFFFFF")
+	pip_mat.emission_energy_multiplier = 0.55
+
+	# Place pips on all 4 vertical faces (1, 2, 4, 6) + top (5)
+	var pip_m := SphereMesh.new()
+	pip_m.radius = 0.18
+	pip_m.height = 0.36
+	# Front (+Z): 6 pips
+	for px in [-0.54, 0.54]:
+		for py in [-0.62, 0.0, 0.62]:
+			var p6 := MeshInstance3D.new()
+			p6.mesh = pip_m; p6.material_override = pip_mat
+			p6.position = Vector3(px, py, 1.14)
+			die_mi.add_child(p6)
+	# Back (-Z): 1 pip
+	var p1 := MeshInstance3D.new()
+	p1.mesh = pip_m; p1.material_override = pip_mat
+	p1.position = Vector3(0.0, 0.0, -1.14)
+	die_mi.add_child(p1)
+	# Right (+X): 4 pips
+	for py in [-0.54, 0.54]:
+		for pz in [-0.54, 0.54]:
+			var p4 := MeshInstance3D.new()
+			p4.mesh = pip_m; p4.material_override = pip_mat
+			p4.position = Vector3(1.14, py, pz)
+			die_mi.add_child(p4)
+	# Left (-X): 3 pips
+	for k in [-0.54, 0.0, 0.54]:
+		var p3 := MeshInstance3D.new()
+		p3.mesh = pip_m; p3.material_override = pip_mat
+		p3.position = Vector3(-1.14, k, k)
+		die_mi.add_child(p3)
+	# Top (+Y): 5 pips
+	for px in [-0.54, 0.54]:
+		for pz in [-0.54, 0.54]:
+			var p5 := MeshInstance3D.new()
+			p5.mesh = pip_m; p5.material_override = pip_mat
+			p5.position = Vector3(px, 1.14, pz)
+			die_mi.add_child(p5)
+	var p5c := MeshInstance3D.new()
+	p5c.mesh = pip_m; p5c.material_override = pip_mat
+	p5c.position = Vector3(0.0, 1.14, 0.0)
+	die_mi.add_child(p5c)
+	return die_mi
+
+
+func _spawn_bounce_pad(x: float, z: float, bcol: Color, phase: float, parent_node: Node3D) -> void:
+	var gy: float = sample_ground_height(x, z)
+	var bp_root := Node3D.new()
+	bp_root.position = Vector3(x, gy, z)
+	parent_node.add_child(bp_root)
+
+	var base_m := CylinderMesh.new()
+	base_m.top_radius = 1.75
+	base_m.bottom_radius = 2.05
+	base_m.height = 0.24
+	var base_mi := MeshInstance3D.new()
+	base_mi.mesh = base_m
+	base_mi.material_override = _make_cobble_material(Color("#1E293B"))
+	base_mi.position.y = 0.12
+	bp_root.add_child(base_mi)
+
+	var glow_mat := StandardMaterial3D.new()
+	glow_mat.albedo_color = bcol
+	glow_mat.emission_enabled = true
+	glow_mat.emission = bcol
+	glow_mat.emission_energy_multiplier = 1.7
+	glow_mat.roughness = 0.18
+	var disc_m := CylinderMesh.new()
+	disc_m.top_radius = 1.45
+	disc_m.bottom_radius = 1.45
+	disc_m.height = 0.14
+	var disc_mi := MeshInstance3D.new()
+	disc_mi.mesh = disc_m
+	disc_mi.material_override = glow_mat
+	disc_mi.position.y = 0.24
+	bp_root.add_child(disc_mi)
+
+	var ring_m := TorusMesh.new()
+	ring_m.inner_radius = 1.50
+	ring_m.outer_radius = 1.72
+	var ring_mi := MeshInstance3D.new()
+	ring_mi.mesh = ring_m
+	ring_mi.material_override = glow_mat
+	ring_mi.position.y = 0.30
+	bp_root.add_child(ring_mi)
+
+	_bounce_pads.append({
+		"pos": bp_root.position,
+		"radius": 2.15,
+		"root": bp_root,
+		"ring": ring_mi,
+		"mat": glow_mat,
+		"phase": phase,
+	})
+
+
 func _build_weight_pads() -> void:
 	_weight_pads.clear()
 	for pspec in WEIGHT_PAD_SPECS:
@@ -2144,15 +2718,45 @@ func set_pad_activated(pad_id: String, active: bool) -> void:
 			var cr: MeshInstance3D = wp.get("crystal") as MeshInstance3D
 			if is_instance_valid(cr):
 				cr.visible = active
-			break
+			return
+	set_realm_pad_activated(pad_id, active, false)
+
+
+func set_realm_pad_activated(pad_id: String, active: bool, celebrate: bool = false) -> void:
+	for wp in realm_weight_pads:
+		if str(wp["id"]) != pad_id and str(wp["realm_id"]) != pad_id:
+			continue
+		wp["activated"] = active
+		var mat: StandardMaterial3D = wp.get("mat") as StandardMaterial3D
+		var base_col: Color = wp.get("color", Color("#10B981")) as Color
+		if is_instance_valid(mat):
+			var target_col: Color = Color("#10B981") if active else base_col
+			mat.albedo_color = target_col
+			mat.emission = target_col
+			mat.emission_energy_multiplier = 2.8 if active else 1.4
+		var cr: MeshInstance3D = wp.get("crystal") as MeshInstance3D
+		if is_instance_valid(cr):
+			cr.visible = active
+		var rid: String = str(wp.get("realm_id", ""))
+		if _realm_monument_fx.has(rid):
+			var fx_node: Node3D = _realm_monument_fx[rid] as Node3D
+			if is_instance_valid(fx_node):
+				fx_node.visible = active
+				if active and celebrate:
+					fx_node.scale = Vector3(1.28, 1.28, 1.28)
+		break
 
 
 func check_bounce_pad_at(x: float, z: float) -> float:
 	var boost_active: bool = bool(_transformed_districts.get("npc-five", false))
 	for bp in _bounce_pads:
 		var pos: Vector3 = bp["pos"] as Vector3
+		var dx: float = x - pos.x
+		var dz: float = z - pos.z
 		var rad: float = float(bp["radius"])
-		if Vector2(x - pos.x, z - pos.z).length() <= rad:
+		if dx * dx + dz * dz <= rad * rad:
+			if bp.has("realm_id"):
+				return 13.2
 			return 14.8 if boost_active else 10.8
 	return 0.0
 
@@ -2172,10 +2776,7 @@ func apply_district_transform(district_id: String, animate: bool) -> void:
 					bcfg["enabled"] = true
 			if is_instance_valid(_four_bridge_root):
 				_four_bridge_root.visible = true
-				if animate:
-					_four_bridge_root.scale = Vector3(1.0, 0.05, 1.0)
-				else:
-					_four_bridge_root.scale = Vector3.ONE
+				_four_bridge_root.scale = Vector3(1.0, 0.05, 1.0) if animate else Vector3.ONE
 
 		"npc-seven":
 			for bcfg in _bridges:
@@ -2183,10 +2784,7 @@ func apply_district_transform(district_id: String, animate: bool) -> void:
 					bcfg["enabled"] = true
 			if is_instance_valid(_seven_bridge_root):
 				_seven_bridge_root.visible = true
-				if animate:
-					_seven_bridge_root.scale = Vector3(1.0, 0.05, 1.0)
-				else:
-					_seven_bridge_root.scale = Vector3.ONE
+				_seven_bridge_root.scale = Vector3(1.0, 0.05, 1.0) if animate else Vector3.ONE
 
 		"npc-ten":
 			if is_instance_valid(_ten_flames_root):
@@ -2214,7 +2812,7 @@ func apply_district_transform(district_id: String, animate: bool) -> void:
 
 
 func _build_living_details() -> void:
-	# 1. MultiMesh swaying grass tufts (210 blades)
+	# 1. MultiMesh swaying grass tufts on Hub
 	var tuft_mesh := BoxMesh.new()
 	tuft_mesh.size = Vector3(0.14, 0.42, 0.06)
 	var grass_sh := Shader.new()
@@ -2229,7 +2827,7 @@ void vertex() {
 }
 
 void fragment() {
-	ALBEDO = vec3(0.28, 0.74, 0.32);
+	ALBEDO = vec3(0.28, 0.76, 0.32);
 	ROUGHNESS = 0.72;
 }
 """
@@ -2268,7 +2866,7 @@ void fragment() {
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_world_root.add_child(mmi)
 
-	# 2. 12 Fluttering Butterflies
+	# 2. 12 Hub Fluttering Butterflies
 	var bf_colors: Array[Color] = [Color("#FACC15"), Color("#38BDF8"), Color("#EC407A"), Color("#FB8C00"), Color("#AB47BC")]
 	var wing_m := BoxMesh.new()
 	wing_m.size = Vector3(0.24, 0.03, 0.18)
@@ -2276,34 +2874,9 @@ void fragment() {
 		var b_ang: float = float(bi) * TAU / 12.0
 		var b_rad: float = 20.0 + float(bi % 4) * 12.0
 		var b_anc := Vector2(cos(b_ang) * b_rad, sin(b_ang) * b_rad)
-		var b_col: Color = bf_colors[bi % bf_colors.size()]
-		var b_mat := StandardMaterial3D.new()
-		b_mat.albedo_color = b_col
-		b_mat.emission_enabled = true
-		b_mat.emission = b_col
-		b_mat.emission_energy_multiplier = 0.65
-		var b_root := Node3D.new()
-		b_root.name = "Butterfly_%d" % bi
-		_world_root.add_child(b_root)
-		var l_wing := MeshInstance3D.new()
-		l_wing.mesh = wing_m
-		l_wing.material_override = b_mat
-		l_wing.position.x = -0.12
-		b_root.add_child(l_wing)
-		var r_wing := MeshInstance3D.new()
-		r_wing.mesh = wing_m
-		r_wing.material_override = b_mat
-		r_wing.position.x = 0.12
-		b_root.add_child(r_wing)
-		_butterflies.append({
-			"root": b_root,
-			"l_wing": l_wing,
-			"r_wing": r_wing,
-			"anchor": b_anc,
-			"phase": float(bi) * 0.85,
-		})
+		_spawn_butterfly(b_anc, bf_colors[bi % bf_colors.size()], float(bi) * 0.85, wing_m)
 
-	# 3. Drifting Cloud Shadows across the island
+	# 3. Drifting Cloud Shadows across Hub
 	var sh_mat := StandardMaterial3D.new()
 	sh_mat.albedo_color = Color(0.06, 0.16, 0.30, 0.14)
 	sh_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -2327,7 +2900,7 @@ void fragment() {
 			"phase": float(ci) * 27.0,
 		})
 
-	# 4. Soft Puddles & Flower Decals near Sparkle Brook & Meadow
+	# 4. Soft Puddles near Sparkle Brook
 	var puddle_mat := StandardMaterial3D.new()
 	puddle_mat.albedo_color = Color(0.18, 0.68, 0.88, 0.56)
 	puddle_mat.roughness = 0.04
@@ -2351,72 +2924,118 @@ void fragment() {
 		_world_root.add_child(pd)
 
 
+func _spawn_butterfly(anchor: Vector2, b_col: Color, phase: float, wing_m: BoxMesh) -> void:
+	var b_mat := StandardMaterial3D.new()
+	b_mat.albedo_color = b_col
+	b_mat.emission_enabled = true
+	b_mat.emission = b_col
+	b_mat.emission_energy_multiplier = 0.65
+	var b_root := Node3D.new()
+	b_root.name = "Butterfly_%d" % _butterflies.size()
+	_world_root.add_child(b_root)
+	var l_wing := MeshInstance3D.new()
+	l_wing.mesh = wing_m
+	l_wing.material_override = b_mat
+	l_wing.position.x = -0.12
+	b_root.add_child(l_wing)
+	var r_wing := MeshInstance3D.new()
+	r_wing.mesh = wing_m
+	r_wing.material_override = b_mat
+	r_wing.position.x = 0.12
+	b_root.add_child(r_wing)
+	_butterflies.append({
+		"root": b_root,
+		"l_wing": l_wing,
+		"r_wing": r_wing,
+		"anchor": anchor,
+		"phase": phase,
+	})
+
+
 func _build_trees() -> void:
-	var trunk_mat := StandardMaterial3D.new()
-	trunk_mat.albedo_color = Color("#8D6E63")
-	trunk_mat.roughness = 0.82
-	var w_alb: Texture2D = _get_pbr_tex("wood", "albedo")
-	if w_alb != null:
-		trunk_mat.albedo_texture = w_alb
+	var oak_xforms: Array[Transform3D] = []
+	var oak_colors: Array[Color] = []
+	var pine_xforms: Array[Transform3D] = []
+	var pine_colors: Array[Color] = []
+	var flower_xforms: Array[Transform3D] = []
+	var flower_colors: Array[Color] = []
+	var rock_xforms: Array[Transform3D] = []
 
-	var leaf_greens: Array[Color] = [Color("#43A047"), Color("#2E7D32"), Color("#66BB6A"), Color("#26A69A")]
-	var leaf_mats: Array[StandardMaterial3D] = []
-	for gc in leaf_greens:
-		var lm := StandardMaterial3D.new()
-		lm.albedo_color = gc
-		lm.roughness = 0.62
-		leaf_mats.append(lm)
+	var oak_palette: Array[Color] = [Color("#43A047"), Color("#66BB6A"), Color("#8BC34A"), Color("#FBC02D"), Color("#FF8A65")]
+	var pine_palette: Array[Color] = [Color("#2E7D32"), Color("#388E3C"), Color("#26A69A")]
+	var petal_palette: Array[Color] = [Color("#EC407A"), Color("#FACC15"), Color("#38BDF8"), Color("#AB47BC"), Color("#FF7043")]
 
-	var trunk_mesh := CylinderMesh.new()
-	trunk_mesh.top_radius = 0.30
-	trunk_mesh.bottom_radius = 0.44
-	trunk_mesh.height = 2.4
-
-	var canopy_mesh := SphereMesh.new()
-	canopy_mesh.radius = 1.75
-	canopy_mesh.height = 3.1
-
-	var placed: int = 0
-	for idx in range(72):
-		if placed >= 38:
-			break
+	for idx in range(96):
 		var ang: float = float(idx) * 2.39996
-		var rad: float = 21.0 + fmod(float(idx) * 17.3, 62.0)
+		var rad: float = 20.5 + fmod(float(idx) * 17.3, 63.0)
 		var tx: float = cos(ang) * rad
 		var tz: float = sin(ang) * rad
-		if not _is_spot_clear_for_prop(tx, tz, 7.5):
+		if not _is_spot_clear_for_prop(tx, tz, 6.8):
+			continue
+		if float(_brook_sample(tx, tz)["dist"]) < 4.5:
 			continue
 		var ty: float = sample_ground_height(tx, tz)
-		if ty < -0.1:
+		if ty < 0.0:
 			continue
+		var sc: float = 0.88 + fmod(float(idx) * 0.37, 0.48)
+		var rot_y: float = fmod(float(idx) * 1.13, TAU)
+		var xf := Transform3D(Basis(Vector3.UP, rot_y).scaled(Vector3.ONE * sc), Vector3(tx, ty, tz))
+		if idx % 2 == 0 and oak_xforms.size() < 28:
+			oak_xforms.append(xf)
+			oak_colors.append(oak_palette[oak_xforms.size() % oak_palette.size()])
+		elif pine_xforms.size() < 26:
+			pine_xforms.append(xf)
+			pine_colors.append(pine_palette[pine_xforms.size() % pine_palette.size()])
 
-		var tree := Node3D.new()
-		tree.position = Vector3(tx, ty, tz)
-		var sc: float = 0.88 + fmod(float(idx) * 0.37, 0.45)
-		tree.scale = Vector3.ONE * sc
-		_world_root.add_child(tree)
+	# Hub flowerbeds & coastal boulders
+	for fi in range(72):
+		if flower_xforms.size() >= 34:
+			break
+		var fang: float = float(fi) * 2.39996 + 0.72
+		var frad: float = 18.0 + fmod(float(fi) * 11.1, 62.0)
+		var fx: float = cos(fang) * frad
+		var fz: float = sin(fang) * frad
+		if not _is_spot_clear_for_prop(fx, fz, 2.8):
+			continue
+		var fy: float = sample_ground_height(fx, fz)
+		if fy < 0.0:
+			continue
+		var fsc: float = 0.85 + fmod(float(fi) * 0.21, 0.45)
+		flower_xforms.append(Transform3D(Basis(Vector3.UP, fmod(float(fi) * 1.7, TAU)).scaled(Vector3.ONE * fsc), Vector3(fx, fy, fz)))
+		flower_colors.append(petal_palette[fi % petal_palette.size()])
 
-		var tr := MeshInstance3D.new()
-		tr.mesh = trunk_mesh
-		tr.material_override = trunk_mat
-		tr.position.y = 1.2
-		tree.add_child(tr)
+	for ri in range(28):
+		var rang: float = float(ri) * TAU / 28.0 + 0.2
+		var rrad: float = 84.5 + fmod(float(ri) * 2.3, 4.0)
+		var rx: float = cos(rang) * rrad
+		var rz: float = sin(rang) * rrad
+		var skip: bool = false
+		for rm in realms:
+			var sa: float = float(rm["sin_a"])
+			var ca: float = float(rm["cos_a"])
+			if absf(-rx * ca + rz * sa) < 7.0 and (rx * sa + rz * ca) > 60.0:
+				skip = true
+				break
+		if skip:
+			continue
+		var ry: float = sample_ground_height(rx, rz)
+		var rsc: float = 0.9 + fmod(float(ri) * 0.43, 0.85)
+		rock_xforms.append(Transform3D(Basis(Vector3.UP, rang).scaled(Vector3(rsc, rsc * 0.75, rsc)), Vector3(rx, ry - 0.1, rz)))
 
-		var lm: StandardMaterial3D = leaf_mats[placed % leaf_mats.size()]
-		var c1 := MeshInstance3D.new()
-		c1.mesh = canopy_mesh
-		c1.material_override = lm
-		c1.position.y = 3.25
-		tree.add_child(c1)
+	var trunk_mat := _make_tree_trunk_material()
+	var canopy_mat := _make_tree_canopy_material()
+	_spawn_glb_multimesh("HubOakTrees", "tree_oak", oak_xforms, {"Trunk": trunk_mat, "Mat_Trunk": trunk_mat, "Canopy": canopy_mat, "Mat_Canopy": canopy_mat}, {"Canopy": oak_colors, "Mat_Canopy": oak_colors})
+	_spawn_glb_multimesh("HubPineTrees", "tree_pine", pine_xforms, {"Trunk": trunk_mat, "Mat_Trunk": trunk_mat, "Canopy": canopy_mat, "Mat_Canopy": canopy_mat}, {"Canopy": pine_colors, "Mat_Canopy": pine_colors})
 
-		var c2 := MeshInstance3D.new()
-		c2.mesh = canopy_mesh
-		c2.material_override = lm
-		c2.scale = Vector3(0.74, 0.78, 0.74)
-		c2.position = Vector3(0.65, 4.1, -0.35)
-		tree.add_child(c2)
-
-		placed += 1
+	var petal_mat := StandardMaterial3D.new()
+	petal_mat.albedo_color = Color("#FFFFFF")
+	petal_mat.vertex_color_use_as_albedo = true
+	petal_mat.roughness = 0.48
+	var leaf_mat := StandardMaterial3D.new()
+	leaf_mat.albedo_color = Color("#2E7D32")
+	leaf_mat.roughness = 0.72
+	_spawn_glb_multimesh("HubFlowerClusters", "realm_flower_cluster", flower_xforms, {"ClusterLeavesAndStems": leaf_mat, "Mat_Canopy": leaf_mat, "ClusterPetals": petal_mat, "Mat_Accent": petal_mat}, {"ClusterPetals": flower_colors, "Mat_Accent": flower_colors}, null, false)
+	_spawn_glb_multimesh("HubCoastalBoulders", "boulder_split", rock_xforms, {"*": _make_rock_pbr_material(Color("#8896A6"))})
 
 
 func _is_spot_clear_for_prop(x: float, z: float, min_pad: float) -> bool:
@@ -2441,7 +3060,7 @@ func _is_spot_clear_for_prop(x: float, z: float, min_pad: float) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# NPCs, Chests, Blobs & Wandering Ones
+# Hub NPCs, Chests & Golden Blobs
 # ---------------------------------------------------------------------------
 
 func _build_npcs() -> void:
@@ -2605,16 +3224,13 @@ func _build_golden_blobs() -> void:
 	eye_mat.albedo_color = Color("#1E293B")
 
 	var spots: Array[Vector2] = []
-	# 12 along ring road (avoiding ramp centers)
 	for i in range(12):
 		var a: float = TAU * (float(i) + 0.38) / 12.0
 		spots.append(Vector2(cos(a) * RING_RADIUS, sin(a) * RING_RADIUS))
-	# 6 along crosspaths & plaza outer ring
 	spots.append_array([
 		Vector2(0.0, 14.0), Vector2(0.0, -14.0), Vector2(14.0, 0.0),
 		Vector2(-14.0, 0.0), Vector2(0.0, 44.0), Vector2(0.0, -44.0),
 	])
-	# 6 scenic meadow & beach spots
 	spots.append_array([
 		Vector2(-28.0, 26.0), Vector2(28.0, 26.0), Vector2(-28.0, -26.0),
 		Vector2(28.0, -26.0), Vector2(40.0, 62.0), Vector2(-62.0, 30.0),
@@ -2672,12 +3288,22 @@ func mark_blob_collected_by_id(blob_id: String) -> void:
 			return
 
 
+# ---------------------------------------------------------------------------
+# Expanded Satellite Realms (8 Sculpted Islands, GLB Shrines, Hosts, Chests, Pads)
+# ---------------------------------------------------------------------------
+
 func _get_realm_definitions() -> Array[Dictionary]:
 	return [
 		{
 			"id": "realm-one", "npc_id": "npc-one", "number_id": 1,
 			"name": "One's Meadow Isle", "subtitle": "Golden Trophy Plaza & Step +1 Field",
+			"focus_summary": "Counting One, +1 More, −1 Less & Multiplying by 1",
 			"angle_deg": 12.0, "accent_hex": "#E53935", "ground_hex": "#66BB6A",
+			"host_id": "host-realm-one", "host_num": 2, "host_name": "Two", "host_role": "Meadow Buddy",
+			"chest_id": "realm-chest-one", "chest_title": "Meadow Trophy Chest",
+			"pad_id": "realm-pad-one", "pad_title": "One's Meadow Beacon Pad",
+			"pad_valid": [1], "pad_hint": "Transform into Number 1 to light One's Meadow Beacon!",
+			"pad_unlock_msg": "Meadow Trophy Beacon Lit!",
 			"shrines": [
 				{"id": "shrine-one-1", "title": "Trophy Identity Shrine", "topic_tag": "Counting 1 & +1"},
 				{"id": "shrine-one-2", "title": "Step-Back Meadow Shrine", "topic_tag": "Take Away 1 (−1)"},
@@ -2687,7 +3313,13 @@ func _get_realm_definitions() -> Array[Dictionary]:
 		{
 			"id": "realm-three", "npc_id": "npc-three", "number_id": 3,
 			"name": "Three's Circus Cove", "subtitle": "Big Top Ring & Skip-Count Hoops",
+			"focus_summary": "Skip Counting by 3s, 3+3 Doubles & 3×3 Arrays",
 			"angle_deg": -45.0, "accent_hex": "#FDD835", "ground_hex": "#7CB342",
+			"host_id": "host-realm-three", "host_num": 9, "host_name": "Nine", "host_role": "Three-by-Three Acrobat",
+			"chest_id": "realm-chest-three", "chest_title": "Circus Big Top Chest",
+			"pad_id": "realm-pad-three", "pad_title": "Circus Multiples-of-3 Pad",
+			"pad_valid": [3, 6, 9, 12, 15, 18], "pad_hint": "Step on me as a Multiple of 3 (3, 6, 9, 12, 15, or 18) to spin the Big Top!",
+			"pad_unlock_msg": "Circus Spotlight Ring Activated!",
 			"shrines": [
 				{"id": "shrine-three-1", "title": "Juggling Big Top Shrine", "topic_tag": "Threes & 3×3"},
 				{"id": "shrine-three-2", "title": "Skip-by-3s Hoop Shrine", "topic_tag": "3, 6, 9, 12 Pattern"},
@@ -2697,7 +3329,13 @@ func _get_realm_definitions() -> Array[Dictionary]:
 		{
 			"id": "realm-four", "npc_id": "npc-four", "number_id": 4,
 			"name": "Four's Square Fortress", "subtitle": "2×2 Emerald Courtyard & Turrets",
+			"focus_summary": "Square Numbers (2×2, 4×4), Double 4 & 4-Turret Sharing",
 			"angle_deg": 55.0, "accent_hex": "#43A047", "ground_hex": "#4CAF50",
+			"host_id": "host-realm-four", "host_num": 16, "host_name": "Sixteen", "host_role": "Big Square Captain",
+			"chest_id": "realm-chest-four", "chest_title": "Square Bastion Chest",
+			"pad_id": "realm-pad-four", "pad_title": "Big Square 16 Pad",
+			"pad_valid": [16], "pad_hint": "Become Big Square 16 (4×4) to open the Fortress Banner!",
+			"pad_unlock_msg": "Four-by-Four Fortress Banner Raised!",
 			"shrines": [
 				{"id": "shrine-four-1", "title": "Corner Square Shrine", "topic_tag": "Squares & Bonds with 4"},
 				{"id": "shrine-four-2", "title": "Double Four Bastion", "topic_tag": "2+2, 4+4 & 16−4"},
@@ -2707,7 +3345,13 @@ func _get_realm_definitions() -> Array[Dictionary]:
 		{
 			"id": "realm-five", "npc_id": "npc-five", "number_id": 5,
 			"name": "Five's Starlight Atoll", "subtitle": "Sky-Blue Concert Stage & 5-Frames",
+			"focus_summary": "Bonds to 5, High-Five 5+5=10 & Skip Counting by 5s",
 			"angle_deg": -95.0, "accent_hex": "#29B6F6", "ground_hex": "#56C88A",
+			"host_id": "host-realm-five", "host_num": 15, "host_name": "Fifteen", "host_role": "Step Squad Star",
+			"chest_id": "realm-chest-five", "chest_title": "Starlight Encore Chest",
+			"pad_id": "realm-pad-five", "pad_title": "Step Squad 15 Pad",
+			"pad_valid": [15], "pad_hint": "Morph into Step Squad Fifteen (5+5+5) to light up the Atoll Stage!",
+			"pad_unlock_msg": "Starlight Step-Squad Stage Glowing!",
 			"shrines": [
 				{"id": "shrine-five-1", "title": "Five-Star Stage Shrine", "topic_tag": "5-Frames & 3×5"},
 				{"id": "shrine-five-2", "title": "High-Five Rock Shrine", "topic_tag": "Count by 5s (5,10,15,20)"},
@@ -2717,7 +3361,13 @@ func _get_realm_definitions() -> Array[Dictionary]:
 		{
 			"id": "realm-six", "npc_id": "npc-six", "number_id": 6,
 			"name": "Six's Dice Kingdom", "subtitle": "Spinning Indigo Die Monument & Game Plaza",
+			"focus_summary": "Subitizing 6, Double Dice 6+6=12 & Sixes Multiplication",
 			"angle_deg": 105.0, "accent_hex": "#7E57C2", "ground_hex": "#5EBA7D",
+			"host_id": "host-realm-six", "host_num": 8, "host_name": "Eight", "host_role": "Octoblock Roller",
+			"chest_id": "realm-chest-six", "chest_title": "Dice Vault Chest",
+			"pad_id": "realm-pad-six", "pad_title": "Lucky Six Dice Pad",
+			"pad_valid": [6], "pad_hint": "Roll onto this pad as Lucky Six to activate the Giant Dice Tower!",
+			"pad_unlock_msg": "Indigo Dice Tower Spinning!",
 			"shrines": [
 				{"id": "shrine-six-1", "title": "Lucky Six Monument", "topic_tag": "Dice 6, 6+6 & 3×6"},
 				{"id": "shrine-six-2", "title": "Dice Pairs Shrine", "topic_tag": "3+3, 4+2 & Bonds with 6"},
@@ -2727,7 +3377,13 @@ func _get_realm_definitions() -> Array[Dictionary]:
 		{
 			"id": "realm-seven", "npc_id": "npc-seven", "number_id": 7,
 			"name": "Seven's Rainbow Sanctuary", "subtitle": "7-Band Crystal Rainbow & Prism Glade",
+			"focus_summary": "7 Colors, 7+3 Bonds to 10 & Double Seven 7+7=14",
 			"angle_deg": -140.0, "accent_hex": "#AB47BC", "ground_hex": "#68BE74",
+			"host_id": "host-realm-seven", "host_num": 17, "host_name": "Seventeen", "host_role": "Rainbow Painter",
+			"chest_id": "realm-chest-seven", "chest_title": "Crystal Prism Chest",
+			"pad_id": "realm-pad-seven", "pad_title": "Double Rainbow 14 Pad",
+			"pad_valid": [14], "pad_hint": "Become Double-Seven Fourteen (7+7) to shimmer the Prism Glade!",
+			"pad_unlock_msg": "Double Rainbow Prism Ignited!",
 			"shrines": [
 				{"id": "shrine-seven-1", "title": "Rainbow Arch Shrine", "topic_tag": "7 Colors, 5+2 & 7+7"},
 				{"id": "shrine-seven-2", "title": "Prism Bond Shrine", "topic_tag": "7+3=10 & 7+8=15"},
@@ -2737,7 +3393,13 @@ func _get_realm_definitions() -> Array[Dictionary]:
 		{
 			"id": "realm-ten", "npc_id": "npc-ten", "number_id": 10,
 			"name": "Ten's Rocket Outpost", "subtitle": "Spaceport Launch Gantry & Fuel 10-Frames",
+			"focus_summary": "Making 10, Two Tens = 20, Countdown Subtraction & 10+Ones",
 			"angle_deg": 145.0, "accent_hex": "#E53935", "ground_hex": "#72BD6B",
+			"host_id": "host-realm-ten", "host_num": 20, "host_name": "Twenty", "host_role": "Double-Ten Commander",
+			"chest_id": "realm-chest-ten", "chest_title": "Spaceport Cargo Chest",
+			"pad_id": "realm-pad-ten", "pad_title": "Twin-Ten Twenty Pad",
+			"pad_valid": [20], "pad_hint": "Stand here as Twenty (Two Tens!) to fuel the Spaceport Gantry!",
+			"pad_unlock_msg": "Two-Tens Spaceport Beacon Active!",
 			"shrines": [
 				{"id": "shrine-ten-1", "title": "Ten-Frame Fuel Shrine", "topic_tag": "Make 10 & 10+10=20"},
 				{"id": "shrine-ten-2", "title": "Rocket Gantry Shrine", "topic_tag": "9+1, 10−4 & 10+6"},
@@ -2747,7 +3409,13 @@ func _get_realm_definitions() -> Array[Dictionary]:
 		{
 			"id": "realm-twelve", "npc_id": "npc-twelve", "number_id": 12,
 			"name": "Twelve's Array Gardens", "subtitle": "Super-Rectangle Conservatory & Clock Garden",
+			"focus_summary": "10+2=12 Place Value, 3×4 & 2×6 Arrays & 12÷4 Gardens",
 			"angle_deg": 180.0, "accent_hex": "#FB8C00", "ground_hex": "#6EC26A",
+			"host_id": "host-realm-twelve", "host_num": 18, "host_name": "Eighteen", "host_role": "Speedy Rectangle",
+			"chest_id": "realm-chest-twelve", "chest_title": "Array Clock Chest",
+			"pad_id": "realm-pad-twelve", "pad_title": "Super Rectangle 18 Pad",
+			"pad_valid": [18], "pad_hint": "Morph into Super Rectangle 18 (3×6 or 2×9) to bloom the Array Arch!",
+			"pad_unlock_msg": "Array Gardens Conservatory Glowing!",
 			"shrines": [
 				{"id": "shrine-twelve-1", "title": "Rectangle Array Shrine", "topic_tag": "3×4 & 2×6 Super Shapes"},
 				{"id": "shrine-twelve-2", "title": "Ten-and-Two Sun Shrine", "topic_tag": "10+2=12 & 12−5"},
@@ -2757,18 +3425,119 @@ func _get_realm_definitions() -> Array[Dictionary]:
 	]
 
 
+func _build_satellite_island_terrain_mesh(rm: Dictionary) -> MeshInstance3D:
+	var cx: float = float(rm["center_x"])
+	var cz: float = float(rm["center_z"])
+	var ground_col := Color(str(rm["ground_hex"]))
+	var accent_col := Color(str(rm["accent_hex"]))
+	var outer_col := Color("#81C784").lerp(accent_col, 0.14)
+	var rock_col := Color("#94A3B8")
+	var sand_col := Color("#F6D57E")
+
+	var grid_n: int = 39 # 40x40 vertices per 48m island
+	var span: float = 49.5
+	var step: float = (span * 2.0) / float(grid_n)
+	var heights := PackedFloat32Array()
+	var colors: Array[Color] = []
+	heights.resize((grid_n + 1) * (grid_n + 1))
+	colors.resize((grid_n + 1) * (grid_n + 1))
+
+	for iz in range(grid_n + 1):
+		var lz: float = -span + float(iz) * step
+		var wz: float = cz + lz
+		for ix in range(grid_n + 1):
+			var lx: float = -span + float(ix) * step
+			var wx: float = cx + lx
+			var idx: int = iz * (grid_n + 1) + ix
+			var h: float = _sample_satellite_terrain_height(wx, wz, rm)
+			heights[idx] = h
+
+			var dv: float = sqrt(lx * lx + lz * lz)
+			var c: Color = ground_col.lerp(outer_col, clampf(dv / 38.0, 0.0, 1.0))
+			if h > 2.2:
+				c = c.lerp(rock_col, clampf((h - 2.2) / 1.4, 0.0, 0.52))
+			elif h > 1.0:
+				c = c.lightened(clampf((h - 1.0) * 0.07, 0.0, 0.16))
+			var beach_t: float = smoothstep(44.2, 48.2, dv) * (1.0 - smoothstep(0.85, 1.9, h))
+			colors[idx] = c.lerp(sand_col, beach_t)
+
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for iz in range(grid_n):
+		var z0: float = cz - span + float(iz) * step
+		var z1: float = z0 + step
+		for ix in range(grid_n):
+			var x0: float = cx - span + float(ix) * step
+			var x1: float = x0 + step
+			var i00: int = iz * (grid_n + 1) + ix
+			var i10: int = i00 + 1
+			var i01: int = i00 + (grid_n + 1)
+			var i11: int = i01 + 1
+
+			var uv00 := Vector2(x0, z0) * 0.08
+			var uv10 := Vector2(x1, z0) * 0.08
+			var uv01 := Vector2(x0, z1) * 0.08
+			var uv11 := Vector2(x1, z1) * 0.08
+
+			st.set_color(colors[i00]); st.set_uv(uv00); st.add_vertex(Vector3(x0, heights[i00], z0))
+			st.set_color(colors[i10]); st.set_uv(uv10); st.add_vertex(Vector3(x1, heights[i10], z0))
+			st.set_color(colors[i11]); st.set_uv(uv11); st.add_vertex(Vector3(x1, heights[i11], z1))
+
+			st.set_color(colors[i00]); st.set_uv(uv00); st.add_vertex(Vector3(x0, heights[i00], z0))
+			st.set_color(colors[i11]); st.set_uv(uv11); st.add_vertex(Vector3(x1, heights[i11], z1))
+			st.set_color(colors[i01]); st.set_uv(uv01); st.add_vertex(Vector3(x0, heights[i01], z1))
+
+	st.generate_normals()
+	var mi := MeshInstance3D.new()
+	mi.name = "RealmTerrain_%s" % str(rm["id"])
+	mi.mesh = st.commit()
+	mi.material_override = _make_terrain_material()
+	mi.gi_mode = GeometryInstance3D.GI_MODE_STATIC
+	return mi
+
+
+func _is_realm_spot_clear(x: float, z: float, rm: Dictionary, min_pad: float) -> bool:
+	var cx: float = float(rm["center_x"])
+	var cz: float = float(rm["center_z"])
+	var dx: float = x - cx
+	var dz: float = z - cz
+	var dv: float = sqrt(dx * dx + dz * dz)
+	if dv < 11.5 or dv > 41.2:
+		return false
+	if absf(dv - REALM_RING_RADIUS) < 3.6 + min_pad * 0.4:
+		return false
+	var sin_a: float = float(rm["sin_a"])
+	var cos_a: float = float(rm["cos_a"])
+	var along_c: float = dx * sin_a + dz * cos_a
+	var across: float = -dx * cos_a + dz * sin_a
+	if along_c < 0.0 and absf(across) < 4.5 + min_pad:
+		return false
+	var sh_coords: Array = rm.get("shrine_coords", []) as Array
+	for sc in sh_coords:
+		var sd: Dictionary = sc as Dictionary
+		var sdir := Vector2(sin(float(sd["sa"])), cos(float(sd["sa"])))
+		var proj: float = clampf(dx * sdir.x + dz * sdir.y, 0.0, REALM_SHRINE_RADIUS)
+		var perp: float = Vector2(dx - sdir.x * proj, dz - sdir.y * proj).length()
+		if perp < 2.8 + min_pad * 0.5:
+			return false
+	var fzs: Array = rm.get("flat_zones", []) as Array
+	for fz in fzs:
+		var fzd: Dictionary = fz as Dictionary
+		var fp: Vector2 = fzd["pos"] as Vector2
+		if Vector2(x - fp.x, z - fp.y).length() < float(fzd["inner"]) + min_pad * 0.65:
+			return false
+	return true
+
+
 func _build_expanded_realms() -> void:
-	var sand_mat := StandardMaterial3D.new()
-	sand_mat.albedo_color = Color("#FCD34D")
-	sand_mat.roughness = 0.82
-
-	var white_stone_mat := StandardMaterial3D.new()
-	white_stone_mat.albedo_color = Color("#F8FAFC")
-	white_stone_mat.roughness = 0.35
-
+	var white_stone_mat: StandardMaterial3D = _make_cobble_material(Color("#F8FAFC"))
+	var cobble_mat: StandardMaterial3D = _make_cobble_material(Color("#DDD6C8"))
 	var board_mat := StandardMaterial3D.new()
 	board_mat.albedo_color = Color("#92400E")
 	board_mat.roughness = 0.65
+	var w_alb: Texture2D = _get_pbr_tex("wood", "albedo")
+	if w_alb != null:
+		board_mat.albedo_texture = w_alb
 
 	var gold_mat := StandardMaterial3D.new()
 	gold_mat.albedo_color = Color("#FACC15")
@@ -2776,7 +3545,7 @@ func _build_expanded_realms() -> void:
 	gold_mat.emission = Color("#F59E0B")
 	gold_mat.emission_energy_multiplier = 0.85
 	gold_mat.roughness = 0.22
-	gold_mat.metallic = 0.45
+	gold_mat.metallic = 0.65
 
 	var shield_mat := StandardMaterial3D.new()
 	shield_mat.albedo_color = Color(0.38, 0.72, 0.98, 0.38)
@@ -2799,128 +3568,186 @@ func _build_expanded_realms() -> void:
 	var eye_mat := StandardMaterial3D.new()
 	eye_mat.albedo_color = Color("#1E293B")
 
-	var slot_offsets: Array[float] = [-1.05, 0.0, 1.05]
+	var prism_top := CylinderMesh.new()
+	prism_top.top_radius = 0.02
+	prism_top.bottom_radius = 0.42
+	prism_top.height = 0.58
+	prism_top.radial_segments = 4
 
-	for rdef in _get_realm_definitions():
-		var rid: String = str(rdef["id"])
-		var num_id: int = int(rdef["number_id"])
-		var angle_rad: float = deg_to_rad(float(rdef["angle_deg"]))
-		var sin_a: float = sin(angle_rad)
-		var cos_a: float = cos(angle_rad)
-		var cx: float = 160.0 * sin_a
-		var cz: float = 160.0 * cos_a
-		var bridge_start_r: float = 85.0
-		var bridge_end_r: float = 131.0
-		var tp_x: float = cx - sin_a * 17.0
-		var tp_z: float = cz - cos_a * 17.0
+	var chest_wood_mat := StandardMaterial3D.new()
+	chest_wood_mat.albedo_color = Color("#9A5B25")
+	chest_wood_mat.roughness = 0.55
+	if w_alb != null:
+		chest_wood_mat.albedo_texture = w_alb
+	var chest_trim_mat := StandardMaterial3D.new()
+	chest_trim_mat.albedo_color = Color("#FACC15")
+	chest_trim_mat.metallic = 0.78
+	chest_trim_mat.roughness = 0.22
+	var halo_m := TorusMesh.new()
+	halo_m.inner_radius = 1.15
+	halo_m.outer_radius = 1.52
 
-		var accent_col := Color(str(rdef["accent_hex"]))
+	# Global MultiMesh collectors across all 8 realms
+	var r_oak_xforms: Array[Transform3D] = []
+	var r_oak_cols: Array[Color] = []
+	var r_pine_xforms: Array[Transform3D] = []
+	var r_pine_cols: Array[Color] = []
+	var r_boulder_xforms: Array[Transform3D] = []
+	var r_flower_xforms: Array[Transform3D] = []
+	var r_flower_cols: Array[Color] = []
+	var r_grass_xforms: Array[Transform3D] = []
+
+	var oak_palette: Array[Color] = [Color("#43A047"), Color("#66BB6A"), Color("#8BC34A"), Color("#FBC02D"), Color("#FF8A65")]
+	var pine_palette: Array[Color] = [Color("#2E7D32"), Color("#388E3C"), Color("#26A69A")]
+	var petal_palette: Array[Color] = [Color("#EC407A"), Color("#FACC15"), Color("#38BDF8"), Color("#AB47BC"), Color("#FF7043")]
+	var wing_m := BoxMesh.new()
+	wing_m.size = Vector3(0.24, 0.03, 0.18)
+
+	for r_idx in range(realms.size()):
+		var rm: Dictionary = realms[r_idx]
+		var rdef: Dictionary = rm["rdef"] as Dictionary
+		var rid: String = str(rm["id"])
+		var num_id: int = int(rm["number_id"])
+		var angle_rad: float = float(rm["angle_rad"])
+		var sin_a: float = float(rm["sin_a"])
+		var cos_a: float = float(rm["cos_a"])
+		var cx: float = float(rm["center_x"])
+		var cz: float = float(rm["center_z"])
+		var bridge_start_r: float = float(rm["bridge_start_r"])
+		var bridge_end_r: float = float(rm["bridge_end_r"])
+		var dir2 := Vector2(sin_a, cos_a)
+		var tan2 := Vector2(cos_a, -sin_a)
+
+		var accent_col := Color(str(rm["accent_hex"]))
 		var accent_mat := StandardMaterial3D.new()
 		accent_mat.albedo_color = accent_col
 		accent_mat.emission_enabled = true
 		accent_mat.emission = accent_col
-		accent_mat.emission_energy_multiplier = 0.55
-		accent_mat.roughness = 0.25
-
-		var grass_mat := StandardMaterial3D.new()
-		grass_mat.albedo_color = Color(str(rdef["ground_hex"]))
-		grass_mat.roughness = 0.85
+		accent_mat.emission_energy_multiplier = 0.65
+		accent_mat.roughness = 0.24
 
 		var realm_root := Node3D.new()
 		realm_root.name = "Realm_%s" % rid
 		_world_root.add_child(realm_root)
 
-		# 1. Satellite Island Grass Plateau + Golden Beach Rim (surface y = 0.55)
-		var beach_disc := MeshInstance3D.new()
-		var bm := CylinderMesh.new()
-		bm.top_radius = 36.8
-		bm.bottom_radius = 40.5
-		bm.height = 2.6
-		bm.radial_segments = 36
-		beach_disc.mesh = bm
-		beach_disc.material_override = sand_mat
-		beach_disc.position = Vector3(cx, -1.35, cz)
-		realm_root.add_child(beach_disc)
+		# 1. Sculpted 40x40 Heightfield Terrain Mesh with 2K PBR grass/rock/sand
+		var terrain_mi: MeshInstance3D = _build_satellite_island_terrain_mesh(rm)
+		realm_root.add_child(terrain_mi)
 
-		var grass_disc := MeshInstance3D.new()
-		var gm := CylinderMesh.new()
-		gm.top_radius = 34.6
-		gm.bottom_radius = 36.2
-		gm.height = 3.2
-		gm.radial_segments = 36
-		grass_disc.mesh = gm
-		grass_disc.material_override = grass_mat
-		grass_disc.position = Vector3(cx, -1.05, cz)
-		realm_root.add_child(grass_disc)
+		# 2. Cobblestone Ring Road (r = 21m), Central Plaza & 3+1 Radial Paths
+		var ring_st := SurfaceTool.new()
+		ring_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var r_segs: int = 56
+		var r_in: float = REALM_RING_RADIUS - 2.2
+		var r_out: float = REALM_RING_RADIUS + 2.2
+		for si in range(r_segs):
+			var a0: float = TAU * float(si) / float(r_segs)
+			var a1: float = TAU * float(si + 1) / float(r_segs)
+			var p00 := Vector3(cx + cos(a0) * r_in, 0.585, cz + sin(a0) * r_in)
+			var p01 := Vector3(cx + cos(a0) * r_out, 0.585, cz + sin(a0) * r_out)
+			var p10 := Vector3(cx + cos(a1) * r_in, 0.585, cz + sin(a1) * r_in)
+			var p11 := Vector3(cx + cos(a1) * r_out, 0.585, cz + sin(a1) * r_out)
+			ring_st.set_uv(Vector2(float(si), 0.0)); ring_st.add_vertex(p00)
+			ring_st.set_uv(Vector2(float(si + 1), 0.0)); ring_st.add_vertex(p10)
+			ring_st.set_uv(Vector2(float(si + 1), 1.0)); ring_st.add_vertex(p11)
+			ring_st.set_uv(Vector2(float(si), 0.0)); ring_st.add_vertex(p00)
+			ring_st.set_uv(Vector2(float(si + 1), 1.0)); ring_st.add_vertex(p11)
+			ring_st.set_uv(Vector2(float(si), 1.0)); ring_st.add_vertex(p01)
+		ring_st.generate_normals()
+		var ring_mi := MeshInstance3D.new()
+		ring_mi.mesh = ring_st.commit()
+		ring_mi.material_override = cobble_mat
+		ring_mi.gi_mode = GeometryInstance3D.GI_MODE_STATIC
+		realm_root.add_child(ring_mi)
 
-		# 2. Glowing Causeway Bridge (hidden/sunk while locked, rises when unlocked)
+		# Causeway avenue from bridge landing (44.5m from center) to center plaza
+		_add_path_strip(
+			Vector3(cx - sin_a * 44.5, 0.58, cz - cos_a * 44.5),
+			Vector3(cx - sin_a * 6.0, 0.58, cz - cos_a * 6.0),
+			5.0, cobble_mat, realm_root
+		)
+		var sh_coords: Array = rm["shrine_coords"] as Array
+		for sc in sh_coords:
+			var sd: Dictionary = sc as Dictionary
+			_add_path_strip(
+				Vector3(cx, 0.58, cz),
+				Vector3(float(sd["x"]), 0.58, float(sd["z"])),
+				3.2, cobble_mat, realm_root
+			)
+
+		# 3. Glowing Causeway Bridge (85..134m) + Lantern Posts with Forward+ OmniLights
 		var bridge_root := Node3D.new()
 		bridge_root.name = "Bridge_%s" % rid
 		var mid_r: float = (bridge_start_r + bridge_end_r) * 0.5
-		var span_len: float = bridge_end_r - bridge_start_r
+		var span_len: float = (bridge_end_r - bridge_start_r) + 2.0
 		bridge_root.position = Vector3(sin_a * mid_r, -3.8, cos_a * mid_r)
 		bridge_root.rotation.y = angle_rad
 		bridge_root.visible = false
 		realm_root.add_child(bridge_root)
 
-		var seg_count: int = 10
+		var seg_count: int = 12
 		var seg_len: float = span_len / float(seg_count)
 		for si in range(seg_count):
 			var u: float = (float(si) + 0.5) / float(seg_count)
-			var arch_y: float = 0.45 + sin(u * PI) * 0.85
+			var arch_y: float = 0.25 * (1.0 - u) + 0.55 * u + sin(u * PI) * 1.45
 			var z_loc: float = -span_len * 0.5 + u * span_len
 			var plank := MeshInstance3D.new()
 			var pm := BoxMesh.new()
-			pm.size = Vector3(7.6, 0.36, seg_len + 0.25)
+			pm.size = Vector3(8.2, 0.38, seg_len + 0.25)
 			plank.mesh = pm
-			plank.material_override = board_mat if (si % 2 == 0) else white_stone_mat
-			plank.position = Vector3(0.0, arch_y - 0.18, z_loc)
+			plank.material_override = white_stone_mat if (si % 2 == 0) else cobble_mat
+			plank.position = Vector3(0.0, arch_y - 0.19, z_loc)
 			bridge_root.add_child(plank)
 
-			for sx in [-3.9, 3.9]:
+			for sx in [-4.15, 4.15]:
 				var curb := MeshInstance3D.new()
 				var cm := BoxMesh.new()
-				cm.size = Vector3(0.45, 0.52, seg_len + 0.2)
+				cm.size = Vector3(0.45, 0.52, seg_len + 0.22)
 				curb.mesh = cm
 				curb.material_override = accent_mat
 				curb.position = Vector3(sx, arch_y + 0.18, z_loc)
 				bridge_root.add_child(curb)
-				if si % 2 == 0:
-					var post := MeshInstance3D.new()
-					var lm := CylinderMesh.new()
-					lm.top_radius = 0.16
-					lm.bottom_radius = 0.2
-					lm.height = 1.6
-					post.mesh = lm
-					post.material_override = white_stone_mat
-					post.position = Vector3(sx, arch_y + 0.9, z_loc)
-					bridge_root.add_child(post)
+				if si == 1 or si == 10:
+					if sx < 0.0:
+						var pier := MeshInstance3D.new()
+						var prm := CylinderMesh.new()
+						prm.top_radius = 0.42; prm.bottom_radius = 0.56; prm.height = 4.2
+						pier.mesh = prm; pier.material_override = white_stone_mat
+						pier.position = Vector3(sx * 0.88, arch_y - 2.1, z_loc)
+						bridge_root.add_child(pier)
+					var lpost := _make_lantern_post_with_light(accent_col, si == 10)
+					lpost.position = Vector3(sx, arch_y + 0.36, z_loc)
+					lpost.rotation.y = -PI * 0.5 if sx > 0.0 else PI * 0.5
+					bridge_root.add_child(lpost)
 
-					var orb := MeshInstance3D.new()
-					var om := SphereMesh.new()
-					om.radius = 0.28
-					om.height = 0.56
-					orb.mesh = om
-					orb.material_override = _beacon_gold_mat
-					orb.position = Vector3(sx, arch_y + 1.8, z_loc)
-					bridge_root.add_child(orb)
+		# 2 Courtyard Lantern Posts with Forward+ OmniLights flanking arrival avenue
+		for side_l in [-1.0, 1.0]:
+			var l_x: float = cx - dir2.x * 13.5 + tan2.x * (side_l * 5.8)
+			var l_z: float = cz - dir2.y * 13.5 + tan2.y * (side_l * 5.8)
+			var c_post := _make_lantern_post_with_light(accent_col, true)
+			c_post.position = Vector3(l_x, 0.55, l_z)
+			c_post.rotation.y = atan2(-side_l * tan2.x, -side_l * tan2.y)
+			realm_root.add_child(c_post)
 
-		# 3. Shoreline Sealed Portal Gate (visible while locked)
+		# 4. Shoreline Sealed Portal Gate (visible while locked)
 		var gate_root := Node3D.new()
 		gate_root.position = Vector3(sin_a * 86.4, 0.1, cos_a * 86.4)
 		gate_root.rotation.y = angle_rad
 		realm_root.add_child(gate_root)
 
 		for sx in [-3.4, 3.4]:
-			var pillar := MeshInstance3D.new()
-			var pm := CylinderMesh.new()
-			pm.top_radius = 0.48
-			pm.bottom_radius = 0.62
-			pm.height = 4.2
-			pillar.mesh = pm
-			pillar.material_override = white_stone_mat
-			pillar.position = Vector3(sx, 2.1, 0.0)
-			gate_root.add_child(pillar)
+			var pil_glb := _instantiate_glb_model("arch_pillar", {"Mat_Stone": white_stone_mat, "Mat_Body": accent_mat, "Mat_Gold": gold_mat})
+			if pil_glb != null:
+				pil_glb.position = Vector3(sx, 0.0, 0.0)
+				pil_glb.scale = Vector3(0.95, 1.08, 0.95)
+				gate_root.add_child(pil_glb)
+			else:
+				var pillar := MeshInstance3D.new()
+				var pm := CylinderMesh.new()
+				pm.top_radius = 0.48; pm.bottom_radius = 0.62; pm.height = 4.2
+				pillar.mesh = pm; pillar.material_override = white_stone_mat
+				pillar.position = Vector3(sx, 2.1, 0.0)
+				gate_root.add_child(pillar)
 
 		var lintel := MeshInstance3D.new()
 		var lm2 := BoxMesh.new()
@@ -2947,146 +3774,201 @@ func _build_expanded_realms() -> void:
 		gate_orb.position = Vector3(0.0, 2.9, 0.0)
 		gate_root.add_child(gate_orb)
 
-		# 4. Central Themed Monument
+		# 5. Bespoke Hero Centerpiece Monument per Realm
 		var plaza := MeshInstance3D.new()
 		var plm := CylinderMesh.new()
-		plm.top_radius = 5.4
-		plm.bottom_radius = 6.0
-		plm.height = 0.45
-		plm.radial_segments = 24
+		plm.top_radius = 6.8
+		plm.bottom_radius = 7.4
+		plm.height = 0.42
+		plm.radial_segments = 32
 		plaza.mesh = plm
 		plaza.material_override = white_stone_mat
-		plaza.position = Vector3(cx, 0.72, cz)
+		plaza.position = Vector3(cx, 0.68, cz)
 		realm_root.add_child(plaza)
 
+		var plaza_trim := MeshInstance3D.new()
+		var ptm := TorusMesh.new()
+		ptm.inner_radius = 6.75; ptm.outer_radius = 7.15
+		plaza_trim.mesh = ptm
+		plaza_trim.material_override = accent_mat
+		plaza_trim.position = Vector3(cx, 0.86, cz)
+		realm_root.add_child(plaza_trim)
+
 		var landmark_root := Node3D.new()
-		landmark_root.position = Vector3(cx, 0.95, cz)
+		landmark_root.position = Vector3(cx, 0.89, cz)
+		landmark_root.rotation.y = angle_rad + PI
 		realm_root.add_child(landmark_root)
 		var spin_node: Node3D = null
 		var spin_base_y: float = 4.2
 
 		match num_id:
 			1:
-				var nb1 := NumberblockBuilder.new(1, 0.95)
-				nb1.position = Vector3(0.0, 0.0, 0.0)
+				var cup := _instantiate_glb_model("trophy_cup", {"Mat_Gold": gold_mat, "Mat_Stone": white_stone_mat})
+				if cup != null:
+					cup.scale = Vector3.ONE * 1.15
+					cup.position = Vector3(0.0, 0.0, 0.0)
+					landmark_root.add_child(cup)
+				var nb1 := NumberblockBuilder.new(1, 0.72)
+				nb1.position = Vector3(0.0, 3.65, 0.0)
 				landmark_root.add_child(nb1)
 				var crown := MeshInstance3D.new()
 				var cm := SphereMesh.new()
-				cm.radius = 0.75
-				cm.height = 1.5
-				crown.mesh = cm
-				crown.material_override = gold_mat
-				spin_base_y = 3.6
+				cm.radius = 0.55; cm.height = 1.1
+				crown.mesh = cm; crown.material_override = gold_mat
+				spin_base_y = 5.45
 				crown.position = Vector3(0.0, spin_base_y, 0.0)
 				landmark_root.add_child(crown)
 				spin_node = crown
+				var wf1 := _instantiate_glb_model("waterfall_cliff", {"Mat_Rock": _make_rock_pbr_material(Color("#7C8B9E"))})
+				if wf1 != null:
+					var wfx: float = cx + dir2.x * 33.5 - tan2.x * 7.5
+					var wfz: float = cz + dir2.y * 33.5 - tan2.y * 7.5
+					var wfy: float = _sample_satellite_terrain_height(wfx, wfz, rm)
+					wf1.position = Vector3(wfx, maxf(0.4, wfy - 0.3), wfz)
+					wf1.rotation.y = atan2(cx - wfx, cz - wfz)
+					wf1.scale = Vector3.ONE * 1.15
+					realm_root.add_child(wf1)
 			3:
-				var roof := MeshInstance3D.new()
-				var rm_c := CylinderMesh.new()
-				rm_c.top_radius = 0.25
-				rm_c.bottom_radius = 4.2
-				rm_c.height = 3.6
-				roof.mesh = rm_c
-				roof.material_override = accent_mat
-				roof.position = Vector3(0.0, 4.4, 0.0)
-				landmark_root.add_child(roof)
-				for pi in range(3):
-					var pa: float = float(pi) * TAU / 3.0
-					var pole := MeshInstance3D.new()
-					var pl := CylinderMesh.new()
-					pl.top_radius = 0.25
-					pl.bottom_radius = 0.3
-					pl.height = 3.2
-					pole.mesh = pl
-					pole.material_override = white_stone_mat
-					pole.position = Vector3(cos(pa) * 3.1, 1.6, sin(pa) * 3.1)
-					landmark_root.add_child(pole)
+				var red_m := StandardMaterial3D.new()
+				red_m.albedo_color = Color("#E53935"); red_m.roughness = 0.34
+				var yel_m := StandardMaterial3D.new()
+				yel_m.albedo_color = Color("#FDD835"); yel_m.roughness = 0.32
+				var tent := _instantiate_glb_model("realm_gazebo_tent", {"Mat_Body": red_m, "Mat_Stripe": yel_m, "Mat_Gold": gold_mat})
+				if tent != null:
+					tent.scale = Vector3.ONE * 0.88
+					landmark_root.add_child(tent)
+				var gs3 := _instantiate_glb_model("grandstand_crowd")
+				if gs3 != null:
+					var gx3: float = cx + dir2.x * 11.0 + tan2.x * 9.5
+					var gz3: float = cz + dir2.y * 11.0 + tan2.y * 9.5
+					gs3.position = Vector3(gx3, 0.55, gz3)
+					gs3.rotation.y = atan2(cx - gx3, cz - gz3) + PI
+					gs3.scale = Vector3.ONE * 1.65
+					realm_root.add_child(gs3)
 				var hoop_grp := Node3D.new()
-				spin_base_y = 6.9
+				spin_base_y = 7.9
 				hoop_grp.position = Vector3(0.0, spin_base_y, 0.0)
-				var hm := TorusMesh.new()
-				hm.inner_radius = 0.9
-				hm.outer_radius = 1.25
-				var hoop := MeshInstance3D.new()
-				hoop.mesh = hm
-				hoop.material_override = gold_mat
-				hoop_grp.add_child(hoop)
+				for hi in range(3):
+					var hm := TorusMesh.new()
+					hm.inner_radius = 0.9; hm.outer_radius = 1.2
+					var hoop := MeshInstance3D.new()
+					hoop.mesh = hm; hoop.material_override = gold_mat
+					hoop.rotation = Vector3(float(hi) * 0.65, float(hi) * TAU / 3.0, 0.0)
+					hoop_grp.add_child(hoop)
 				landmark_root.add_child(hoop_grp)
 				spin_node = hoop_grp
 			4:
-				for ox in [-2.2, 2.2]:
-					for oz in [-2.2, 2.2]:
+				var em_mat := StandardMaterial3D.new()
+				em_mat.albedo_color = Color("#43A047"); em_mat.roughness = 0.35
+				for ox in [-2.6, 2.6]:
+					for oz in [-2.6, 2.6]:
 						var tw := MeshInstance3D.new()
 						var tm := BoxMesh.new()
-						tm.size = Vector3(1.65, 4.2, 1.65)
-						tw.mesh = tm
-						tw.material_override = accent_mat
-						tw.position = Vector3(ox, 2.1, oz)
+						tm.size = Vector3(1.65, 4.4, 1.65)
+						tw.mesh = tm; tw.material_override = em_mat
+						tw.position = Vector3(ox, 2.2, oz)
 						landmark_root.add_child(tw)
+						var ap := _instantiate_glb_model("arch_pillar", {"Mat_Stone": white_stone_mat, "Mat_Body": em_mat, "Mat_Gold": gold_mat})
+						if ap != null:
+							ap.position = Vector3(ox * 1.48, 0.0, oz * 1.48)
+							ap.scale = Vector3.ONE * 0.85
+							landmark_root.add_child(ap)
 				var core := MeshInstance3D.new()
 				var cm4 := BoxMesh.new()
-				cm4.size = Vector3(1.8, 1.8, 1.8)
-				core.mesh = cm4
-				core.material_override = gold_mat
-				spin_base_y = 4.9
+				cm4.size = Vector3(2.0, 2.0, 2.0)
+				core.mesh = cm4; core.material_override = gold_mat
+				spin_base_y = 5.3
 				core.position = Vector3(0.0, spin_base_y, 0.0)
 				landmark_root.add_child(core)
 				spin_node = core
 			5:
+				var stage_m := StandardMaterial3D.new()
+				stage_m.albedo_color = Color("#1E3A8A"); stage_m.roughness = 0.25; stage_m.clearcoat_enabled = true
+				var st_deck := MeshInstance3D.new()
+				var sdm := CylinderMesh.new()
+				sdm.top_radius = 4.5; sdm.bottom_radius = 5.0; sdm.height = 0.6
+				st_deck.mesh = sdm; st_deck.material_override = stage_m
+				st_deck.position.y = 0.3
+				landmark_root.add_child(st_deck)
 				var nb5 := NumberblockBuilder.new(5, 0.72)
+				nb5.position.y = 0.6
 				landmark_root.add_child(nb5)
+				for ci in range(4):
+					var ca: float = float(ci) * TAU / 4.0 + PI * 0.25
+					var csp := _instantiate_glb_model("realm_crystal_spire", {"Mat_Accent": accent_mat, "Mat_Gold": gold_mat})
+					if csp != null:
+						csp.position = Vector3(cos(ca) * 4.4, 0.0, sin(ca) * 4.4)
+						csp.scale = Vector3.ONE * 0.78
+						landmark_root.add_child(csp)
+				var gs5 := _instantiate_glb_model("grandstand_crowd")
+				if gs5 != null:
+					var gx5: float = cx + dir2.x * 11.5 - tan2.x * 9.5
+					var gz5: float = cz + dir2.y * 11.5 - tan2.y * 9.5
+					gs5.position = Vector3(gx5, 0.55, gz5)
+					gs5.rotation.y = atan2(cx - gx5, cz - gz5) + PI
+					gs5.scale = Vector3.ONE * 1.65
+					realm_root.add_child(gs5)
 				var star_orb := MeshInstance3D.new()
 				var sm5 := TorusMesh.new()
-				sm5.inner_radius = 1.15
-				sm5.outer_radius = 1.65
-				star_orb.mesh = sm5
-				star_orb.material_override = gold_mat
-				spin_base_y = 4.9
+				sm5.inner_radius = 1.15; sm5.outer_radius = 1.65
+				star_orb.mesh = sm5; star_orb.material_override = gold_mat
+				spin_base_y = 5.4
 				star_orb.position = Vector3(0.0, spin_base_y, 0.0)
 				landmark_root.add_child(star_orb)
 				spin_node = star_orb
 			6:
+				for pi in range(6):
+					var pa: float = float(pi) * TAU / 6.0
+					var col6 := _instantiate_glb_model("arch_pillar", {"Mat_Stone": white_stone_mat, "Mat_Body": accent_mat, "Mat_Gold": gold_mat})
+					if col6 != null:
+						col6.position = Vector3(cos(pa) * 4.8, 0.0, sin(pa) * 4.8)
+						col6.scale = Vector3(0.9, 1.2, 0.9)
+						landmark_root.add_child(col6)
+				var dome6 := MeshInstance3D.new()
+				var dm6 := CylinderMesh.new()
+				dm6.top_radius = 0.5; dm6.bottom_radius = 5.6; dm6.height = 1.8; dm6.radial_segments = 6
+				dome6.mesh = dm6; dome6.material_override = accent_mat
+				dome6.position.y = 5.7
+				landmark_root.add_child(dome6)
 				var die_p := MeshInstance3D.new()
 				var dpm := CylinderMesh.new()
-				dpm.top_radius = 1.1
-				dpm.bottom_radius = 1.5
-				dpm.height = 2.6
-				die_p.mesh = dpm
-				die_p.material_override = white_stone_mat
-				die_p.position = Vector3(0.0, 1.3, 0.0)
+				dpm.top_radius = 1.1; dpm.bottom_radius = 1.5; dpm.height = 2.2
+				die_p.mesh = dpm; die_p.material_override = white_stone_mat
+				die_p.position = Vector3(0.0, 1.1, 0.0)
 				landmark_root.add_child(die_p)
-				var die_b := MeshInstance3D.new()
-				var dbm := BoxMesh.new()
-				dbm.size = Vector3(2.3, 2.3, 2.3)
-				die_b.mesh = dbm
-				die_b.material_override = accent_mat
-				spin_base_y = 4.4
+				var die_b := _create_giant_die_mesh(Color("#7E57C2"))
+				spin_base_y = 3.8
 				die_b.position = Vector3(0.0, spin_base_y, 0.0)
 				landmark_root.add_child(die_b)
 				spin_node = die_b
 			7:
-				var rhex: Array[String] = ["#E53935", "#FB8C00", "#FDD835", "#43A047", "#29B6F6", "#5C6BC0", "#AB47BC"]
-				for bi in range(7):
-					var band := MeshInstance3D.new()
-					var btm := TorusMesh.new()
-					btm.inner_radius = 4.6 - float(bi) * 0.42
-					btm.outer_radius = btm.inner_radius + 0.34
-					band.mesh = btm
-					var bmat := StandardMaterial3D.new()
-					bmat.albedo_color = Color(rhex[bi])
-					bmat.emission_enabled = true
-					bmat.emission = Color(rhex[bi])
-					bmat.emission_energy_multiplier = 0.65
-					band.material_override = bmat
-					band.position = Vector3(0.0, 0.8, 0.0)
-					band.rotation.x = PI * 0.5
-					landmark_root.add_child(band)
+				var rb_p := _instantiate_glb_model("rainbow_arch_prop")
+				if rb_p != null:
+					rb_p.scale = Vector3.ONE * 0.72
+					landmark_root.add_child(rb_p)
+				for ri in range(7):
+					var rc: Color = RAINBOW_COLORS[ri]
+					var rmat := StandardMaterial3D.new()
+					rmat.albedo_color = rc; rmat.emission_enabled = true; rmat.emission = rc; rmat.emission_energy_multiplier = 0.85
+					var spire := _instantiate_glb_model("realm_crystal_spire", {"Mat_Accent": rmat, "Mat_Gold": gold_mat})
+					if spire != null:
+						var sa: float = lerpf(-1.2, 1.2, float(ri) / 6.0)
+						spire.position = Vector3(sin(sa) * 5.2, 0.0, cos(sa) * 5.2)
+						spire.scale = Vector3.ONE * 0.62
+						landmark_root.add_child(spire)
+				var wf7 := _instantiate_glb_model("waterfall_cliff", {"Mat_Rock": _make_rock_pbr_material(Color("#7C8B9E"))})
+				if wf7 != null:
+					var w7x: float = cx + dir2.x * 34.0 + tan2.x * 6.5
+					var w7z: float = cz + dir2.y * 34.0 + tan2.y * 6.5
+					var w7y: float = _sample_satellite_terrain_height(w7x, w7z, rm)
+					wf7.position = Vector3(w7x, maxf(0.4, w7y - 0.3), w7z)
+					wf7.rotation.y = atan2(cx - w7x, cz - w7z)
+					wf7.scale = Vector3.ONE * 1.15
+					realm_root.add_child(wf7)
 				var prism := MeshInstance3D.new()
 				var prm := SphereMesh.new()
-				prm.radius = 1.05
-				prm.height = 2.1
-				prism.mesh = prm
-				prism.material_override = gold_mat
+				prm.radius = 1.05; prm.height = 2.1
+				prism.mesh = prm; prism.material_override = gold_mat
 				spin_base_y = 3.2
 				prism.position = Vector3(0.0, spin_base_y, 0.0)
 				landmark_root.add_child(prism)
@@ -3094,116 +3976,168 @@ func _build_expanded_realms() -> void:
 			10:
 				var body10 := MeshInstance3D.new()
 				var bm10 := CylinderMesh.new()
-				bm10.top_radius = 0.8
-				bm10.bottom_radius = 1.05
-				bm10.height = 5.6
-				body10.mesh = bm10
-				body10.material_override = white_stone_mat
+				bm10.top_radius = 0.85; bm10.bottom_radius = 1.1; bm10.height = 5.6
+				body10.mesh = bm10; body10.material_override = white_stone_mat
 				body10.position = Vector3(0.0, 2.8, 0.0)
 				landmark_root.add_child(body10)
+				for gi in range(3):
+					var ga: float = float(gi) * TAU / 3.0
+					var gantry := MeshInstance3D.new()
+					var gbm := BoxMesh.new()
+					gbm.size = Vector3(0.32, 5.2, 0.48)
+					gantry.mesh = gbm; gantry.material_override = accent_mat
+					gantry.position = Vector3(cos(ga) * 2.1, 2.6, sin(ga) * 2.1)
+					landmark_root.add_child(gantry)
 				var nose := MeshInstance3D.new()
 				var nm10 := CylinderMesh.new()
-				nm10.top_radius = 0.08
-				nm10.bottom_radius = 1.0
-				nm10.height = 1.8
-				nose.mesh = nm10
-				nose.material_override = accent_mat
+				nm10.top_radius = 0.08; nm10.bottom_radius = 1.05; nm10.height = 1.9
+				nose.mesh = nm10; nose.material_override = accent_mat
 				spin_base_y = 6.5
 				nose.position = Vector3(0.0, spin_base_y, 0.0)
 				landmark_root.add_child(nose)
 				spin_node = nose
+				for bi in range(4):
+					var ba: float = float(bi) * TAU / 4.0 + 0.4
+					var bld := _instantiate_glb_model("boulder_split", {"*": _make_rock_pbr_material(Color("#64748B"))})
+					if bld != null:
+						bld.position = Vector3(cos(ba) * 5.8, -0.1, sin(ba) * 5.8)
+						bld.scale = Vector3.ONE * 1.15
+						landmark_root.add_child(bld)
 			_:
-				var nb12 := NumberblockBuilder.new(12, 0.56)
+				var glass_m12 := StandardMaterial3D.new()
+				glass_m12.albedo_color = Color(0.76, 0.94, 1.0, 0.44)
+				glass_m12.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+				glass_m12.roughness = 0.10
+				for gx in [-2.8, 2.8]:
+					for gz in [-2.1, 2.1]:
+						var col12 := MeshInstance3D.new()
+						var c12m := BoxMesh.new()
+						c12m.size = Vector3(0.45, 4.4, 0.45)
+						col12.mesh = c12m; col12.material_override = accent_mat
+						col12.position = Vector3(gx, 2.2, gz)
+						landmark_root.add_child(col12)
+				var g_roof := MeshInstance3D.new()
+				var grm12 := BoxMesh.new()
+				grm12.size = Vector3(6.4, 0.45, 5.0)
+				g_roof.mesh = grm12; g_roof.material_override = glass_m12
+				g_roof.position = Vector3(0.0, 4.5, 0.0)
+				landmark_root.add_child(g_roof)
+				var nb12 := NumberblockBuilder.new(12, 0.52)
 				landmark_root.add_child(nb12)
 				var ring12 := MeshInstance3D.new()
 				var r12m := TorusMesh.new()
-				r12m.inner_radius = 1.8
-				r12m.outer_radius = 2.25
-				ring12.mesh = r12m
-				ring12.material_override = gold_mat
-				spin_base_y = 5.2
+				r12m.inner_radius = 1.9; r12m.outer_radius = 2.35
+				ring12.mesh = r12m; ring12.material_override = gold_mat
+				spin_base_y = 5.4
 				ring12.position = Vector3(0.0, spin_base_y, 0.0)
 				landmark_root.add_child(ring12)
 				spin_node = ring12
 
-		realms.append({
-			"id": rid,
-			"npc_id": str(rdef["npc_id"]),
-			"number_id": num_id,
-			"name": str(rdef["name"]),
-			"subtitle": str(rdef["subtitle"]),
-			"center_x": cx,
-			"center_z": cz,
-			"island_radius": 35.0,
-			"playable_radius": 30.5,
-			"angle_rad": angle_rad,
-			"bridge_start_r": bridge_start_r,
-			"bridge_end_r": bridge_end_r,
-			"teleport_x": tp_x,
-			"teleport_z": tp_z,
-			"accent_hex": str(rdef["accent_hex"]),
-			"ground_hex": str(rdef["ground_hex"]),
-			"unlocked": false,
-			"unlock_prog": 0.0,
-			"bridge_node": bridge_root,
-			"gate_node": gate_root,
-			"gate_orb": gate_orb,
-			"spin_node": spin_node,
-			"spin_base_y": spin_base_y,
-		})
+		# Monument Weight-Pad Activation FX (lights up when realm_weight_pad is activated!)
+		var mon_fx := Node3D.new()
+		mon_fx.name = "MonumentActivationFX_%s" % rid
+		mon_fx.visible = false
+		landmark_root.add_child(mon_fx)
+		var fx_mat := StandardMaterial3D.new()
+		fx_mat.albedo_color = Color("#10B981")
+		fx_mat.emission_enabled = true
+		fx_mat.emission = accent_col.lerp(Color("#10B981"), 0.5)
+		fx_mat.emission_energy_multiplier = 2.6
+		var fx_ring := MeshInstance3D.new()
+		var fx_rm := TorusMesh.new()
+		fx_rm.inner_radius = 5.8; fx_rm.outer_radius = 6.2
+		fx_ring.mesh = fx_rm; fx_ring.material_override = fx_mat
+		fx_ring.position.y = 0.3
+		mon_fx.add_child(fx_ring)
+		var fx_beam := MeshInstance3D.new()
+		var fx_bm := CylinderMesh.new()
+		fx_bm.top_radius = 0.25; fx_bm.bottom_radius = 1.2; fx_bm.height = 11.0
+		var beam_mat := StandardMaterial3D.new()
+		beam_mat.albedo_color = Color(accent_col.r, accent_col.g, accent_col.b, 0.28)
+		beam_mat.emission_enabled = true; beam_mat.emission = accent_col; beam_mat.emission_energy_multiplier = 1.8
+		beam_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		fx_beam.mesh = fx_bm; fx_beam.material_override = beam_mat
+		fx_beam.position.y = 6.5
+		mon_fx.add_child(fx_beam)
+		_realm_monument_fx[rid] = mon_fx
 
-		# 5. Three Interactive Math Shrines on this Satellite Island
-		var shrine_defs: Array = rdef["shrines"] as Array
-		for sidx in range(mini(3, shrine_defs.size())):
-			var sdef: Dictionary = shrine_defs[sidx] as Dictionary
-			var sa: float = angle_rad + slot_offsets[sidx]
-			var sx_w: float = cx + 16.0 * sin(sa)
-			var sz_w: float = cz + 16.0 * cos(sa)
-			var tp_sx: float = cx + 11.4 * sin(sa)
-			var tp_sz: float = cz + 11.4 * cos(sa)
-			var ground_y: float = 0.55
+		rm["bridge_node"] = bridge_root
+		rm["gate_node"] = gate_root
+		rm["gate_orb"] = gate_orb
+		rm["spin_node"] = spin_node
+		rm["spin_base_y"] = spin_base_y
+
+		# 6. Three Interactive Math Shrines using realm_shrine_temple.glb (22.0m radius)
+		for sc in sh_coords:
+			var sd: Dictionary = sc as Dictionary
+			var sdef: Dictionary = sd["def"] as Dictionary
+			var sx_w: float = float(sd["x"])
+			var sz_w: float = float(sd["z"])
+			var tp_sx: float = float(sd["tp_x"])
+			var tp_sz: float = float(sd["tp_z"])
+			var sidx: int = int(sd["sidx"])
+			var ground_y: float = _sample_satellite_terrain_height(sx_w, sz_w, rm)
 
 			var sh_root := Node3D.new()
+			sh_root.name = "Shrine_%s" % str(sdef["id"])
 			sh_root.position = Vector3(sx_w, ground_y, sz_w)
+			sh_root.rotation.y = atan2(cx - sx_w, cz - sz_w)
 			realm_root.add_child(sh_root)
 
-			var ped := MeshInstance3D.new()
-			var pm_s := CylinderMesh.new()
-			pm_s.top_radius = 1.6
-			pm_s.bottom_radius = 1.9
-			pm_s.height = 0.65
-			ped.mesh = pm_s
-			ped.material_override = white_stone_mat
-			ped.position = Vector3(0.0, 0.32, 0.0)
-			sh_root.add_child(ped)
+			var temple := _instantiate_glb_model("realm_shrine_temple", {
+				"Mat_Stone": white_stone_mat,
+				"Mat_Accent": accent_mat,
+				"Mat_Gold": gold_mat,
+			})
+			if temple != null:
+				temple.scale = Vector3.ONE * 0.88
+				sh_root.add_child(temple)
+			else:
+				var ped := MeshInstance3D.new()
+				var pm_s := CylinderMesh.new()
+				pm_s.top_radius = 1.6; pm_s.bottom_radius = 1.9; pm_s.height = 0.65
+				ped.mesh = pm_s; ped.material_override = white_stone_mat
+				ped.position.y = 0.32
+				sh_root.add_child(ped)
 
 			var halo := MeshInstance3D.new()
 			var hm_s := TorusMesh.new()
-			hm_s.inner_radius = 1.7
-			hm_s.outer_radius = 2.05
-			halo.mesh = hm_s
-			halo.material_override = accent_mat
-			halo.position = Vector3(0.0, 0.12, 0.0)
+			hm_s.inner_radius = 2.15; hm_s.outer_radius = 2.50
+			halo.mesh = hm_s; halo.material_override = accent_mat
+			halo.position.y = 0.10
 			sh_root.add_child(halo)
 
-			var gold_b := MeshInstance3D.new()
-			var gbm := SphereMesh.new()
-			gbm.radius = 0.55
-			gbm.height = 1.1
-			gold_b.mesh = gbm
-			gold_b.material_override = _beacon_gold_mat
-			gold_b.position = Vector3(0.0, 2.25, 0.0)
+			var gold_b := Node3D.new()
+			gold_b.position = Vector3(0.0, 4.55, 0.0)
 			sh_root.add_child(gold_b)
+			var g_top := MeshInstance3D.new()
+			g_top.mesh = prism_top; g_top.material_override = _beacon_gold_mat; g_top.position.y = 0.29
+			gold_b.add_child(g_top)
+			var g_bot := MeshInstance3D.new()
+			g_bot.mesh = prism_top; g_bot.material_override = _beacon_gold_mat; g_bot.rotation.x = PI; g_bot.position.y = -0.29
+			gold_b.add_child(g_bot)
 
-			var done_b := MeshInstance3D.new()
-			var dbm2 := SphereMesh.new()
-			dbm2.radius = 0.55
-			dbm2.height = 1.1
-			done_b.mesh = dbm2
-			done_b.material_override = _beacon_emerald_mat
-			done_b.position = Vector3(0.0, 2.25, 0.0)
+			var done_b := Node3D.new()
+			done_b.position = Vector3(0.0, 4.55, 0.0)
 			done_b.visible = false
 			sh_root.add_child(done_b)
+			var d_top := MeshInstance3D.new()
+			d_top.mesh = prism_top; d_top.material_override = _beacon_emerald_mat; d_top.position.y = 0.29
+			done_b.add_child(d_top)
+			var d_bot := MeshInstance3D.new()
+			d_bot.mesh = prism_top; d_bot.material_override = _beacon_emerald_mat; d_bot.rotation.x = PI; d_bot.position.y = -0.29
+			done_b.add_child(d_bot)
+
+			var sh_lbl := Label3D.new()
+			sh_lbl.text = str(sdef["title"])
+			sh_lbl.font_size = 42
+			sh_lbl.outline_size = 10
+			sh_lbl.outline_modulate = Color("#0F172A")
+			sh_lbl.modulate = Color("#FEF08A")
+			sh_lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+			sh_lbl.pixel_size = 0.0068
+			sh_lbl.position = Vector3(0.0, 5.55, 0.0)
+			sh_root.add_child(sh_lbl)
 
 			shrines.append({
 				"id": str(sdef["id"]),
@@ -3213,37 +4147,228 @@ func _build_expanded_realms() -> void:
 				"number_id": num_id,
 				"slot_idx": sidx,
 				"pos": Vector3(sx_w, ground_y, sz_w),
-				"teleport_pos": Vector3(tp_sx, ground_y, tp_sz),
-				"accent_hex": str(rdef["accent_hex"]),
+				"teleport_pos": Vector3(tp_sx, _sample_satellite_terrain_height(tp_sx, tp_sz, rm), tp_sz),
+				"accent_hex": str(rm["accent_hex"]),
 				"gold_beacon": gold_b,
 				"done_beacon": done_b,
 				"completed": false,
 			})
 
-		# 6. Two Realm Golden Numberblobs per Satellite Island
-		for bi in range(2):
-			var ba: float = angle_rad + (2.35 if bi == 0 else -2.35)
-			var bx: float = cx + 13.5 * sin(ba)
-			var bz: float = cz + 13.5 * cos(ba)
-			var base_p := Vector3(bx, 1.2, bz)
+		# 7. Dedicated Realm Host NPC (`realm_hosts`, size 8)
+		var hpos2: Vector2 = rm["host_pos"] as Vector2
+		var h_gy: float = _sample_satellite_terrain_height(hpos2.x, hpos2.y, rm)
+		var host_world_p := Vector3(hpos2.x, h_gy, hpos2.y)
+		var tp_dir := Vector2(float(rm["teleport_x"]) - hpos2.x, float(rm["teleport_z"]) - hpos2.y)
+		var h_tp2: Vector2 = hpos2 + (tp_dir.normalized() * 3.8 if tp_dir.length() > 0.1 else Vector2(0.0, 3.8))
+		var host_tp_p := Vector3(h_tp2.x, _sample_satellite_terrain_height(h_tp2.x, h_tp2.y, rm), h_tp2.y)
+		var h_num: int = int(rdef["host_num"])
+		var h_id: String = str(rdef["host_id"])
+		var h_name: String = str(rdef["host_name"])
+
+		var h_root := Node3D.new()
+		h_root.name = "RealmHost_%s" % h_id
+		h_root.position = host_world_p
+		var h_yaw: float = atan2(float(rm["teleport_x"]) - hpos2.x, float(rm["teleport_z"]) - hpos2.y)
+		h_root.rotation.y = h_yaw
+		realm_root.add_child(h_root)
+
+		var h_ped := MeshInstance3D.new()
+		var hpm := CylinderMesh.new()
+		hpm.top_radius = 2.4; hpm.bottom_radius = 2.7; hpm.height = 0.14
+		h_ped.mesh = hpm; h_ped.material_override = white_stone_mat
+		h_ped.position.y = 0.05
+		h_root.add_child(h_ped)
+
+		var h_nb := NumberblockBuilder.new(h_num, 0.44 if h_num < 10 else 0.34)
+		h_nb.name = "HostBuilder"
+		h_root.add_child(h_nb)
+
+		var h_beacon := Node3D.new()
+		h_beacon.position = Vector3(0.0, h_nb.total_height + 1.05, 0.0)
+		h_root.add_child(h_beacon)
+		var hb_top := MeshInstance3D.new()
+		hb_top.mesh = prism_top; hb_top.material_override = _beacon_gold_mat; hb_top.position.y = 0.29
+		h_beacon.add_child(hb_top)
+		var hb_bot := MeshInstance3D.new()
+		hb_bot.mesh = prism_top; hb_bot.material_override = _beacon_gold_mat; hb_bot.rotation.x = PI; hb_bot.position.y = -0.29
+		h_beacon.add_child(hb_bot)
+
+		var h_lbl := Label3D.new()
+		h_lbl.text = "%s (%d)" % [h_name, h_num]
+		h_lbl.font_size = 42
+		h_lbl.outline_size = 10
+		h_lbl.outline_modulate = Color("#0F172A")
+		h_lbl.modulate = Color("#FFFFFF")
+		h_lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		h_lbl.pixel_size = 0.0066
+		h_lbl.position = Vector3(0.0, h_nb.total_height + 2.05, 0.0)
+		h_root.add_child(h_lbl)
+
+		realm_hosts.append({
+			"id": h_id,
+			"realm_id": rid,
+			"num": h_num,
+			"name": h_name,
+			"role": str(rdef["host_role"]),
+			"pos": host_world_p,
+			"teleport_pos": host_tp_p,
+			"accent_hex": str(rm["accent_hex"]),
+			"color": accent_col,
+			"base_yaw": h_yaw,
+			"root": h_root,
+			"builder": h_nb,
+			"beacon": h_beacon,
+			"beacon_parts": [hb_top, hb_bot],
+			"is_emerald": false,
+		})
+
+		# 8. Dedicated Realm Chest (`realm_chests`, size 8)
+		var cpos2: Vector2 = rm["chest_pos"] as Vector2
+		var c_gy: float = _sample_satellite_terrain_height(cpos2.x, cpos2.y, rm)
+		var c_world_p := Vector3(cpos2.x, c_gy, cpos2.y)
+		var cid: String = str(rdef["chest_id"])
+		var c_root := Node3D.new()
+		c_root.name = "RealmChest_%s" % cid
+		c_root.position = c_world_p
+		c_root.rotation.y = atan2(cx - cpos2.x, cz - cpos2.y)
+		realm_root.add_child(c_root)
+
+		var c_base := MeshInstance3D.new()
+		var cbm := BoxMesh.new(); cbm.size = Vector3(1.65, 0.85, 1.15)
+		c_base.mesh = cbm; c_base.material_override = chest_wood_mat; c_base.position.y = 0.425
+		c_root.add_child(c_base)
+
+		var c_lock := MeshInstance3D.new()
+		var clm := BoxMesh.new(); clm.size = Vector3(0.32, 0.38, 0.14)
+		c_lock.mesh = clm; c_lock.material_override = chest_trim_mat; c_lock.position = Vector3(0.0, 0.72, 0.58)
+		c_root.add_child(c_lock)
+
+		var c_lid := Node3D.new()
+		c_lid.position = Vector3(0.0, 0.85, -0.56)
+		c_root.add_child(c_lid)
+		var c_lid_box := MeshInstance3D.new()
+		var clbm := BoxMesh.new(); clbm.size = Vector3(1.70, 0.36, 1.20)
+		c_lid_box.mesh = clbm; c_lid_box.material_override = chest_wood_mat; c_lid_box.position = Vector3(0.0, 0.18, 0.56)
+		c_lid.add_child(c_lid_box)
+		var c_lid_band := MeshInstance3D.new()
+		var clrm := BoxMesh.new(); clrm.size = Vector3(1.74, 0.12, 1.24)
+		c_lid_band.mesh = clrm; c_lid_band.material_override = chest_trim_mat; c_lid_band.position = Vector3(0.0, 0.06, 0.56)
+		c_lid.add_child(c_lid_band)
+
+		var c_halo := MeshInstance3D.new()
+		c_halo.mesh = halo_m; c_halo.material_override = _chest_gold_halo_mat; c_halo.position.y = 0.08
+		c_root.add_child(c_halo)
+
+		var c_beacon := Node3D.new()
+		c_beacon.position = Vector3(0.0, 2.05, 0.0)
+		c_root.add_child(c_beacon)
+		var cb_top := MeshInstance3D.new()
+		cb_top.mesh = prism_top; cb_top.material_override = _beacon_gold_mat; cb_top.position.y = 0.29
+		c_beacon.add_child(cb_top)
+		var cb_bot := MeshInstance3D.new()
+		cb_bot.mesh = prism_top; cb_bot.material_override = _beacon_gold_mat; cb_bot.rotation.x = PI; cb_bot.position.y = -0.29
+		c_beacon.add_child(cb_bot)
+
+		realm_chests.append({
+			"id": cid,
+			"realm_id": rid,
+			"title": str(rdef["chest_title"]),
+			"pos": c_world_p,
+			"accent_hex": str(rm["accent_hex"]),
+			"opened": false,
+			"lid_node": c_lid,
+			"halo_node": c_halo,
+			"beacon_node": c_beacon,
+			"root": c_root,
+			"opened_anim": 0.0,
+		})
+
+		# 9. Dedicated Realm Weight Pad (`realm_weight_pads`, size 8)
+		var ppos2: Vector2 = rm["pad_pos"] as Vector2
+		var p_gy: float = _sample_satellite_terrain_height(ppos2.x, ppos2.y, rm)
+		var p_world_p := Vector3(ppos2.x, p_gy, ppos2.y)
+		var pid: String = str(rdef["pad_id"])
+
+		var wp_root := Node3D.new()
+		wp_root.name = "RealmWeightPad_%s" % pid
+		wp_root.position = p_world_p
+		realm_root.add_child(wp_root)
+
+		var wp_socket := MeshInstance3D.new()
+		var wpsm := CylinderMesh.new(); wpsm.top_radius = 3.2; wpsm.bottom_radius = 3.55; wpsm.height = 0.16
+		wp_socket.mesh = wpsm; wp_socket.material_override = _make_cobble_material(Color("#1E293B")); wp_socket.position.y = 0.05
+		wp_root.add_child(wp_socket)
+
+		var wp_ring_mat := StandardMaterial3D.new()
+		wp_ring_mat.albedo_color = accent_col; wp_ring_mat.emission_enabled = true; wp_ring_mat.emission = accent_col
+		wp_ring_mat.emission_energy_multiplier = 1.4; wp_ring_mat.roughness = 0.22
+		var wp_ring_m := TorusMesh.new(); wp_ring_m.inner_radius = 2.45; wp_ring_m.outer_radius = 2.95
+		var wp_ring_mi := MeshInstance3D.new()
+		wp_ring_mi.mesh = wp_ring_m; wp_ring_mi.material_override = wp_ring_mat; wp_ring_mi.position.y = 0.14
+		wp_root.add_child(wp_ring_mi)
+
+		var valid_arr: Array = rdef["pad_valid"] as Array
+		var num_strs: Array[String] = []
+		for vn in valid_arr:
+			num_strs.append(str(vn))
+		var wp_lbl := Label3D.new()
+		wp_lbl.text = "%s\n[%s]" % [str(rdef["pad_title"]), "/".join(num_strs)]
+		wp_lbl.font_size = 42; wp_lbl.outline_size = 10; wp_lbl.outline_modulate = Color("#0F172A")
+		wp_lbl.modulate = accent_col.lightened(0.35); wp_lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		wp_lbl.pixel_size = 0.0070; wp_lbl.position.y = 2.1
+		wp_root.add_child(wp_lbl)
+
+		var wp_crystal := MeshInstance3D.new()
+		var wpcm := BoxMesh.new(); wpcm.size = Vector3(0.65, 0.65, 0.65)
+		wp_crystal.mesh = wpcm; wp_crystal.material_override = wp_ring_mat; wp_crystal.position.y = 1.15
+		wp_crystal.rotation = Vector3(0.6, 0.7, 0.5); wp_crystal.visible = false
+		wp_root.add_child(wp_crystal)
+
+		realm_weight_pads.append({
+			"id": pid,
+			"realm_id": rid,
+			"title": str(rdef["pad_title"]),
+			"unlock_msg": str(rdef["pad_unlock_msg"]),
+			"hint_prompt": str(rdef["pad_hint"]),
+			"pos": p_world_p,
+			"valid_numbers": valid_arr,
+			"reward_xp": 65,
+			"reward_stars": 4,
+			"activated": false,
+			"ring_node": wp_ring_mi,
+			"mat": wp_ring_mat,
+			"color": accent_col,
+			"crystal": wp_crystal,
+			"root": wp_root,
+		})
+
+		# 10. Two Musical Bounce Pads on this Satellite Island
+		var b_coords: Array = rm["bounce_coords"] as Array
+		for bpi in range(b_coords.size()):
+			var bpt: Vector2 = b_coords[bpi] as Vector2
+			_spawn_bounce_pad(bpt.x, bpt.y, accent_col if bpi == 0 else Color("#FACC15"), float(r_idx * 2 + bpi) * 1.1, realm_root)
+			(_bounce_pads[_bounce_pads.size() - 1] as Dictionary)["realm_id"] = rid
+
+		# 11. Four Realm Golden Numberblobs per Satellite Island (32 total -> 56 blobs total!)
+		var bl_coords: Array = rm["blob_coords"] as Array
+		for bi in range(bl_coords.size()):
+			var blpt: Vector2 = bl_coords[bi] as Vector2
+			var bl_gy: float = _sample_satellite_terrain_height(blpt.x, blpt.y, rm)
+			var base_p := Vector3(blpt.x, bl_gy + 0.65, blpt.y)
 
 			var bnode := Node3D.new()
 			bnode.position = base_p
+			bnode.visible = false
 			realm_root.add_child(bnode)
 
 			var bbody := MeshInstance3D.new()
-			bbody.mesh = blob_mesh
-			bbody.material_override = blob_mat
+			bbody.mesh = blob_mesh; bbody.material_override = blob_mat
 			bnode.add_child(bbody)
 
 			for sx in [-0.14, 0.14]:
 				var eye := MeshInstance3D.new()
-				var em := SphereMesh.new()
-				em.radius = 0.075
-				em.height = 0.15
-				eye.mesh = em
-				eye.material_override = eye_mat
-				eye.position = Vector3(sx, 0.08, 0.39)
+				var em := SphereMesh.new(); em.radius = 0.075; em.height = 0.15
+				eye.mesh = em; eye.material_override = eye_mat; eye.position = Vector3(sx, 0.08, 0.39)
 				bnode.add_child(eye)
 
 			var bid_idx: int = blobs.size()
@@ -3257,7 +4382,150 @@ func _build_expanded_realms() -> void:
 				"phase": float(bid_idx) * 0.72,
 			})
 
+		# 12. Collect Trees, Coastal Boulders, Flowers, Grass & Butterflies for this Realm
+		for ti in range(44):
+			var ta: float = float(ti) * 2.39996 + float(r_idx) * 0.6
+			var tr: float = 14.0 + fmod(float(ti) * 7.3 + float(r_idx) * 3.1, 27.5)
+			var tx: float = cx + cos(ta) * tr
+			var tz: float = cz + sin(ta) * tr
+			if not _is_realm_spot_clear(tx, tz, rm, 4.2):
+				continue
+			var ty: float = _sample_satellite_terrain_height(tx, tz, rm)
+			if ty < 0.1:
+				continue
+			var sc: float = 0.82 + fmod(float(ti) * 0.23, 0.42)
+			var xf := Transform3D(Basis(Vector3.UP, fmod(ta * 1.7, TAU)).scaled(Vector3.ONE * sc), Vector3(tx, ty, tz))
+			if ti % 2 == 0:
+				r_oak_xforms.append(xf)
+				r_oak_cols.append(oak_palette[(ti + r_idx) % oak_palette.size()])
+			else:
+				r_pine_xforms.append(xf)
+				r_pine_cols.append(pine_palette[(ti + r_idx) % pine_palette.size()])
 
+		for ri in range(14):
+			var ra: float = float(ri) * TAU / 14.0 + float(r_idx) * 0.3
+			var rr: float = 40.5 + fmod(float(ri) * 1.7, 3.8)
+			var rx: float = cx + sin(ra) * rr
+			var rz: float = cz + cos(ra) * rr
+			var along_c: float = (rx - cx) * sin_a + (rz - cz) * cos_a
+			var across_c: float = -(rx - cx) * cos_a + (rz - cz) * sin_a
+			if along_c < -30.0 and absf(across_c) < 7.5:
+				continue
+			var ry: float = _sample_satellite_terrain_height(rx, rz, rm)
+			var rsc: float = 0.78 + fmod(float(ri) * 0.37, 0.72)
+			r_boulder_xforms.append(Transform3D(Basis(Vector3.UP, ra).scaled(Vector3(rsc, rsc * 0.78, rsc)), Vector3(rx, ry - 0.1, rz)))
+
+		var flower_target: int = 24 if num_id == 12 else 14
+		var placed_f: int = 0
+		for fi in range(42):
+			if placed_f >= flower_target:
+				break
+			var fa: float = float(fi) * 2.39996 + float(r_idx) * 0.45
+			var fr: float = 9.5 + fmod(float(fi) * 5.7, 30.0)
+			if num_id == 12 and fi < 8:
+				fa = float(fi) * TAU / 8.0
+				fr = 10.2
+			var fx: float = cx + cos(fa) * fr
+			var fz: float = cz + sin(fa) * fr
+			if not _is_realm_spot_clear(fx, fz, rm, 1.8):
+				continue
+			var fy: float = _sample_satellite_terrain_height(fx, fz, rm)
+			if fy < 0.15:
+				continue
+			var fsc: float = 0.85 + fmod(float(fi) * 0.19, 0.45)
+			r_flower_xforms.append(Transform3D(Basis(Vector3.UP, fa).scaled(Vector3.ONE * fsc), Vector3(fx, fy, fz)))
+			r_flower_cols.append(accent_col if (num_id == 12 and fi % 2 == 0) else petal_palette[(fi + r_idx) % petal_palette.size()])
+			placed_f += 1
+
+		var placed_g: int = 0
+		for gi in range(240):
+			if placed_g >= 140:
+				break
+			var ga: float = float(gi) * 2.39996 + float(r_idx) * 0.8
+			var gr: float = 10.0 + fmod(float(gi) * 9.7, 31.0)
+			var gx: float = cx + cos(ga) * gr
+			var gz: float = cz + sin(ga) * gr
+			if not _is_realm_spot_clear(gx, gz, rm, 1.4):
+				continue
+			var gy: float = _sample_satellite_terrain_height(gx, gz, rm)
+			if gy < 0.25 or gy > 3.1:
+				continue
+			var gsc_y: float = 0.8 + fmod(float(gi) * 0.29, 0.7)
+			r_grass_xforms.append(Transform3D(Basis(Vector3.UP, fmod(ga * 1.9, TAU)).scaled(Vector3(1.0, gsc_y, 1.0)), Vector3(gx, gy + 0.18 * gsc_y, gz)))
+			placed_g += 1
+
+		for bfi in range(3):
+			var bfa: float = angle_rad + float(bfi - 1) * 1.2
+			var bf_anc := Vector2(cx + sin(bfa) * 16.5, cz + cos(bfa) * 16.5)
+			_spawn_butterfly(bf_anc, accent_col if bfi == 0 else petal_palette[(bfi + r_idx) % petal_palette.size()], float(r_idx * 3 + bfi) * 0.9, wing_m)
+
+	# Batch all satellite nature props in shared GPU MultiMeshes
+	var trunk_mat := _make_tree_trunk_material()
+	var canopy_mat := _make_tree_canopy_material()
+	_spawn_glb_multimesh("RealmOakTrees", "tree_oak", r_oak_xforms, {"Trunk": trunk_mat, "Mat_Trunk": trunk_mat, "Canopy": canopy_mat, "Mat_Canopy": canopy_mat}, {"Canopy": r_oak_cols, "Mat_Canopy": r_oak_cols})
+	_spawn_glb_multimesh("RealmPineTrees", "tree_pine", r_pine_xforms, {"Trunk": trunk_mat, "Mat_Trunk": trunk_mat, "Canopy": canopy_mat, "Mat_Canopy": canopy_mat}, {"Canopy": r_pine_cols, "Mat_Canopy": r_pine_cols})
+	_spawn_glb_multimesh("RealmCoastalBoulders", "boulder_split", r_boulder_xforms, {"*": _make_rock_pbr_material(Color("#8896A6"))})
+
+	var r_petal_mat := StandardMaterial3D.new()
+	r_petal_mat.albedo_color = Color("#FFFFFF"); r_petal_mat.vertex_color_use_as_albedo = true; r_petal_mat.roughness = 0.48
+	var r_leaf_mat := StandardMaterial3D.new()
+	r_leaf_mat.albedo_color = Color("#2E7D32"); r_leaf_mat.roughness = 0.72
+	_spawn_glb_multimesh("RealmFlowerClusters", "realm_flower_cluster", r_flower_xforms, {"ClusterLeavesAndStems": r_leaf_mat, "Mat_Canopy": r_leaf_mat, "ClusterPetals": r_petal_mat, "Mat_Accent": r_petal_mat}, {"ClusterPetals": r_flower_cols, "Mat_Accent": r_flower_cols}, null, false)
+
+	if not r_grass_xforms.is_empty():
+		var r_tuft := BoxMesh.new()
+		r_tuft.size = Vector3(0.14, 0.42, 0.06)
+		var r_grass_sh := Shader.new()
+		r_grass_sh.code = """
+shader_type spatial;
+render_mode cull_disabled;
+
+void vertex() {
+	vec3 wp = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	float h_factor = clamp((VERTEX.y + 0.21) / 0.42, 0.0, 1.0);
+	VERTEX.x += sin(TIME * 2.4 + wp.x * 0.45 + wp.z * 0.35) * 0.14 * h_factor;
+}
+
+void fragment() {
+	ALBEDO = vec3(0.28, 0.76, 0.32);
+	ROUGHNESS = 0.72;
+}
+"""
+		var r_gmat := ShaderMaterial.new()
+		r_gmat.shader = r_grass_sh
+		_add_mm_batch("RealmSwayingGrassTufts", r_tuft, r_gmat, r_grass_xforms, [], Transform3D.IDENTITY, _world_root, false)
+
+	# 4 Floating Archipelago Hot Air Balloons
+	var balloon_specs: Array[Dictionary] = [
+		{"angle": 0.55, "rad": 135.0, "alt": 26.0, "scale": 2.3, "speed": 0.032},
+		{"angle": 2.15, "rad": 196.0, "alt": 31.0, "scale": 2.6, "speed": -0.025},
+		{"angle": 3.75, "rad": 145.0, "alt": 28.0, "scale": 2.4, "speed": 0.029},
+		{"angle": 5.35, "rad": 202.0, "alt": 33.0, "scale": 2.7, "speed": -0.022},
+	]
+	for bi in range(balloon_specs.size()):
+		var bs: Dictionary = balloon_specs[bi]
+		var b_node := _instantiate_glb_model("hot_air_balloon")
+		if b_node == null:
+			continue
+		var ang: float = float(bs["angle"])
+		var rad: float = float(bs["rad"])
+		var alt: float = float(bs["alt"])
+		b_node.position = Vector3(sin(ang) * rad, alt, cos(ang) * rad)
+		b_node.scale = Vector3.ONE * float(bs["scale"])
+		_world_root.add_child(b_node)
+		_realm_balloons.append({
+			"node": b_node,
+			"angle": ang,
+			"rad": rad,
+			"alt": alt,
+			"speed": float(bs["speed"]),
+			"phase": float(bi) * 1.45,
+		})
+
+
+# ---------------------------------------------------------------------------
+# Wandering & Realm Combine Buddies (+1..+5)
+# ---------------------------------------------------------------------------
 
 func _build_wandering_ones() -> void:
 	var anchors: Array[Vector2] = [
@@ -3288,15 +4556,49 @@ func _build_wandering_ones() -> void:
 		var num_id: int = buddy_nums[i % buddy_nums.size()]
 		_create_buddy_entry(num_id, anc, Vector3.ZERO, false, 0.0, i)
 
+	# 2 Gated Combine Buddies per Satellite Realm (16 total; active=false, visible=false until realm unlocked)
+	for r_idx in range(realms.size()):
+		var rm: Dictionary = realms[r_idx]
+		var rid: String = str(rm["id"])
+		var cx: float = float(rm["center_x"])
+		var cz: float = float(rm["center_z"])
+		var a0: float = float(rm["angle_rad"])
+		var pair_nums: Array[int] = [1, 2]
+		if r_idx % 2 != 0:
+			pair_nums = [1, 3]
+		for bi in range(2):
+			var ba: float = a0 + (0.85 if bi == 0 else -0.85)
+			var anc := Vector2(cx + sin(ba) * REALM_RING_RADIUS, cz + cos(ba) * REALM_RING_RADIUS)
+			_create_buddy_entry(pair_nums[bi], anc, Vector3.ZERO, false, 0.0, 100 + r_idx * 2 + bi, rid, cx, cz)
 
-func _create_buddy_entry(num_id: int, anc: Vector2, vel: Vector3, is_split: bool, cooldown: float, idx_seed: int) -> void:
+
+func _create_buddy_entry(
+	num_id: int,
+	anc: Vector2,
+	vel: Vector3,
+	is_split: bool,
+	cooldown: float,
+	idx_seed: int,
+	realm_id: String = "",
+	realm_cx: float = 0.0,
+	realm_cz: float = 0.0
+) -> void:
 	var cid: int = clampi(num_id, 1, 5)
+	var is_realm_buddy: bool = not realm_id.is_empty()
 	var nb := NumberblockBuilder.new(cid, 0.42)
 	nb.name = "CombineBuddy_%d_%d" % [cid, idx_seed]
 	var gy: float = sample_ground_height(anc.x, anc.y)
 	nb.position = Vector3(anc.x, gy, anc.y)
 	nb.set_anim_state("hop" if is_split else "walk")
-	var is_active: bool = is_split or (idx_seed < _configured_roaming_count)
+
+	var is_active: bool = false
+	if is_split:
+		is_active = true
+	elif is_realm_buddy:
+		is_active = bool(_unlocked_realms.get(realm_id, false))
+	else:
+		is_active = (idx_seed < _configured_roaming_count)
+
 	nb.visible = is_active
 	_world_root.add_child(nb)
 
@@ -3316,14 +4618,18 @@ func _create_buddy_entry(num_id: int, anc: Vector2, vel: Vector3, is_split: bool
 		"node": nb,
 		"label": pip,
 		"anchor": anc,
-		"radius": 3.2 if is_split else (4.2 + float(idx_seed % 3) * 1.1),
+		"radius": 2.8 if is_realm_buddy else (3.2 if is_split else (4.2 + float(idx_seed % 3) * 1.1)),
 		"speed": 0.45 + float(idx_seed % 2) * 0.14,
 		"phase": float(idx_seed) * 1.05,
 		"cooldown": cooldown,
 		"vel": vel,
 		"is_split": is_split,
 		"is_split_origin": is_split,
-		"base_index": -1 if is_split else idx_seed,
+		"base_index": -1 if (is_split or is_realm_buddy) else idx_seed,
+		"realm_id": realm_id,
+		"is_realm_buddy": is_realm_buddy,
+		"realm_cx": realm_cx,
+		"realm_cz": realm_cz,
 		"consumed": false,
 		"active": is_active,
 		"respawn_timer": 0.0,
@@ -3373,7 +4679,7 @@ func consume_buddy(idx: int) -> Dictionary:
 func set_roaming_buddy_count(count: int) -> void:
 	_configured_roaming_count = clampi(count, 0, 20)
 	for b in buddies:
-		if bool(b.get("is_split_origin", false)):
+		if bool(b.get("is_split_origin", false)) or bool(b.get("is_realm_buddy", false)):
 			continue
 		var bi: int = int(b.get("base_index", -1))
 		var should_show: bool = (bi >= 0 and bi < _configured_roaming_count) and not bool(b.get("consumed", false))
@@ -3417,8 +4723,24 @@ func bounce_buddy(idx: int, away_dir: Vector3) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Floating 3D Dialogue Blocks
+# Floating 3D Dialogue Blocks (Full 1..20, Subtraction, Fair-Share 2..6, Arrays <=25)
 # ---------------------------------------------------------------------------
+
+func _get_nb_block_color(num_val: int, idx: int = 0) -> Color:
+	var cid: int = clampi(num_val, 1, 20)
+	if cid == 7:
+		return RAINBOW_COLORS[idx % RAINBOW_COLORS.size()]
+	if cid == 10:
+		return Color("#F8FAFC")
+	if cid > 10:
+		if idx < 10:
+			return Color("#F8FAFC")
+		var rem: int = cid - 10
+		if rem == 7:
+			return RAINBOW_COLORS[(idx - 10) % RAINBOW_COLORS.size()]
+		return Color(str(NB_COLORS.get(rem, "#FB8C00")))
+	return Color(str(NB_COLORS.get(cid, "#43A047")))
+
 
 func show_dialogue_blocks(center_pos: Vector3, puzzle: Dictionary) -> void:
 	clear_dialogue_blocks()
@@ -3439,62 +4761,187 @@ func show_dialogue_blocks(center_pos: Vector3, puzzle: Dictionary) -> void:
 
 	var items: Array[Dictionary] = []
 	match vkind:
+		"counting", "count-blocks":
+			var cnt: int = clampi(tot if tot > 0 else lnum, 1, 20)
+			var cols_c: int = mini(5, cnt)
+			var rows_c: int = ceili(float(cnt) / float(cols_c))
+			var sz_c: float = 0.25 if cnt <= 10 else 0.21
+			var sp_c: float = sz_c * 1.28
+			for i in range(cnt):
+				var cx_i: int = i % cols_c
+				var ry_i: int = i / cols_c
+				var px: float = (float(cx_i) - float(cols_c - 1) * 0.5) * sp_c
+				var py: float = (float(ry_i) - float(rows_c - 1) * 0.5) * sp_c
+				items.append({"pos": Vector3(px, py, 0.0), "col": _get_nb_block_color(cnt, i), "sz": sz_c, "em": 0.45})
+
+		"take-away":
+			var show_l: int = clampi(lnum, 1, 20)
+			var show_r: int = clampi(rnum, 0, 20)
+			var cols_l: int = 1 if show_l <= 5 else (2 if show_l <= 10 else 4)
+			var rows_l: int = ceili(float(show_l) / float(cols_l))
+			var sz_t: float = 0.23 if (show_l <= 10 and show_r <= 10) else 0.19
+			var sp_t: float = sz_t * 1.24
+			for i in range(show_l):
+				var lx: float = -0.82 + (float(i % cols_l) - float(cols_l - 1) * 0.5) * sp_t
+				var ly: float = (float(i / cols_l) - float(rows_l - 1) * 0.5) * sp_t
+				items.append({"pos": Vector3(lx, ly, 0.0), "col": Color("#43A047"), "sz": sz_t, "em": 0.48})
+			var cols_r: int = 1 if show_r <= 5 else (2 if show_r <= 10 else 4)
+			var rows_r: int = ceili(float(maxi(1, show_r)) / float(cols_r))
+			var faded_red := Color(0.94, 0.27, 0.27, 0.42)
+			for j in range(show_r):
+				var rx: float = 0.82 + (float(j % cols_r) - float(cols_r - 1) * 0.5) * sp_t
+				var ry: float = (float(j / cols_r) - float(rows_r - 1) * 0.5) * sp_t
+				items.append({"pos": Vector3(rx, ry, 0.0), "col": faded_red, "sz": sz_t, "em": 0.22})
+
 		"array-grid":
-			var c_cnt: int = mini(cols_v, 6)
-			var r_cnt: int = mini(rows_v, 5)
+			var c_cnt: int = clampi(cols_v, 1, 10)
+			var r_cnt: int = clampi(rows_v, 1, 10)
+			var prod: int = mini(25, r_cnt * c_cnt)
+			var sz_a: float = 0.27 if (c_cnt <= 6 and r_cnt <= 5) else 0.21
+			var sp_a: float = sz_a * 1.24
+			var a_col: Color = _get_nb_block_color(prod, 0)
+			if a_col.get_luminance() > 0.82:
+				a_col = Color("#FB8C00")
+			var count_a: int = 0
 			for ry in range(r_cnt):
 				for cx in range(c_cnt):
-					var px: float = (float(cx) - float(c_cnt - 1) * 0.5) * 0.34
-					var py: float = (float(ry) - float(r_cnt - 1) * 0.5) * 0.34
-					items.append({"pos": Vector3(px, py, 0.0), "col": Color("#FB8C00"), "sz": 0.28})
+					if count_a >= 25:
+						break
+					var px: float = (float(cx) - float(c_cnt - 1) * 0.5) * sp_a
+					var py: float = (float(ry) - float(r_cnt - 1) * 0.5) * sp_a
+					items.append({"pos": Vector3(px, py, 0.0), "col": a_col, "sz": sz_a, "em": 0.48})
+					count_a += 1
+
 		"ten-frame":
-			var frame_col: Color = Color("#29B6F6")
+			var frame_col: Color = _get_nb_block_color(clampi(lnum, 1, 10), 0)
+			var empty_col := Color(0.32, 0.40, 0.52, 0.36)
 			for i in range(10):
 				var cx: int = i % 5
 				var cy: int = 1 - (i / 5)
-				var px: float = (float(cx) - 2.0) * 0.36
-				var py: float = (float(cy) - 0.5) * 0.36
+				var px: float = (float(cx) - 2.0) * 0.35
+				var py: float = (float(cy) - 0.5) * 0.35
 				var filled: bool = i < lnum
-				items.append({"pos": Vector3(px, py, 0.0), "col": frame_col if filled else Color("#E2E8F0"), "sz": 0.28})
+				items.append({"pos": Vector3(px, py, 0.0), "col": frame_col if filled else empty_col, "sz": 0.27, "em": 0.55 if filled else 0.12})
+
 		"fair-share":
-			var grps: int = clampi(rnum, 2, 5)
-			var per_g: int = clampi(int(puzzle.get("correct_choice", 2)), 1, 5)
+			var grps: int = clampi(rnum, 2, 6)
+			var per_g: int = clampi(lnum / grps if lnum >= grps else int(puzzle.get("correct_choice", 2)), 1, 10)
+			var g_step: float = 0.56 if grps <= 5 else 0.46
+			var b_cols: int = 2 if per_g > 5 else 1
+			var sz_f: float = 0.23 if per_g <= 5 else 0.19
+			var sp_f: float = sz_f * 1.24
 			for g in range(grps):
-				var gx: float = (float(g) - float(grps - 1) * 0.5) * 0.62
+				var gx: float = (float(g) - float(grps - 1) * 0.5) * g_step
+				var g_col: Color = _get_nb_block_color(per_g, g)
+				if g_col.get_luminance() > 0.85:
+					g_col = Color("#7E57C2")
 				for k in range(per_g):
-					items.append({"pos": Vector3(gx, float(k) * 0.28 - 0.35, 0.0), "col": Color("#7E57C2"), "sz": 0.24})
-		_:
-			var show_l: int = clampi(lnum, 1, 10)
+					var kx: float = gx + (float(k % b_cols) - float(b_cols - 1) * 0.5) * sp_f
+					var ky: float = float(k / b_cols) * sp_f - 0.38
+					items.append({"pos": Vector3(kx, ky, 0.0), "col": g_col, "sz": sz_f, "em": 0.48})
+
+		"dice-dots":
+			var pips: int = clampi(lnum, 1, 6)
+			var slots: Array[bool] = [false, false, false, false, false, false, false, false, false]
+			match pips:
+				1: slots[4] = true
+				2: slots[0] = true; slots[8] = true
+				3: slots[0] = true; slots[4] = true; slots[8] = true
+				4: slots[0] = true; slots[2] = true; slots[6] = true; slots[8] = true
+				5: slots[0] = true; slots[2] = true; slots[4] = true; slots[6] = true; slots[8] = true
+				6: slots[0] = true; slots[2] = true; slots[3] = true; slots[5] = true; slots[6] = true; slots[8] = true
+			for si in range(9):
+				if slots[si]:
+					var sx: float = float((si % 3) - 1) * 0.36
+					var sy: float = float(1 - (si / 3)) * 0.36
+					items.append({"pos": Vector3(sx, sy, 0.0), "col": Color("#FFFFFF"), "sz": 0.22, "em": 0.72})
+
+		"sequence":
+			var seq: Array = puzzle.get("pattern_seq", [1, 2, -1]) as Array
+			var s_cnt: int = mini(6, seq.size())
+			for si in range(s_cnt):
+				var sv: int = int(seq[si])
+				var sx: float = (float(si) - float(s_cnt - 1) * 0.5) * 0.42
+				if sv <= 0:
+					items.append({"pos": Vector3(sx, 0.20, 0.0), "col": Color("#FACC15"), "sz": 0.30, "em": 1.4, "is_q": true})
+				else:
+					var st_h: int = clampi(roundi(float(sv) / 3.0), 1, 5)
+					var scol: Color = _get_nb_block_color(sv, 0)
+					for k in range(st_h):
+						items.append({"pos": Vector3(sx, float(k) * 0.25 - 0.25, 0.0), "col": scol, "sz": 0.22, "em": 0.48})
+
+		"number-bond":
+			var show_nb: int = clampi(lnum, 1, 20)
+			var cols_nb: int = 1 if show_nb <= 5 else (2 if show_nb <= 10 else 4)
+			var rows_nb: int = ceili(float(show_nb) / float(cols_nb))
+			var sz_nb: float = 0.23 if show_nb <= 10 else 0.19
+			var sp_nb: float = sz_nb * 1.24
+			var nb_col: Color = _get_nb_block_color(show_nb, 0)
+			for i in range(show_nb):
+				var bx: float = -0.72 + (float(i % cols_nb) - float(cols_nb - 1) * 0.5) * sp_nb
+				var by: float = (float(i / cols_nb) - float(rows_nb - 1) * 0.5) * sp_nb
+				items.append({"pos": Vector3(bx, by, 0.0), "col": nb_col, "sz": sz_nb, "em": 0.48})
+			items.append({"pos": Vector3(0.72, 0.15, 0.0), "col": Color("#FACC15"), "sz": 0.34, "em": 1.4, "is_q": true})
+
+		"place-value":
+			for r in range(5):
+				for c in range(2):
+					var px: float = -0.82 + (float(c) - 0.5) * 0.26
+					var py: float = (float(r) - 2.0) * 0.26
+					items.append({"pos": Vector3(px, py, 0.0), "col": Color("#FFFFFF"), "sz": 0.22, "em": 0.45})
+			var ones: int = clampi(rnum, 0, 10)
+			var o_cols: int = 2 if ones > 5 else 1
+			var o_rows: int = ceili(float(maxi(1, ones)) / float(o_cols))
+			var o_col: Color = _get_nb_block_color(maxi(1, ones), 0)
+			for i in range(ones):
+				var ox: float = 0.72 + (float(i % o_cols) - float(o_cols - 1) * 0.5) * 0.26
+				var oy: float = (float(i / o_cols) - float(o_rows - 1) * 0.5) * 0.26
+				items.append({"pos": Vector3(ox, oy, 0.0), "col": o_col, "sz": 0.22, "em": 0.48})
+
+		_: # combine
+			var show_l: int = clampi(lnum, 1, 20)
+			var show_r: int = clampi(rnum, 0, 20)
+			var cols_l: int = 1 if show_l <= 5 else (2 if show_l <= 10 else 4)
+			var rows_l: int = ceili(float(show_l) / float(cols_l))
+			var sz_cb: float = 0.23 if (show_l <= 10 and show_r <= 10) else 0.19
+			var sp_cb: float = sz_cb * 1.24
 			for i in range(show_l):
-				var cx: float = -0.85 + float(i % 2) * 0.28 if show_l > 5 else -0.65
-				var cy: float = float(i / 2 if show_l > 5 else i) * 0.28 - 0.35
-				items.append({"pos": Vector3(cx, cy, 0.0), "col": Color("#43A047"), "sz": 0.24})
-			var show_r: int = clampi(rnum, 0, 10)
+				var cx: float = -0.78 + (float(i % cols_l) - float(cols_l - 1) * 0.5) * sp_cb
+				var cy: float = (float(i / cols_l) - float(rows_l - 1) * 0.5) * sp_cb
+				items.append({"pos": Vector3(cx, cy, 0.0), "col": Color("#43A047"), "sz": sz_cb, "em": 0.48})
+			var cols_r: int = 1 if show_r <= 5 else (2 if show_r <= 10 else 4)
+			var rows_r: int = ceili(float(maxi(1, show_r)) / float(cols_r))
 			for j in range(show_r):
-				var rx: float = 0.65 + float(j % 2) * 0.28 if show_r > 5 else 0.65
-				var ry: float = float(j / 2 if show_r > 5 else j) * 0.28 - 0.35
-				items.append({"pos": Vector3(rx, ry, 0.0), "col": Color("#FACC15"), "sz": 0.24})
+				var rx: float = 0.78 + (float(j % cols_r) - float(cols_r - 1) * 0.5) * sp_cb
+				var ry: float = (float(j / cols_r) - float(rows_r - 1) * 0.5) * sp_cb
+				items.append({"pos": Vector3(rx, ry, 0.0), "col": Color("#FACC15"), "sz": sz_cb, "em": 0.48})
 
 	for idx in range(items.size()):
 		var it: Dictionary = items[idx]
 		var sz: float = float(it["sz"])
 		var col: Color = it["col"] as Color
+		var base_em: float = float(it.get("em", 0.45))
 		var mat := StandardMaterial3D.new()
 		mat.albedo_color = col
 		mat.emission_enabled = true
-		mat.emission = col
-		mat.emission_energy_multiplier = 0.45
+		mat.emission = Color(col.r, col.g, col.b, 1.0)
+		mat.emission_energy_multiplier = base_em
 		mat.roughness = 0.22
 		mat.clearcoat_enabled = true
 		mat.clearcoat = 0.7
+		if col.a < 0.99:
+			mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		var cube := MeshInstance3D.new()
 		var bm := BoxMesh.new()
 		bm.size = Vector3(sz, sz, sz)
 		cube.mesh = bm
 		cube.material_override = mat
 		cube.position = it["pos"] as Vector3
+		if bool(it.get("is_q", false)):
+			cube.rotation = Vector3(0.6, 0.7, 0.5)
 		cube.set_meta("base_pos", cube.position)
 		cube.set_meta("base_col", col)
+		cube.set_meta("base_em", base_em)
 		cube.set_meta("mat", mat)
 		_dialogue_blocks_root.add_child(cube)
 		_dialogue_block_items.append(cube)
@@ -3516,6 +4963,7 @@ func highlight_dialogue_block(step_idx: int) -> void:
 			continue
 		var mat: StandardMaterial3D = item.get_meta("mat") as StandardMaterial3D
 		var base_col: Color = item.get_meta("base_col") as Color
+		var base_em: float = float(item.get_meta("base_em", 0.45))
 		if i == step_idx:
 			item.scale = Vector3.ONE * 1.32
 			if is_instance_valid(mat):
@@ -3526,8 +4974,8 @@ func highlight_dialogue_block(step_idx: int) -> void:
 			item.scale = Vector3.ONE
 			if is_instance_valid(mat):
 				mat.albedo_color = base_col
-				mat.emission = base_col
-				mat.emission_energy_multiplier = 0.45
+				mat.emission = Color(base_col.r, base_col.g, base_col.b, 1.0)
+				mat.emission_energy_multiplier = base_em
 
 
 # ---------------------------------------------------------------------------
@@ -3540,14 +4988,13 @@ func update_world(
 	player_pos: Vector3,
 	befriended: Dictionary,
 	opened_chests: Dictionary,
-	completed_shrines: Dictionary = {}
+	completed_shrines: Dictionary = {},
+	activated_pads: Dictionary = {}
 ) -> void:
-	# Fountain crystal
 	if is_instance_valid(_fountain_crystal):
 		_fountain_crystal.rotation.y = elapsed * 1.35
 		_fountain_crystal.position.y = 4.35 + sin(elapsed * 2.2) * 0.25
 
-	# Morph pad rainbow rings & star
 	for i in range(_morph_rings.size()):
 		var ring: MeshInstance3D = _morph_rings[i]
 		if is_instance_valid(ring):
@@ -3556,7 +5003,6 @@ func update_world(
 		_morph_star.rotation.y = elapsed * 1.6
 		_morph_star.position.y = 2.35 + sin(elapsed * 2.4) * 0.18
 
-	# Rotating Dice Sculpture & Musical Bounce Pads
 	if is_instance_valid(_dice_sculpture_die):
 		_dice_sculpture_die.rotation.y = elapsed * 0.85
 	for bp in _bounce_pads:
@@ -3565,14 +5011,28 @@ func update_world(
 		if is_instance_valid(ring):
 			ring.position.y = 0.30 + sin(elapsed * 3.5 + ph) * 0.06
 
-	# Weight Pads gentle crystal spin
 	for wp in _weight_pads:
 		var cr: MeshInstance3D = wp.get("crystal") as MeshInstance3D
 		if is_instance_valid(cr) and cr.visible:
 			cr.rotation.y = elapsed * 2.1
 			cr.position.y = 1.2 + sin(elapsed * 2.8) * 0.14
 
-	# District transform animations
+	for rwp in realm_weight_pads:
+		var rpid: String = str(rwp["id"])
+		var r_act: bool = bool(rwp.get("activated", false) or activated_pads.get(rpid, false))
+		if r_act and not bool(rwp.get("activated", false)):
+			set_realm_pad_activated(rpid, true, false)
+		var rcr: MeshInstance3D = rwp.get("crystal") as MeshInstance3D
+		if is_instance_valid(rcr) and rcr.visible:
+			rcr.rotation.y = elapsed * 2.1
+			rcr.position.y = 1.2 + sin(elapsed * 2.8) * 0.14
+
+	for rid_fx in _realm_monument_fx.keys():
+		var fx_n: Node3D = _realm_monument_fx[rid_fx] as Node3D
+		if is_instance_valid(fx_n) and fx_n.visible:
+			fx_n.rotation.y = elapsed * 0.65
+			fx_n.scale = fx_n.scale.lerp(Vector3.ONE, clampf(dt * 4.5, 0.0, 1.0))
+
 	for did in _district_anim_timers.keys().duplicate():
 		var t_rem: float = float(_district_anim_timers[did]) - dt
 		if t_rem <= 0.0:
@@ -3607,7 +5067,6 @@ func update_world(
 				var sc_b: float = 1.0 + sin(elapsed * 2.6 + float(bi) * 0.7) * 0.08
 				bl.scale = Vector3.ONE * sc_b
 
-	# Butterflies & Drifting Cloud Shadows
 	for bf in _butterflies:
 		var br: Node3D = bf["root"] as Node3D
 		if not is_instance_valid(br):
@@ -3627,6 +5086,16 @@ func update_world(
 		if is_instance_valid(rw):
 			rw.rotation.z = -flap
 
+	for rb in _realm_balloons:
+		var bn: Node3D = rb["node"] as Node3D
+		if not is_instance_valid(bn):
+			continue
+		var bang: float = float(rb["angle"]) + elapsed * float(rb["speed"])
+		var brad: float = float(rb["rad"])
+		var balt: float = float(rb["alt"]) + sin(elapsed * 0.65 + float(rb["phase"])) * 2.2
+		bn.position = Vector3(sin(bang) * brad, balt, cos(bang) * brad)
+		bn.rotation.y = elapsed * 0.14 + float(rb["phase"])
+
 	for cs in _cloud_shadows:
 		var cnode: MeshInstance3D = cs["node"] as MeshInstance3D
 		if not is_instance_valid(cnode):
@@ -3635,7 +5104,6 @@ func update_world(
 		var cz: float = float(cs["base_z"]) + sin(elapsed * 0.18 + float(cs["phase"])) * 6.0
 		cnode.position = Vector3(cx, sample_ground_height(cx, cz) + 0.06, cz)
 
-	# Floating 3D Dialogue Blocks
 	if is_instance_valid(_dialogue_blocks_root):
 		_dialogue_blocks_root.position.y = _dialogue_center.y + 1.95 + sin(elapsed * 2.4) * 0.10
 		_dialogue_blocks_root.rotation.y = sin(elapsed * 0.9) * 0.25
@@ -3646,48 +5114,17 @@ func update_world(
 				var extra_y: float = 0.14 if i == _dialogue_highlight_idx else 0.0
 				item.position = bp + Vector3(0.0, sin(elapsed * 3.2 + float(i) * 0.5) * 0.04 + extra_y, 0.0)
 
-	# 8 NPCs: look-at player when close, friendly wave, beacon spin + color update
+	# 8 Hub NPCs
 	for entry in npcs:
-		var nid: String = str(entry["id"])
-		var is_befriended: bool = bool(befriended.get(nid, false))
-		var root: Node3D = entry["root"] as Node3D
-		var nb: NumberblockBuilder = entry["builder"] as NumberblockBuilder
-		var beacon: Node3D = entry["beacon"] as Node3D
-		var np: Vector3 = entry["pos"] as Vector3
-		var dist: float = Vector2(player_pos.x - np.x, player_pos.z - np.z).length()
+		_animate_npc_entry(entry, dt, elapsed, player_pos, bool(befriended.get(str(entry["id"]), false)))
 
-		if is_instance_valid(root):
-			var target_yaw: float = float(entry["base_yaw"])
-			if dist < 13.0:
-				target_yaw = atan2(player_pos.x - np.x, player_pos.z - np.z)
-			root.rotation.y = lerp_angle(root.rotation.y, target_yaw, clampf(dt * 6.0, 0.0, 1.0))
+	# 8 Realm Hosts
+	for h_entry in realm_hosts:
+		var hid: String = str(h_entry["id"])
+		var h_done: bool = bool(befriended.get(hid, false) or befriended.get(str(h_entry["realm_id"]), false))
+		_animate_npc_entry(h_entry, dt, elapsed, player_pos, h_done)
 
-		if is_instance_valid(nb):
-			var mode: String = "idle"
-			if dist < 11.0:
-				mode = "wave"
-			elif is_befriended:
-				mode = "happy"
-			nb.set_anim_state(mode)
-			if dist < 12.0 and is_instance_valid(root):
-				var to_p: float = atan2(player_pos.x - np.x, player_pos.z - np.z)
-				nb.set_look_yaw(angle_difference(root.rotation.y, to_p))
-			else:
-				nb.set_look_yaw(0.0)
-			nb.update_anim(dt, 0.45 if mode == "wave" else 0.0, 0.0)
-
-		if is_instance_valid(beacon):
-			beacon.rotation.y = elapsed * 2.0
-			beacon.position.y = (nb.total_height + 1.05 if is_instance_valid(nb) else 2.2) + sin(elapsed * 2.6) * 0.16
-			if bool(entry["is_emerald"]) != is_befriended:
-				entry["is_emerald"] = is_befriended
-				var mat: StandardMaterial3D = _beacon_emerald_mat if is_befriended else _beacon_gold_mat
-				var parts: Array = entry["beacon_parts"] as Array
-				for p in parts:
-					if is_instance_valid(p):
-						(p as MeshInstance3D).material_override = mat
-
-	# 6 Chests: lid hinge animation & glow halo
+	# 6 Hub Chests
 	for c_entry in chests:
 		var cid: String = str(c_entry["id"])
 		var is_open: bool = bool(opened_chests.get(cid, false))
@@ -3703,39 +5140,82 @@ func update_world(
 			var pulse: float = 1.0 if is_open else (1.0 + sin(elapsed * 3.2) * 0.09)
 			halo.scale = Vector3(pulse, 1.0, pulse)
 
-	# 24 Spinning Golden Numberblobs
+	# 8 Realm Chests
+	for rc_entry in realm_chests:
+		var rcid: String = str(rc_entry["id"])
+		var rc_open: bool = bool(opened_chests.get(rcid, false) or rc_entry.get("opened", false))
+		rc_entry["opened"] = rc_open
+		var rc_target: float = 1.0 if rc_open else 0.0
+		var rc_cur: float = lerpf(float(rc_entry["opened_anim"]), rc_target, clampf(dt * 7.0, 0.0, 1.0))
+		rc_entry["opened_anim"] = rc_cur
+		var rc_lid: Node3D = rc_entry["lid_node"] as Node3D
+		if is_instance_valid(rc_lid):
+			rc_lid.rotation.x = -rc_cur * 1.68
+		var rc_halo: MeshInstance3D = rc_entry["halo_node"] as MeshInstance3D
+		if is_instance_valid(rc_halo):
+			rc_halo.material_override = _chest_emerald_halo_mat if rc_open else _chest_gold_halo_mat
+			var r_pulse: float = 1.0 if rc_open else (1.0 + sin(elapsed * 3.2) * 0.09)
+			rc_halo.scale = Vector3(r_pulse, 1.0, r_pulse)
+		var rc_beacon: Node3D = rc_entry["beacon_node"] as Node3D
+		if is_instance_valid(rc_beacon):
+			rc_beacon.visible = not rc_open
+			if not rc_open:
+				rc_beacon.rotation.y = elapsed * 2.0
+				rc_beacon.position.y = 2.05 + sin(elapsed * 2.8) * 0.16
+
+	# 56 Spinning Golden Numberblobs (24 Hub + 32 Realm gated by unlock)
 	for b_entry in blobs:
 		if bool(b_entry["collected"]):
 			continue
+		var rid_b: String = str(b_entry.get("realm_id", ""))
 		var bn: Node3D = b_entry["node"] as Node3D
+		if not rid_b.is_empty():
+			var can_see: bool = bool(_unlocked_realms.get(rid_b, false))
+			if is_instance_valid(bn):
+				bn.visible = can_see
+			if not can_see:
+				continue
 		if is_instance_valid(bn):
 			var ph: float = float(b_entry["phase"])
 			var bp: Vector3 = b_entry["base_pos"] as Vector3
 			bn.rotation.y = elapsed * 2.4 + ph
 			bn.position.y = bp.y + sin(elapsed * 3.0 + ph) * 0.16
 
-	# Combine Buddies (+1..+5), bounced buddies, & launched Split Buddies
+	# Combine Buddies (20 Hub + 16 Gated Realm + launched Split Buddies)
 	for f_entry in buddies:
 		var fn: NumberblockBuilder = f_entry["node"] as NumberblockBuilder
 		if not is_instance_valid(fn):
 			continue
 		var is_split_origin: bool = bool(f_entry.get("is_split_origin", false))
+		var is_realm_b: bool = bool(f_entry.get("is_realm_buddy", false))
+		var b_rid: String = str(f_entry.get("realm_id", ""))
 		var base_index: int = int(f_entry.get("base_index", -1))
-		if not is_split_origin and base_index >= _configured_roaming_count:
+
+		if is_realm_b:
+			if not bool(_unlocked_realms.get(b_rid, false)):
+				f_entry["active"] = false
+				fn.visible = false
+				continue
+		elif not is_split_origin and base_index >= _configured_roaming_count:
 			f_entry["active"] = false
 			fn.visible = false
 			continue
+
 		if bool(f_entry.get("consumed", false)):
 			var rt: float = float(f_entry.get("respawn_timer", 0.0))
 			if rt > 0.0:
 				rt -= dt
 				f_entry["respawn_timer"] = rt
-				if rt <= 0.0 and base_index < _configured_roaming_count:
+				if rt <= 0.0 and (is_realm_b or base_index < _configured_roaming_count):
 					f_entry["respawn_timer"] = 0.0
 					f_entry["consumed"] = false
 					f_entry["active"] = true
 					fn.visible = true
 			continue
+
+		if is_realm_b and not bool(f_entry.get("active", false)):
+			f_entry["active"] = true
+			fn.visible = true
 
 		var cd: float = float(f_entry.get("cooldown", 0.0))
 		if cd > 0.0:
@@ -3744,11 +5224,20 @@ func update_world(
 			var vel: Vector3 = f_entry["vel"] as Vector3
 			vel.y -= 22.0 * dt
 			fn.position += vel * dt
-			var r_b: float = Vector2(fn.position.x, fn.position.z).length()
-			if r_b > MAX_PLAYABLE_RADIUS and r_b > 0.001:
-				var sc_b: float = MAX_PLAYABLE_RADIUS / r_b
-				fn.position.x *= sc_b
-				fn.position.z *= sc_b
+			if is_realm_b:
+				var rcx: float = float(f_entry.get("realm_cx", 0.0))
+				var rcz: float = float(f_entry.get("realm_cz", 0.0))
+				var dv_b := Vector2(fn.position.x - rcx, fn.position.z - rcz)
+				if dv_b.length() > REALM_PLAYABLE_RADIUS and dv_b.length() > 0.001:
+					dv_b = dv_b.normalized() * REALM_PLAYABLE_RADIUS
+					fn.position.x = rcx + dv_b.x
+					fn.position.z = rcz + dv_b.y
+			else:
+				var r_b: float = Vector2(fn.position.x, fn.position.z).length()
+				if r_b > MAX_PLAYABLE_RADIUS and r_b > 0.001:
+					var sc_b: float = MAX_PLAYABLE_RADIUS / r_b
+					fn.position.x *= sc_b
+					fn.position.z *= sc_b
 			var gy_s: float = sample_ground_height(fn.position.x, fn.position.z)
 			if fn.position.y <= gy_s:
 				fn.position.y = gy_s
@@ -3761,12 +5250,10 @@ func update_world(
 					f_entry["airborne"] = false
 					f_entry["is_split"] = false
 					var settled := Vector2(fn.position.x, fn.position.z)
-					f_entry["anchor"] = settled
-					var cur_spd: float = float(f_entry.get("speed", 0.5))
 					var cur_rad: float = float(f_entry.get("radius", 3.5))
-					var next_ph: float = -elapsed * cur_spd
-					f_entry["phase"] = next_ph
-					f_entry["anchor"] = settled - Vector2(cos(0.0) * cur_rad, sin(0.0) * cur_rad)
+					var cur_spd: float = float(f_entry.get("speed", 0.5))
+					f_entry["phase"] = -elapsed * cur_spd
+					f_entry["anchor"] = settled - Vector2(cur_rad, 0.0)
 					f_entry["vel"] = Vector3.ZERO
 			else:
 				f_entry["vel"] = vel
@@ -3826,20 +5313,86 @@ func update_world(
 			gold_b.visible = not is_done
 			if not is_done:
 				gold_b.rotation.y = elapsed * 2.4
-				gold_b.position.y = 2.25 + sin(elapsed * 3.2 + float(sh.get("slot_idx", 0))) * 0.16
+				gold_b.position.y = 4.55 + sin(elapsed * 3.2 + float(sh.get("slot_idx", 0))) * 0.16
 		if is_instance_valid(done_b):
 			done_b.visible = is_done
 			if is_done:
 				done_b.rotation.y = elapsed * 1.4
-				done_b.position.y = 2.25 + sin(elapsed * 2.0) * 0.08
+				done_b.position.y = 4.55 + sin(elapsed * 2.0) * 0.08
+
+
+func _animate_npc_entry(entry: Dictionary, dt: float, elapsed: float, player_pos: Vector3, is_befriended: bool) -> void:
+	var root: Node3D = entry["root"] as Node3D
+	var nb: NumberblockBuilder = entry["builder"] as NumberblockBuilder
+	var beacon: Node3D = entry["beacon"] as Node3D
+	var np: Vector3 = entry["pos"] as Vector3
+	var dist: float = Vector2(player_pos.x - np.x, player_pos.z - np.z).length()
+
+	if is_instance_valid(root):
+		var target_yaw: float = float(entry["base_yaw"])
+		if dist < 13.0:
+			target_yaw = atan2(player_pos.x - np.x, player_pos.z - np.z)
+		root.rotation.y = lerp_angle(root.rotation.y, target_yaw, clampf(dt * 6.0, 0.0, 1.0))
+
+	if is_instance_valid(nb):
+		var mode: String = "idle"
+		if dist < 11.0:
+			mode = "wave"
+		elif is_befriended:
+			mode = "happy"
+		nb.set_anim_state(mode)
+		if dist < 12.0 and is_instance_valid(root):
+			var to_p: float = atan2(player_pos.x - np.x, player_pos.z - np.z)
+			nb.set_look_yaw(angle_difference(root.rotation.y, to_p))
+		else:
+			nb.set_look_yaw(0.0)
+		nb.update_anim(dt, 0.45 if mode == "wave" else 0.0, 0.0)
+
+	if is_instance_valid(beacon):
+		beacon.rotation.y = elapsed * 2.0
+		beacon.position.y = (nb.total_height + 1.05 if is_instance_valid(nb) else 2.2) + sin(elapsed * 2.6) * 0.16
+		if bool(entry["is_emerald"]) != is_befriended:
+			entry["is_emerald"] = is_befriended
+			var mat: StandardMaterial3D = _beacon_emerald_mat if is_befriended else _beacon_gold_mat
+			var parts: Array = entry["beacon_parts"] as Array
+			for p in parts:
+				if is_instance_valid(p):
+					(p as MeshInstance3D).material_override = mat
 
 
 func get_minimap_snapshot(
-	befriended: Dictionary,
-	opened_chests: Dictionary,
+	arg0: Variant = Vector3.ZERO,
+	arg1: Variant = 0.0,
+	arg2: Variant = Vector3.ZERO,
+	bef_dict: Dictionary = {},
+	chest_dict: Dictionary = {},
+	pad_dict: Dictionary = {},
 	unlocked_realms: Dictionary = {},
 	completed_shrines: Dictionary = {}
 ) -> Dictionary:
+	var p_pos := Vector3.ZERO
+	var p_yaw: float = PI
+	var k_pos := KART_SPAWN_POS
+	var bef: Dictionary = bef_dict
+	var chests_d: Dictionary = chest_dict
+	var pads_d: Dictionary = pad_dict
+	var unl_d: Dictionary = unlocked_realms
+	var shr_d: Dictionary = completed_shrines
+
+	# Backward compatibility for legacy 2..4-arg Dictionary callers
+	if arg0 is Dictionary:
+		bef = arg0 as Dictionary
+		chests_d = arg1 as Dictionary if arg1 is Dictionary else {}
+		unl_d = arg2 as Dictionary if arg2 is Dictionary else {}
+		shr_d = bef_dict
+		pads_d = {}
+	else:
+		if arg0 is Vector3:
+			p_pos = arg0 as Vector3
+		p_yaw = float(arg1) if (arg1 is float or arg1 is int) else PI
+		if arg2 is Vector3:
+			k_pos = arg2 as Vector3
+
 	var npc_markers: Array[Dictionary] = []
 	for e in npcs:
 		var nid: String = str(e["id"])
@@ -3849,7 +5402,7 @@ func get_minimap_snapshot(
 			"num": int(e["num"]),
 			"pos": Vector2(p.x, p.z),
 			"color": e["color"] as Color,
-			"done": bool(befriended.get(nid, false)),
+			"done": bool(bef.get(nid, false)),
 		})
 	var chest_markers: Array[Dictionary] = []
 	for c in chests:
@@ -3858,26 +5411,76 @@ func get_minimap_snapshot(
 		chest_markers.append({
 			"id": cid,
 			"pos": Vector2(cp.x, cp.z),
-			"done": bool(opened_chests.get(cid, false)),
+			"done": bool(chests_d.get(cid, false)),
 		})
 	var pad_markers: Array[Dictionary] = []
 	for wp in _weight_pads:
+		var wpid: String = str(wp["id"])
 		var wpos: Vector3 = wp["pos"] as Vector3
 		pad_markers.append({
-			"id": str(wp["id"]),
+			"id": wpid,
 			"pos": Vector2(wpos.x, wpos.z),
 			"color": wp["color"] as Color,
-			"done": bool(wp.get("activated", false)),
+			"done": bool(pads_d.get(wpid, false) or wp.get("activated", false)),
 		})
+
+	var realm_host_markers: Array[Dictionary] = []
+	for rh in realm_hosts:
+		var hid: String = str(rh["id"])
+		var r_id: String = str(rh["realm_id"])
+		var hp: Vector3 = rh["pos"] as Vector3
+		var htp: Vector3 = rh["teleport_pos"] as Vector3
+		realm_host_markers.append({
+			"id": hid,
+			"realm_id": r_id,
+			"num": int(rh["num"]),
+			"name": str(rh["name"]),
+			"pos": Vector2(hp.x, hp.z),
+			"teleport_pos": Vector2(htp.x, htp.z),
+			"color": rh["color"] as Color,
+			"unlocked": bool(_unlocked_realms.get(r_id, false) or unl_d.get(r_id, false)),
+			"done": bool(bef.get(hid, false)),
+		})
+
+	var realm_chest_markers: Array[Dictionary] = []
+	for rc in realm_chests:
+		var rcid: String = str(rc["id"])
+		var r_id: String = str(rc["realm_id"])
+		var rcp: Vector3 = rc["pos"] as Vector3
+		realm_chest_markers.append({
+			"id": rcid,
+			"realm_id": r_id,
+			"title": str(rc["title"]),
+			"pos": Vector2(rcp.x, rcp.z),
+			"color": Color(str(rc["accent_hex"])),
+			"unlocked": bool(_unlocked_realms.get(r_id, false) or unl_d.get(r_id, false)),
+			"done": bool(chests_d.get(rcid, false) or rc.get("opened", false)),
+		})
+
+	var realm_pad_markers: Array[Dictionary] = []
+	for rwp in realm_weight_pads:
+		var rwpid: String = str(rwp["id"])
+		var r_id: String = str(rwp["realm_id"])
+		var rwpos: Vector3 = rwp["pos"] as Vector3
+		realm_pad_markers.append({
+			"id": rwpid,
+			"realm_id": r_id,
+			"title": str(rwp["title"]),
+			"pos": Vector2(rwpos.x, rwpos.z),
+			"color": rwp["color"] as Color,
+			"unlocked": bool(_unlocked_realms.get(r_id, false) or unl_d.get(r_id, false)),
+			"done": bool(pads_d.get(rwpid, false) or rwp.get("activated", false)),
+		})
+
 	var realm_markers: Array[Dictionary] = []
 	for rm in realms:
 		var rid: String = str(rm["id"])
-		var is_unl: bool = bool(_unlocked_realms.get(rid, false) or unlocked_realms.get(rid, false))
+		var is_unl: bool = bool(_unlocked_realms.get(rid, false) or unl_d.get(rid, false))
 		var solved_c: int = 0
 		for sh in shrines:
 			if str(sh["realm_id"]) == rid:
 				var sid: String = str(sh["id"])
-				if bool(_completed_shrines.get(sid, false) or completed_shrines.get(sid, false)):
+				if bool(_completed_shrines.get(sid, false) or shr_d.get(sid, false)):
 					solved_c += 1
 		realm_markers.append({
 			"id": rid,
@@ -3897,6 +5500,7 @@ func get_minimap_snapshot(
 			"solved_count": solved_c,
 			"total_count": 3,
 		})
+
 	var shrine_markers: Array[Dictionary] = []
 	for sh in shrines:
 		var sid: String = str(sh["id"])
@@ -3911,22 +5515,30 @@ func get_minimap_snapshot(
 			"num": int(sh["number_id"]),
 			"pos": Vector2(spos.x, spos.z),
 			"teleport_pos": Vector2(tpos.x, tpos.z),
-			"unlocked": bool(_unlocked_realms.get(rid, false) or unlocked_realms.get(rid, false)),
-			"done": bool(_completed_shrines.get(sid, false) or completed_shrines.get(sid, false)),
+			"unlocked": bool(_unlocked_realms.get(rid, false) or unl_d.get(rid, false)),
+			"done": bool(_completed_shrines.get(sid, false) or shr_d.get(sid, false)),
 			"color": Color(str(sh["accent_hex"])),
 		})
+
 	return {
+		"player_pos": Vector2(p_pos.x, p_pos.z),
+		"heading_rad": p_yaw,
+		"kart_pos": Vector2(k_pos.x, k_pos.z),
 		"npcs": npc_markers,
 		"chests": chest_markers,
 		"pads": pad_markers,
 		"realms": realm_markers,
 		"shrines": shrine_markers,
+		"realm_hosts": realm_host_markers,
+		"realm_chests": realm_chest_markers,
+		"realm_pads": realm_pad_markers,
+		"realm_weight_pads": realm_pad_markers,
 		"fountain": Vector2(FOUNTAIN_POS.x, FOUNTAIN_POS.z),
 		"morph_pad": Vector2(MORPH_PAD_POS.x, MORPH_PAD_POS.z),
 	}
 
 
-func set_realm_unlocked(realm_id: String, unlocked: bool, animate: bool) -> void:
+func set_realm_unlocked(realm_id: String, unlocked: bool, celebrate: bool = false) -> void:
 	if unlocked:
 		_unlocked_realms[realm_id] = true
 	else:
@@ -3945,7 +5557,7 @@ func set_realm_unlocked(realm_id: String, unlocked: bool, animate: bool) -> void
 				bridge_node.position.y = -3.8
 			if is_instance_valid(gate_node):
 				gate_node.visible = true
-		elif not animate or was_unlocked:
+		elif not celebrate or was_unlocked:
 			rm["unlock_prog"] = 1.0
 			if is_instance_valid(bridge_node):
 				bridge_node.visible = true
@@ -3958,6 +5570,20 @@ func set_realm_unlocked(realm_id: String, unlocked: bool, animate: bool) -> void
 			if is_instance_valid(gate_node):
 				gate_node.visible = false
 		break
+
+	for b in buddies:
+		if bool(b.get("is_realm_buddy", false)) and str(b.get("realm_id", "")) == realm_id:
+			var act: bool = unlocked and not bool(b.get("consumed", false))
+			b["active"] = act
+			var bn: Node3D = b.get("node") as Node3D
+			if is_instance_valid(bn):
+				bn.visible = act
+
+	for bl in blobs:
+		if str(bl.get("realm_id", "")) == realm_id:
+			var bl_n: Node3D = bl.get("node") as Node3D
+			if is_instance_valid(bl_n):
+				bl_n.visible = unlocked and not bool(bl.get("collected", false))
 
 
 func set_shrine_completed(shrine_id: String, completed: bool) -> void:
@@ -3975,6 +5601,24 @@ func set_shrine_completed(shrine_id: String, completed: bool) -> void:
 			gold_b.visible = not completed
 		if is_instance_valid(done_b):
 			done_b.visible = completed
+		break
+
+
+func set_realm_chest_opened(chest_id: String, opened: bool) -> void:
+	for rc in realm_chests:
+		if str(rc["id"]) != chest_id and str(rc["realm_id"]) != chest_id:
+			continue
+		rc["opened"] = opened
+		rc["opened_anim"] = 1.0 if opened else 0.0
+		var lid_n: Node3D = rc.get("lid_node") as Node3D
+		if is_instance_valid(lid_n):
+			lid_n.rotation.x = -1.68 if opened else 0.0
+		var halo_n: MeshInstance3D = rc.get("halo_node") as MeshInstance3D
+		if is_instance_valid(halo_n):
+			halo_n.material_override = _chest_emerald_halo_mat if opened else _chest_gold_halo_mat
+		var b_n: Node3D = rc.get("beacon_node") as Node3D
+		if is_instance_valid(b_n):
+			b_n.visible = not opened
 		break
 
 
@@ -3999,12 +5643,33 @@ func get_shrine_by_id(shrine_id: String) -> Dictionary:
 	return {}
 
 
+func get_realm_host_by_id(id_or_realm: String) -> Dictionary:
+	for rh in realm_hosts:
+		if str(rh["id"]) == id_or_realm or str(rh["realm_id"]) == id_or_realm:
+			return rh
+	return {}
+
+
+func get_realm_chest_by_id(id_or_realm: String) -> Dictionary:
+	for rc in realm_chests:
+		if str(rc["id"]) == id_or_realm or str(rc["realm_id"]) == id_or_realm:
+			return rc
+	return {}
+
+
+func get_realm_pad_by_id(id_or_realm: String) -> Dictionary:
+	for rwp in realm_weight_pads:
+		if str(rwp["id"]) == id_or_realm or str(rwp["realm_id"]) == id_or_realm:
+			return rwp
+	return {}
+
+
 func clamp_playable_position(pos: Vector3, unlocked_realms: Dictionary) -> Dictionary:
 	var x: float = pos.x
 	var z: float = pos.z
 	var r: float = sqrt(x * x + z * z)
 
-	# 1. Check any unlocked satellite island or causeway bridge corridor
+	# 1. Unlocked satellite islands & causeway bridges
 	for rm in realms:
 		var rid: String = str(rm["id"])
 		if not bool(unlocked_realms.get(rid, false)):
@@ -4014,21 +5679,21 @@ func clamp_playable_position(pos: Vector3, unlocked_realms: Dictionary) -> Dicti
 		var pr: float = float(rm["playable_radius"])
 		if Vector2(x - cx, z - cz).length() <= pr:
 			return {"pos": pos, "clamped": false, "blocked_realm": {}}
-		var sin_a: float = sin(float(rm["angle_rad"]))
-		var cos_a: float = cos(float(rm["angle_rad"]))
+		var sin_a: float = float(rm["sin_a"])
+		var cos_a: float = float(rm["cos_a"])
 		var along: float = x * sin_a + z * cos_a
 		var across: float = -x * cos_a + z * sin_a
-		if along >= float(rm["bridge_start_r"]) - 1.0 and along <= float(rm["bridge_end_r"]) + 1.0 and absf(across) <= 4.15:
+		if along >= float(rm["bridge_start_r"]) - 2.0 and along <= float(rm["bridge_end_r"]) + 3.0 and absf(across) <= 4.35:
 			return {"pos": pos, "clamped": false, "blocked_realm": {}}
 
-	# 2. Check locked shoreline gate barrier
+	# 2. Locked shoreline gate barrier
 	var blocked_realm: Dictionary = {}
 	for rm in realms:
 		var rid: String = str(rm["id"])
 		if bool(unlocked_realms.get(rid, false)):
 			continue
-		var sin_a: float = sin(float(rm["angle_rad"]))
-		var cos_a: float = cos(float(rm["angle_rad"]))
+		var sin_a: float = float(rm["sin_a"])
+		var cos_a: float = float(rm["cos_a"])
 		var along: float = x * sin_a + z * cos_a
 		var across: float = -x * cos_a + z * sin_a
 		if along >= 86.2 and along <= 94.5 and absf(across) <= 5.4:
@@ -4038,11 +5703,10 @@ func clamp_playable_position(pos: Vector3, unlocked_realms: Dictionary) -> Dicti
 				var bz: float = 87.6 * cos_a + across * sin_a
 				return {"pos": Vector3(bx, pos.y, bz), "clamped": true, "blocked_realm": blocked_realm}
 
-	# 3. Hub circular island limit or unlocked island rim clamp if already out in ocean
+	# 3. Hub circular island limit or nearest unlocked island/bridge rim clamp
 	if r <= MAX_PLAYABLE_RADIUS:
 		return {"pos": pos, "clamped": false, "blocked_realm": {}}
 
-	# If near an unlocked satellite realm or bridge edge, pull back cleanly onto it rather than snapping all the way to Hub!
 	var best_pt := Vector2.ZERO
 	var best_d: float = INF
 	for rm in realms:
@@ -4060,9 +5724,9 @@ func clamp_playable_position(pos: Vector3, unlocked_realms: Dictionary) -> Dicti
 			if err < best_d:
 				best_d = err
 				best_pt = cand
-		var sin_a: float = sin(float(rm["angle_rad"]))
-		var cos_a: float = cos(float(rm["angle_rad"]))
-		var along: float = clampf(x * sin_a + z * cos_a, float(rm["bridge_start_r"]) - 0.5, float(rm["bridge_end_r"]) + 0.5)
+		var sin_a: float = float(rm["sin_a"])
+		var cos_a: float = float(rm["cos_a"])
+		var along: float = clampf(x * sin_a + z * cos_a, float(rm["bridge_start_r"]) - 0.5, float(rm["bridge_end_r"]) + 2.0)
 		var across: float = clampf(-x * cos_a + z * sin_a, -4.15, 4.15)
 		var b_cand := Vector2(along * sin_a - across * cos_a, along * cos_a + across * sin_a)
 		var b_err: float = (b_cand - Vector2(x, z)).length()
@@ -4078,7 +5742,7 @@ func clamp_playable_position(pos: Vector3, unlocked_realms: Dictionary) -> Dicti
 
 
 # ---------------------------------------------------------------------------
-# Full 3-Tier Curriculum & RPG Math Generator (Ages 2-4, 4-6, 6-8)
+# Full 3-Tier Non-Repeating Curriculum Engine (594 Curated Puzzles)
 # ---------------------------------------------------------------------------
 
 func _make_puzzle(
@@ -4101,13 +5765,20 @@ func _make_puzzle(
 	tot_num: int,
 	rows_v: int,
 	cols_v: int,
-	choices_arr: Array[int],
+	choices_arr: Array,
 	correct: int,
 	edu_lvl: String,
 	skill_tag: String,
-	pattern_seq: Array[int] = []
+	pattern_seq: Array = [],
+	skill_key_ovr: String = ""
 ) -> Dictionary:
-	var s_key: String = _infer_skill_key(vis_kind, skill_tag)
+	var typed_choices: Array[int] = []
+	for c_val in choices_arr:
+		typed_choices.append(int(c_val))
+	var typed_seq: Array[int] = []
+	for s_val in pattern_seq:
+		typed_seq.append(int(s_val))
+	var s_key: String = skill_key_ovr if not skill_key_ovr.is_empty() else _infer_skill_key(vis_kind, skill_tag)
 	var i_mode: String = _infer_interactive_mode(vis_kind)
 	var m_target: int = _infer_manipulative_target(vis_kind, correct, tot_num)
 	return {
@@ -4130,14 +5801,14 @@ func _make_puzzle(
 		"total_num": tot_num,
 		"rows": rows_v,
 		"cols": cols_v,
-		"choices": choices_arr,
+		"choices": typed_choices,
 		"correct_choice": correct,
 		"education_level": edu_lvl,
 		"skill_tag": skill_tag,
 		"skill_key": s_key,
 		"interactive_mode": i_mode,
 		"manipulative_target": m_target,
-		"pattern_seq": pattern_seq,
+		"pattern_seq": typed_seq,
 	}
 
 
@@ -4178,866 +5849,840 @@ func _infer_manipulative_target(vis_kind: String, correct: int, tot_num: int) ->
 	return maxi(1, correct)
 
 
-func pick_adaptive_npc_puzzle(npc_id: String, edu_level: String, weakest_skill: String) -> Dictionary:
-	var base_p: Dictionary = get_npc_puzzle(npc_id, edu_level)
-	if weakest_skill.is_empty() or str(base_p.get("skill_key", "")) == weakest_skill:
-		return base_p
+func _ensure_curated_banks() -> void:
+	if _curated_bank_ready:
+		return
+	_curated_bank_ready = true
+	_npc_puzzle_bank.clear()
+	_chest_puzzle_bank.clear()
+	_shrine_puzzle_bank.clear()
+	_realm_host_puzzle_bank.clear()
+	_realm_chest_puzzle_bank.clear()
+	_init_npc_puzzles()
+	_init_chest_puzzles()
+	_init_shrine_puzzles_a()
+	_init_shrine_puzzles_b()
+	_init_realm_host_puzzles()
+	_init_realm_chest_puzzles()
+
+
+func _p(
+	bank: Dictionary,
+	key: String,
+	p_id: String,
+	title: String,
+	npc_id: String,
+	spk_num: int,
+	spk_name: String,
+	greeting: String,
+	prompt: String,
+	hint: String,
+	celebration: String,
+	xp: int,
+	stars: int,
+	morph_r: int,
+	vis_kind: String,
+	l_num: int,
+	r_num: int,
+	t_num: int,
+	tot_num: int,
+	rows_v: int,
+	cols_v: int,
+	choices_arr: Array,
+	correct: int,
+	edu_lvl: String,
+	skill_tag: String,
+	skill_key_ovr: String = "",
+	pattern_seq: Array = []
+) -> void:
+	var p := _make_puzzle(
+		p_id, title, npc_id, spk_num, spk_name, greeting, prompt, hint, celebration,
+		xp, stars, morph_r, vis_kind, l_num, r_num, t_num, tot_num, rows_v, cols_v,
+		choices_arr, correct, edu_lvl, skill_tag, pattern_seq, skill_key_ovr
+	)
+	if not bank.has(key):
+		bank[key] = []
+	(bank[key] as Array).append(p)
+
+
+func _normalize_edu_level(edu_level: String) -> String:
+	return edu_level if edu_level in ["explorer-2-4", "builder-4-6", "master-6-8"] else "builder-4-6"
+
+
+func _pick_from_pool(pool: Array, asked_ids: Array, start_idx: int = 0, preferred_skill: String = "") -> Dictionary:
+	if pool.is_empty():
+		return {}
+	var asked_list: Array[String] = []
+	for aid in asked_ids:
+		var s: String = str(aid)
+		if not s.is_empty():
+			asked_list.append(s)
+
+	var n: int = pool.size()
+	var s_idx: int = posmod(start_idx, n)
+	var unseen: Array[int] = []
+	for off in range(n):
+		var idx: int = (s_idx + off) % n
+		var pid: String = str((pool[idx] as Dictionary).get("id", ""))
+		if not asked_list.has(pid):
+			unseen.append(idx)
+
+	if not unseen.is_empty():
+		if not preferred_skill.is_empty():
+			for ui in unseen:
+				if str((pool[ui] as Dictionary).get("skill_key", "")) == preferred_skill:
+					return (pool[ui] as Dictionary).duplicate(true)
+		return (pool[unseen[0]] as Dictionary).duplicate(true)
+
+	# All puzzles in this pool were seen: pick oldest seen (never most recent when n > 1)
+	var most_recent_idx: int = -1
+	var most_recent_pos: int = -1
+	var oldest_idx: int = 0
+	var oldest_pos: int = 99999999
+	for i in range(n):
+		var pid: String = str((pool[i] as Dictionary).get("id", ""))
+		var last_p: int = -1
+		for ai in range(asked_list.size() - 1, -1, -1):
+			if asked_list[ai] == pid:
+				last_p = ai
+				break
+		if last_p > most_recent_pos:
+			most_recent_pos = last_p
+			most_recent_idx = i
+		if last_p >= 0 and last_p < oldest_pos:
+			oldest_pos = last_p
+			oldest_idx = i
+	if n > 1 and oldest_idx == most_recent_idx:
+		oldest_idx = (most_recent_idx + 1) % n
+	return (pool[oldest_idx] as Dictionary).duplicate(true)
+
+
+func get_npc_puzzle(npc_id: String, edu_level: String, asked_ids: Array = []) -> Dictionary:
+	_ensure_curated_banks()
+	var lvl: String = _normalize_edu_level(edu_level)
+	var key: String = "%s|%s" % [npc_id, lvl]
+	if not _npc_puzzle_bank.has(key):
+		key = "npc-one|%s" % lvl
+	var pool: Array = _npc_puzzle_bank.get(key, []) as Array
+	return _pick_from_pool(pool, asked_ids, 0, "")
+
+
+func pick_adaptive_npc_puzzle(npc_id: String, edu_level: String, weakest_skill: String, asked_ids: Array = []) -> Dictionary:
+	_ensure_curated_banks()
+	var lvl: String = _normalize_edu_level(edu_level)
+	var key: String = "%s|%s" % [npc_id, lvl]
+	if not _npc_puzzle_bank.has(key):
+		key = "npc-one|%s" % lvl
+	var pool: Array = _npc_puzzle_bank.get(key, []) as Array
+	# Strictly draw ONLY from npc_id's own curated question bank!
+	return _pick_from_pool(pool, asked_ids, 0, weakest_skill)
+
+
+func get_chest_puzzle(chest_id: String, edu_level: String, asked_ids: Array = []) -> Dictionary:
+	_ensure_curated_banks()
+	var lvl: String = _normalize_edu_level(edu_level)
+	var pool: Array = _chest_puzzle_bank.get(lvl, []) as Array
+	var chest_idx: int = 0
+	for i in range(CHEST_SPECS.size()):
+		if str(CHEST_SPECS[i]["id"]) == chest_id:
+			chest_idx = i
+			break
+	if chest_idx == 0:
+		match chest_id:
+			"chest-meadow": chest_idx = 0
+			"chest-square": chest_idx = 1
+			"chest-starlight": chest_idx = 2
+			"chest-dice": chest_idx = 3
+			"chest-rainbow": chest_idx = 4
+			"chest-gardens": chest_idx = 5
+	var picked: Dictionary = _pick_from_pool(pool, asked_ids, chest_idx, "")
+	if not picked.is_empty():
+		var guardian_nums: Array[int] = [1, 4, 5, 6, 7, 12]
+		picked["speaker_number"] = guardian_nums[chest_idx % guardian_nums.size()]
+		picked["speaker_name"] = str(CHEST_SPECS[chest_idx % CHEST_SPECS.size()]["title"])
+	return picked
+
+
+func get_shrine_puzzle(shrine_id: String, edu_lvl: String, asked_ids: Array = []) -> Dictionary:
+	_ensure_curated_banks()
+	var lvl: String = _normalize_edu_level(edu_lvl)
+	var key: String = "%s|%s" % [shrine_id, lvl]
+	if not _shrine_puzzle_bank.has(key):
+		key = "shrine-one-1|%s" % lvl
+	var pool: Array = _shrine_puzzle_bank.get(key, []) as Array
+	return _pick_from_pool(pool, asked_ids, 0, "")
+
+
+func get_realm_host_puzzle(realm_id: String, edu_lvl: String, asked_ids: Array = []) -> Dictionary:
+	_ensure_curated_banks()
+	var lvl: String = _normalize_edu_level(edu_lvl)
+	var resolved_rid: String = realm_id
+	if realm_id.begins_with("host-"):
+		var rh: Dictionary = get_realm_host_by_id(realm_id)
+		if not rh.is_empty():
+			resolved_rid = str(rh["realm_id"])
+	var key: String = "%s|%s" % [resolved_rid, lvl]
+	if not _realm_host_puzzle_bank.has(key):
+		key = "realm-one|%s" % lvl
+	var pool: Array = _realm_host_puzzle_bank.get(key, []) as Array
+	return _pick_from_pool(pool, asked_ids, 0, "")
+
+
+func get_realm_chest_puzzle(realm_id: String, edu_lvl: String, asked_ids: Array = []) -> Dictionary:
+	_ensure_curated_banks()
+	var lvl: String = _normalize_edu_level(edu_lvl)
+	var resolved_rid: String = realm_id
+	if realm_id.begins_with("realm-chest-"):
+		var rc: Dictionary = get_realm_chest_by_id(realm_id)
+		if not rc.is_empty():
+			resolved_rid = str(rc["realm_id"])
+	var key: String = "%s|%s" % [resolved_rid, lvl]
+	if not _realm_chest_puzzle_bank.has(key):
+		key = "realm-one|%s" % lvl
+	var pool: Array = _realm_chest_puzzle_bank.get(key, []) as Array
+	return _pick_from_pool(pool, asked_ids, 0, "")
+
+
+func get_all_curated_puzzles_for_audit() -> Array[Dictionary]:
+	_ensure_curated_banks()
+	var all_p: Array[Dictionary] = []
+	var lvls: Array[String] = ["explorer-2-4", "builder-4-6", "master-6-8"]
+
 	for spec in NPC_SPECS:
-		var cand_id: String = str(spec["id"])
-		var cand_p: Dictionary = get_npc_puzzle(cand_id, edu_level)
-		if str(cand_p.get("skill_key", "")) == weakest_skill:
-			var adapted: Dictionary = cand_p.duplicate(true)
-			adapted["npc_id"] = npc_id
-			adapted["speaker_number"] = int(base_p.get("speaker_number", 4))
-			adapted["speaker_name"] = str(base_p.get("speaker_name", "Friend"))
-			adapted["greeting"] = "Let's practice %s together!" % str(cand_p.get("skill_tag", "math"))
-			return adapted
-	return base_p
+		var nid: String = str(spec["id"])
+		for lvl in lvls:
+			for p in (_npc_puzzle_bank.get("%s|%s" % [nid, lvl], []) as Array):
+				all_p.append((p as Dictionary).duplicate(true))
+
+	for lvl in lvls:
+		for p in (_chest_puzzle_bank.get(lvl, []) as Array):
+			all_p.append((p as Dictionary).duplicate(true))
+
+	for rdef in _get_realm_definitions():
+		var sh_list: Array = rdef["shrines"] as Array
+		for sdef in sh_list:
+			var sid: String = str((sdef as Dictionary)["id"])
+			for lvl in lvls:
+				for p in (_shrine_puzzle_bank.get("%s|%s" % [sid, lvl], []) as Array):
+					all_p.append((p as Dictionary).duplicate(true))
+
+	for rdef in _get_realm_definitions():
+		var rid: String = str(rdef["id"])
+		for lvl in lvls:
+			for p in (_realm_host_puzzle_bank.get("%s|%s" % [rid, lvl], []) as Array):
+				all_p.append((p as Dictionary).duplicate(true))
+
+	for rdef in _get_realm_definitions():
+		var rid: String = str(rdef["id"])
+		for lvl in lvls:
+			for p in (_realm_chest_puzzle_bank.get("%s|%s" % [rid, lvl], []) as Array):
+				all_p.append((p as Dictionary).duplicate(true))
+
+	return all_p
 
 
-func get_npc_puzzle(npc_id: String, edu_level: String) -> Dictionary:
-	var lvl: String = edu_level if edu_level in ["explorer-2-4", "builder-4-6", "master-6-8"] else "builder-4-6"
-	match npc_id:
-		"npc-one":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("one-2-4", "One's Welcome Count", "npc-one", 1, "One",
-					"Hello friend! I'm One! Look at my bright red block!",
-					"How many red blocks am I made of?",
-					"Count my shiny red block — just one!",
-					"Yes! Only One! Welcome to Numberland Island!",
-					40, 3, 1, "count-blocks", 1, 0, 1, 1, 1, 1, [1, 2, 3, 4], 1, lvl, "Counting to 1")
-			elif lvl == "master-6-8":
-				return _make_puzzle("one-6-8", "One's Place-Value Check", "npc-one", 1, "One",
-					"Welcome, explorer! Let's build bigger teen numbers!",
-					"One bundle of 10 plus 4 ones equals what number?",
-					"Put 10 and 4 together: 10 + 4!",
-					"Brilliant! 10 + 4 = 14! You're a place-value pro!",
-					60, 5, 14, "place-value", 10, 4, 14, 14, 1, 1, [12, 14, 15, 16], 14, lvl, "Place Value (10 + Ones)")
-			return _make_puzzle("one-4-6", "One's Bond to Five", "npc-one", 1, "One",
-				"Hi there! I'm One, and I want to high-five with Five!",
-				"1 + ? = 5! How many blocks join me to make 5?",
-				"Count up from 1 to 5: 2, 3, 4, 5 — that's 4 more!",
-				"Hooray! 1 + 4 = 5! High five!",
-				50, 4, 5, "number-bond", 1, 4, 4, 5, 1, 1, [2, 3, 4, 5], 4, lvl, "Number Bond to 5")
+func _init_npc_puzzles() -> void:
+	_p(_npc_puzzle_bank, "npc-one|explorer-2-4", "npc-one-explorer-2-4-v0", "Meadow Stepping Blocks", "npc-one", 1, "One", "Hi friend! Welcome to Arrival Meadow! Let us count together!", "Count the bright red blocks in the row. How many blocks are there?", "Touch each block one by one: 1, 2, 3!", "Hooray! One, two, three — great counting!", 25, 2, 3, "count-blocks", 3, 0, 3, 3, 1, 1, [1, 2, 3], 3, "explorer-2-4", "Counting 1–3", "counting", [])
+	_p(_npc_puzzle_bank, "npc-one|explorer-2-4", "npc-one-explorer-2-4-v1", "One Meets One", "npc-one", 1, "One", "Oh look! One found another friendly block on the meadow path!", "1 block plus 1 more block makes how many blocks together? 1 + 1 = ?", "Hold up 1 finger, then 1 more finger — count them!", "1 + 1 = 2! Hello, Two!", 25, 2, 2, "combine", 1, 1, 2, 2, 1, 1, [1, 2, 3], 2, "explorer-2-4", "Add One (+1)", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-one|explorer-2-4", "npc-one-explorer-2-4-v2", "Just One Trophy", "npc-one", 1, "One", "Look at the golden trophy spot at the center of Arrival Meadow!", "How many bright red blocks make Number One?", "Count the single shiny block: 1!", "One wonderful block! You found Number One!", 25, 2, 1, "count-blocks", 1, 0, 1, 1, 1, 1, [1, 2, 3], 1, "explorer-2-4", "Number 1 Identity", "counting", [])
+	_p(_npc_puzzle_bank, "npc-one|explorer-2-4", "npc-one-explorer-2-4-v3", "Two Plus One More", "npc-one", 1, "One", "Two is strolling with me! Let us add One more!", "What is 2 + 1?", "Start at 2 and hop 1 step bigger: 2... 3!", "2 + 1 = 3! Look at Three!", 25, 2, 3, "combine", 2, 1, 3, 3, 1, 1, [1, 2, 3], 3, "explorer-2-4", "Add One (+1)", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-one|explorer-2-4", "npc-one-explorer-2-4-v4", "Step Back One", "npc-one", 1, "One", "Three gave One a little red block to hold!", "If 3 steps down by 1, how many blocks stay? 3 − 1 = ?", "Count back 1 step from 3: 3... 2!", "3 − 1 = 2! Two dancing shoes!", 25, 2, 2, "take-away", 3, 1, 2, 3, 1, 1, [1, 2, 3], 2, "explorer-2-4", "Subtract One (−1)", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-one|explorer-2-4", "npc-one-explorer-2-4-v5", "One-Two Meadow Hop", "npc-one", 1, "One", "Hop with me down the meadow stepping stones!", "Follow the pattern: 1, 2, 1, 2, ... Which number comes next?", "After 2, the rhythm goes back to 1!", "One! You nailed the meadow beat!", 25, 2, 1, "sequence", 2, 1, 1, 1, 1, 1, [1, 2, 3], 1, "explorer-2-4", "AB Pattern", "patterns", [1, 2, 1, 2, -1])
+	_p(_npc_puzzle_bank, "npc-one|builder-4-6", "npc-one-builder-4-6-v0", "One Plus Four", "npc-one", 1, "One", "Welcome back, Builder! Want to team up for some meadow math?", "One joins Four for a high-five! What is 1 + 4?", "Start at 4 and jump 1 step bigger!", "High five! 1 + 4 = 5!", 35, 2, 5, "combine", 1, 4, 5, 5, 1, 1, [4, 5, 6, 7], 5, "builder-4-6", "Addition within 10", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-one|builder-4-6", "npc-one-builder-4-6-v1", "Bond to Ten", "npc-one", 1, "One", "I want to reach all the way to Rocket Ten!", "How many more blocks does One need to make 10? 1 + ? = 10", "Count backwards 1 step from 10!", "Yes! 1 + 9 = 10 — blast off!", 35, 2, 10, "number-bond", 1, 9, 9, 10, 1, 1, [7, 8, 9, 10], 9, "builder-4-6", "Number Bonds to 10", "bonds-to-10", [])
+	_p(_npc_puzzle_bank, "npc-one|builder-4-6", "npc-one-builder-4-6-v2", "Seven Minus One", "npc-one", 1, "One", "Rainbow Seven gently takes away just 1 block!", "What is 7 − 1?", "Step 1 number down from 7: 7... 6!", "7 − 1 = 6! One less than Seven is Six!", 35, 2, 6, "take-away", 7, 1, 6, 7, 1, 1, [5, 6, 7, 8], 6, "builder-4-6", "Subtract One (−1)", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-one|builder-4-6", "npc-one-builder-4-6-v3", "Nine Needs One", "npc-one", 1, "One", "Nine is almost ready to blast off as Rocket Ten!", "9 blocks are in the 10-frame. How many more make 10? 9 + ? = 10", "Count the empty space at the end of the 10-frame!", "9 + 1 = 10! Just One more makes Ten!", 35, 2, 10, "ten-frame", 9, 1, 1, 10, 2, 5, [1, 2, 3, 4], 1, "builder-4-6", "Ten-Frame Bonds", "bonds-to-10", [])
+	_p(_npc_puzzle_bank, "npc-one|builder-4-6", "npc-one-builder-4-6-v4", "Eight Plus One", "npc-one", 1, "One", "Octoblock Eight invited One for a meadow stroll!", "What is 8 + 1?", "One more than 8 is...", "8 + 1 = 9! Nine square blocks!", 35, 2, 9, "combine", 8, 1, 9, 9, 1, 1, [7, 8, 9, 10], 9, "builder-4-6", "Add One (+1)", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-one|builder-4-6", "npc-one-builder-4-6-v5", "Ten Steps Back One", "npc-one", 1, "One", "Ten removes 1 single block from her rocket frame!", "What is 10 − 1?", "What number comes right before 10?", "10 − 1 = 9! Square Nine!", 35, 2, 9, "take-away", 10, 1, 9, 10, 1, 1, [7, 8, 9, 10], 9, "builder-4-6", "Subtract One (−1)", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-one|master-6-8", "npc-one-master-6-8-v0", "Ten and Three", "npc-one", 1, "One", "Greetings, Math Master! Let us build big numbers with tens and ones!", "1 Ten-block and 3 Ones stand together. What number is 10 + 3?", "Put 1 in the tens place and 3 in the ones place!", "Lucky Thirteen! 1 Ten + 3 Ones = 13!", 45, 3, 13, "place-value", 10, 3, 13, 13, 1, 1, [11, 12, 13, 14], 13, "master-6-8", "Place Value", "place-value", [])
+	_p(_npc_puzzle_bank, "npc-one|master-6-8", "npc-one-master-6-8-v1", "Ten and Five", "npc-one", 1, "One", "Step right up! Time for another place-value puzzle!", "Combine 1 Ten and 5 Ones. Which Step-Squad number do you get? 10 + 5 = ?", "Count 10, then count 5 more: 11, 12, 13, 14, ...", "Hush-hush! 10 + 5 = 15 — Super Step Squad!", 45, 3, 15, "place-value", 10, 5, 15, 15, 1, 1, [12, 14, 15, 16], 15, "master-6-8", "Place Value", "place-value", [])
+	_p(_npc_puzzle_bank, "npc-one|master-6-8", "npc-one-master-6-8-v2", "One Times Eight", "npc-one", 1, "One", "My Magic One-Mirror multiplies any row by 1!", "1 row of 8 blocks — what is 1 × 8?", "One group of 8 stays 8!", "1 × 8 = 8! Multiplying by 1 keeps numbers true!", 45, 3, 8, "array-grid", 1, 8, 8, 8, 1, 8, [1, 7, 8, 9], 8, "master-6-8", "Multiply by 1", "multiplication-arrays", [])
+	_p(_npc_puzzle_bank, "npc-one|master-6-8", "npc-one-master-6-8-v3", "Fifteen Minus One", "npc-one", 1, "One", "Fifteen steps down by 1 red block!", "What is 15 − 1?", "Take away 1 from the 5 Ones in 15!", "15 − 1 = 14! Extreme Fourteen!", 45, 3, 14, "take-away", 15, 1, 14, 15, 1, 1, [13, 14, 15, 16], 14, "master-6-8", "Subtract One (−1)", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-one|master-6-8", "npc-one-master-6-8-v4", "Ten Plus One", "npc-one", 1, "One", "When Ten welcomes just One, a soccer star appears!", "1 Ten and 1 One — what is 10 + 1?", "One number bigger than 10 is...", "10 + 1 = 11! Goal for Eleven!", 45, 3, 11, "place-value", 10, 1, 11, 11, 1, 1, [10, 11, 12, 13], 11, "master-6-8", "Place Value", "place-value", [])
+	_p(_npc_puzzle_bank, "npc-one|master-6-8", "npc-one-master-6-8-v5", "One Times Ten", "npc-one", 1, "One", "Count 1 neat row of 10 shiny blocks!", "What is 1 × 10?", "1 group of 10 is just 10!", "1 × 10 = 10! Rocket Ten!", 45, 3, 10, "array-grid", 1, 10, 10, 10, 1, 10, [1, 9, 10, 11], 10, "master-6-8", "Multiply by 1", "multiplication-arrays", [])
+	_p(_npc_puzzle_bank, "npc-three|explorer-2-4", "npc-three-explorer-2-4-v0", "Juggling Pattern", "npc-three", 3, "Three", "Look at me, 1, 2, 3! Can you spot my juggling pattern?", "1, 2, 3, 1, 2, ... Which number finishes the pattern?", "Say the rhythm out loud: 1, 2, 3 — 1, 2, ...!", "Ta-da! Three finishes the juggling beat!", 25, 2, 3, "sequence", 2, 1, 3, 3, 1, 1, [1, 2, 3], 3, "explorer-2-4", "1–3 Patterns", "patterns", [1, 2, 3, 1, 2, -1])
+	_p(_npc_puzzle_bank, "npc-three|explorer-2-4", "npc-three-explorer-2-4-v1", "Three Juggling Balls", "npc-three", 3, "Three", "Whoosh! Up go my shiny golden juggling balls!", "Count all the juggling blocks in Three’s show!", "Point to each block: one, two, three!", "1, 2, 3 — superstar juggler!", 25, 2, 3, "count-blocks", 3, 0, 3, 3, 1, 1, [1, 2, 3], 3, "explorer-2-4", "Counting 1–3", "counting", [])
+	_p(_npc_puzzle_bank, "npc-three|explorer-2-4", "npc-three-explorer-2-4-v2", "Three-Dot Dice", "npc-three", 3, "Three", "Check out the yellow dice spinning in my hand!", "How many dots are in a diagonal row on this die?", "Count the dots from corner to corner: 1, 2, 3!", "Three dots! Quick eyes!", 25, 2, 3, "dice-dots", 3, 0, 3, 3, 1, 1, [2, 3, 4], 3, "explorer-2-4", "Subitizing 1–3", "subitizing", [])
+	_p(_npc_puzzle_bank, "npc-three|explorer-2-4", "npc-three-explorer-2-4-v3", "One Plus Two", "npc-three", 3, "Three", "One and Two are teaming up for a magic trick!", "What is 1 + 2?", "1 block plus 2 blocks makes 3!", "1 + 2 = 3! Three! Me!", 25, 2, 3, "combine", 1, 2, 3, 3, 1, 1, [2, 3, 4], 3, "explorer-2-4", "Making 3", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-three|explorer-2-4", "npc-three-explorer-2-4-v4", "Three Drops One", "npc-three", 3, "Three", "Whoops! I tossed 3 blocks and 1 rolled away!", "What is 3 − 1?", "Cover 1 of the 3 blocks: 2 stay!", "3 − 1 = 2! Two cool blocks left!", 25, 2, 2, "take-away", 3, 1, 2, 3, 1, 1, [1, 2, 3], 2, "explorer-2-4", "Subtract from 3", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-three|explorer-2-4", "npc-three-explorer-2-4-v5", "Two Needs One for Three", "npc-three", 3, "Three", "Help Two grow up to be Three!", "2 + ? = 3? How many more blocks make 3?", "Count on from 2 up to 3: just 1!", "2 + 1 = 3! Perfect juggle bond!", 25, 2, 3, "number-bond", 2, 1, 1, 3, 1, 1, [1, 2, 3], 1, "explorer-2-4", "Bonds to 3", "bonds-to-10", [])
+	_p(_npc_puzzle_bank, "npc-three|builder-4-6", "npc-three-builder-4-6-v0", "Three-Step Juggle", "npc-three", 3, "Three", "Watch me skip-count by threes across Juggling Plaza!", "Follow the +3 pattern: 3, 6, 9, ... What number leaps next?", "Add 3 more blocks onto 9: 10, 11, ...!", "3, 6, 9, 12! Super Rectangle rhythm!", 35, 2, 12, "sequence", 9, 3, 12, 12, 1, 1, [10, 11, 12, 15], 12, "builder-4-6", "Skip Pattern +3", "patterns", [3, 6, 9, -1])
+	_p(_npc_puzzle_bank, "npc-three|builder-4-6", "npc-three-builder-4-6-v1", "Double-Dipper Three", "npc-three", 3, "Three", "Two Threes make a super double act!", "Doubling magic! What is 3 + 3?", "Count 3 blocks, then 3 more blocks right beside them!", "3 + 3 = 6! Roll the dice!", 35, 2, 6, "combine", 3, 3, 6, 6, 1, 1, [4, 5, 6, 9], 6, "builder-4-6", "Doubling", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-three|builder-4-6", "npc-three-builder-4-6-v2", "Three Plus Seven Bond", "npc-three", 3, "Three", "I want to fill my 10-frame stage!", "3 blocks are glowing. How many more make 10? 3 + ? = 10", "Count the empty boxes in the 10-frame!", "3 + 7 = 10! Rainbow Three power!", 35, 2, 10, "ten-frame", 3, 7, 7, 10, 2, 5, [6, 7, 8, 9], 7, "builder-4-6", "Bonds to 10", "bonds-to-10", [])
+	_p(_npc_puzzle_bank, "npc-three|builder-4-6", "npc-three-builder-4-6-v3", "Nine Minus Three", "npc-three", 3, "Three", "Nine steps down by 3 yellow blocks!", "What is 9 − 3?", "Count back 3 from 9: 8, 7, 6!", "9 − 3 = 6! Six takes the spotlight!", 35, 2, 6, "take-away", 9, 3, 6, 9, 1, 1, [3, 5, 6, 7], 6, "builder-4-6", "Subtract 3 (−3)", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-three|builder-4-6", "npc-three-builder-4-6-v4", "Three Plus Four", "npc-three", 3, "Three", "Three and Four join hands for a rainbow trick!", "What is 3 + 4?", "3 + 3 = 6, plus 1 more makes...", "3 + 4 = 7! Lucky Rainbow Seven!", 35, 2, 7, "combine", 3, 4, 7, 7, 1, 1, [6, 7, 8, 9], 7, "builder-4-6", "Addition within 10", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-three|builder-4-6", "npc-three-builder-4-6-v5", "Three Twos Juggle", "npc-three", 3, "Three", "Look at my 3 rows of 2 juggling pins!", "How many blocks in 3 rows of 2? 3 × 2 = ?", "Count by 2s three times: 2, 4, 6!", "3 × 2 = 6! Six juggling pins!", 35, 2, 6, "array-grid", 3, 2, 6, 6, 3, 2, [4, 5, 6, 8], 6, "builder-4-6", "Groups of 3", "multiplication-arrays", [])
+	_p(_npc_puzzle_bank, "npc-three|master-6-8", "npc-three-master-6-8-v0", "Three-by-Four Spotlight", "npc-three", 3, "Three", "Welcome to the grand stage! Let us multiply with arrays!", "There are 3 rows with 4 blocks in each row. What is 3 × 4?", "Count by 4s three times: 4, 8, ...!", "Bravo! 3 × 4 = 12!", 45, 3, 12, "array-grid", 3, 4, 12, 12, 3, 4, [7, 10, 12, 16], 12, "master-6-8", "Multiplication Arrays", "multiplication-arrays", [])
+	_p(_npc_puzzle_bank, "npc-three|master-6-8", "npc-three-master-6-8-v1", "Fair Juggle Share", "npc-three", 3, "Three", "Three friends want the exact same number of juggling stars!", "Share 9 stars equally among 3 friends. What is 9 ÷ 3?", "3 groups of what number make 9?", "3 each! 9 ÷ 3 = 3 — completely fair!", 45, 3, 9, "fair-share", 9, 3, 3, 9, 3, 3, [2, 3, 4, 6], 3, "master-6-8", "Fair Sharing Division", "division-fair-share", [])
+	_p(_npc_puzzle_bank, "npc-three|master-6-8", "npc-three-master-6-8-v2", "Three-by-Five Finale", "npc-three", 3, "Three", "Check out 3 rows of 5 golden starlights!", "What is 3 × 5?", "Count by 5s three times: 5, 10, 15!", "3 × 5 = 15! Step Squad standing ovation!", 45, 3, 15, "array-grid", 3, 5, 15, 15, 3, 5, [10, 12, 15, 18], 15, "master-6-8", "Threes Multiplication", "multiplication-arrays", [])
+	_p(_npc_puzzle_bank, "npc-three|master-6-8", "npc-three-master-6-8-v3", "Higher Threes Pattern", "npc-three", 3, "Three", "Keep juggling up by +3s!", "Follow the pattern: 6, 9, 12, ... What comes next?", "Add 3 onto 12: 13, 14, 15!", "6, 9, 12, 15! Super skip counting!", 45, 3, 15, "sequence", 12, 3, 15, 15, 1, 1, [13, 14, 15, 18], 15, "master-6-8", "Skip Count +3", "patterns", [6, 9, 12, -1])
+	_p(_npc_puzzle_bank, "npc-three|master-6-8", "npc-three-master-6-8-v4", "Twelve Divided by Three", "npc-three", 3, "Three", "Share 12 juggling hoops equally across 3 stage rings!", "What is 12 ÷ 3?", "3 groups of 4 make 12!", "12 ÷ 3 = 4! Four hoops in every ring!", 45, 3, 4, "fair-share", 12, 3, 4, 12, 3, 4, [3, 4, 5, 6], 4, "master-6-8", "Divide by 3", "division-fair-share", [])
+	_p(_npc_puzzle_bank, "npc-three|master-6-8", "npc-three-master-6-8-v5", "Three-by-Three Square", "npc-three", 3, "Three", "Three rows of 3 make a neat square acrobat!", "What is 3 × 3?", "Count by 3s: 3, 6, 9!", "3 × 3 = 9! Square Nine joins the circus!", 45, 3, 9, "array-grid", 3, 3, 9, 9, 3, 3, [6, 8, 9, 12], 9, "master-6-8", "Threes Arrays", "multiplication-arrays", [])
+	_p(_npc_puzzle_bank, "npc-four|explorer-2-4", "npc-four-explorer-2-4-v0", "Square Corners", "npc-four", 4, "Four", "Hello! Welcome to Square Square — where everything is neat and square!", "Count all the green blocks in Four’s 2×2 square!", "Two on the bottom, two on top: 1, 2, 3, 4!", "Four blocks! 2 by 2 makes a friendly square!", 25, 2, 4, "count-blocks", 4, 0, 4, 4, 1, 1, [2, 3, 4], 4, "explorer-2-4", "Counting to 4", "counting", [])
+	_p(_npc_puzzle_bank, "npc-four|explorer-2-4", "npc-four-explorer-2-4-v1", "Four-Dot Square Tile", "npc-four", 4, "Four", "Look at this square floor tile! Can you spot how many dots?", "How many dots sit on the four corners of the tile?", "Two on the left plus two on the right!", "Four dots! Square-tastic!", 25, 2, 4, "dice-dots", 4, 0, 4, 4, 1, 1, [3, 4, 5], 4, "explorer-2-4", "Subitizing 1–6", "subitizing", [])
+	_p(_npc_puzzle_bank, "npc-four|explorer-2-4", "npc-four-explorer-2-4-v2", "Two Plus Two Square", "npc-four", 4, "Four", "Two Twos snap together like puzzle bricks!", "What is 2 + 2?", "2 blocks plus 2 more makes 4!", "2 + 2 = 4! Four on the floor!", 25, 2, 4, "combine", 2, 2, 4, 4, 1, 1, [3, 4, 5], 4, "explorer-2-4", "Doubles to 4", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-four|explorer-2-4", "npc-four-explorer-2-4-v3", "One Plus Three", "npc-four", 4, "Four", "One climbs onto Three to build a 4-block square!", "What is 1 + 3?", "Count 1, then 3 more: 2, 3, 4!", "1 + 3 = 4! Neat square!", 25, 2, 4, "combine", 1, 3, 4, 4, 1, 1, [2, 3, 4], 4, "explorer-2-4", "Make 4", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-four|explorer-2-4", "npc-four-explorer-2-4-v4", "Four Minus Two", "npc-four", 4, "Four", "Four splits cleanly in half!", "What is 4 − 2?", "Take away 2 from 4: 2 blocks remain!", "4 − 2 = 2! Half of Four is Two!", 25, 2, 2, "take-away", 4, 2, 2, 4, 1, 1, [1, 2, 3], 2, "explorer-2-4", "Subtract from 4", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-four|explorer-2-4", "npc-four-explorer-2-4-v5", "Step Up to Four", "npc-four", 4, "Four", "Climb the green stone steps with me!", "1, 2, 3, ... Which square number stands next?", "One bigger than 3 is 4!", "1, 2, 3, 4! Four!", 25, 2, 4, "sequence", 3, 1, 4, 4, 1, 1, [2, 3, 4], 4, "explorer-2-4", "Counting Sequence", "patterns", [1, 2, 3, -1])
+	_p(_npc_puzzle_bank, "npc-four|builder-4-6", "npc-four-builder-4-6-v0", "Square Bond to Ten", "npc-four", 4, "Four", "Four wants to build a 10-block bridge across Square Square!", "We already placed 4 blocks. How many more to make 10? 4 + ? = 10", "Count on from 4 up to 10!", "4 + 6 = 10! That bridge is solid!", 35, 2, 6, "number-bond", 4, 6, 6, 10, 1, 1, [4, 5, 6, 7], 6, "builder-4-6", "Number Bonds to 10", "bonds-to-10", [])
+	_p(_npc_puzzle_bank, "npc-four|builder-4-6", "npc-four-builder-4-6-v1", "Four-Wheel Double", "npc-four", 4, "Four", "What happens when Four meets another Four?", "Double Four! How many blocks is 4 + 4?", "Count 4, then 4 more: 5, 6, 7, ...!", "4 + 4 = 8! Octoblock to the rescue!", 35, 2, 8, "combine", 4, 4, 8, 8, 1, 1, [6, 7, 8, 10], 8, "builder-4-6", "Doubling", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-four|builder-4-6", "npc-four-builder-4-6-v2", "Two-by-Two Square Array", "npc-four", 4, "Four", "Look at my favorite square shape: 2 rows of 2!", "What is 2 × 2?", "2 rows with 2 blocks in each row makes 4!", "2 × 2 = 4! Square perfection!", 35, 2, 4, "array-grid", 2, 2, 4, 4, 2, 2, [2, 4, 6, 8], 4, "builder-4-6", "Square Arrays", "multiplication-arrays", [])
+	_p(_npc_puzzle_bank, "npc-four|builder-4-6", "npc-four-builder-4-6-v3", "Ten Minus Four", "npc-four", 4, "Four", "Ten lets Four borrow 4 sturdy green blocks!", "What is 10 − 4?", "4 + 6 = 10, so 10 − 4 = 6!", "10 − 4 = 6! Six blocks remain!", 35, 2, 6, "take-away", 10, 4, 6, 10, 1, 1, [4, 5, 6, 7], 6, "builder-4-6", "Subtract 4 (−4)", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-four|builder-4-6", "npc-four-builder-4-6-v4", "Square Ten-Frame Fill", "npc-four", 4, "Four", "Four green blocks sit in the 10-frame plaza!", "4 are filled. How many empty slots complete 10?", "Count the open squares in the 10-frame!", "4 + 6 = 10! Square plaza filled!", 35, 2, 10, "ten-frame", 4, 6, 6, 10, 2, 5, [4, 5, 6, 8], 6, "builder-4-6", "Ten-Frame Bonds", "bonds-to-10", [])
+	_p(_npc_puzzle_bank, "npc-four|builder-4-6", "npc-four-builder-4-6-v5", "Four Plus Five", "npc-four", 4, "Four", "Four invites Five into Square Square!", "What is 4 + 5?", "4 + 4 = 8, plus 1 more is 9!", "4 + 5 = 9! Nine is a 3×3 square too!", 35, 2, 9, "combine", 4, 5, 9, 9, 1, 1, [7, 8, 9, 10], 9, "builder-4-6", "Addition within 10", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-four|master-6-8", "npc-four-master-6-8-v0", "Big Square Party", "npc-four", 4, "Four", "I love squares! Check out this super 4-by-4 square grid!", "4 rows with 4 blocks in every row! What is 4 × 4?", "Skip-count by 4s four times: 4, 8, 12, ...!", "Square Party! 4 × 4 = 16!", 45, 3, 16, "array-grid", 4, 4, 16, 16, 4, 4, [8, 12, 16, 20], 16, "master-6-8", "Square Arrays", "multiplication-arrays", [])
+	_p(_npc_puzzle_bank, "npc-four|master-6-8", "npc-four-master-6-8-v1", "Four Equal Squads", "npc-four", 4, "Four", "Sixteen wants to split into 4 equal square teams!", "Divide 16 blocks equally into 4 teams. What is 16 ÷ 4?", "Think: 4 × ? = 16!", "16 ÷ 4 = 4! Four teams of Four!", 45, 3, 4, "fair-share", 16, 4, 4, 16, 4, 4, [3, 4, 5, 8], 4, "master-6-8", "Fair Sharing Division", "division-fair-share", [])
+	_p(_npc_puzzle_bank, "npc-four|master-6-8", "npc-four-master-6-8-v2", "Twelve Into Four", "npc-four", 4, "Four", "Four square corners each want the same number of blocks!", "Share 12 blocks equally into 4 corners. What is 12 ÷ 4?", "Count by 4s to 12: 4, 8, 12 — that is 3 each!", "12 ÷ 4 = 3! Every corner gets 3!", 45, 3, 3, "fair-share", 12, 4, 3, 12, 4, 3, [2, 3, 4, 6], 3, "master-6-8", "Divide by 4", "division-fair-share", [])
+	_p(_npc_puzzle_bank, "npc-four|master-6-8", "npc-four-master-6-8-v3", "Sixteen Minus Four", "npc-four", 4, "Four", "Big Square Sixteen peels off 1 side of 4 blocks!", "What is 16 − 4?", "Count back 4 from 16: 15, 14, 13, 12!", "16 − 4 = 12! Twelve super rectangle!", 45, 3, 12, "take-away", 16, 4, 12, 16, 1, 1, [10, 11, 12, 14], 12, "master-6-8", "Subtract 4 (−4)", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-four|master-6-8", "npc-four-master-6-8-v4", "Hop by Fours", "npc-four", 4, "Four", "Follow Four’s square footsteps across the courtyard!", "4, 8, 12, ... Which Big Square lands next?", "Add 4 onto 12!", "4, 8, 12, 16! Square Party!", 45, 3, 16, "sequence", 12, 4, 16, 16, 1, 1, [14, 15, 16, 20], 16, "master-6-8", "Skip Count +4", "patterns", [4, 8, 12, -1])
+	_p(_npc_puzzle_bank, "npc-four|master-6-8", "npc-four-master-6-8-v5", "Ten Plus Four", "npc-four", 4, "Four", "Ten meets Four to create an extreme skater!", "1 Ten and 4 Ones — what is 10 + 4?", "10 plus 4 makes Fourteen!", "10 + 4 = 14! Extreme Double Seven!", 45, 3, 14, "place-value", 10, 4, 14, 14, 1, 1, [12, 13, 14, 15], 14, "master-6-8", "Place Value", "place-value", [])
+	_p(_npc_puzzle_bank, "npc-five|explorer-2-4", "npc-five-explorer-2-4-v0", "High Five Frame", "npc-five", 5, "Five", "Hey rockstar! Welcome to Starlight Stage — give me a high five!", "Count the bright blue blocks on the stage frame!", "Count every blue square: 1, 2, 3, 4, 5!", "HIGH FIVE! Five rockin’ blocks!", 25, 2, 5, "count-blocks", 5, 0, 5, 5, 1, 1, [3, 4, 5], 5, "explorer-2-4", "Five-Frame Counting", "counting", [])
+	_p(_npc_puzzle_bank, "npc-five|explorer-2-4", "npc-five-explorer-2-4-v1", "Four Plus Star", "npc-five", 5, "Five", "Almost showtime! Four blocks plus my top star block!", "What is 4 + 1?", "One bigger than 4 is...", "4 + 1 = 5! Let us rock and roll!", 25, 2, 5, "combine", 4, 1, 5, 5, 1, 1, [2, 4, 5], 5, "explorer-2-4", "Add One (+1)", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-five|explorer-2-4", "npc-five-explorer-2-4-v2", "Count Five Stars", "npc-five", 5, "Five", "Five glowing star tiles sit on my drum set!", "How many bright star blocks are here?", "Count them one by one: 1, 2, 3, 4, 5!", "Five! High five, rockstar!", 25, 2, 5, "count-blocks", 5, 0, 5, 5, 1, 1, [3, 4, 5], 5, "explorer-2-4", "Counting to 5", "counting", [])
+	_p(_npc_puzzle_bank, "npc-five|explorer-2-4", "npc-five-explorer-2-4-v3", "Complete the High Five", "npc-five", 5, "Five", "My 5-frame stage has 3 lights glowing!", "3 + ? = 5? How many more blocks fill the 5-frame?", "Count the empty slots after 3: 4, 5!", "3 + 2 = 5! Stage lights ready!", 25, 2, 5, "number-bond", 3, 2, 2, 5, 1, 1, [1, 2, 3], 2, "explorer-2-4", "Bonds to 5", "bonds-to-10", [])
+	_p(_npc_puzzle_bank, "npc-five|explorer-2-4", "npc-five-explorer-2-4-v4", "Five Minus One", "npc-five", 5, "Five", "Five drops 1 guitar pick on the stage floor!", "What is 5 − 1?", "One less than 5 is 4!", "5 − 1 = 4! Square Four!", 25, 2, 4, "take-away", 5, 1, 4, 5, 1, 1, [3, 4, 5], 4, "explorer-2-4", "Subtract from 5", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-five|explorer-2-4", "npc-five-explorer-2-4-v5", "Five-Dot Rock Roll", "npc-five", 5, "Five", "Check out the five star dots on this stage tile!", "How many dots shine on the dice face?", "Four corners plus 1 in the center!", "Five dots! Super star!", 25, 2, 5, "dice-dots", 5, 0, 5, 5, 1, 1, [4, 5, 6], 5, "explorer-2-4", "Subitize 5", "subitizing", [])
+	_p(_npc_puzzle_bank, "npc-five|builder-4-6", "npc-five-builder-4-6-v0", "Fill the Stage Ten-Frame", "npc-five", 5, "Five", "My ten-frame amplifier needs 10 lights to glow at full volume!", "6 lights are already on. How many empty spots left to make 10? 6 + ? = 10", "Count the empty boxes in the 10-frame!", "6 + 4 = 10! Turn up the music!", 35, 2, 10, "ten-frame", 6, 4, 4, 10, 2, 5, [3, 4, 5, 6], 4, "builder-4-6", "Ten-Frame Missing Addend", "bonds-to-10", [])
+	_p(_npc_puzzle_bank, "npc-five|builder-4-6", "npc-five-builder-4-6-v1", "Rocking by Fives", "npc-five", 5, "Five", "Clap along to my +5 drumbeat across the stage!", "5, 10, 15, ... Which huge number hits the finale?", "Add 5 onto 15!", "5, 10, 15, 20! Standing ovation!", 35, 2, 20, "sequence", 15, 5, 20, 20, 1, 1, [16, 18, 20, 25], 20, "builder-4-6", "Skip Counting +5", "patterns", [5, 10, 15, -1])
+	_p(_npc_puzzle_bank, "npc-five|builder-4-6", "npc-five-builder-4-6-v2", "Double High Five", "npc-five", 5, "Five", "Two Fives clap together on stage!", "What is 5 + 5?", "5 fingers on each hand make 10!", "5 + 5 = 10! Double High Five!", 35, 2, 10, "combine", 5, 5, 10, 10, 1, 1, [8, 9, 10, 12], 10, "builder-4-6", "5 + 5 = 10", "bonds-to-10", [])
+	_p(_npc_puzzle_bank, "npc-five|builder-4-6", "npc-five-builder-4-6-v3", "Ten Minus Five", "npc-five", 5, "Five", "Ten lets Five take the mic for a solo!", "What is 10 − 5?", "Half of 10 is 5!", "10 − 5 = 5! Rock on, Five!", 35, 2, 5, "take-away", 10, 5, 5, 10, 1, 1, [3, 4, 5, 6], 5, "builder-4-6", "Subtract 5 (−5)", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-five|builder-4-6", "npc-five-builder-4-6-v4", "Bond to Five", "npc-five", 5, "Five", "Two hopped onto the stage to meet Five!", "2 + ? = 5? How many more to make 5?", "Count on from 2: 3, 4, 5!", "2 + 3 = 5! High five!", 35, 2, 5, "number-bond", 2, 3, 3, 5, 1, 1, [2, 3, 4, 5], 3, "builder-4-6", "Bonds to 5", "bonds-to-10", [])
+	_p(_npc_puzzle_bank, "npc-five|builder-4-6", "npc-five-builder-4-6-v5", "Five Plus Three", "npc-five", 5, "Five", "Five teams up with Three for a musical combo!", "What is 5 + 3?", "Start at 5 and count 3 more: 6, 7, 8!", "5 + 3 = 8! Octoblock groove!", 35, 2, 8, "combine", 5, 3, 8, 8, 1, 1, [7, 8, 9, 10], 8, "builder-4-6", "Addition within 10", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-five|master-6-8", "npc-five-master-6-8-v0", "Three-by-Five Spotlight", "npc-five", 5, "Five", "Check out my concert light grid — 3 rows of 5 spotlights!", "How many spotlights shine in 3 rows of 5? 3 × 5 = ?", "Count by 5s three times: 5, 10, ...!", "3 × 5 = 15! Super Step-Squad spotlight!", 45, 3, 15, "array-grid", 3, 5, 15, 15, 3, 5, [10, 12, 15, 20], 15, "master-6-8", "Multiplication Arrays", "multiplication-arrays", [])
+	_p(_npc_puzzle_bank, "npc-five|master-6-8", "npc-five-master-6-8-v1", "Twenty Stars Shared", "npc-five", 5, "Five", "Five bandmates won 20 golden guitar picks!", "Share 20 picks equally among 5 bandmates. What is 20 ÷ 5?", "5 × ? = 20!", "20 ÷ 5 = 4 picks each! Encore!", 45, 3, 4, "fair-share", 20, 5, 4, 20, 5, 4, [3, 4, 5, 6], 4, "master-6-8", "Fair Sharing Division", "division-fair-share", [])
+	_p(_npc_puzzle_bank, "npc-five|master-6-8", "npc-five-master-6-8-v2", "Fifteen Shared by Five", "npc-five", 5, "Five", "Split 15 glowing star picks fairly among 5 band fans!", "What is 15 ÷ 5?", "Count by 5s to 15: 5, 10, 15 — 3 each!", "15 ÷ 5 = 3! Rock star sharing!", 45, 3, 3, "fair-share", 15, 5, 3, 15, 5, 3, [2, 3, 4, 5], 3, "master-6-8", "Divide by 5", "division-fair-share", [])
+	_p(_npc_puzzle_bank, "npc-five|master-6-8", "npc-five-master-6-8-v3", "Four Rows of Five", "npc-five", 5, "Five", "Four rows of 5 speakers power the grand finale!", "What is 4 × 5?", "Count by 5s four times: 5, 10, 15, 20!", "4 × 5 = 20! Twenty takes a bow!", 45, 3, 20, "array-grid", 4, 5, 20, 20, 4, 5, [15, 18, 20, 25], 20, "master-6-8", "Fives Multiplication", "multiplication-arrays", [])
+	_p(_npc_puzzle_bank, "npc-five|master-6-8", "npc-five-master-6-8-v4", "Fifteen Minus Five", "npc-five", 5, "Five", "Fifteen steps down by 5 star blocks!", "What is 15 − 5?", "Take away the 5 Ones from 10 + 5!", "15 − 5 = 10! Clean Ten!", 45, 3, 10, "take-away", 15, 5, 10, 15, 1, 1, [5, 9, 10, 11], 10, "master-6-8", "Subtract 5 (−5)", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-five|master-6-8", "npc-five-master-6-8-v5", "One Ten and Five Ones", "npc-five", 5, "Five", "Build Fifteen on the backstage place-value mat!", "1 Ten + 5 Ones = ?", "10 + 5 puts 1 in Tens and 5 in Ones!", "10 + 5 = 15! Super Step Squad!", 45, 3, 15, "place-value", 10, 5, 15, 15, 1, 1, [13, 14, 15, 16], 15, "master-6-8", "Place Value", "place-value", [])
+	_p(_npc_puzzle_bank, "npc-six|explorer-2-4", "npc-six-explorer-2-4-v0", "Six-Dot Lucky Roll", "npc-six", 6, "Six", "Vroom vroom! Welcome to Dice Meadow — ready to roll?", "Look at the dice face! How many purple dots rolled up?", "Three dots on the left and three on the right!", "Six! A top-score dice roll!", 25, 2, 6, "dice-dots", 6, 0, 6, 6, 1, 1, [4, 5, 6], 6, "explorer-2-4", "Dice Subitizing", "subitizing", [])
+	_p(_npc_puzzle_bank, "npc-six|explorer-2-4", "npc-six-explorer-2-4-v1", "Five-Dot Dice Roll", "npc-six", 6, "Six", "Ooh, another fast roll in the meadow!", "How many dots are on this dice face?", "Four corners plus one right in the middle!", "Five dots! Quick eyes!", 25, 2, 5, "dice-dots", 5, 0, 5, 5, 1, 1, [3, 4, 5], 5, "explorer-2-4", "Dice Subitizing", "subitizing", [])
+	_p(_npc_puzzle_bank, "npc-six|explorer-2-4", "npc-six-explorer-2-4-v2", "Two Threes Rolled", "npc-six", 6, "Six", "I rolled two matching dice showing 3 dots each!", "How many dots in total on both dice? 3 + 3 = ?", "Count both threes: 1, 2, 3, 4, 5, 6!", "3 + 3 = 6! Double Three makes Six!", 25, 2, 6, "combine", 3, 3, 6, 6, 1, 1, [4, 5, 6], 6, "explorer-2-4", "Dice Addition", "subitizing", [])
+	_p(_npc_puzzle_bank, "npc-six|explorer-2-4", "npc-six-explorer-2-4-v3", "Six Minus One", "npc-six", 6, "Six", "Six sets aside 1 purple dice cube!", "What is 6 − 1?", "Step 1 back from 6: 5!", "6 − 1 = 5! Five steps up!", 25, 2, 5, "take-away", 6, 1, 5, 6, 1, 1, [4, 5, 6], 5, "explorer-2-4", "Subtract 1 (−1)", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-six|explorer-2-4", "npc-six-explorer-2-4-v4", "Four Plus Two Roll", "npc-six", 6, "Six", "Roll a 4 and a 2 onto the board!", "What is 4 + 2?", "Start at 4 and count 2 more: 5, 6!", "4 + 2 = 6! Lucky Six!", 25, 2, 6, "combine", 4, 2, 6, 6, 1, 1, [4, 5, 6], 6, "explorer-2-4", "Making 6", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-six|explorer-2-4", "npc-six-explorer-2-4-v5", "Count Six Dice Gems", "npc-six", 6, "Six", "Count my shiny purple dice gems!", "How many gems are lined up here?", "Count carefully: 1, 2, 3, 4, 5, 6!", "Six gems! Roll the dice!", 25, 2, 6, "count-blocks", 6, 0, 6, 6, 1, 1, [4, 5, 6], 6, "explorer-2-4", "Counting to 6", "counting", [])
+	_p(_npc_puzzle_bank, "npc-six|builder-4-6", "npc-six-builder-4-6-v0", "Six Plus Two Roll", "npc-six", 6, "Six", "I rolled a 6 and a 2 on my purple dice!", "Add them up! What is 6 + 2?", "Start at 6 and count 2 more: 7, ...!", "6 + 2 = 8! Octoblock speed!", 35, 2, 8, "combine", 6, 2, 8, 8, 1, 1, [6, 7, 8, 9], 8, "builder-4-6", "Addition within 10", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-six|builder-4-6", "npc-six-builder-4-6-v1", "Roll Away Six", "npc-six", 6, "Six", "Let us try a dice subtraction challenge!", "You have 9 blocks and roll away 6 of them. What is 9 − 6?", "What adds to 6 to make 9?", "9 − 6 = 3! Smooth move!", 35, 2, 3, "take-away", 9, 6, 3, 9, 1, 1, [2, 3, 4, 5], 3, "builder-4-6", "Subtraction within 10", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-six|builder-4-6", "npc-six-builder-4-6-v2", "Six Bond to Ten", "npc-six", 6, "Six", "Fill the 10-frame dice tray starting with 6!", "6 + ? = 10? How many more blocks fill 10?", "Count the empty spots: 7, 8, 9, 10!", "6 + 4 = 10! Full ten-frame roll!", 35, 2, 10, "ten-frame", 6, 4, 4, 10, 2, 5, [3, 4, 5, 6], 4, "builder-4-6", "Bonds to 10", "bonds-to-10", [])
+	_p(_npc_puzzle_bank, "npc-six|builder-4-6", "npc-six-builder-4-6-v3", "Double Six Roll", "npc-six", 6, "Six", "Double Sixes! Let us add two 6-dot dice together!", "What is 6 + 6?", "Start at 6 and count 6 more!", "6 + 6 = 12! Super Rectangle Twelve!", 35, 2, 12, "combine", 6, 6, 12, 12, 1, 1, [10, 11, 12, 14], 12, "builder-4-6", "Double Six", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-six|builder-4-6", "npc-six-builder-4-6-v4", "Bond to Six", "npc-six", 6, "Six", "Four wants to roll all the way up to Six!", "4 + ? = 6? How many more to make 6?", "Count from 4 up to 6: 5, 6!", "4 + 2 = 6! Lucky Six!", 35, 2, 6, "number-bond", 4, 2, 2, 6, 1, 1, [1, 2, 3, 4], 2, "builder-4-6", "Bonds to 6", "bonds-to-10", [])
+	_p(_npc_puzzle_bank, "npc-six|builder-4-6", "npc-six-builder-4-6-v5", "Ten Minus Six", "npc-six", 6, "Six", "Ten splits off 6 indigo blocks!", "What is 10 − 6?", "6 + 4 = 10, so 10 − 6 = 4!", "10 − 6 = 4! Four left behind!", 35, 2, 4, "take-away", 10, 6, 4, 10, 1, 1, [3, 4, 5, 6], 4, "builder-4-6", "Subtract 6 (−6)", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-six|master-6-8", "npc-six-master-6-8-v0", "Three Sixes Array", "npc-six", 6, "Six", "High rollers! Check out 3 rows of 6 purple dice blocks!", "How many blocks are in 3 rows of 6? What is 3 × 6?", "6 + 6 = 12, now add one more 6!", "3 × 6 = 18! Super speed-bolt racer!", 45, 3, 18, "array-grid", 3, 6, 18, 18, 3, 6, [12, 15, 18, 20], 18, "master-6-8", "Multiplication Arrays", "multiplication-arrays", [])
+	_p(_npc_puzzle_bank, "npc-six|master-6-8", "npc-six-master-6-8-v1", "Share Eighteen Fairly", "npc-six", 6, "Six", "Eighteen blocks are ready to pack into 3 equal dice trays!", "Share 18 blocks into 3 trays. How many in each tray? 18 ÷ 3 = ?", "What times 3 equals 18?", "18 ÷ 3 = 6! Every tray gets a lucky Six!", 45, 3, 6, "fair-share", 18, 3, 6, 18, 3, 6, [4, 5, 6, 9], 6, "master-6-8", "Fair Sharing Division", "division-fair-share", [])
+	_p(_npc_puzzle_bank, "npc-six|master-6-8", "npc-six-master-6-8-v2", "Share Twelve Into Six", "npc-six", 6, "Six", "Put an equal number of gems on all 6 dice faces!", "What is 12 ÷ 6?", "6 × ? = 12!", "12 ÷ 6 = 2! Two on every face!", 45, 3, 2, "fair-share", 12, 6, 2, 12, 6, 2, [2, 3, 4, 6], 2, "master-6-8", "Divide by 6", "division-fair-share", [])
+	_p(_npc_puzzle_bank, "npc-six|master-6-8", "npc-six-master-6-8-v3", "Two-by-Six Dice Tray", "npc-six", 6, "Six", "Check out 2 neat rows of 6 dice cubes!", "What is 2 × 6?", "Double 6 is 6 + 6!", "2 × 6 = 12! Twelve!", 45, 3, 12, "array-grid", 2, 6, 12, 12, 2, 6, [8, 10, 12, 16], 12, "master-6-8", "Sixes Multiplication", "multiplication-arrays", [])
+	_p(_npc_puzzle_bank, "npc-six|master-6-8", "npc-six-master-6-8-v4", "Eighteen Divided by Six", "npc-six", 6, "Six", "Divide 18 stars equally into 6 lucky dice cups!", "What is 18 ÷ 6?", "Count by 6s to 18: 6, 12, 18 — 3 in each!", "18 ÷ 6 = 3! Three in every cup!", 45, 3, 3, "fair-share", 18, 6, 3, 18, 6, 3, [2, 3, 4, 6], 3, "master-6-8", "Divide by 6", "division-fair-share", [])
+	_p(_npc_puzzle_bank, "npc-six|master-6-8", "npc-six-master-6-8-v5", "Ten Plus Six Square", "npc-six", 6, "Six", "Add 1 Ten and 6 Ones to roll out a big square!", "1 Ten + 6 Ones = ?", "10 + 6 makes Sixteen!", "10 + 6 = 16! Four-by-Four Square!", 45, 3, 16, "place-value", 10, 6, 16, 16, 1, 1, [14, 15, 16, 18], 16, "master-6-8", "Place Value", "place-value", [])
+	_p(_npc_puzzle_bank, "npc-seven|explorer-2-4", "npc-seven-explorer-2-4-v0", "Six Rainbow Colors", "npc-seven", 7, "Seven", "Welcome to Rainbow Overlook! Look at all these bright colors!", "Count the glowing rainbow blocks stacked up here!", "Count from bottom to top: 1, 2, 3, 4, 5, ...!", "Six glowing colors! Almost the whole rainbow!", 25, 2, 6, "count-blocks", 6, 0, 6, 6, 1, 1, [4, 5, 6], 6, "explorer-2-4", "Counting 1–6", "counting", [])
+	_p(_npc_puzzle_bank, "npc-seven|explorer-2-4", "npc-seven-explorer-2-4-v1", "Rainbow Staircase", "npc-seven", 7, "Seven", "Each rainbow stripe steps up by one!", "1, 2, 3, 4, ... Which step comes next up the rainbow?", "What comes right after 4?", "Five! Blue sky step!", 25, 2, 5, "sequence", 4, 1, 5, 5, 1, 1, [3, 5, 6], 5, "explorer-2-4", "1–5 Patterns", "patterns", [1, 2, 3, 4, -1])
+	_p(_npc_puzzle_bank, "npc-seven|explorer-2-4", "npc-seven-explorer-2-4-v2", "All Seven Rainbow Colors", "npc-seven", 7, "Seven", "Red, orange, yellow, green, blue, indigo, violet!", "Count all the rainbow colors in Lucky Seven!", "Count every color: 1, 2, 3, 4, 5, 6, 7!", "Seven rainbow colors! Lucky me!", 25, 2, 7, "count-blocks", 7, 0, 7, 7, 1, 1, [5, 6, 7], 7, "explorer-2-4", "Counting to 7", "counting", [])
+	_p(_npc_puzzle_bank, "npc-seven|explorer-2-4", "npc-seven-explorer-2-4-v3", "Six Plus Violet", "npc-seven", 7, "Seven", "Six has 6 colors and adds 1 violet block on top!", "What is 6 + 1?", "One step past 6 is 7!", "6 + 1 = 7! Lucky Rainbow Seven!", 25, 2, 7, "combine", 6, 1, 7, 7, 1, 1, [5, 6, 7], 7, "explorer-2-4", "Make 7", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-seven|explorer-2-4", "npc-seven-explorer-2-4-v4", "Seven Minus One", "npc-seven", 7, "Seven", "Seven lends his top violet block to One!", "What is 7 − 1?", "Count down 1 from 7: 6!", "7 − 1 = 6! Six steps!", 25, 2, 6, "take-away", 7, 1, 6, 7, 1, 1, [5, 6, 7], 6, "explorer-2-4", "Subtract from 7", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-seven|explorer-2-4", "npc-seven-explorer-2-4-v5", "Five Plus Two Rainbow", "npc-seven", 7, "Seven", "Five blue skies meet Two orange sunbeams!", "What is 5 + 2?", "Start at 5 and count 2 more: 6, 7!", "5 + 2 = 7! Rainbow arch complete!", 25, 2, 7, "combine", 5, 2, 7, 7, 1, 1, [5, 6, 7], 7, "explorer-2-4", "5 + 2 = 7", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-seven|builder-4-6", "npc-seven-builder-4-6-v0", "Rainbow Ten-Frame", "npc-seven", 7, "Seven", "Seven rainbow colors fill part of my ten-frame!", "7 spaces are filled. How many empty spaces remain to reach 10? 7 + ? = 10", "Count the open squares: 8, 9, 10!", "7 + 3 = 10! Rainbow power!", 35, 2, 7, "ten-frame", 7, 3, 3, 10, 2, 5, [2, 3, 4, 5], 3, "builder-4-6", "Ten-Frame Missing Addend", "bonds-to-10", [])
+	_p(_npc_puzzle_bank, "npc-seven|builder-4-6", "npc-seven-builder-4-6-v1", "Rainbow Take-Away", "npc-seven", 7, "Seven", "Ten blocks shine bright, then Seven steps out for a picnic!", "If 7 blocks step away from 10, how many stay? 10 − 7 = ?", "Start at 7 and count up to 10!", "10 − 7 = 3! Lucky number bond!", 35, 2, 3, "take-away", 10, 7, 3, 10, 1, 1, [2, 3, 4, 6], 3, "builder-4-6", "Subtraction within 10", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-seven|builder-4-6", "npc-seven-builder-4-6-v2", "Seven Plus Three", "npc-seven", 7, "Seven", "Seven and Three always make a bright sky team!", "What is 7 + 3?", "Count on 3 from 7: 8, 9, 10!", "7 + 3 = 10! Blast off!", 35, 2, 10, "combine", 7, 3, 10, 10, 1, 1, [8, 9, 10, 11], 10, "builder-4-6", "Bonds to 10", "bonds-to-10", [])
+	_p(_npc_puzzle_bank, "npc-seven|builder-4-6", "npc-seven-builder-4-6-v3", "Rainbow Bond to Seven", "npc-seven", 7, "Seven", "Five wants to add enough blocks to glow like Seven!", "5 + ? = 7? How many more blocks make 7?", "Start at 5 and count to 7: 6, 7!", "5 + 2 = 7! Rainbow bond!", 35, 2, 7, "number-bond", 5, 2, 2, 7, 1, 1, [1, 2, 3, 4], 2, "builder-4-6", "Bonds to 7", "bonds-to-10", [])
+	_p(_npc_puzzle_bank, "npc-seven|builder-4-6", "npc-seven-builder-4-6-v4", "Seven Plus Two", "npc-seven", 7, "Seven", "Lucky Seven rides along with Two!", "What is 7 + 2?", "7... 8, 9!", "7 + 2 = 9! Nine square blocks!", 35, 2, 9, "combine", 7, 2, 9, 9, 1, 1, [7, 8, 9, 10], 9, "builder-4-6", "Addition within 10", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-seven|builder-4-6", "npc-seven-builder-4-6-v5", "Odd Rainbow Steps", "npc-seven", 7, "Seven", "Skip-count the odd rainbow stepping stones!", "1, 3, 5, ... Which lucky number shines next?", "Add 2 onto 5!", "1, 3, 5, 7! Lucky Seven!", 35, 2, 7, "sequence", 5, 2, 7, 7, 1, 1, [6, 7, 8, 9], 7, "builder-4-6", "Odd Pattern +2", "patterns", [1, 3, 5, -1])
+	_p(_npc_puzzle_bank, "npc-seven|master-6-8", "npc-seven-master-6-8-v0", "Ten and Seven Rainbow", "npc-seven", 7, "Seven", "Look! Ten teamed up with Seven’s rainbow!", "1 Ten plus 7 Ones paints which awesome artist Numberblock? 10 + 7 = ?", "10 + 7 puts a 1 in tens and 7 in ones!", "10 + 7 = 17! Time to paint the town!", 45, 3, 17, "place-value", 10, 7, 17, 17, 1, 1, [14, 16, 17, 18], 17, "master-6-8", "Place Value", "place-value", [])
+	_p(_npc_puzzle_bank, "npc-seven|master-6-8", "npc-seven-master-6-8-v1", "Double Rainbow Array", "npc-seven", 7, "Seven", "Two full Seven rainbows stand side by side!", "2 rows of 7 rainbow blocks! What is 2 × 7?", "Double 7: 7 + 7 = ?", "2 × 7 = 14! Extreme skateboard trick!", 45, 3, 14, "array-grid", 2, 7, 14, 14, 2, 7, [9, 12, 14, 16], 14, "master-6-8", "Doubling & Arrays", "multiplication-arrays", [])
+	_p(_npc_puzzle_bank, "npc-seven|master-6-8", "npc-seven-master-6-8-v2", "Double Seven Sum", "npc-seven", 7, "Seven", "Two Lucky Sevens jump through a rainbow hoop!", "What is 7 + 7?", "Double 7 is 10 + 4!", "7 + 7 = 14! Extreme Double Seven!", 45, 3, 14, "combine", 7, 7, 14, 14, 1, 1, [12, 13, 14, 15], 14, "master-6-8", "Double Seven", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-seven|master-6-8", "npc-seven-master-6-8-v3", "Seven Plus Eight", "npc-seven", 7, "Seven", "Lucky Seven teams up with Hero Eight!", "What is 7 + 8?", "7 + 7 = 14, plus 1 more makes 15!", "7 + 8 = 15! Super Step Squad!", 45, 3, 15, "combine", 7, 8, 15, 15, 1, 1, [13, 14, 15, 16], 15, "master-6-8", "Near-Doubles", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-seven|master-6-8", "npc-seven-master-6-8-v4", "Seventeen Minus Seven", "npc-seven", 7, "Seven", "Painter Seventeen washes away the 7 rainbow Ones!", "What is 17 − 7?", "Take away the 7 Ones from 10 + 7!", "17 − 7 = 10! Ten stays glowing!", 45, 3, 10, "take-away", 17, 7, 10, 17, 1, 1, [7, 10, 11, 14], 10, "master-6-8", "Place Value Subtract", "place-value", [])
+	_p(_npc_puzzle_bank, "npc-seven|master-6-8", "npc-seven-master-6-8-v5", "Share Fourteen Rainbows", "npc-seven", 7, "Seven", "Two skaters share 14 rainbow stickers equally!", "What is 14 ÷ 2?", "Half of 14 is Lucky Seven!", "14 ÷ 2 = 7! Seven each!", 45, 3, 7, "fair-share", 14, 2, 7, 14, 2, 7, [6, 7, 8, 9], 7, "master-6-8", "Halving 14", "division-fair-share", [])
+	_p(_npc_puzzle_bank, "npc-ten|explorer-2-4", "npc-ten-explorer-2-4-v0", "Rocket Fuel Check", "npc-ten", 10, "Ten", "Captain Ten reporting! Help me count fuel blocks on the launch pad!", "How many fuel blocks are loaded in the 5-frame?", "Count each block: 1, 2, 3, 4!", "Four fuel blocks locked in!", 25, 2, 4, "count-blocks", 4, 0, 4, 4, 1, 1, [2, 3, 4], 4, "explorer-2-4", "Counting to 4", "counting", [])
+	_p(_npc_puzzle_bank, "npc-ten|explorer-2-4", "npc-ten-explorer-2-4-v1", "Star Radar Scan", "npc-ten", 10, "Ten", "Beep-boop! My rocket radar spotted glowing stars!", "How many star dots are flashing on the scanner?", "Count the two neat rows of 3 dots!", "Six stars! Rocket radar ready!", 25, 2, 6, "dice-dots", 6, 0, 6, 6, 1, 1, [4, 5, 6], 6, "explorer-2-4", "Subitizing 1–6", "subitizing", [])
+	_p(_npc_puzzle_bank, "npc-ten|explorer-2-4", "npc-ten-explorer-2-4-v2", "Nine Plus One Rocket", "npc-ten", 10, "Ten", "Nine needs just One booster to reach Rocket Ten!", "What is 9 + 1?", "Count 1 step past 9: 10!", "9 + 1 = 10! Blast off!", 25, 2, 10, "combine", 9, 1, 10, 10, 1, 1, [8, 9, 10], 10, "explorer-2-4", "9 + 1 = 10", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-ten|explorer-2-4", "npc-ten-explorer-2-4-v3", "Half Tank Fuel", "npc-ten", 10, "Ten", "5 fuel cells are in the 10-frame rocket tank!", "5 + ? = 10? How many more cells fill the rocket?", "Count the empty 5 cells on the bottom row!", "5 + 5 = 10! Full tank!", 25, 2, 10, "ten-frame", 5, 5, 5, 10, 2, 5, [3, 4, 5], 5, "explorer-2-4", "Make 10", "bonds-to-10", [])
+	_p(_npc_puzzle_bank, "npc-ten|explorer-2-4", "npc-ten-explorer-2-4-v4", "Rocket Countdown", "npc-ten", 10, "Ten", "Count backwards with Mission Control!", "4, 3, 2, ... Which number finishes the countdown?", "Count down: 4, 3, 2, 1!", "One! Liftoff!", 25, 2, 1, "sequence", 2, 1, 1, 1, 1, 1, [1, 2, 3], 1, "explorer-2-4", "Countdown Pattern", "patterns", [4, 3, 2, -1])
+	_p(_npc_puzzle_bank, "npc-ten|explorer-2-4", "npc-ten-explorer-2-4-v5", "Ten Drops One", "npc-ten", 10, "Ten", "Ten leaves 1 little booster on the pad!", "What is 10 − 1?", "One less than 10 is...", "10 − 1 = 9! Square Nine!", 25, 2, 9, "take-away", 10, 1, 9, 10, 1, 1, [8, 9, 10], 9, "explorer-2-4", "Subtract 1 (−1)", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-ten|builder-4-6", "npc-ten-builder-4-6-v0", "Rocket Booster Bond", "npc-ten", 10, "Ten", "All rockets need 10 power blocks for liftoff!", "We have 8 power blocks. How many more do we need? 8 + ? = 10", "Count up from 8 to 10: 9, 10!", "8 + 2 = 10! Three, two, one... BLAST OFF!", 35, 2, 10, "number-bond", 8, 2, 2, 10, 1, 1, [1, 2, 3, 4], 2, "builder-4-6", "Number Bonds to 10", "bonds-to-10", [])
+	_p(_npc_puzzle_bank, "npc-ten|builder-4-6", "npc-ten-builder-4-6-v1", "Twin Five Boosters", "npc-ten", 10, "Ten", "Five and Five want to ignite the Rocket Car together!", "Double Five! What is 5 + 5?", "Both hands together have how many fingers?", "5 + 5 = 10! Full rocket power!", 35, 2, 10, "combine", 5, 5, 10, 10, 1, 1, [8, 9, 10, 12], 10, "builder-4-6", "Doubling to 10", "bonds-to-10", [])
+	_p(_npc_puzzle_bank, "npc-ten|builder-4-6", "npc-ten-builder-4-6-v2", "Ten Minus Four", "npc-ten", 10, "Ten", "Ten launches 4 small booster pods!", "What is 10 − 4?", "6 + 4 = 10, so 10 − 4 = 6!", "10 − 4 = 6! Smooth flight!", 35, 2, 6, "take-away", 10, 4, 6, 10, 1, 1, [4, 5, 6, 7], 6, "builder-4-6", "Subtract from 10", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-ten|builder-4-6", "npc-ten-builder-4-6-v3", "Two Needs Eight for Ten", "npc-ten", 10, "Ten", "Look at the launch bay 10-frame! Only 2 cells are filled.", "2 + ? = 10? How many more blocks fill the 10-frame?", "Count all 8 empty squares!", "2 + 8 = 10! Ready for orbit!", 35, 2, 10, "ten-frame", 2, 8, 8, 10, 2, 5, [6, 7, 8, 9], 8, "builder-4-6", "Ten-Frame Bonds", "bonds-to-10", [])
+	_p(_npc_puzzle_bank, "npc-ten|builder-4-6", "npc-ten-builder-4-6-v4", "Ten Minus Three", "npc-ten", 10, "Ten", "Ten passes 3 star blocks to Juggler Three!", "What is 10 − 3?", "Count down 3 from 10: 9, 8, 7!", "10 − 3 = 7! Rainbow Seven!", 35, 2, 7, "take-away", 10, 3, 7, 10, 1, 1, [6, 7, 8, 9], 7, "builder-4-6", "Subtract from 10", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-ten|builder-4-6", "npc-ten-builder-4-6-v5", "Countdown from Ten", "npc-ten", 10, "Ten", "Follow the rocket countdown backwards by 1!", "10, 9, 8, ... Which number comes next?", "One less than 8 is...", "10, 9, 8, 7! Almost liftoff!", 35, 2, 7, "sequence", 8, 1, 7, 7, 1, 1, [5, 6, 7, 9], 7, "builder-4-6", "Countdown Pattern", "patterns", [10, 9, 8, -1])
+	_p(_npc_puzzle_bank, "npc-ten|master-6-8", "npc-ten-master-6-8-v0", "Rocket Nineteen", "npc-ten", 10, "Ten", "Mission Control! Combine 1 Rocket Ten with 9 square blocks!", "1 Ten and 9 Ones — what number blasts off? 10 + 9 = ?", "One less than 20!", "10 + 9 = 19! Crazy-Shapes commander!", 45, 3, 19, "place-value", 10, 9, 19, 19, 1, 1, [16, 18, 19, 20], 19, "master-6-8", "Place Value", "place-value", [])
+	_p(_npc_puzzle_bank, "npc-ten|master-6-8", "npc-ten-master-6-8-v1", "Twin Rocket Split", "npc-ten", 10, "Ten", "Twenty wants to split into 2 equal Rocket ships!", "Divide 20 blocks equally into 2 rockets. What is 20 ÷ 2?", "Half of 20 is how many tens?", "20 ÷ 2 = 10! Two-Tens tango liftoff!", 45, 3, 20, "fair-share", 20, 2, 10, 20, 2, 10, [5, 8, 10, 12], 10, "master-6-8", "Fair Sharing Division", "division-fair-share", [])
+	_p(_npc_puzzle_bank, "npc-ten|master-6-8", "npc-ten-master-6-8-v2", "Two Times Ten Array", "npc-ten", 10, "Ten", "Two rocket rows of 10 fuel thrusters glow bright!", "What is 2 × 10?", "Two Tens make Twenty!", "2 × 10 = 20! Big Tango Twenty!", 45, 3, 20, "array-grid", 2, 10, 20, 20, 2, 10, [12, 15, 20, 22], 20, "master-6-8", "Tens Multiplication", "multiplication-arrays", [])
+	_p(_npc_puzzle_bank, "npc-ten|master-6-8", "npc-ten-master-6-8-v3", "Ten Plus Four Rocket", "npc-ten", 10, "Ten", "Dock 1 Ten with 4 green square blocks!", "What is 10 + 4?", "1 Ten and 4 Ones makes Fourteen!", "10 + 4 = 14! Extreme Rocket Skater!", 45, 3, 14, "place-value", 10, 4, 14, 14, 1, 1, [12, 13, 14, 15], 14, "master-6-8", "Place Value", "place-value", [])
+	_p(_npc_puzzle_bank, "npc-ten|master-6-8", "npc-ten-master-6-8-v4", "Two Tens Together", "npc-ten", 10, "Ten", "Two Rocket Tens join forces for a mega-launch!", "What is 10 + 10?", "10 plus 10 equals 20!", "10 + 10 = 20! Twenty!", 45, 3, 20, "combine", 10, 10, 20, 20, 1, 1, [15, 18, 20, 22], 20, "master-6-8", "Two Tens = 20", "place-value", [])
+	_p(_npc_puzzle_bank, "npc-ten|master-6-8", "npc-ten-master-6-8-v5", "Twenty Minus Ten", "npc-ten", 10, "Ten", "Twenty stages off one full Ten-rocket booster!", "What is 20 − 10?", "Take 1 Ten away from 2 Tens!", "20 − 10 = 10! Rocket Ten flies on!", 45, 3, 10, "take-away", 20, 10, 10, 20, 1, 1, [5, 10, 12, 15], 10, "master-6-8", "Subtract Ten", "place-value", [])
+	_p(_npc_puzzle_bank, "npc-twelve|explorer-2-4", "npc-twelve-explorer-2-4-v0", "Garden Stepping Stones", "npc-twelve", 12, "Twelve", "Breathe in, breathe out! Welcome to Rectangle Gardens!", "Follow the alternating garden stones: 1, 2, 1, 2, ... What is next?", "It flips back and forth: 1, 2, 1, 2, ...!", "One! Peaceful pattern master!", 25, 2, 2, "sequence", 2, 1, 1, 1, 1, 1, [1, 2, 3], 1, "explorer-2-4", "AB Patterns", "patterns", [1, 2, 1, 2, -1])
+	_p(_npc_puzzle_bank, "npc-twelve|explorer-2-4", "npc-twelve-explorer-2-4-v1", "Sunny Flower Beds", "npc-twelve", 12, "Twelve", "Count the blooming flowers along my garden bed!", "How many flowers are blooming in this patch?", "Count carefully: 1, 2, 3, 4, 5!", "Five radiant flowers!", 25, 2, 5, "count-blocks", 5, 0, 5, 5, 1, 1, [3, 4, 5], 5, "explorer-2-4", "Counting 1–5", "counting", [])
+	_p(_npc_puzzle_bank, "npc-twelve|explorer-2-4", "npc-twelve-explorer-2-4-v2", "Two Plus Four Planters", "npc-twelve", 12, "Twelve", "Two flower rows join Four green leaves!", "What is 2 + 4?", "Start at 4 and count 2 more: 5, 6!", "2 + 4 = 6! Six blooming buds!", 25, 2, 6, "combine", 2, 4, 6, 6, 1, 1, [4, 5, 6], 6, "explorer-2-4", "Add within 6", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-twelve|explorer-2-4", "npc-twelve-explorer-2-4-v3", "Garden Skip by Twos", "npc-twelve", 12, "Twelve", "Step smoothly along the even flower tiles!", "2, 4, 6, ... Which tile comes next?", "Count by 2s: 2, 4, 6, 8!", "Eight! Octoblock blooms!", 25, 2, 8, "sequence", 6, 2, 8, 8, 1, 1, [7, 8, 9], 8, "explorer-2-4", "Skip Count +2", "patterns", [2, 4, 6, -1])
+	_p(_npc_puzzle_bank, "npc-twelve|explorer-2-4", "npc-twelve-explorer-2-4-v4", "Six Minus Three Blooms", "npc-twelve", 12, "Twelve", "Six blooms share 3 petals with the garden bees!", "What is 6 − 3?", "Half of 6 is 3!", "6 − 3 = 3! Three petals left!", 25, 2, 3, "take-away", 6, 3, 3, 6, 1, 1, [2, 3, 4], 3, "explorer-2-4", "Subtract from 6", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-twelve|explorer-2-4", "npc-twelve-explorer-2-4-v5", "Two-by-Three Mini Patch", "npc-twelve", 12, "Twelve", "Look at this tiny 2-by-3 rectangle of flowers!", "2 rows of 3 flowers — how many in all? 2 × 3 = ?", "3 + 3 = 6!", "2 × 3 = 6! Mini rectangle!", 25, 2, 6, "array-grid", 2, 3, 6, 6, 2, 3, [4, 5, 6], 6, "explorer-2-4", "Intro Arrays", "multiplication-arrays", [])
+	_p(_npc_puzzle_bank, "npc-twelve|builder-4-6", "npc-twelve-builder-4-6-v0", "Hop by Twos", "npc-twelve", 12, "Twelve", "Follow the even-number garden path with me!", "Count by 2s: 2, 4, 6, 8, ... Which number blooms next?", "Add 2 onto 8!", "2, 4, 6, 8, 10! Garden path complete!", 35, 2, 10, "sequence", 8, 2, 10, 10, 1, 1, [9, 10, 11, 12], 10, "builder-4-6", "Skip Counting +2", "patterns", [2, 4, 6, 8, -1])
+	_p(_npc_puzzle_bank, "npc-twelve|builder-4-6", "npc-twelve-builder-4-6-v1", "Two Sixes Make Twelve", "npc-twelve", 12, "Twelve", "Watch two Sixes meditate into a Super Rectangle!", "What is 6 + 6?", "Think of two dice showing 6!", "6 + 6 = 12! Super Rectangle, meditate!", 35, 2, 12, "combine", 6, 6, 12, 12, 1, 1, [10, 11, 12, 14], 12, "builder-4-6", "Doubling to 12", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-twelve|builder-4-6", "npc-twelve-builder-4-6-v2", "Three-by-Four Garden", "npc-twelve", 12, "Twelve", "Twelve arranges 3 neat rows of 4 flower beds!", "What is 3 × 4?", "Count by 4s three times: 4, 8, 12!", "3 × 4 = 12! I am a Super Rectangle!", 35, 2, 12, "array-grid", 3, 4, 12, 12, 3, 4, [9, 10, 12, 16], 12, "builder-4-6", "Super Rectangle 3×4", "multiplication-arrays", [])
+	_p(_npc_puzzle_bank, "npc-twelve|builder-4-6", "npc-twelve-builder-4-6-v3", "Ten Plus Two", "npc-twelve", 12, "Twelve", "Twelve is built from 1 Ten and 2 shiny orange Ones!", "What is 10 + 2?", "1 Ten and 2 Ones = 12!", "10 + 2 = 12! Super Rectangle Twelve!", 35, 2, 12, "place-value", 10, 2, 12, 12, 1, 1, [10, 11, 12, 14], 12, "builder-4-6", "Place Value 10+2", "place-value", [])
+	_p(_npc_puzzle_bank, "npc-twelve|builder-4-6", "npc-twelve-builder-4-6-v4", "Half of Twelve", "npc-twelve", 12, "Twelve", "Split Twelve cleanly down the middle!", "What is 12 − 6?", "6 + 6 = 12, so half of 12 is 6!", "12 − 6 = 6! Balanced symmetry!", 35, 2, 6, "take-away", 12, 6, 6, 12, 1, 1, [4, 5, 6, 8], 6, "builder-4-6", "Subtract 6 (−6)", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-twelve|builder-4-6", "npc-twelve-builder-4-6-v5", "Build Twelve Bond", "npc-twelve", 12, "Twelve", "Eight stands in the conservatory waiting to become Twelve!", "8 + ? = 12? How many more blocks make 12?", "Count on from 8 to 12: 9, 10, 11, 12!", "8 + 4 = 12! Ray-tastic!", 35, 2, 12, "number-bond", 8, 4, 4, 12, 1, 1, [3, 4, 5, 6], 4, "builder-4-6", "Bonds to 12", "bonds-to-10", [])
+	_p(_npc_puzzle_bank, "npc-twelve|master-6-8", "npc-twelve-master-6-8-v0", "Super Rectangle Factor", "npc-twelve", 12, "Twelve", "Behold my 12-block rectangle arranged into 3 neat rows!", "12 blocks fill 3 equal rows. How many columns wide is each row? 12 = 3 × ?", "Skip-count by 3s until you hit 12!", "12 = 3 × 4! Super Rectangle power!", 45, 3, 12, "array-grid", 3, 4, 4, 12, 3, 4, [2, 3, 4, 6], 4, "master-6-8", "Factor Pairs", "multiplication-arrays", [])
+	_p(_npc_puzzle_bank, "npc-twelve|master-6-8", "npc-twelve-master-6-8-v1", "Two-by-Six Flower Array", "npc-twelve", 12, "Twelve", "Look! Twelve just morphed into 2 long rows of 6 planters!", "2 rows with 6 planters in each row! What is 2 × 6?", "6 + 6 = ?", "2 × 6 = 12! Super Rectangle arrays rule!", 45, 3, 12, "array-grid", 2, 6, 12, 12, 2, 6, [8, 10, 12, 16], 12, "master-6-8", "Multiplication Arrays", "multiplication-arrays", [])
+	_p(_npc_puzzle_bank, "npc-twelve|master-6-8", "npc-twelve-master-6-8-v2", "Two-Row Factor of Twelve", "npc-twelve", 12, "Twelve", "Reshape Twelve into 2 long rows across the patio!", "12 blocks fill 2 equal rows. How many columns wide is each row? 12 = 2 × ?", "Half of 12 is 6!", "12 = 2 × 6! Ray of sunshine!", 45, 3, 12, "array-grid", 2, 6, 6, 12, 2, 6, [3, 4, 6, 8], 6, "master-6-8", "Factor Pairs", "multiplication-arrays", [])
+	_p(_npc_puzzle_bank, "npc-twelve|master-6-8", "npc-twelve-master-6-8-v3", "Four-Bed Fair Share", "npc-twelve", 12, "Twelve", "Plant all 12 flower blocks equally across 4 garden beds!", "What is 12 ÷ 4?", "4 rows of 3 make 12!", "12 ÷ 4 = 3! Three flowers in every bed!", 45, 3, 3, "fair-share", 12, 4, 3, 12, 4, 3, [2, 3, 4, 6], 3, "master-6-8", "Divide 12 by 4", "division-fair-share", [])
+	_p(_npc_puzzle_bank, "npc-twelve|master-6-8", "npc-twelve-master-6-8-v4", "Twelve Minus Five", "npc-twelve", 12, "Twelve", "Twelve sends 5 glowing blossoms floating down the brook!", "What is 12 − 5?", "12 − 2 = 10, then 10 − 3 = 7!", "12 − 5 = 7! Seven rainbow flowers left!", 45, 3, 7, "take-away", 12, 5, 7, 12, 1, 1, [5, 6, 7, 8], 7, "master-6-8", "Subtract from 12", "add-sub", [])
+	_p(_npc_puzzle_bank, "npc-twelve|master-6-8", "npc-twelve-master-6-8-v5", "Twelve Shared in Two", "npc-twelve", 12, "Twelve", "Share 12 golden seeds equally between 2 twin planters!", "What is 12 ÷ 2?", "2 × 6 = 12!", "12 ÷ 2 = 6! Six seeds in each planter!", 45, 3, 6, "fair-share", 12, 2, 6, 12, 2, 6, [4, 5, 6, 8], 6, "master-6-8", "Divide 12 by 2", "division-fair-share", [])
 
-		"npc-three":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("three-2-4", "Three's Juggling Count", "npc-three", 3, "Three",
-					"Look at me! One, two, three — everybody look at me!",
-					"What number comes next: 1, 2, ... ?",
-					"Count in order: one, two, ...!",
-					"Ta-da! 1, 2, 3! You're a super counter!",
-					40, 3, 3, "sequence", 1, 2, 3, 3, 1, 1, [2, 3, 4, 5], 3, lvl, "Number Sequence 1–3", [1, 2, -1])
-			elif lvl == "master-6-8":
-				return _make_puzzle("three-6-8", "Three's Juggling Array", "npc-three", 3, "Three",
-					"Watch me juggle rows of blocks like a Super Rectangle!",
-					"What is 3 rows × 5 columns?",
-					"Count 3 groups of 5: 5, 10, 15!",
-					"Magnificent! 3 × 5 = 15! Step Squad style!",
-					65, 5, 15, "array-grid", 3, 5, 15, 15, 3, 5, [12, 15, 16, 18], 15, lvl, "Multiplication Array")
-			return _make_puzzle("three-4-6", "Three's Skip-Count Show", "npc-three", 3, "Three",
-				"Welcome to my overlook! Let's count in threes!",
-				"What finishes this pattern: 3, 6, ... ?",
-				"Add 3 to 6: 6 + 3 = ?",
-				"Bravo! 3, 6, 9! Nine feels fine!",
-				50, 4, 9, "sequence", 3, 6, 9, 9, 1, 1, [7, 8, 9, 10], 9, lvl, "Skip Counting by 3s", [3, 6, -1])
+func _init_chest_puzzles() -> void:
+	_p(_chest_puzzle_bank, "explorer-2-4", "chest-explorer-2-4-v0", "Meadow Treasure Lock", "chest", 1, "Meadow Treasure", "You found a sparkly treasure chest in Arrival Meadow!", "Count the 4 golden star coins to pop the lock!", "Count one by one: 1, 2, 3, 4!", "Click! Four coins — treasure unlocked!", 30, 2, 2, "count-blocks", 4, 0, 4, 4, 1, 1, [2, 3, 4], 4, "explorer-2-4", "Counting 1–4", "counting", [])
+	_p(_chest_puzzle_bank, "explorer-2-4", "chest-explorer-2-4-v1", "Square Secret Lock", "chest", 4, "Square Secret", "A shiny green chest sits beside Square Square!", "How many bright dots are on this treasure die?", "One, two, three in a neat diagonal!", "Three dots! Open says Square Secret!", 30, 2, 3, "dice-dots", 3, 0, 3, 3, 1, 1, [1, 2, 3], 3, "explorer-2-4", "Subitizing 1–3", "subitizing", [])
+	_p(_chest_puzzle_bank, "explorer-2-4", "chest-explorer-2-4-v2", "Starlight Vault Lock", "chest", 5, "Starlight Vault", "A glowing blue chest hums near Starlight Stage!", "Count the glowing stars in the 5-frame!", "Touch each glowing star: 1, 2, 3!", "Three stars! Starlight Vault opens!", 30, 2, 5, "count-blocks", 3, 0, 3, 3, 1, 1, [2, 3, 4], 3, "explorer-2-4", "Five-Frame Counting", "counting", [])
+	_p(_chest_puzzle_bank, "explorer-2-4", "chest-explorer-2-4-v3", "Dice Cache Lock", "chest", 6, "Dice Cache", "You discovered a purple chest in Dice Meadow!", "Spot the dice dots right away! How many dots?", "Just one pair: 1, 2!", "Two dots! Lucky Dice Cache opened!", 30, 2, 6, "dice-dots", 2, 0, 2, 2, 1, 1, [1, 2, 3], 2, "explorer-2-4", "Subitizing 1–2", "subitizing", [])
+	_p(_chest_puzzle_bank, "explorer-2-4", "chest-explorer-2-4-v4", "Rainbow Prism Lock", "chest", 7, "Rainbow Prism", "A shimmering prism chest sparkles at Rainbow Overlook!", "Complete the color steps: 1, 2, 3, ... What comes next?", "Count up one more after 3!", "Four! The Rainbow Prism bursts open!", 30, 2, 7, "sequence", 3, 1, 4, 4, 1, 1, [2, 3, 4], 4, "explorer-2-4", "Counting Sequence", "patterns", [1, 2, 3, -1])
+	_p(_chest_puzzle_bank, "explorer-2-4", "chest-explorer-2-4-v5", "Garden Crown Lock", "chest", 12, "Garden Crown", "A golden chest hides among the Rectangle Gardens!", "Count all the shiny garden gems on the lid!", "Three on top and three below: 1, 2, 3, 4, 5, 6!", "Six gems! Garden Crown unlocked!", 30, 2, 4, "count-blocks", 6, 0, 6, 6, 1, 1, [4, 5, 6], 6, "explorer-2-4", "Counting to 6", "counting", [])
+	_p(_chest_puzzle_bank, "builder-4-6", "chest-builder-4-6-v0", "Meadow Treasure Bond", "chest", 1, "Meadow Treasure", "Unlock Meadow Treasure with a Number Bond to 10!", "3 blocks are inside. How many more fill up 10? 3 + ? = 10", "Count up from 3 to 10!", "3 + 7 = 10! Rainbow treasure unlocked!", 40, 3, 7, "number-bond", 3, 7, 7, 10, 1, 1, [5, 6, 7, 8], 7, "builder-4-6", "Number Bonds to 10", "bonds-to-10", [])
+	_p(_chest_puzzle_bank, "builder-4-6", "chest-builder-4-6-v1", "Square Secret Subtraction", "chest", 4, "Square Secret", "Crack the Square Secret code!", "Start with 8 blocks and take away 3. What is 8 − 3?", "Count down 3 from 8: 7, 6, ...!", "8 − 3 = 5! Square Secret opened!", 40, 3, 5, "take-away", 8, 3, 5, 8, 1, 1, [4, 5, 6, 7], 5, "builder-4-6", "Subtraction within 10", "add-sub", [])
+	_p(_chest_puzzle_bank, "builder-4-6", "chest-builder-4-6-v2", "Starlight Vault Pattern", "chest", 5, "Starlight Vault", "Follow the +2 rhythm lock on Starlight Vault!", "2, 4, 6, ... Which number unlocks the vault?", "Add 2 more onto 6!", "2, 4, 6, 8! Octoblock energy unlocked!", 40, 3, 8, "sequence", 6, 2, 8, 8, 1, 1, [7, 8, 9, 10], 8, "builder-4-6", "Skip Pattern +2", "patterns", [2, 4, 6, -1])
+	_p(_chest_puzzle_bank, "builder-4-6", "chest-builder-4-6-v3", "Dice Cache Addition", "chest", 6, "Dice Cache", "Add the two lucky rolls to open Dice Cache!", "5 blocks plus 4 blocks equals how many? 5 + 4 = ?", "One less than 10!", "5 + 4 = 9! Nine square blocks unlocked!", 40, 3, 9, "combine", 5, 4, 9, 9, 1, 1, [7, 8, 9, 10], 9, "builder-4-6", "Addition within 10", "add-sub", [])
+	_p(_chest_puzzle_bank, "builder-4-6", "chest-builder-4-6-v4", "Rainbow Prism Ten-Frame", "chest", 7, "Rainbow Prism", "Fill the other half of the Rainbow Ten-Frame!", "5 rainbow blocks are lit. How many more to make 10? 5 + ? = 10", "Half of 10 is 5, so the other half is...", "5 + 5 = 10! Rainbow Prism glows bright!", 40, 3, 7, "ten-frame", 5, 5, 5, 10, 2, 5, [3, 4, 5, 6], 5, "builder-4-6", "Ten-Frame Bonds", "bonds-to-10", [])
+	_p(_chest_puzzle_bank, "builder-4-6", "chest-builder-4-6-v5", "Garden Crown Sum", "chest", 12, "Garden Crown", "Solve the Garden Crown lock!", "Seven plus Three blossoms! What is 7 + 3?", "Seven and Three always team up to make Ten!", "7 + 3 = 10! Crown jewels unlocked!", 40, 3, 10, "combine", 7, 3, 10, 10, 1, 1, [8, 9, 10, 11], 10, "builder-4-6", "Number Bonds to 10", "bonds-to-10", [])
+	_p(_chest_puzzle_bank, "master-6-8", "chest-master-6-8-v0", "Meadow Eleven Vault", "chest", 1, "Meadow Treasure", "Crack the place-value lock on Meadow Treasure!", "1 Ten plus 1 One equals which football-loving Numberblock? 10 + 1 = ?", "Count one past 10!", "10 + 1 = 11! Goal! Treasure unlocked!", 50, 3, 11, "place-value", 10, 1, 11, 11, 1, 1, [10, 11, 12, 13], 11, "master-6-8", "Place Value", "place-value", [])
+	_p(_chest_puzzle_bank, "master-6-8", "chest-master-6-8-v1", "Square Secret 3×3", "chest", 4, "Square Secret", "A neat 3-by-3 square seal protects this chest!", "3 rows of 3 blocks — what is 3 × 3?", "Count by 3s three times: 3, 6, ...!", "3 × 3 = 9! Square Secret unlocked!", 50, 3, 9, "array-grid", 3, 3, 9, 9, 3, 3, [6, 8, 9, 12], 9, "master-6-8", "Square Arrays", "multiplication-arrays", [])
+	_p(_chest_puzzle_bank, "master-6-8", "chest-master-6-8-v2", "Starlight Fair Share", "chest", 5, "Starlight Vault", "Share the 15 starlight crystals equally across 5 slots!", "What is 15 ÷ 5?", "5 × ? = 15!", "15 ÷ 5 = 3! Starlight Vault unlocked!", 50, 3, 15, "fair-share", 15, 5, 3, 15, 5, 3, [2, 3, 4, 5], 3, "master-6-8", "Fair Sharing Division", "division-fair-share", [])
+	_p(_chest_puzzle_bank, "master-6-8", "chest-master-6-8-v3", "Dice Cache Factor Grid", "chest", 6, "Dice Cache", "Two rows of 6 lucky dice lock this chest!", "What is 2 × 6?", "Double 6!", "2 × 6 = 12! Dice Cache unlocked!", 50, 3, 12, "array-grid", 2, 6, 12, 12, 2, 6, [8, 10, 12, 14], 12, "master-6-8", "Multiplication Arrays", "multiplication-arrays", [])
+	_p(_chest_puzzle_bank, "master-6-8", "chest-master-6-8-v4", "Rainbow Eighteen Code", "chest", 7, "Rainbow Prism", "Combine 1 Ten and 8 Ones to unlock the Rainbow Prism!", "What number is 10 + 8?", "1 Ten and 8 Ones makes...", "10 + 8 = 18! Speed-bolt sparkle!", 50, 3, 18, "place-value", 10, 8, 18, 18, 1, 1, [15, 17, 18, 20], 18, "master-6-8", "Place Value", "place-value", [])
+	_p(_chest_puzzle_bank, "master-6-8", "chest-master-6-8-v5", "Garden Crown 4×5", "chest", 12, "Garden Crown", "The grand finale chest in Rectangle Gardens!", "4 rows of 5 golden blocks! What is 4 × 5?", "Count by 5s four times: 5, 10, 15, ...!", "4 × 5 = 20! Twenty Champion Crown unlocked!", 50, 3, 20, "array-grid", 4, 5, 20, 20, 4, 5, [12, 15, 18, 20], 20, "master-6-8", "Multiplication Arrays", "multiplication-arrays", [])
 
-		"npc-four":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("four-2-4", "Four's Square Garden", "npc-four", 4, "Four",
-					"Hi! I'm Four! I love everything square and sturdy!",
-					"Count my green blocks! How many are there?",
-					"Count 1, 2 on the bottom and 3, 4 on top!",
-					"Square-tastic! 4 green blocks!",
-					40, 3, 4, "count-blocks", 4, 0, 4, 4, 2, 2, [2, 3, 4, 5], 4, lvl, "Counting to 4")
-			elif lvl == "master-6-8":
-				return _make_puzzle("four-6-8", "Four's Big Square Array", "npc-four", 4, "Four",
-					"Squares are the best! What happens when 4 rows meet 4 columns?",
-					"How many blocks are in a 4 × 4 square array?",
-					"4 groups of 4: 4, 8, 12, ...!",
-					"Four by four is Sixteen — Big Square power!",
-					65, 5, 16, "array-grid", 4, 4, 16, 16, 4, 4, [12, 14, 16, 20], 16, lvl, "Square Multiplication")
-			return _make_puzzle("four-4-6", "Four's Bond to Ten", "npc-four", 4, "Four",
-				"Four-wheel drive! Let's power up all the way to 10!",
-				"4 + ? = 10! How many more blocks make 10?",
-				"Start at 4 and count up to 10 — or check 10 − 4!",
-				"Awesome! 4 + 6 = 10! Full square power!",
-				55, 4, 10, "number-bond", 4, 6, 6, 10, 1, 1, [4, 5, 6, 7], 6, lvl, "Number Bond to 10")
+func _init_shrine_puzzles_a() -> void:
+	_p(_shrine_puzzle_bank, "shrine-one-1|explorer-2-4", "shrine-one-1-explorer-2-4-v0", "Count One!", "shrine-one-1", 1, "Trophy Identity Shrine", "Welcome to One's Meadow Isle! Look at the shiny single trophy block.", "How many blocks make Number One?", "Just count the single red block: 1!", "Yes! One single wonderful block!", 40, 2, 0, "count-blocks", 1, 0, 1, 1, 1, 1, [1, 2, 3], 1, "explorer-2-4", "Number 1 Identity", "counting", [])
+	_p(_shrine_puzzle_bank, "shrine-one-1|explorer-2-4", "shrine-one-1-explorer-2-4-v1", "One Plus Two", "shrine-one-1", 1, "Trophy Identity Shrine", "One meets Two beside the Trophy Fountain!", "What is 1 + 2?", "Start at 1 and count 2 more: 2, 3!", "1 + 2 = 3! Three! Look at me!", 40, 2, 0, "combine", 1, 2, 3, 3, 1, 1, [2, 3, 4], 3, "explorer-2-4", "Add with 1", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-one-1|explorer-2-4", "shrine-one-1-explorer-2-4-v2", "Single Dice Trophy", "shrine-one-1", 1, "Trophy Identity Shrine", "Look at this bright red die sitting on the shrine!", "How many dots shine right in the center?", "Just 1 dot in the middle!", "One dot! Wonderful One!", 40, 2, 0, "dice-dots", 1, 0, 1, 1, 1, 1, [1, 2, 3], 1, "explorer-2-4", "Subitize 1", "subitizing", [])
+	_p(_shrine_puzzle_bank, "shrine-one-1|explorer-2-4", "shrine-one-1-explorer-2-4-v3", "Three Plus One", "shrine-one-1", 1, "Trophy Identity Shrine", "One hops right onto Three’s tower!", "What is 3 + 1?", "One bigger than 3 is 4!", "3 + 1 = 4! Friendly Square Four!", 40, 2, 0, "combine", 3, 1, 4, 4, 1, 1, [2, 3, 4], 4, "explorer-2-4", "Add 1 (+1)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-one-1|builder-4-6", "shrine-one-1-builder-4-6-v0", "Add One More!", "shrine-one-1", 1, "Trophy Identity Shrine", "One loves helping other Numberblocks step up by +1!", "What is 4 + 1?", "Start at 4 and jump 1 step forward: 4... 5!", "4 + 1 = 5! Adding 1 always gives the next number!", 50, 3, 0, "combine", 4, 1, 5, 5, 1, 1, [3, 4, 5, 6], 5, "builder-4-6", "Add 1 (+1)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-one-1|builder-4-6", "shrine-one-1-builder-4-6-v1", "Six Plus One", "shrine-one-1", 1, "Trophy Identity Shrine", "Six invites One for a rainbow hop!", "What is 6 + 1?", "One step up from 6 is 7!", "6 + 1 = 7! Lucky Rainbow Seven!", 50, 3, 0, "combine", 6, 1, 7, 7, 1, 1, [5, 6, 7, 8], 7, "builder-4-6", "Add 1 (+1)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-one-1|builder-4-6", "shrine-one-1-builder-4-6-v2", "One Needs Nine", "shrine-one-1", 1, "Trophy Identity Shrine", "One wants to fill the entire 10-frame trophy case!", "1 + ? = 10? How many more blocks make 10?", "Count backwards 1 from 10: 9!", "1 + 9 = 10! Blast off!", 50, 3, 0, "ten-frame", 1, 9, 9, 10, 2, 5, [7, 8, 9, 10], 9, "builder-4-6", "Bonds to 10", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-one-1|builder-4-6", "shrine-one-1-builder-4-6-v3", "Eight Plus One", "shrine-one-1", 1, "Trophy Identity Shrine", "Octoblock Eight steps up by just One!", "What is 8 + 1?", "8 and 1 more is 9!", "8 + 1 = 9! Nine square blocks!", 50, 3, 0, "combine", 8, 1, 9, 9, 1, 1, [7, 8, 9, 10], 9, "builder-4-6", "Add 1 (+1)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-one-1|master-6-8", "shrine-one-1-master-6-8-v0", "One Times Nine", "shrine-one-1", 1, "Trophy Identity Shrine", "One’s Magic Mirror keeps any number just the same when you multiply by 1!", "What is 1 row of 9 blocks? 1 × 9 = ?", "1 group of 9 blocks is still 9!", "1 × 9 = 9! Multiplying by 1 keeps every number true!", 65, 4, 0, "array-grid", 1, 9, 9, 9, 1, 9, [1, 8, 9, 10], 9, "master-6-8", "Times One (×1)", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-one-1|master-6-8", "shrine-one-1-master-6-8-v1", "One Times Seven", "shrine-one-1", 1, "Trophy Identity Shrine", "Seven steps in front of One’s Magic Mirror!", "What is 1 × 7?", "1 row of 7 stays 7!", "1 × 7 = 7! Lucky Rainbow Seven!", 65, 4, 0, "array-grid", 1, 7, 7, 7, 1, 7, [1, 6, 7, 8], 7, "master-6-8", "Times One (×1)", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-one-1|master-6-8", "shrine-one-1-master-6-8-v2", "Ten Plus Two", "shrine-one-1", 1, "Trophy Identity Shrine", "Add 1 Ten and 2 Ones on the trophy mat!", "What is 10 + 2?", "1 Ten and 2 Ones makes Twelve!", "10 + 2 = 12! Super Rectangle!", 65, 4, 0, "place-value", 10, 2, 12, 12, 1, 1, [10, 11, 12, 13], 12, "master-6-8", "Place Value", "place-value", [])
+	_p(_shrine_puzzle_bank, "shrine-one-1|master-6-8", "shrine-one-1-master-6-8-v3", "Eleven Plus One", "shrine-one-1", 1, "Trophy Identity Shrine", "Soccer Eleven scores 1 more block!", "What is 11 + 1?", "Count 1 step past 11: 12!", "11 + 1 = 12! Twelve!", 65, 4, 0, "combine", 11, 1, 12, 12, 1, 1, [10, 11, 12, 13], 12, "master-6-8", "Add 1 (+1)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-one-2|explorer-2-4", "shrine-one-2-explorer-2-4-v0", "Take Away One", "shrine-one-2", 1, "Step-Back Meadow Shrine", "Two is sharing a red block with One!", "If 2 steps down by 1, who is left? 2 − 1 = ?", "Cover 1 of the 2 blocks: 1 block left!", "2 − 1 = 1! Welcome back, One!", 40, 2, 0, "take-away", 2, 1, 1, 2, 1, 1, [1, 2, 3], 1, "explorer-2-4", "Subtract 1 (−1)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-one-2|explorer-2-4", "shrine-one-2-explorer-2-4-v1", "Four Drops One", "shrine-one-2", 1, "Step-Back Meadow Shrine", "Four lends 1 green corner block to One!", "What is 4 − 1?", "Count back 1 from 4: 3!", "4 − 1 = 3! Three! Me!", 40, 2, 0, "take-away", 4, 1, 3, 4, 1, 1, [2, 3, 4], 3, "explorer-2-4", "Subtract 1 (−1)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-one-2|explorer-2-4", "shrine-one-2-explorer-2-4-v2", "Five Drops One", "shrine-one-2", 1, "Step-Back Meadow Shrine", "Five waves goodbye to 1 star block!", "What is 5 − 1?", "One less than 5 is 4!", "5 − 1 = 4! Square Four!", 40, 2, 0, "take-away", 5, 1, 4, 5, 1, 1, [3, 4, 5], 4, "explorer-2-4", "Subtract 1 (−1)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-one-2|explorer-2-4", "shrine-one-2-explorer-2-4-v3", "Three Drops One", "shrine-one-2", 1, "Step-Back Meadow Shrine", "Three shares 1 juggling block with One!", "What is 3 − 1?", "Take 1 away from 3: 2 remain!", "3 − 1 = 2! Two!", 40, 2, 0, "take-away", 3, 1, 2, 3, 1, 1, [1, 2, 3], 2, "explorer-2-4", "Subtract 1 (−1)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-one-2|builder-4-6", "shrine-one-2-builder-4-6-v0", "One Less Than Seven", "shrine-one-2", 1, "Step-Back Meadow Shrine", "Rainbow Seven bumped off just 1 block!", "What is 7 − 1?", "Count backwards 1 step from 7: 7... 6!", "7 − 1 = 6! One less than Seven is Six!", 50, 3, 0, "take-away", 7, 1, 6, 7, 1, 1, [5, 6, 7, 8], 6, "builder-4-6", "Subtract 1 (−1)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-one-2|builder-4-6", "shrine-one-2-builder-4-6-v1", "One Less Than Nine", "shrine-one-2", 1, "Step-Back Meadow Shrine", "Square Nine gives 1 block back to One!", "What is 9 − 1?", "What number comes right before 9?", "9 − 1 = 8! Octoblock!", 50, 3, 0, "take-away", 9, 1, 8, 9, 1, 1, [7, 8, 9, 10], 8, "builder-4-6", "Subtract 1 (−1)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-one-2|builder-4-6", "shrine-one-2-builder-4-6-v2", "One Less Than Six", "shrine-one-2", 1, "Step-Back Meadow Shrine", "Dice Six hops down 1 meadow step!", "What is 6 − 1?", "6 step back 1 is 5!", "6 − 1 = 5! High five!", 50, 3, 0, "take-away", 6, 1, 5, 6, 1, 1, [4, 5, 6, 7], 5, "builder-4-6", "Subtract 1 (−1)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-one-2|builder-4-6", "shrine-one-2-builder-4-6-v3", "One Less Than Ten", "shrine-one-2", 1, "Step-Back Meadow Shrine", "Ten removes just 1 rocket thruster!", "What is 10 − 1?", "Count down 1 from 10: 9!", "10 − 1 = 9! Nine!", 50, 3, 0, "take-away", 10, 1, 9, 10, 1, 1, [8, 9, 10, 11], 9, "builder-4-6", "Subtract 1 (−1)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-one-2|master-6-8", "shrine-one-2-master-6-8-v0", "Step Back 1 from 15", "shrine-one-2", 1, "Step-Back Meadow Shrine", "Super-Hush-Five Fifteen drops down 1 block!", "What is 15 − 1?", "One less than 15 takes away 1 One: 10 + 4!", "15 − 1 = 14! Skateboarding Fourteen!", 65, 4, 0, "take-away", 15, 1, 14, 15, 1, 1, [13, 14, 15, 16], 14, "master-6-8", "Subtract 1 (−1)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-one-2|master-6-8", "shrine-one-2-master-6-8-v1", "Step Back 1 from 19", "shrine-one-2", 1, "Step-Back Meadow Shrine", "Nineteen takes off 1 crazy shape block!", "What is 19 − 1?", "One less than 19 is 18!", "19 − 1 = 18! Speedy Eighteen!", 65, 4, 0, "take-away", 19, 1, 18, 19, 1, 1, [17, 18, 19, 20], 18, "master-6-8", "Subtract 1 (−1)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-one-2|master-6-8", "shrine-one-2-master-6-8-v2", "Step Back 1 from 12", "shrine-one-2", 1, "Step-Back Meadow Shrine", "Twelve hands 1 orange block to One!", "What is 12 − 1?", "One before 12 is 11!", "12 − 1 = 11! Football Eleven!", 65, 4, 0, "take-away", 12, 1, 11, 12, 1, 1, [10, 11, 12, 13], 11, "master-6-8", "Subtract 1 (−1)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-one-2|master-6-8", "shrine-one-2-master-6-8-v3", "Step Back 1 from 20", "shrine-one-2", 1, "Step-Back Meadow Shrine", "Twenty gives 1 golden block to One!", "What is 20 − 1?", "Count back 1 from 20: 19!", "20 − 1 = 19! Crazy-Shapes Nineteen!", 65, 4, 0, "take-away", 20, 1, 19, 20, 1, 1, [18, 19, 20, 21], 19, "master-6-8", "Subtract 1 (−1)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-one-3|explorer-2-4", "shrine-one-3-explorer-2-4-v0", "One + One", "shrine-one-3", 1, "Many Ones Shrine", "Two friendly Ones meet in the sunflower meadow!", "What is 1 + 1?", "Count both red blocks together: 1, 2!", "1 + 1 = 2! Another friend joins Numberland!", 40, 2, 0, "combine", 1, 1, 2, 2, 1, 1, [1, 2, 3], 2, "explorer-2-4", "Adding Ones", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-one-3|explorer-2-4", "shrine-one-3-explorer-2-4-v1", "Five Step Sequence", "shrine-one-3", 1, "Many Ones Shrine", "Every step adds 1 more block!", "2, 3, 4, ... What number steps next?", "Add 1 onto 4: 5!", "2, 3, 4, 5! High five!", 40, 2, 0, "sequence", 4, 1, 5, 5, 1, 1, [3, 4, 5], 5, "explorer-2-4", "Counting +1 Pattern", "patterns", [2, 3, 4, -1])
+	_p(_shrine_puzzle_bank, "shrine-one-3|explorer-2-4", "shrine-one-3-explorer-2-4-v2", "One Plus Four", "shrine-one-3", 1, "Many Ones Shrine", "One joins Four in the sunny grass!", "What is 1 + 4?", "One bigger than 4 is 5!", "1 + 4 = 5! Five!", 40, 2, 0, "combine", 1, 4, 5, 5, 1, 1, [4, 5, 6], 5, "explorer-2-4", "Adding Ones", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-one-3|explorer-2-4", "shrine-one-3-explorer-2-4-v3", "Fill the 5-Frame by One", "shrine-one-3", 1, "Many Ones Shrine", "Four blocks sit in the 5-frame!", "4 + ? = 5? How many more Ones fill 5?", "Only 1 empty space is left!", "4 + 1 = 5! Full five-frame!", 40, 2, 0, "number-bond", 4, 1, 1, 5, 1, 1, [1, 2, 3], 1, "explorer-2-4", "Bonds to 5", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-one-3|builder-4-6", "shrine-one-3-builder-4-6-v0", "One Step at a Time", "shrine-one-3", 1, "Many Ones Shrine", "Look at the glowing 1, 2, 3 staircase!", "What number comes right after 1, 2, 3, ...?", "3 + 1 = 4!", "4! Every number grows when you add One!", 50, 3, 0, "sequence", 3, 1, 4, 4, 1, 1, [2, 3, 4, 5], 4, "builder-4-6", "Counting +1 Pattern", "patterns", [1, 2, 3, -1])
+	_p(_shrine_puzzle_bank, "shrine-one-3|builder-4-6", "shrine-one-3-builder-4-6-v1", "One Plus Eight", "shrine-one-3", 1, "Many Ones Shrine", "One hops onto Octoblock Eight!", "What is 1 + 8?", "8 and 1 more makes 9!", "1 + 8 = 9! Nine!", 50, 3, 0, "combine", 1, 8, 9, 9, 1, 1, [7, 8, 9, 10], 9, "builder-4-6", "Add 1 (+1)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-one-3|builder-4-6", "shrine-one-3-builder-4-6-v2", "One Plus Five", "shrine-one-3", 1, "Many Ones Shrine", "Five gets a +1 boost from One!", "What is 5 + 1?", "5... 6!", "5 + 1 = 6! Roll the dice!", 50, 3, 0, "combine", 5, 1, 6, 6, 1, 1, [4, 5, 6, 7], 6, "builder-4-6", "Add 1 (+1)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-one-3|builder-4-6", "shrine-one-3-builder-4-6-v3", "Nine Plus One Bond", "shrine-one-3", 1, "Many Ones Shrine", "Nine only needs One to reach Rocket Ten!", "9 + ? = 10?", "9 plus 1 makes 10!", "9 + 1 = 10! Blast off!", 50, 3, 0, "number-bond", 9, 1, 1, 10, 1, 1, [1, 2, 3, 4], 1, "builder-4-6", "Bonds to 10", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-one-3|master-6-8", "shrine-one-3-master-6-8-v0", "Made of Ten Ones", "shrine-one-3", 1, "Many Ones Shrine", "Even Big Ten is built out of single Ones stacked tall!", "Nine already has 9 Ones! How many more 1-blocks make 10? 9 + ? = 10", "9 plus just 1 more makes 10!", "9 + 1 = 10! Just One more completes Ten!", 65, 4, 0, "ten-frame", 9, 1, 1, 10, 2, 5, [1, 2, 5, 10], 1, "master-6-8", "Counting by Ones", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-one-3|master-6-8", "shrine-one-3-master-6-8-v1", "One Times Six", "shrine-one-3", 1, "Many Ones Shrine", "One row of 6 lucky dice blocks!", "What is 1 × 6?", "1 group of 6 is 6!", "1 × 6 = 6! Six!", 65, 4, 0, "array-grid", 1, 6, 6, 6, 1, 6, [1, 5, 6, 7], 6, "master-6-8", "Times One (×1)", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-one-3|master-6-8", "shrine-one-3-master-6-8-v2", "Thirteen Plus One", "shrine-one-3", 1, "Many Ones Shrine", "Thirteen adds 1 more block to climb up!", "What is 13 + 1?", "One more than 13 is 14!", "13 + 1 = 14! Skater Fourteen!", 65, 4, 0, "combine", 13, 1, 14, 14, 1, 1, [12, 13, 14, 15], 14, "master-6-8", "Add 1 (+1)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-one-3|master-6-8", "shrine-one-3-master-6-8-v3", "Ten Plus Eight", "shrine-one-3", 1, "Many Ones Shrine", "Build Eighteen with 1 Ten and 8 Ones!", "10 + 8 = ?", "1 Ten and 8 Ones makes 18!", "10 + 8 = 18! Super Speedy Rectangle!", 65, 4, 0, "place-value", 10, 8, 18, 18, 1, 1, [16, 17, 18, 19], 18, "master-6-8", "Place Value", "place-value", [])
+	_p(_shrine_puzzle_bank, "shrine-three-1|explorer-2-4", "shrine-three-1-explorer-2-4-v0", "Juggler's Three Balls", "shrine-three-1", 3, "Juggling Big Top Shrine", "Look! Three juggles bright yellow circus balls!", "Count the juggling blocks! How many are there?", "Tap each cube: 1, 2, 3!", "1, 2, 3! Three! Me!", 40, 2, 0, "count-blocks", 3, 0, 3, 3, 1, 1, [2, 3, 4], 3, "explorer-2-4", "Counting 3", "counting", [])
+	_p(_shrine_puzzle_bank, "shrine-three-1|explorer-2-4", "shrine-three-1-explorer-2-4-v1", "Three-Dot Circus Tile", "shrine-three-1", 3, "Juggling Big Top Shrine", "Spotlight on Three’s yellow circus die!", "How many dots are on this dice face?", "1, 2, 3 across the diagonal!", "Three dots! Ta-da!", 40, 2, 0, "dice-dots", 3, 0, 3, 3, 1, 1, [1, 2, 3], 3, "explorer-2-4", "Subitize 3", "subitizing", [])
+	_p(_shrine_puzzle_bank, "shrine-three-1|explorer-2-4", "shrine-three-1-explorer-2-4-v2", "Two Plus One", "shrine-three-1", 3, "Juggling Big Top Shrine", "Two juggles 1 more yellow ball into the ring!", "What is 2 + 1?", "2 and 1 more is 3!", "2 + 1 = 3! Look at Three!", 40, 2, 0, "combine", 2, 1, 3, 3, 1, 1, [2, 3, 4], 3, "explorer-2-4", "Making 3", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-three-1|explorer-2-4", "shrine-three-1-explorer-2-4-v3", "Three Minus One", "shrine-three-1", 3, "Juggling Big Top Shrine", "One circus ball bounced out of the ring!", "What is 3 − 1?", "3 take away 1 leaves 2!", "3 − 1 = 2! Two!", 40, 2, 0, "take-away", 3, 1, 2, 3, 1, 1, [1, 2, 3], 2, "explorer-2-4", "Subtract from 3", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-three-1|builder-4-6", "shrine-three-1-builder-4-6-v0", "Double Three!", "shrine-three-1", 3, "Juggling Big Top Shrine", "Two circus performers of 3 join on stage!", "What is 3 + 3?", "Count 3 blocks and 3 more: 1, 2, 3... 4, 5, 6!", "3 + 3 = 6! Dice Master Six joins the show!", 55, 3, 0, "combine", 3, 3, 6, 6, 1, 1, [5, 6, 7, 9], 6, "builder-4-6", "Add with 3", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-three-1|builder-4-6", "shrine-three-1-builder-4-6-v1", "Three Plus Four", "shrine-three-1", 3, "Juggling Big Top Shrine", "Three teams up with Four for a circus pyramid!", "What is 3 + 4?", "3 + 3 = 6, plus 1 more is 7!", "3 + 4 = 7! Rainbow Seven!", 55, 3, 0, "combine", 3, 4, 7, 7, 1, 1, [6, 7, 8, 9], 7, "builder-4-6", "Add with 3", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-three-1|builder-4-6", "shrine-three-1-builder-4-6-v2", "Three Plus Five", "shrine-three-1", 3, "Juggling Big Top Shrine", "Three and Five balance on the high wire!", "What is 3 + 5?", "Start at 5 and count 3 more: 6, 7, 8!", "3 + 5 = 8! Octoblock!", 55, 3, 0, "combine", 3, 5, 8, 8, 1, 1, [7, 8, 9, 10], 8, "builder-4-6", "Add with 3", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-three-1|builder-4-6", "shrine-three-1-builder-4-6-v3", "Two Rows of Three", "shrine-three-1", 3, "Juggling Big Top Shrine", "Look at 2 neat rows of 3 circus acrobats!", "What is 2 × 3?", "3 + 3 = 6!", "2 × 3 = 6! Six acrobats!", 55, 3, 0, "array-grid", 2, 3, 6, 6, 2, 3, [5, 6, 8, 9], 6, "builder-4-6", "Threes Arrays", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-three-1|master-6-8", "shrine-three-1-master-6-8-v0", "Three Threes Array", "shrine-three-1", 3, "Juggling Big Top Shrine", "Three rows of 3 circus hoops shine under the big top!", "What is 3 × 3?", "Count by 3s three times: 3, 6, 9!", "3 × 3 = 9! A Super Square of Threes!", 70, 4, 0, "array-grid", 3, 3, 9, 9, 3, 3, [6, 8, 9, 12], 9, "master-6-8", "Threes Arrays", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-three-1|master-6-8", "shrine-three-1-master-6-8-v1", "Three Fours Array", "shrine-three-1", 3, "Juggling Big Top Shrine", "Three rows of 4 circus flags wave overhead!", "What is 3 × 4?", "Count by 3s: 3, 6, 9, 12!", "3 × 4 = 12! Super Rectangle Twelve!", 70, 4, 0, "array-grid", 3, 4, 12, 12, 3, 4, [9, 10, 12, 15], 12, "master-6-8", "Threes Arrays", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-three-1|master-6-8", "shrine-three-1-master-6-8-v2", "Three Fives Array", "shrine-three-1", 3, "Juggling Big Top Shrine", "Three rows of 5 golden juggling pins!", "What is 3 × 5?", "Count by 5s three times: 5, 10, 15!", "3 × 5 = 15! Step Squad Fifteen!", 70, 4, 0, "array-grid", 3, 5, 15, 15, 3, 5, [12, 14, 15, 18], 15, "master-6-8", "Threes Arrays", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-three-1|master-6-8", "shrine-three-1-master-6-8-v3", "Three Sixes Array", "shrine-three-1", 3, "Juggling Big Top Shrine", "Three rows of 6 purple circus drums!", "What is 3 × 6?", "6, 12, 18!", "3 × 6 = 18! Super Speedy Eighteen!", 70, 4, 0, "array-grid", 3, 6, 18, 18, 3, 6, [12, 15, 18, 20], 18, "master-6-8", "Threes Arrays", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-three-2|explorer-2-4", "shrine-three-2-explorer-2-4-v0", "1-2-3 Circus Steps", "shrine-three-2", 3, "Skip-by-3s Hoop Shrine", "Step up the yellow circus stairs!", "What number comes next: 1, 2, ... ?", "Count: One, Two... Three!", "1, 2, 3! Everybody look at Three!", 40, 2, 0, "sequence", 2, 1, 3, 3, 1, 1, [2, 3, 4], 3, "explorer-2-4", "Pattern to 3", "patterns", [1, 2, -1])
+	_p(_shrine_puzzle_bank, "shrine-three-2|explorer-2-4", "shrine-three-2-explorer-2-4-v1", "Three Beat Drum", "shrine-three-2", 3, "Skip-by-3s Hoop Shrine", "Follow the circus drumbeat: 1, 2, 3, 1, 2, ...!", "Which number beats next: 1, 2, 3, 1, 2, ... ?", "1, 2, 3 — 1, 2, 3!", "Three! Perfect circus rhythm!", 40, 2, 0, "sequence", 2, 1, 3, 3, 1, 1, [1, 2, 3], 3, "explorer-2-4", "ABC Pattern", "patterns", [1, 2, 3, 1, 2, -1])
+	_p(_shrine_puzzle_bank, "shrine-three-2|explorer-2-4", "shrine-three-2-explorer-2-4-v2", "Circus Countdown 3-2-1", "shrine-three-2", 3, "Skip-by-3s Hoop Shrine", "Count backwards to start the circus parade!", "3, 2, ... What comes next?", "Count down: 3, 2, 1!", "One! Let the parade begin!", 40, 2, 0, "sequence", 2, 1, 1, 1, 1, 1, [1, 2, 3], 1, "explorer-2-4", "Countdown Pattern", "patterns", [3, 2, -1])
+	_p(_shrine_puzzle_bank, "shrine-three-2|explorer-2-4", "shrine-three-2-explorer-2-4-v3", "One-Three-One-Three", "shrine-three-2", 3, "Skip-by-3s Hoop Shrine", "Hop between One and Three on the circus mat!", "1, 3, 1, ... What hops next?", "Alternating pattern: 1, 3, 1, 3!", "Three! Awesome hopping!", 40, 2, 0, "sequence", 1, 2, 3, 3, 1, 1, [1, 2, 3], 3, "explorer-2-4", "AB Pattern", "patterns", [1, 3, 1, -1])
+	_p(_shrine_puzzle_bank, "shrine-three-2|builder-4-6", "shrine-three-2-builder-4-6-v0", "Skip Count by 3s", "shrine-three-2", 3, "Skip-by-3s Hoop Shrine", "Look at Three’s juggling pattern: 3, 6, 9...!", "Which number comes next when counting by 3s: 3, 6, 9, ... ?", "Add 3 to 9: 9, 10, 11, 12!", "3, 6, 9, 12! Twelve leaps onto the stage!", 55, 3, 0, "sequence", 9, 3, 12, 12, 1, 1, [10, 11, 12, 15], 12, "builder-4-6", "Skip Count by 3s", "patterns", [3, 6, 9, -1])
+	_p(_shrine_puzzle_bank, "shrine-three-2|builder-4-6", "shrine-three-2-builder-4-6-v1", "Three, Six, What?", "shrine-three-2", 3, "Skip-by-3s Hoop Shrine", "Jump forward by +3 hoops!", "What comes next: 3, 6, ... ?", "Add 3 onto 6: 7, 8, 9!", "3, 6, 9! Square Nine!", 55, 3, 0, "sequence", 6, 3, 9, 9, 1, 1, [7, 8, 9, 12], 9, "builder-4-6", "Skip Count by 3s", "patterns", [3, 6, -1])
+	_p(_shrine_puzzle_bank, "shrine-three-2|builder-4-6", "shrine-three-2-builder-4-6-v2", "Fill the Missing Hoop", "shrine-three-2", 3, "Skip-by-3s Hoop Shrine", "One hoop in Three’s +3 pattern went missing!", "3, ... , 9, 12? Which number fits in the middle?", "3 + 3 = 6!", "3, 6, 9, 12! All hoops lined up!", 55, 3, 0, "sequence", 12, 6, 6, 6, 1, 1, [5, 6, 7, 8], 6, "builder-4-6", "Skip Count by 3s", "patterns", [3, -1, 9, 12])
+	_p(_shrine_puzzle_bank, "shrine-three-2|builder-4-6", "shrine-three-2-builder-4-6-v3", "Step Down by 3s", "shrine-three-2", 3, "Skip-by-3s Hoop Shrine", "Bounce backwards by 3 down the circus stairs!", "12, 9, 6, ... Which number lands last?", "6 − 3 = 3!", "12, 9, 6, 3! Back to Three!", 55, 3, 0, "sequence", 6, 3, 3, 3, 1, 1, [2, 3, 4, 5], 3, "builder-4-6", "Count Back by 3s", "patterns", [12, 9, 6, -1])
+	_p(_shrine_puzzle_bank, "shrine-three-2|master-6-8", "shrine-three-2-master-6-8-v0", "Three-Step Rocket", "shrine-three-2", 3, "Skip-by-3s Hoop Shrine", "Higher skip counting by 3s in Circus Cove!", "What comes next: 6, 9, 12, ... ?", "Add 3 to 12: 12 + 3 = 15!", "6, 9, 12, 15! Super skip counting!", 70, 4, 0, "sequence", 12, 3, 15, 15, 1, 1, [13, 14, 15, 18], 15, "master-6-8", "Skip Count by 3s", "patterns", [6, 9, 12, -1])
+	_p(_shrine_puzzle_bank, "shrine-three-2|master-6-8", "shrine-three-2-master-6-8-v1", "Eighteen Finale", "shrine-three-2", 3, "Skip-by-3s Hoop Shrine", "Reach the top of the +3 trapeze!", "9, 12, 15, ... Which speedy rectangle comes next?", "15 + 3 = 18!", "9, 12, 15, 18! Eighteen!", 70, 4, 0, "sequence", 15, 3, 18, 18, 1, 1, [16, 17, 18, 20], 18, "master-6-8", "Skip Count by 3s", "patterns", [9, 12, 15, -1])
+	_p(_shrine_puzzle_bank, "shrine-three-2|master-6-8", "shrine-three-2-master-6-8-v2", "Missing Fifteen Hoop", "shrine-three-2", 3, "Skip-by-3s Hoop Shrine", "Spot the missing number in the +3 skip line!", "9, 12, ... , 18? What goes in the gap?", "Add 3 onto 12: 15!", "9, 12, 15, 18! Super Step Squad!", 70, 4, 0, "sequence", 18, 3, 15, 15, 1, 1, [14, 15, 16, 17], 15, "master-6-8", "Skip Count by 3s", "patterns", [9, 12, -1, 18])
+	_p(_shrine_puzzle_bank, "shrine-three-2|master-6-8", "shrine-three-2-master-6-8-v3", "Backwards from Eighteen", "shrine-three-2", 3, "Skip-by-3s Hoop Shrine", "Hop backwards by 3s from Eighteen!", "18, 15, 12, ... What lands next?", "12 − 3 = 9!", "18, 15, 12, 9! Nine!", 70, 4, 0, "sequence", 12, 3, 9, 9, 1, 1, [6, 8, 9, 10], 9, "master-6-8", "Count Back by 3s", "patterns", [18, 15, 12, -1])
+	_p(_shrine_puzzle_bank, "shrine-three-3|explorer-2-4", "shrine-three-3-explorer-2-4-v0", "Make 3 Together", "shrine-three-3", 3, "Circus Fair-Share Shrine", "One wants to grow up to be Three!", "1 + ? = 3? How many blocks does One need?", "Start at 1 and count to 3: 2, 3 -> that is 2 blocks!", "1 + 2 = 3! Yay!", 45, 2, 0, "number-bond", 1, 2, 2, 3, 1, 1, [1, 2, 3], 2, "explorer-2-4", "Bonds to 3", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-three-3|explorer-2-4", "shrine-three-3-explorer-2-4-v1", "Five Take Away Three", "shrine-three-3", 3, "Circus Fair-Share Shrine", "Five shares 3 blocks with Juggler Three!", "What is 5 − 3?", "Count back 3 from 5: 4, 3, 2!", "5 − 3 = 2! Two left!", 45, 2, 0, "take-away", 5, 3, 2, 5, 1, 1, [1, 2, 3], 2, "explorer-2-4", "Subtract 3 (−3)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-three-3|explorer-2-4", "shrine-three-3-explorer-2-4-v2", "Share Six in Three Rings", "shrine-three-3", 3, "Circus Fair-Share Shrine", "Put 6 yellow balls equally into 3 circus rings!", "What is 6 ÷ 3?", "2 + 2 + 2 = 6!", "6 ÷ 3 = 2! Two in every ring!", 45, 2, 0, "fair-share", 6, 3, 2, 6, 3, 2, [1, 2, 3], 2, "explorer-2-4", "Fair Share by 3", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-three-3|explorer-2-4", "shrine-three-3-explorer-2-4-v3", "Two Needs Three for Five", "shrine-three-3", 3, "Circus Fair-Share Shrine", "Two is on the 5-frame stage!", "2 + ? = 5? How many empty spots remain?", "Count the empty slots: 3!", "2 + 3 = 5! High five!", 45, 2, 0, "number-bond", 2, 3, 3, 5, 1, 1, [2, 3, 4], 3, "explorer-2-4", "Bonds to 5", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-three-3|builder-4-6", "shrine-three-3-builder-4-6-v0", "Take Away 3", "shrine-three-3", 3, "Circus Fair-Share Shrine", "Nine drops 3 yellow juggling blocks!", "What is 9 − 3?", "Count back 3 steps from 9: 8, 7, 6!", "9 − 3 = 6! Six Dice Master!", 55, 3, 0, "take-away", 9, 3, 6, 9, 1, 1, [3, 5, 6, 7], 6, "builder-4-6", "Subtract 3 (−3)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-three-3|builder-4-6", "shrine-three-3-builder-4-6-v1", "Three Bond to Ten", "shrine-three-3", 3, "Circus Fair-Share Shrine", "Three stands in the 10-frame tent!", "3 + ? = 10? How many more blocks fill 10?", "Count on from 3 to 10: 7!", "3 + 7 = 10! Rainbow Three!", 55, 3, 0, "number-bond", 3, 7, 7, 10, 1, 1, [6, 7, 8, 9], 7, "builder-4-6", "Bonds to 10", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-three-3|builder-4-6", "shrine-three-3-builder-4-6-v2", "Ten Minus Three", "shrine-three-3", 3, "Circus Fair-Share Shrine", "Ten lets Three borrow 3 juggling pins!", "What is 10 − 3?", "3 + 7 = 10, so 10 − 3 = 7!", "10 − 3 = 7! Seven!", 55, 3, 0, "take-away", 10, 3, 7, 10, 1, 1, [6, 7, 8, 9], 7, "builder-4-6", "Subtract 3 (−3)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-three-3|builder-4-6", "shrine-three-3-builder-4-6-v3", "Six Minus Three", "shrine-three-3", 3, "Circus Fair-Share Shrine", "Six splits in half!", "What is 6 − 3?", "3 + 3 = 6!", "6 − 3 = 3! Three!", 55, 3, 0, "take-away", 6, 3, 3, 6, 1, 1, [2, 3, 4, 5], 3, "builder-4-6", "Subtract 3 (−3)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-three-3|master-6-8", "shrine-three-3-master-6-8-v0", "Share 9 Among 3 Rings", "shrine-three-3", 3, "Circus Fair-Share Shrine", "Three Circus Rings each get the exact same number of blocks!", "Share 9 blocks equally into 3 rings! 9 ÷ 3 = ?", "3 + 3 + 3 = 9! Put 3 blocks in each ring.", "9 ÷ 3 = 3! Fair circus sharing!", 70, 4, 0, "fair-share", 9, 3, 3, 9, 3, 3, [2, 3, 4, 6], 3, "master-6-8", "Divide by 3", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-three-3|master-6-8", "shrine-three-3-master-6-8-v1", "Share 12 Among 3 Rings", "shrine-three-3", 3, "Circus Fair-Share Shrine", "Deal 12 golden stars equally into 3 circus hoops!", "What is 12 ÷ 3?", "3 × 4 = 12!", "12 ÷ 3 = 4! Four stars per hoop!", 70, 4, 0, "fair-share", 12, 3, 4, 12, 3, 4, [3, 4, 5, 6], 4, "master-6-8", "Divide by 3", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-three-3|master-6-8", "shrine-three-3-master-6-8-v2", "Share 15 Among 3 Rings", "shrine-three-3", 3, "Circus Fair-Share Shrine", "Split 15 star pins equally across 3 jugglers!", "What is 15 ÷ 3?", "Count by 3s to 15: 3, 6, 9, 12, 15 — 5 each!", "15 ÷ 3 = 5! Five pins each!", 70, 4, 0, "fair-share", 15, 3, 5, 15, 3, 5, [3, 4, 5, 6], 5, "master-6-8", "Divide by 3", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-three-3|master-6-8", "shrine-three-3-master-6-8-v3", "Share 18 Among 3 Rings", "shrine-three-3", 3, "Circus Fair-Share Shrine", "Three jugglers share 18 sparkling cubes equally!", "What is 18 ÷ 3?", "3 × 6 = 18!", "18 ÷ 3 = 6! Six cubes for every juggler!", 70, 4, 0, "fair-share", 18, 3, 6, 18, 3, 6, [4, 5, 6, 9], 6, "master-6-8", "Divide by 3", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-four-1|explorer-2-4", "shrine-four-1-explorer-2-4-v0", "Square Four Tower", "shrine-four-1", 4, "Corner Square Shrine", "Four loves square shapes with 4 sturdy blocks!", "Count Four’s green square blocks! How many in a 2 × 2 square?", "Count all 4 green corners: 1, 2, 3, 4!", "2 × 2 = 4! Four on the floor!", 45, 2, 0, "count-blocks", 4, 0, 4, 4, 1, 1, [3, 4, 5], 4, "explorer-2-4", "Square Four", "counting", [])
+	_p(_shrine_puzzle_bank, "shrine-four-1|explorer-2-4", "shrine-four-1-explorer-2-4-v1", "Four-Corner Tile", "shrine-four-1", 4, "Corner Square Shrine", "Spot the 4 corner dots on the fortress tile!", "How many dots sit on this dice face?", "Two on top and two on bottom: 1, 2, 3, 4!", "Four dots! Square-tastic!", 45, 2, 0, "dice-dots", 4, 0, 4, 4, 1, 1, [3, 4, 5], 4, "explorer-2-4", "Subitize 4", "subitizing", [])
+	_p(_shrine_puzzle_bank, "shrine-four-1|explorer-2-4", "shrine-four-1-explorer-2-4-v2", "Three Plus One Square", "shrine-four-1", 4, "Corner Square Shrine", "Three adds 1 green corner block to become a square!", "What is 3 + 1?", "One more than 3 is 4!", "3 + 1 = 4! Square Four!", 45, 2, 0, "combine", 3, 1, 4, 4, 1, 1, [3, 4, 5], 4, "explorer-2-4", "Make 4", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-four-1|explorer-2-4", "shrine-four-1-explorer-2-4-v3", "One Needs Three for Four", "shrine-four-1", 4, "Corner Square Shrine", "One wants to grow into Square Four!", "1 + ? = 4? How many more blocks make 4?", "Count on from 1 to 4: 2, 3, 4!", "1 + 3 = 4! Solid square!", 45, 2, 0, "number-bond", 1, 3, 3, 4, 1, 1, [2, 3, 4], 3, "explorer-2-4", "Bonds to 4", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-four-1|builder-4-6", "shrine-four-1-builder-4-6-v0", "Four Plus Six Bond", "shrine-four-1", 4, "Corner Square Shrine", "Four stands inside the 10-frame fort!", "4 + ? = 10? How many more blocks fill the 10-frame?", "Tap the empty spots after 4 to count to 10!", "4 + 6 = 10! Square Fortress powered up!", 55, 3, 0, "ten-frame", 4, 6, 6, 10, 2, 5, [4, 5, 6, 7], 6, "builder-4-6", "Bonds to 10 with 4", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-four-1|builder-4-6", "shrine-four-1-builder-4-6-v1", "Four Bond to Ten", "shrine-four-1", 4, "Corner Square Shrine", "Complete the Fortress Number Bond to 10!", "4 + ? = 10?", "Count up from 4: 5, 6, 7, 8, 9, 10 — that is 6!", "4 + 6 = 10! Fortress gates open!", 55, 3, 0, "number-bond", 4, 6, 6, 10, 1, 1, [4, 5, 6, 8], 6, "builder-4-6", "Bonds to 10 with 4", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-four-1|builder-4-6", "shrine-four-1-builder-4-6-v2", "Square Three-by-Three", "shrine-four-1", 4, "Corner Square Shrine", "Check out the next bigger square: 3 rows of 3!", "What is 3 × 3?", "3, 6, 9!", "3 × 3 = 9! Square Nine!", 55, 3, 0, "array-grid", 3, 3, 9, 9, 3, 3, [6, 8, 9, 12], 9, "builder-4-6", "Square Numbers", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-four-1|builder-4-6", "shrine-four-1-builder-4-6-v3", "Four Plus Three", "shrine-four-1", 4, "Corner Square Shrine", "Four builds a rainbow bridge with Three!", "What is 4 + 3?", "4... 5, 6, 7!", "4 + 3 = 7! Lucky Seven!", 55, 3, 0, "combine", 4, 3, 7, 7, 1, 1, [6, 7, 8, 9], 7, "builder-4-6", "Add with 4", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-four-1|master-6-8", "shrine-four-1-master-6-8-v0", "Super Square 4×4", "shrine-four-1", 4, "Corner Square Shrine", "Four builds a giant 4-by-4 courtyard of squares!", "What is 4 × 4?", "Count by 4s four times: 4, 8, 12, 16!", "4 × 4 = 16! Sixteen is a Super Square Party!", 70, 4, 0, "array-grid", 4, 4, 16, 16, 4, 4, [8, 12, 16, 20], 16, "master-6-8", "Square Numbers", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-four-1|master-6-8", "shrine-four-1-master-6-8-v1", "Four Rows of Five", "shrine-four-1", 4, "Corner Square Shrine", "Four fortress towers each hold 5 banners!", "What is 4 × 5?", "Count by 5s four times: 5, 10, 15, 20!", "4 × 5 = 20! Twenty!", 70, 4, 0, "array-grid", 4, 5, 20, 20, 4, 5, [12, 16, 20, 24], 20, "master-6-8", "Fours Arrays", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-four-1|master-6-8", "shrine-four-1-master-6-8-v2", "Four Rows of Three", "shrine-four-1", 4, "Corner Square Shrine", "Four rows of 3 emerald battlements!", "What is 4 × 3?", "4, 8, 12!", "4 × 3 = 12! Super Rectangle Twelve!", 70, 4, 0, "array-grid", 4, 3, 12, 12, 4, 3, [8, 10, 12, 16], 12, "master-6-8", "Fours Arrays", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-four-1|master-6-8", "shrine-four-1-master-6-8-v3", "Missing Side of Square 16", "shrine-four-1", 4, "Corner Square Shrine", "A 16-block square has 4 equal rows!", "16 = 4 × ? How many columns wide is each row?", "4 times what number makes 16?", "16 = 4 × 4! Every side is 4!", 70, 4, 0, "array-grid", 4, 4, 4, 16, 4, 4, [2, 3, 4, 8], 4, "master-6-8", "Square Factors", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-four-2|explorer-2-4", "shrine-four-2-explorer-2-4-v0", "Double Two Makes Four", "shrine-four-2", 4, "Double Four Bastion", "Two green teams of 2 march into Square Fortress!", "What is 2 + 2?", "2 blocks plus 2 more makes 4!", "2 + 2 = 4! A neat 2×2 square!", 45, 2, 0, "combine", 2, 2, 4, 4, 1, 1, [3, 4, 5], 4, "explorer-2-4", "Doubles to 4", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-four-2|explorer-2-4", "shrine-four-2-explorer-2-4-v1", "Two-by-Two Mini Square", "shrine-four-2", 4, "Double Four Bastion", "Look at 2 rows of 2 green floor bricks!", "How many bricks in 2 rows of 2? 2 × 2 = ?", "2 + 2 = 4!", "2 × 2 = 4! Square Four!", 45, 2, 0, "array-grid", 2, 2, 4, 4, 2, 2, [2, 4, 6], 4, "explorer-2-4", "2×2 Square", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-four-2|explorer-2-4", "shrine-four-2-explorer-2-4-v2", "Four Plus Two", "shrine-four-2", 4, "Double Four Bastion", "Four stands tall and Two hops up beside him!", "What is 4 + 2?", "Start at 4 and count 2 more: 5, 6!", "4 + 2 = 6! Six!", 45, 2, 0, "combine", 4, 2, 6, 6, 1, 1, [5, 6, 7], 6, "explorer-2-4", "Add 2 (+2)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-four-2|explorer-2-4", "shrine-four-2-explorer-2-4-v3", "Four Plus One", "shrine-four-2", 4, "Double Four Bastion", "Four welcomes One to the bastion!", "What is 4 + 1?", "4 and 1 more is 5!", "4 + 1 = 5! High five!", 45, 2, 0, "combine", 4, 1, 5, 5, 1, 1, [4, 5, 6], 5, "explorer-2-4", "Add 1 (+1)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-four-2|builder-4-6", "shrine-four-2-builder-4-6-v0", "Double Four = Octoblock!", "shrine-four-2", 4, "Double Four Bastion", "Two Numberblock Fours combine into a super hero!", "What is 4 + 4?", "4 plus 4 more is 8!", "4 + 4 = 8! Octoblock to the rescue!", 55, 3, 0, "combine", 4, 4, 8, 8, 1, 1, [6, 7, 8, 9], 8, "builder-4-6", "Double Four", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-four-2|builder-4-6", "shrine-four-2-builder-4-6-v1", "Two Fours Array", "shrine-four-2", 4, "Double Four Bastion", "Two rows of 4 green shields guard the gate!", "What is 2 × 4?", "4 + 4 = 8!", "2 × 4 = 8! Octoblock shield!", 55, 3, 0, "array-grid", 2, 4, 8, 8, 2, 4, [6, 8, 10, 12], 8, "builder-4-6", "Double Four", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-four-2|builder-4-6", "shrine-four-2-builder-4-6-v2", "Twelve Minus Four", "shrine-four-2", 4, "Double Four Bastion", "Twelve removes 4 blocks to leave Octoblock!", "What is 12 − 4?", "8 + 4 = 12, so 12 − 4 = 8!", "12 − 4 = 8! Eight!", 55, 3, 0, "take-away", 12, 4, 8, 12, 1, 1, [6, 7, 8, 9], 8, "builder-4-6", "Subtract 4 (−4)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-four-2|builder-4-6", "shrine-four-2-builder-4-6-v3", "Four Plus Six", "shrine-four-2", 4, "Double Four Bastion", "Four teams up with Dice Six!", "What is 4 + 6?", "Count on 4 from 6: 7, 8, 9, 10!", "4 + 6 = 10! Ten!", 55, 3, 0, "combine", 4, 6, 10, 10, 1, 1, [8, 9, 10, 12], 10, "builder-4-6", "Make 10", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-four-2|master-6-8", "shrine-four-2-master-6-8-v0", "Take Away 4 from 16", "shrine-four-2", 4, "Double Four Bastion", "Sixteen opens a square gate by removing 4 blocks!", "What is 16 − 4?", "Take away 4 from 16: 15, 14, 13, 12!", "16 − 4 = 12! Twelve is 3 × 4!", 70, 4, 0, "take-away", 16, 4, 12, 16, 1, 1, [10, 11, 12, 14], 12, "master-6-8", "Subtract 4 (−4)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-four-2|master-6-8", "shrine-four-2-master-6-8-v1", "Double Eight Square Party", "shrine-four-2", 4, "Double Four Bastion", "Two Octoblock Eights join forces!", "What is 8 + 8?", "Double 8 is 16!", "8 + 8 = 16! Big Square Sixteen!", 70, 4, 0, "combine", 8, 8, 16, 16, 1, 1, [12, 14, 16, 18], 16, "master-6-8", "Double Eight", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-four-2|master-6-8", "shrine-four-2-master-6-8-v2", "Twenty Minus Four", "shrine-four-2", 4, "Double Four Bastion", "Twenty drops 4 blocks to turn into Big Square Sixteen!", "What is 20 − 4?", "16 + 4 = 20!", "20 − 4 = 16! Sixteen!", 70, 4, 0, "take-away", 20, 4, 16, 20, 1, 1, [14, 15, 16, 18], 16, "master-6-8", "Subtract 4 (−4)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-four-2|master-6-8", "shrine-four-2-master-6-8-v3", "Fourteen Minus Four", "shrine-four-2", 4, "Double Four Bastion", "Fourteen clears away 4 Ones!", "What is 14 − 4?", "10 + 4 − 4 leaves 10!", "14 − 4 = 10! Rocket Ten!", 70, 4, 0, "take-away", 14, 4, 10, 14, 1, 1, [8, 10, 11, 12], 10, "master-6-8", "Place Value Subtract", "place-value", [])
+	_p(_shrine_puzzle_bank, "shrine-four-3|explorer-2-4", "shrine-four-3-explorer-2-4-v0", "Fill to Four!", "shrine-four-3", 4, "Four-Turret Share Shrine", "Help build Four on the fortress wall!", "2 + ? = 4? Tap empty spots to complete 4!", "Start at 2 and add 2 more to reach 4!", "2 + 2 = 4! Square perfection!", 45, 2, 0, "number-bond", 2, 2, 2, 4, 1, 1, [1, 2, 3], 2, "explorer-2-4", "Bonds to 4", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-four-3|explorer-2-4", "shrine-four-3-explorer-2-4-v1", "Share Four in Two Turrets", "shrine-four-3", 4, "Four-Turret Share Shrine", "Split 4 green blocks equally between 2 turrets!", "What is 4 ÷ 2?", "2 in each turret makes 4!", "4 ÷ 2 = 2! Two in each turret!", 45, 2, 0, "fair-share", 4, 2, 2, 4, 2, 2, [1, 2, 3], 2, "explorer-2-4", "Halving 4", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-four-3|explorer-2-4", "shrine-four-3-explorer-2-4-v2", "Four Minus Three", "shrine-four-3", 4, "Four-Turret Share Shrine", "Four shares 3 blocks with Three!", "What is 4 − 3?", "Take 3 away from 4: 1 block left!", "4 − 3 = 1! One!", 45, 2, 0, "take-away", 4, 3, 1, 4, 1, 1, [1, 2, 3], 1, "explorer-2-4", "Subtract from 4", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-four-3|explorer-2-4", "shrine-four-3-explorer-2-4-v3", "Four Minus Two", "shrine-four-3", 4, "Four-Turret Share Shrine", "Four lifts 2 blocks off the square wall!", "What is 4 − 2?", "4 take away 2 leaves 2!", "4 − 2 = 2! Two!", 45, 2, 0, "take-away", 4, 2, 2, 4, 1, 1, [1, 2, 3], 2, "explorer-2-4", "Subtract from 4", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-four-3|builder-4-6", "shrine-four-3-builder-4-6-v0", "Four Left Behind", "shrine-four-3", 4, "Four-Turret Share Shrine", "Eight blocks split in half cleanly!", "What is 8 − 4?", "Half of 8 is 4!", "8 − 4 = 4! Just Four left!", 55, 3, 0, "take-away", 8, 4, 4, 8, 1, 1, [2, 3, 4, 6], 4, "builder-4-6", "Subtract 4 (−4)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-four-3|builder-4-6", "shrine-four-3-builder-4-6-v1", "Share Eight Into Four Turrets", "shrine-four-3", 4, "Four-Turret Share Shrine", "Split 8 green blocks equally into 4 castle turrets!", "What is 8 ÷ 4?", "2 + 2 + 2 + 2 = 8!", "8 ÷ 4 = 2! Two in every turret!", 55, 3, 0, "fair-share", 8, 4, 2, 8, 4, 2, [1, 2, 3, 4], 2, "builder-4-6", "Divide by 4", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-four-3|builder-4-6", "shrine-four-3-builder-4-6-v2", "Halving Eight", "shrine-four-3", 4, "Four-Turret Share Shrine", "Two castle guards split 8 blocks fairly!", "What is 8 ÷ 2?", "4 + 4 = 8!", "8 ÷ 2 = 4! Four each!", 55, 3, 0, "fair-share", 8, 2, 4, 8, 2, 4, [2, 3, 4, 6], 4, "builder-4-6", "Halving 8", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-four-3|builder-4-6", "shrine-four-3-builder-4-6-v3", "Ten Minus Four", "shrine-four-3", 4, "Four-Turret Share Shrine", "Ten leaves 4 blocks at the turret gate!", "What is 10 − 4?", "Count back 4 from 10: 9, 8, 7, 6!", "10 − 4 = 6! Six!", 55, 3, 0, "take-away", 10, 4, 6, 10, 1, 1, [4, 5, 6, 7], 6, "builder-4-6", "Subtract 4 (−4)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-four-3|master-6-8", "shrine-four-3-master-6-8-v0", "Share 12 Into 4 Turrets", "shrine-four-3", 4, "Four-Turret Share Shrine", "Four’s Castle has 4 corner turrets! Split 12 blocks fairly!", "What is 12 ÷ 4?", "Deal 12 blocks equally across 4 turrets: 3 in each!", "12 ÷ 4 = 3! Every turret gets 3!", 70, 4, 0, "fair-share", 12, 4, 3, 12, 4, 3, [2, 3, 4, 6], 3, "master-6-8", "Divide by 4", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-four-3|master-6-8", "shrine-four-3-master-6-8-v1", "Share 16 Into 4 Turrets", "shrine-four-3", 4, "Four-Turret Share Shrine", "Divide 16 square blocks across 4 turrets!", "What is 16 ÷ 4?", "4 × 4 = 16!", "16 ÷ 4 = 4! Four in every turret!", 70, 4, 0, "fair-share", 16, 4, 4, 16, 4, 4, [3, 4, 5, 8], 4, "master-6-8", "Divide by 4", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-four-3|master-6-8", "shrine-four-3-master-6-8-v2", "Share 20 Into 4 Turrets", "shrine-four-3", 4, "Four-Turret Share Shrine", "All 20 blocks split equally into 4 fortress towers!", "What is 20 ÷ 4?", "4 × 5 = 20!", "20 ÷ 4 = 5! Five in every tower!", 70, 4, 0, "fair-share", 20, 4, 5, 20, 4, 5, [4, 5, 6, 10], 5, "master-6-8", "Divide by 4", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-four-3|master-6-8", "shrine-four-3-master-6-8-v3", "Halving Sixteen", "shrine-four-3", 4, "Four-Turret Share Shrine", "Split Big Square 16 evenly into 2 twin courtyards!", "What is 16 ÷ 2?", "8 + 8 = 16!", "16 ÷ 2 = 8! Eight in each courtyard!", 70, 4, 0, "fair-share", 16, 2, 8, 16, 2, 8, [4, 6, 8, 10], 8, "master-6-8", "Halving 16", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-five-1|explorer-2-4", "shrine-five-1-explorer-2-4-v0", "Five Star Fingers", "shrine-five-1", 5, "Five-Star Stage Shrine", "Five waves her sky-blue 5-point hand! High five!", "How many glowing star blocks make Number Five?", "Count them: 1, 2, 3, 4, 5!", "1, 2, 3, 4, 5! High five!", 45, 2, 0, "count-blocks", 5, 0, 5, 5, 1, 1, [3, 4, 5], 5, "explorer-2-4", "Counting to 5", "counting", [])
+	_p(_shrine_puzzle_bank, "shrine-five-1|explorer-2-4", "shrine-five-1-explorer-2-4-v1", "Full Five-Frame", "shrine-five-1", 5, "Five-Star Stage Shrine", "Look at the glowing blue 5-frame on stage!", "Count all the blocks filling the 5-frame!", "Every spot is full: 1, 2, 3, 4, 5!", "Five! Full 5-frame rockstar!", 45, 2, 0, "count-blocks", 5, 0, 5, 5, 1, 1, [3, 4, 5], 5, "explorer-2-4", "5-Frame Counting", "counting", [])
+	_p(_shrine_puzzle_bank, "shrine-five-1|explorer-2-4", "shrine-five-1-explorer-2-4-v2", "Five-Dot Stage Die", "shrine-five-1", 5, "Five-Star Stage Shrine", "Spot the 5 star dots on this stage dice face!", "How many dots shine on the die?", "Four corners and one in the center!", "Five dots! High five!", 45, 2, 0, "dice-dots", 5, 0, 5, 5, 1, 1, [4, 5, 6], 5, "explorer-2-4", "Subitize 5", "subitizing", [])
+	_p(_shrine_puzzle_bank, "shrine-five-1|explorer-2-4", "shrine-five-1-explorer-2-4-v3", "Two Plus Three", "shrine-five-1", 5, "Five-Star Stage Shrine", "Two and Three snap together for a high five!", "What is 2 + 3?", "Count 2 and 3 more: 3, 4, 5!", "2 + 3 = 5! Five!", 45, 2, 0, "combine", 2, 3, 5, 5, 1, 1, [4, 5, 6], 5, "explorer-2-4", "Making 5", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-five-1|builder-4-6", "shrine-five-1-builder-4-6-v0", "Complete High Five!", "shrine-five-1", 5, "Five-Star Stage Shrine", "We have 3 star blocks on stage, heading to 5!", "3 + ? = 5? How many more blocks make 5?", "Start at 3 and count up: 4, 5 — that is 2 more!", "3 + 2 = 5! Rock star high five!", 55, 3, 0, "number-bond", 3, 2, 2, 5, 1, 1, [1, 2, 3, 4], 2, "builder-4-6", "Bonds to 5", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-five-1|builder-4-6", "shrine-five-1-builder-4-6-v1", "One Needs Four for Five", "shrine-five-1", 5, "Five-Star Stage Shrine", "One steps into the 5-frame spotlight!", "1 + ? = 5? How many empty spots remain?", "Count the empty slots after 1: 4!", "1 + 4 = 5! High five!", 55, 3, 0, "number-bond", 1, 4, 4, 5, 1, 1, [2, 3, 4, 5], 4, "builder-4-6", "Bonds to 5", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-five-1|builder-4-6", "shrine-five-1-builder-4-6-v2", "Five Bond to Ten", "shrine-five-1", 5, "Five-Star Stage Shrine", "Half of the 10-frame is glowing sky-blue!", "5 + ? = 10? How many more fill the 10-frame?", "5 + 5 = 10!", "5 + 5 = 10! Double High Five!", 55, 3, 0, "ten-frame", 5, 5, 5, 10, 2, 5, [3, 4, 5, 6], 5, "builder-4-6", "Bonds to 10", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-five-1|builder-4-6", "shrine-five-1-builder-4-6-v3", "Two Rows of Five", "shrine-five-1", 5, "Five-Star Stage Shrine", "Two rows of 5 stage speakers thunder!", "What is 2 × 5?", "5 + 5 = 10!", "2 × 5 = 10! Ten!", 55, 3, 0, "array-grid", 2, 5, 10, 10, 2, 5, [7, 8, 10, 15], 10, "builder-4-6", "Fives Arrays", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-five-1|master-6-8", "shrine-five-1-master-6-8-v0", "Three Fives Band", "shrine-five-1", 5, "Five-Star Stage Shrine", "Three rows of 5 guitar blocks rock the atoll!", "What is 3 × 5?", "Count by 5s three times: 5, 10, 15!", "3 × 5 = 15! Super-Hush-Five Quartet!", 70, 4, 0, "array-grid", 3, 5, 15, 15, 3, 5, [10, 12, 15, 20], 15, "master-6-8", "Fives Multiplication", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-five-1|master-6-8", "shrine-five-1-master-6-8-v1", "Four Fives Concert", "shrine-five-1", 5, "Five-Star Stage Shrine", "Four rows of 5 blue stage spotlights!", "What is 4 × 5?", "Count by 5s four times: 5, 10, 15, 20!", "4 × 5 = 20! Big Band Twenty!", 70, 4, 0, "array-grid", 4, 5, 20, 20, 4, 5, [15, 18, 20, 25], 20, "master-6-8", "Fives Multiplication", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-five-1|master-6-8", "shrine-five-1-master-6-8-v2", "Missing Fives Column", "shrine-five-1", 5, "Five-Star Stage Shrine", "Fifteen spotlights shine in 3 equal rows!", "15 = 3 × ? How many columns are in each row?", "Count by 3s to 15: 3, 6, 9, 12, 15 — 5 columns!", "15 = 3 × 5! Five in each row!", 70, 4, 0, "array-grid", 3, 5, 5, 15, 3, 5, [3, 4, 5, 6], 5, "master-6-8", "Factor Pairs", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-five-1|master-6-8", "shrine-five-1-master-6-8-v3", "Ten Plus Five", "shrine-five-1", 5, "Five-Star Stage Shrine", "Combine 1 Ten and 5 star Ones!", "What is 10 + 5?", "10 and 5 makes Fifteen!", "10 + 5 = 15! Super Step Squad!", 70, 4, 0, "place-value", 10, 5, 15, 15, 1, 1, [12, 14, 15, 16], 15, "master-6-8", "Place Value", "place-value", [])
+	_p(_shrine_puzzle_bank, "shrine-five-2|explorer-2-4", "shrine-five-2-explorer-2-4-v0", "Four and One Make Five", "shrine-five-2", 5, "High-Five Rock Shrine", "Four steps onto the stage and One hops up beside him!", "What is 4 + 1?", "4 and 1 more makes 5!", "4 + 1 = 5! Five shines bright!", 45, 2, 0, "combine", 4, 1, 5, 5, 1, 1, [4, 5, 6], 5, "explorer-2-4", "Adding to 5", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-five-2|explorer-2-4", "shrine-five-2-explorer-2-4-v1", "Three and Two Make Five", "shrine-five-2", 5, "High-Five Rock Shrine", "Three and Two duet on the stage!", "What is 3 + 2?", "Start at 3 and count 2 more: 4, 5!", "3 + 2 = 5! Rock star high five!", 45, 2, 0, "combine", 3, 2, 5, 5, 1, 1, [4, 5, 6], 5, "explorer-2-4", "Adding to 5", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-five-2|explorer-2-4", "shrine-five-2-explorer-2-4-v2", "Step Up to Five", "shrine-five-2", 5, "High-Five Rock Shrine", "Follow the blue stage steps!", "2, 3, 4, ... Which star steps up next?", "After 4 comes 5!", "2, 3, 4, 5! Five!", 45, 2, 0, "sequence", 4, 1, 5, 5, 1, 1, [3, 4, 5], 5, "explorer-2-4", "Counting Sequence", "patterns", [2, 3, 4, -1])
+	_p(_shrine_puzzle_bank, "shrine-five-2|explorer-2-4", "shrine-five-2-explorer-2-4-v3", "Five Plus One", "shrine-five-2", 5, "High-Five Rock Shrine", "Five adds 1 extra encore block!", "What is 5 + 1?", "One bigger than 5 is 6!", "5 + 1 = 6! Six!", 45, 2, 0, "combine", 5, 1, 6, 6, 1, 1, [4, 5, 6], 6, "explorer-2-4", "Add 1 (+1)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-five-2|builder-4-6", "shrine-five-2-builder-4-6-v0", "Five Plus Five!", "shrine-five-2", 5, "High-Five Rock Shrine", "Two Fives give each other a gigantic double high-five!", "What is 5 + 5?", "Two hands of 5 fingers make 10!", "5 + 5 = 10! Double High Five = Ten!", 55, 3, 0, "combine", 5, 5, 10, 10, 1, 1, [8, 9, 10, 12], 10, "builder-4-6", "5 + 5 = 10", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-five-2|builder-4-6", "shrine-five-2-builder-4-6-v1", "Five, Ten, What Next?", "shrine-five-2", 5, "High-Five Rock Shrine", "Clap by 5s with my bass drum!", "5, 10, ... What number hits next?", "10 + 5 = 15!", "5, 10, 15! Step Squad Fifteen!", 55, 3, 0, "sequence", 10, 5, 15, 15, 1, 1, [11, 12, 15, 20], 15, "builder-4-6", "Skip Count by 5s", "patterns", [5, 10, -1])
+	_p(_shrine_puzzle_bank, "shrine-five-2|builder-4-6", "shrine-five-2-builder-4-6-v2", "Five Plus Four", "shrine-five-2", 5, "High-Five Rock Shrine", "Five teams up with Four for a square beat!", "What is 5 + 4?", "One less than 5 + 5 = 10!", "5 + 4 = 9! Square Nine!", 55, 3, 0, "combine", 5, 4, 9, 9, 1, 1, [7, 8, 9, 10], 9, "builder-4-6", "Add with 5", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-five-2|builder-4-6", "shrine-five-2-builder-4-6-v3", "Five Plus Two", "shrine-five-2", 5, "High-Five Rock Shrine", "Five invites Two for a rainbow solo!", "What is 5 + 2?", "5... 6, 7!", "5 + 2 = 7! Lucky Seven!", 55, 3, 0, "combine", 5, 2, 7, 7, 1, 1, [6, 7, 8, 9], 7, "builder-4-6", "Add with 5", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-five-2|master-6-8", "shrine-five-2-master-6-8-v0", "Count by Fives to 20", "shrine-five-2", 5, "High-Five Rock Shrine", "Follow the glowing star stepping stones: 5, 10, 15...!", "What comes next when counting by 5s: 5, 10, 15, ... ?", "15 + 5 = 20!", "5, 10, 15, 20! Big Tango Twenty!", 70, 4, 0, "sequence", 15, 5, 20, 20, 1, 1, [16, 18, 20, 25], 20, "master-6-8", "Skip Count by 5s", "patterns", [5, 10, 15, -1])
+	_p(_shrine_puzzle_bank, "shrine-five-2|master-6-8", "shrine-five-2-master-6-8-v1", "Count Back by Fives", "shrine-five-2", 5, "High-Five Rock Shrine", "Step down the starlights backwards by 5s!", "20, 15, 10, ... Which number shines last?", "10 − 5 = 5!", "20, 15, 10, 5! Back to Five!", 70, 4, 0, "sequence", 10, 5, 5, 5, 1, 1, [1, 5, 6, 8], 5, "master-6-8", "Count Back by 5s", "patterns", [20, 15, 10, -1])
+	_p(_shrine_puzzle_bank, "shrine-five-2|master-6-8", "shrine-five-2-master-6-8-v2", "Missing Ten in Fives", "shrine-five-2", 5, "High-Five Rock Shrine", "One stone in the +5 rhythm went dark!", "5, ... , 15, 20? Which number lights the gap?", "5 + 5 = 10!", "5, 10, 15, 20! Full stage lit!", 70, 4, 0, "sequence", 20, 10, 10, 10, 1, 1, [8, 10, 12, 14], 10, "master-6-8", "Skip Count by 5s", "patterns", [5, -1, 15, 20])
+	_p(_shrine_puzzle_bank, "shrine-five-2|master-6-8", "shrine-five-2-master-6-8-v3", "Missing Fifteen in Fives", "shrine-five-2", 5, "High-Five Rock Shrine", "Complete the finale +5 rhythm!", "5, 10, ... , 20? What goes in the gap?", "10 + 5 = 15!", "5, 10, 15, 20! Encore!", 70, 4, 0, "sequence", 20, 5, 15, 15, 1, 1, [12, 14, 15, 18], 15, "master-6-8", "Skip Count by 5s", "patterns", [5, 10, -1, 20])
+	_p(_shrine_puzzle_bank, "shrine-five-3|explorer-2-4", "shrine-five-3-explorer-2-4-v0", "Take Away One from Five", "shrine-five-3", 5, "Star Pick Share Shrine", "One guitar star hops down off Five’s stage!", "What is 5 − 1?", "Start at 5 and step down 1!", "5 − 1 = 4!", 45, 2, 0, "take-away", 5, 1, 4, 5, 1, 1, [3, 4, 5], 4, "explorer-2-4", "Subtract from 5", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-five-3|explorer-2-4", "shrine-five-3-explorer-2-4-v1", "Five Minus Two", "shrine-five-3", 5, "Star Pick Share Shrine", "Five shares 2 star blocks with Two!", "What is 5 − 2?", "Count back 2 from 5: 4, 3!", "5 − 2 = 3! Three!", 45, 2, 0, "take-away", 5, 2, 3, 5, 1, 1, [2, 3, 4], 3, "explorer-2-4", "Subtract from 5", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-five-3|explorer-2-4", "shrine-five-3-explorer-2-4-v2", "Five Minus Three", "shrine-five-3", 5, "Star Pick Share Shrine", "Three takes 3 stars off Five’s guitar!", "What is 5 − 3?", "2 + 3 = 5, so 5 − 3 = 2!", "5 − 3 = 2! Two!", 45, 2, 0, "take-away", 5, 3, 2, 5, 1, 1, [1, 2, 3], 2, "explorer-2-4", "Subtract from 5", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-five-3|explorer-2-4", "shrine-five-3-explorer-2-4-v3", "Five Minus Four", "shrine-five-3", 5, "Star Pick Share Shrine", "Four takes 4 blue blocks, leaving just...", "What is 5 − 4?", "4 + 1 = 5!", "5 − 4 = 1! Only One left!", 45, 2, 0, "take-away", 5, 4, 1, 5, 1, 1, [1, 2, 3], 1, "explorer-2-4", "Subtract from 5", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-five-3|builder-4-6", "shrine-five-3-builder-4-6-v0", "Minus Five Star", "shrine-five-3", 5, "Star Pick Share Shrine", "Ten splits into two equal hands of 5!", "What is 10 − 5?", "If 5 + 5 = 10, then 10 − 5 leaves 5!", "10 − 5 = 5! High five!", 55, 3, 0, "take-away", 10, 5, 5, 10, 1, 1, [4, 5, 6, 7], 5, "builder-4-6", "Subtract 5 (−5)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-five-3|builder-4-6", "shrine-five-3-builder-4-6-v1", "Nine Minus Five", "shrine-five-3", 5, "Star Pick Share Shrine", "Nine sends 5 blocks to rock with Five!", "What is 9 − 5?", "5 + 4 = 9!", "9 − 5 = 4! Square Four!", 55, 3, 0, "take-away", 9, 5, 4, 9, 1, 1, [3, 4, 5, 6], 4, "builder-4-6", "Subtract 5 (−5)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-five-3|builder-4-6", "shrine-five-3-builder-4-6-v2", "Eight Minus Five", "shrine-five-3", 5, "Star Pick Share Shrine", "Octoblock Eight drops 5 blocks on stage!", "What is 8 − 5?", "5 + 3 = 8!", "8 − 5 = 3! Three!", 55, 3, 0, "take-away", 8, 5, 3, 8, 1, 1, [2, 3, 4, 5], 3, "builder-4-6", "Subtract 5 (−5)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-five-3|builder-4-6", "shrine-five-3-builder-4-6-v3", "Share Ten Into Five", "shrine-five-3", 5, "Star Pick Share Shrine", "Share 10 glowing picks equally among 5 bandmates!", "What is 10 ÷ 5?", "2 in every basket makes 10!", "10 ÷ 5 = 2! Two picks each!", 55, 3, 0, "fair-share", 10, 5, 2, 10, 5, 2, [1, 2, 3, 5], 2, "builder-4-6", "Divide by 5", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-five-3|master-6-8", "shrine-five-3-master-6-8-v0", "Share 15 Among 5 Fans", "shrine-five-3", 5, "Star Pick Share Shrine", "Fifteen shares 15 glowing star picks fairly with 5 fans!", "What is 15 ÷ 5?", "Count by 5s to 15 (5, 10, 15) — 3 for each fan!", "15 ÷ 5 = 3! Every fan gets 3!", 70, 4, 0, "fair-share", 15, 5, 3, 15, 5, 3, [2, 3, 4, 5], 3, "master-6-8", "Divide by 5", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-five-3|master-6-8", "shrine-five-3-master-6-8-v1", "Share 20 Among 5 Fans", "shrine-five-3", 5, "Star Pick Share Shrine", "Twenty shares 20 golden stars evenly with 5 fans!", "What is 20 ÷ 5?", "5 × 4 = 20!", "20 ÷ 5 = 4! Four stars each!", 70, 4, 0, "fair-share", 20, 5, 4, 20, 5, 4, [3, 4, 5, 6], 4, "master-6-8", "Divide by 5", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-five-3|master-6-8", "shrine-five-3-master-6-8-v2", "Fifteen Minus Five", "shrine-five-3", 5, "Star Pick Share Shrine", "Fifteen drops 5 blocks to leave a clean Ten!", "What is 15 − 5?", "Take away the 5 Ones from 10 + 5!", "15 − 5 = 10! Ten!", 70, 4, 0, "take-away", 15, 5, 10, 15, 1, 1, [5, 9, 10, 11], 10, "master-6-8", "Subtract 5 (−5)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-five-3|master-6-8", "shrine-five-3-master-6-8-v3", "Twenty Minus Five", "shrine-five-3", 5, "Star Pick Share Shrine", "Twenty takes off 5 rockstar blocks!", "What is 20 − 5?", "Count back 5 from 20: 15!", "20 − 5 = 15! Super Step Squad Fifteen!", 70, 4, 0, "take-away", 20, 5, 15, 20, 1, 1, [10, 14, 15, 16], 15, "master-6-8", "Subtract 5 (−5)", "add-sub", [])
 
-		"npc-five":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("five-2-4", "Five's High-Five Count", "npc-five", 5, "Five",
-					"Woo-hoo! Welcome to Starlight Stage! Give me a high five!",
-					"Count my 5 blue star blocks! How many in all?",
-					"Count up my tower: 1, 2, 3, 4, 5!",
-					"High FIVE! You counted all 5 stars!",
-					45, 3, 5, "count-blocks", 5, 0, 5, 5, 5, 1, [3, 4, 5, 6], 5, lvl, "Counting to 5")
-			elif lvl == "master-6-8":
-				return _make_puzzle("five-6-8", "Five's Concert Array", "npc-five", 5, "Five",
-					"Let's light up the Starlight Stage with 5 rows of spotlights!",
-					"What is 5 × 4?",
-					"Count by 5s four times: 5, 10, 15, ...!",
-					"Rockstar math! 5 × 4 = 20! Two tens tango!",
-					65, 5, 20, "array-grid", 5, 4, 20, 20, 5, 4, [15, 18, 20, 25], 20, lvl, "Times 5 Array")
-			return _make_puzzle("five-4-6", "Five's Ten-Frame Encore", "npc-five", 5, "Five",
-				"Half the stage lights are glowing in our 10-frame!",
-				"5 lights are ON in the 10-frame. How many empty spots left?",
-				"A ten-frame has 5 on top and 5 on bottom!",
-				"High Five! 5 + 5 = 10! Encore!",
-				55, 4, 10, "ten-frame", 5, 5, 5, 10, 2, 5, [3, 4, 5, 6], 5, lvl, "Ten-Frame Bonds")
+func _init_shrine_puzzles_b() -> void:
+	_p(_shrine_puzzle_bank, "shrine-six-1|explorer-2-4", "shrine-six-1-explorer-2-4-v0", "Lucky Six Dice", "shrine-six-1", 6, "Lucky Six Monument", "Six loves rolling big indigo dice in Six’s Dice Kingdom!", "Count the dots on this giant die! How many?", "Two columns of 3 dots: 1, 2, 3, 4, 5, 6!", "Six! Roll the dice, twice as nice!", 45, 2, 0, "dice-dots", 6, 0, 6, 6, 1, 1, [4, 5, 6], 6, "explorer-2-4", "Subitize 6", "subitizing", [])
+	_p(_shrine_puzzle_bank, "shrine-six-1|explorer-2-4", "shrine-six-1-explorer-2-4-v1", "Four-Dot Indigo Roll", "shrine-six-1", 6, "Lucky Six Monument", "Give the royal die a spin!", "How many dots rolled up on this dice face?", "Count the 4 corners!", "Four dots! Nice roll!", 45, 2, 0, "dice-dots", 4, 0, 4, 4, 1, 1, [3, 4, 5], 4, "explorer-2-4", "Subitize 4", "subitizing", [])
+	_p(_shrine_puzzle_bank, "shrine-six-1|explorer-2-4", "shrine-six-1-explorer-2-4-v2", "Five Plus One Roll", "shrine-six-1", 6, "Lucky Six Monument", "Five adds 1 purple dice cube to become Six!", "What is 5 + 1?", "5 and 1 more makes 6!", "5 + 1 = 6! Roll the dice!", 45, 2, 0, "combine", 5, 1, 6, 6, 1, 1, [4, 5, 6], 6, "explorer-2-4", "Making 6", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-six-1|explorer-2-4", "shrine-six-1-explorer-2-4-v3", "Count Six Dice Cubes", "shrine-six-1", 6, "Lucky Six Monument", "Count all the purple blocks in Six’s tower!", "How many blocks make Number Six?", "Two columns of 3: 1, 2, 3, 4, 5, 6!", "Six blocks! Lucky Six!", 45, 2, 0, "count-blocks", 6, 0, 6, 6, 1, 1, [4, 5, 6], 6, "explorer-2-4", "Counting to 6", "counting", [])
+	_p(_shrine_puzzle_bank, "shrine-six-1|builder-4-6", "shrine-six-1-builder-4-6-v0", "Two Sixes Rolled!", "shrine-six-1", 6, "Lucky Six Monument", "Wow — double sixes rolled across Dice Plaza!", "What is 6 + 6?", "Count both 6 dice: 6... 7, 8, 9, 10, 11, 12!", "6 + 6 = 12! Twelve is twice Six!", 55, 3, 0, "combine", 6, 6, 12, 12, 1, 1, [10, 11, 12, 14], 12, "builder-4-6", "Double Six", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-six-1|builder-4-6", "shrine-six-1-builder-4-6-v1", "Six Plus Four Roll", "shrine-six-1", 6, "Lucky Six Monument", "Roll a 6 and a 4 together!", "What is 6 + 4?", "Count on 4 from 6: 7, 8, 9, 10!", "6 + 4 = 10! Ten!", 55, 3, 0, "combine", 6, 4, 10, 10, 1, 1, [8, 9, 10, 11], 10, "builder-4-6", "Add with 6", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-six-1|builder-4-6", "shrine-six-1-builder-4-6-v2", "Six Plus Three Roll", "shrine-six-1", 6, "Lucky Six Monument", "I rolled a 6 and a 3!", "What is 6 + 3?", "Start at 6 and count 3 more: 7, 8, 9!", "6 + 3 = 9! Square Nine!", 55, 3, 0, "combine", 6, 3, 9, 9, 1, 1, [7, 8, 9, 10], 9, "builder-4-6", "Add with 6", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-six-1|builder-4-6", "shrine-six-1-builder-4-6-v3", "Two-by-Three Dice Block", "shrine-six-1", 6, "Lucky Six Monument", "Arrange Six in 2 neat rows of 3!", "What is 2 × 3?", "3 + 3 = 6!", "2 × 3 = 6! Six!", 55, 3, 0, "array-grid", 2, 3, 6, 6, 2, 3, [4, 5, 6, 9], 6, "builder-4-6", "Six Arrays", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-six-1|master-6-8", "shrine-six-1-master-6-8-v0", "Six Times Three Array", "shrine-six-1", 6, "Lucky Six Monument", "Six lines up 3 rows of 6 lucky dice blocks!", "What is 3 × 6?", "Count by 6s: 6, 12, 18!", "3 × 6 = 18! Super Speedy Eighteen!", 70, 4, 0, "array-grid", 3, 6, 18, 18, 3, 6, [12, 15, 18, 20], 18, "master-6-8", "Sixes Arrays", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-six-1|master-6-8", "shrine-six-1-master-6-8-v1", "Two Sixes Array", "shrine-six-1", 6, "Lucky Six Monument", "Two rows of 6 indigo dice blocks!", "What is 2 × 6?", "Double 6 is 12!", "2 × 6 = 12! Twelve!", 70, 4, 0, "array-grid", 2, 6, 12, 12, 2, 6, [8, 10, 12, 16], 12, "master-6-8", "Sixes Arrays", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-six-1|master-6-8", "shrine-six-1-master-6-8-v2", "Missing Sixes Column", "shrine-six-1", 6, "Lucky Six Monument", "Eighteen blocks sit in 3 equal dice trays!", "18 = 3 × ? How many columns are in each row?", "3 × 6 = 18!", "18 = 3 × 6! Lucky Six in every row!", 70, 4, 0, "array-grid", 3, 6, 6, 18, 3, 6, [3, 4, 6, 9], 6, "master-6-8", "Sixes Factors", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-six-1|master-6-8", "shrine-six-1-master-6-8-v3", "Six, Twelve, Eighteen", "shrine-six-1", 6, "Lucky Six Monument", "Skip-count by 6s across the game board!", "6, 12, ... Which speedy rectangle lands next?", "12 + 6 = 18!", "6, 12, 18! Super Speedy!", 70, 4, 0, "sequence", 12, 6, 18, 18, 1, 1, [15, 16, 18, 20], 18, "master-6-8", "Skip Count by 6s", "patterns", [6, 12, -1])
+	_p(_shrine_puzzle_bank, "shrine-six-2|explorer-2-4", "shrine-six-2-explorer-2-4-v0", "Two Threes Make Six", "shrine-six-2", 6, "Dice Pairs Shrine", "Pair two dice showing 3 dots each!", "What is 3 + 3?", "3 dots plus 3 dots = 6!", "3 + 3 = 6! Even number Six!", 45, 2, 0, "combine", 3, 3, 6, 6, 1, 1, [5, 6, 7], 6, "explorer-2-4", "Two Threes = 6", "subitizing", [])
+	_p(_shrine_puzzle_bank, "shrine-six-2|explorer-2-4", "shrine-six-2-explorer-2-4-v1", "Four Plus Two Dice", "shrine-six-2", 6, "Dice Pairs Shrine", "Roll a 4 and a 2 together!", "What is 4 + 2?", "4, 5, 6!", "4 + 2 = 6! Six!", 45, 2, 0, "combine", 4, 2, 6, 6, 1, 1, [4, 5, 6], 6, "explorer-2-4", "4 + 2 = 6", "subitizing", [])
+	_p(_shrine_puzzle_bank, "shrine-six-2|explorer-2-4", "shrine-six-2-explorer-2-4-v2", "Three Needs Three for Six", "shrine-six-2", 6, "Dice Pairs Shrine", "Three wants to double up to Six!", "3 + ? = 6?", "3 + 3 = 6!", "3 + 3 = 6! Dice Master!", 45, 2, 0, "number-bond", 3, 3, 3, 6, 1, 1, [2, 3, 4], 3, "explorer-2-4", "Bonds to 6", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-six-2|explorer-2-4", "shrine-six-2-explorer-2-4-v3", "Five Plus One Dice", "shrine-six-2", 6, "Dice Pairs Shrine", "Pair a 5 die and a 1 die!", "What is 5 + 1?", "5 and 1 more makes 6!", "5 + 1 = 6! Six!", 45, 2, 0, "combine", 5, 1, 6, 6, 1, 1, [4, 5, 6], 6, "explorer-2-4", "5 + 1 = 6", "subitizing", [])
+	_p(_shrine_puzzle_bank, "shrine-six-2|builder-4-6", "shrine-six-2-builder-4-6-v0", "Bonds to Six", "shrine-six-2", 6, "Dice Pairs Shrine", "We rolled a 4, and we want to reach 6!", "4 + ? = 6?", "Count on from 4: 5, 6 -> 2 more!", "4 + 2 = 6! Lucky roll!", 55, 3, 0, "number-bond", 4, 2, 2, 6, 1, 1, [1, 2, 3, 4], 2, "builder-4-6", "Bonds to 6", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-six-2|builder-4-6", "shrine-six-2-builder-4-6-v1", "One Needs Five for Six", "shrine-six-2", 6, "Dice Pairs Shrine", "One wants to roll all the way to Six!", "1 + ? = 6?", "Count on from 1 to 6: 5 more!", "1 + 5 = 6! High roll!", 55, 3, 0, "number-bond", 1, 5, 5, 6, 1, 1, [3, 4, 5, 6], 5, "builder-4-6", "Bonds to 6", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-six-2|builder-4-6", "shrine-six-2-builder-4-6-v2", "Six Plus Five Roll", "shrine-six-2", 6, "Dice Pairs Shrine", "Roll a 6 and a 5 across the board!", "What is 6 + 5?", "5 + 5 = 10, plus 1 more makes 11!", "6 + 5 = 11! Football Eleven!", 55, 3, 0, "combine", 6, 5, 11, 11, 1, 1, [9, 10, 11, 12], 11, "builder-4-6", "Dice Addition", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-six-2|builder-4-6", "shrine-six-2-builder-4-6-v3", "Six Plus Two", "shrine-six-2", 6, "Dice Pairs Shrine", "Roll a 6 and a 2 together!", "What is 6 + 2?", "6... 7, 8!", "6 + 2 = 8! Octoblock!", 55, 3, 0, "combine", 6, 2, 8, 8, 1, 1, [7, 8, 9, 10], 8, "builder-4-6", "Add with 6", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-six-2|master-6-8", "shrine-six-2-master-6-8-v0", "Six Plus Four Bond", "shrine-six-2", 6, "Dice Pairs Shrine", "Six hops onto the 10-frame board!", "6 + ? = 10?", "Fill the remaining empty slots after 6: 4 slots!", "6 + 4 = 10! Perfect 10-frame roll!", 70, 4, 0, "ten-frame", 6, 4, 4, 10, 2, 5, [3, 4, 5, 6], 4, "master-6-8", "Bonds to 10 with 6", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-six-2|master-6-8", "shrine-six-2-master-6-8-v1", "Ten Plus Six Square", "shrine-six-2", 6, "Dice Pairs Shrine", "Combine 1 Ten and 6 indigo Ones!", "What is 10 + 6?", "10 and 6 makes Sixteen!", "10 + 6 = 16! Big Square Sixteen!", 70, 4, 0, "place-value", 10, 6, 16, 16, 1, 1, [14, 15, 16, 17], 16, "master-6-8", "Place Value 10+6", "place-value", [])
+	_p(_shrine_puzzle_bank, "shrine-six-2|master-6-8", "shrine-six-2-master-6-8-v2", "Six Plus Eight", "shrine-six-2", 6, "Dice Pairs Shrine", "Six teams up with Octoblock Eight!", "What is 6 + 8?", "6 + 4 = 10, plus 4 more = 14!", "6 + 8 = 14! Extreme Fourteen!", 70, 4, 0, "combine", 6, 8, 14, 14, 1, 1, [12, 13, 14, 15], 14, "master-6-8", "Addition to 20", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-six-2|master-6-8", "shrine-six-2-master-6-8-v3", "Sixteen Minus Six", "shrine-six-2", 6, "Dice Pairs Shrine", "Sixteen drops 6 indigo Ones!", "What is 16 − 6?", "10 + 6 − 6 = 10!", "16 − 6 = 10! Clean Ten!", 70, 4, 0, "take-away", 16, 6, 10, 16, 1, 1, [6, 9, 10, 12], 10, "master-6-8", "Place Value Subtract", "place-value", [])
+	_p(_shrine_puzzle_bank, "shrine-six-3|explorer-2-4", "shrine-six-3-explorer-2-4-v0", "Six Minus Two", "shrine-six-3", 6, "Six-Face Share Shrine", "Six rolls away 2 orange blocks!", "What is 6 − 2?", "Count down 2 steps from 6: 5, 4!", "6 − 2 = 4!", 45, 2, 0, "take-away", 6, 2, 4, 6, 1, 1, [3, 4, 5], 4, "explorer-2-4", "Subtract from 6", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-six-3|explorer-2-4", "shrine-six-3-explorer-2-4-v1", "Six Minus Three", "shrine-six-3", 6, "Six-Face Share Shrine", "Six shares 3 blocks with Juggler Three!", "What is 6 − 3?", "Half of 6 is 3!", "6 − 3 = 3! Three!", 45, 2, 0, "take-away", 6, 3, 3, 6, 1, 1, [2, 3, 4], 3, "explorer-2-4", "Subtract from 6", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-six-3|explorer-2-4", "shrine-six-3-explorer-2-4-v2", "Six Minus Four", "shrine-six-3", 6, "Six-Face Share Shrine", "Four takes 4 green blocks off Six!", "What is 6 − 4?", "4 + 2 = 6!", "6 − 4 = 2! Two!", 45, 2, 0, "take-away", 6, 4, 2, 6, 1, 1, [1, 2, 3], 2, "explorer-2-4", "Subtract from 6", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-six-3|explorer-2-4", "shrine-six-3-explorer-2-4-v3", "Share Six in Two Dice Cups", "shrine-six-3", 6, "Six-Face Share Shrine", "Split 6 gems equally into 2 dice cups!", "What is 6 ÷ 2?", "3 + 3 = 6!", "6 ÷ 2 = 3! Three in each cup!", 45, 2, 0, "fair-share", 6, 2, 3, 6, 2, 3, [2, 3, 4], 3, "explorer-2-4", "Halving 6", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-six-3|builder-4-6", "shrine-six-3-builder-4-6-v0", "Take Away Six", "shrine-six-3", 6, "Six-Face Share Shrine", "Eleven steps back by 6 blocks!", "What is 11 − 6?", "6 + 5 = 11, so 11 − 6 = 5!", "11 − 6 = 5! Five shines through!", 55, 3, 0, "take-away", 11, 6, 5, 11, 1, 1, [4, 5, 6, 7], 5, "builder-4-6", "Subtract 6 (−6)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-six-3|builder-4-6", "shrine-six-3-builder-4-6-v1", "Nine Minus Six", "shrine-six-3", 6, "Six-Face Share Shrine", "Nine rolls away 6 indigo blocks!", "What is 9 − 6?", "6 + 3 = 9!", "9 − 6 = 3! Three!", 55, 3, 0, "take-away", 9, 6, 3, 9, 1, 1, [2, 3, 4, 5], 3, "builder-4-6", "Subtract 6 (−6)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-six-3|builder-4-6", "shrine-six-3-builder-4-6-v2", "Ten Minus Six", "shrine-six-3", 6, "Six-Face Share Shrine", "Ten removes 6 dice cubes!", "What is 10 − 6?", "6 + 4 = 10!", "10 − 6 = 4! Square Four!", 55, 3, 0, "take-away", 10, 6, 4, 10, 1, 1, [3, 4, 5, 6], 4, "builder-4-6", "Subtract 6 (−6)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-six-3|builder-4-6", "shrine-six-3-builder-4-6-v3", "Eight Minus Six", "shrine-six-3", 6, "Six-Face Share Shrine", "Octoblock Eight lends 6 cubes to Six!", "What is 8 − 6?", "6 + 2 = 8!", "8 − 6 = 2! Two left!", 55, 3, 0, "take-away", 8, 6, 2, 8, 1, 1, [1, 2, 3, 4], 2, "builder-4-6", "Subtract 6 (−6)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-six-3|master-6-8", "shrine-six-3-master-6-8-v0", "Share 12 Into 6 Dice", "shrine-six-3", 6, "Six-Face Share Shrine", "Put an equal number of gems on all 6 dice faces!", "What is 12 ÷ 6?", "Split 12 evenly into 6 equal spots: 2 each!", "12 ÷ 6 = 2! Two on every die!", 70, 4, 0, "fair-share", 12, 6, 2, 12, 6, 2, [2, 3, 4, 6], 2, "master-6-8", "Divide by 6", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-six-3|master-6-8", "shrine-six-3-master-6-8-v1", "Share 18 Into 6 Dice", "shrine-six-3", 6, "Six-Face Share Shrine", "Eighteen gems share equally across 6 dice cups!", "What is 18 ÷ 6?", "6 × 3 = 18!", "18 ÷ 6 = 3! Three in each cup!", 70, 4, 0, "fair-share", 18, 6, 3, 18, 6, 3, [2, 3, 4, 6], 3, "master-6-8", "Divide by 6", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-six-3|master-6-8", "shrine-six-3-master-6-8-v2", "Eighteen Minus Six", "shrine-six-3", 6, "Six-Face Share Shrine", "Eighteen steps down by 6 dice cubes!", "What is 18 − 6?", "18 − 6 = 12!", "18 − 6 = 12! Super Rectangle Twelve!", 70, 4, 0, "take-away", 18, 6, 12, 18, 1, 1, [10, 11, 12, 14], 12, "master-6-8", "Subtract 6 (−6)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-six-3|master-6-8", "shrine-six-3-master-6-8-v3", "Twelve Minus Six", "shrine-six-3", 6, "Six-Face Share Shrine", "Twelve halves itself cleanly!", "What is 12 − 6?", "6 + 6 = 12!", "12 − 6 = 6! Lucky Six!", 70, 4, 0, "take-away", 12, 6, 6, 12, 1, 1, [4, 5, 6, 8], 6, "master-6-8", "Subtract 6 (−6)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-1|explorer-2-4", "shrine-seven-1-explorer-2-4-v0", "Rainbow Seven Colors", "shrine-seven-1", 7, "Rainbow Arch Shrine", "Count all the bright rainbow blocks from Red to Violet!", "How many blocks make Lucky Seven?", "Count every rainbow block: 1, 2, 3, 4, 5, 6, 7!", "7 rainbow colors make Lucky Seven!", 45, 2, 0, "count-blocks", 7, 0, 7, 7, 1, 1, [5, 6, 7], 7, "explorer-2-4", "Counting to 7", "counting", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-1|explorer-2-4", "shrine-seven-1-explorer-2-4-v1", "Rainbow Six Plus One", "shrine-seven-1", 7, "Rainbow Arch Shrine", "Six rainbow stripes add 1 violet crown!", "What is 6 + 1?", "One more than 6 is 7!", "6 + 1 = 7! Lucky Seven!", 45, 2, 0, "combine", 6, 1, 7, 7, 1, 1, [5, 6, 7], 7, "explorer-2-4", "Make 7", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-1|explorer-2-4", "shrine-seven-1-explorer-2-4-v2", "Rainbow Step Up", "shrine-seven-1", 7, "Rainbow Arch Shrine", "Climb the glowing rainbow colors!", "3, 4, 5, ... Which bright color steps next?", "After 5 comes 6!", "3, 4, 5, 6! Indigo Six!", 45, 2, 0, "sequence", 5, 1, 6, 6, 1, 1, [5, 6, 7], 6, "explorer-2-4", "Counting Sequence", "patterns", [3, 4, 5, -1])
+	_p(_shrine_puzzle_bank, "shrine-seven-1|explorer-2-4", "shrine-seven-1-explorer-2-4-v3", "Five Rainbow Stars", "shrine-seven-1", 7, "Rainbow Arch Shrine", "Count the first 5 colors in the rainbow 5-frame!", "How many rainbow blocks fill this 5-frame?", "1, 2, 3, 4, 5!", "Five rainbow colors!", 45, 2, 0, "count-blocks", 5, 0, 5, 5, 1, 1, [4, 5, 6], 5, "explorer-2-4", "5-Frame Counting", "counting", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-1|builder-4-6", "shrine-seven-1-builder-4-6-v0", "Build Rainbow Seven", "shrine-seven-1", 7, "Rainbow Arch Shrine", "Five blue blocks welcome Two orange blocks!", "What is 5 + 2?", "5... 6, 7!", "5 + 2 = 7! Lucky Rainbow Seven!", 55, 3, 0, "combine", 5, 2, 7, 7, 1, 1, [6, 7, 8, 9], 7, "builder-4-6", "5 + 2 = 7", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-1|builder-4-6", "shrine-seven-1-builder-4-6-v1", "Four Plus Three Rainbow", "shrine-seven-1", 7, "Rainbow Arch Shrine", "Four green and Three yellow shine together!", "What is 4 + 3?", "4, 5, 6, 7!", "4 + 3 = 7! Rainbow Seven!", 55, 3, 0, "combine", 4, 3, 7, 7, 1, 1, [6, 7, 8, 9], 7, "builder-4-6", "4 + 3 = 7", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-1|builder-4-6", "shrine-seven-1-builder-4-6-v2", "Seven Plus Two", "shrine-seven-1", 7, "Rainbow Arch Shrine", "Lucky Seven rides on Two’s tandem bike!", "What is 7 + 2?", "7... 8, 9!", "7 + 2 = 9! Square Nine!", 55, 3, 0, "combine", 7, 2, 9, 9, 1, 1, [7, 8, 9, 10], 9, "builder-4-6", "Add with 7", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-1|builder-4-6", "shrine-seven-1-builder-4-6-v3", "Bond to Seven", "shrine-seven-1", 7, "Rainbow Arch Shrine", "Three yellow stars want to grow into Rainbow Seven!", "3 + ? = 7? How many more blocks make 7?", "Count on from 3 to 7: 4, 5, 6, 7 — 4 more!", "3 + 4 = 7! Rainbow bond!", 55, 3, 0, "number-bond", 3, 4, 4, 7, 1, 1, [3, 4, 5, 6], 4, "builder-4-6", "Bonds to 7", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-1|master-6-8", "shrine-seven-1-master-6-8-v0", "Double Seven Rainbow", "shrine-seven-1", 7, "Rainbow Arch Shrine", "Two Lucky Sevens form a double rainbow!", "What is 7 + 7?", "Double 7 is 10 + 4 = 14!", "7 + 7 = 14! Extreme Double Rainbow Fourteen!", 70, 4, 0, "combine", 7, 7, 14, 14, 1, 1, [12, 13, 14, 15], 14, "master-6-8", "Double Seven", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-1|master-6-8", "shrine-seven-1-master-6-8-v1", "Two-by-Seven Array", "shrine-seven-1", 7, "Rainbow Arch Shrine", "Two rows of 7 rainbow crystals glow!", "What is 2 × 7?", "7 + 7 = 14!", "2 × 7 = 14! Fourteen!", 70, 4, 0, "array-grid", 2, 7, 14, 14, 2, 7, [12, 14, 16, 18], 14, "master-6-8", "Sevens Arrays", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-1|master-6-8", "shrine-seven-1-master-6-8-v2", "Ten Plus Seven Painter", "shrine-seven-1", 7, "Rainbow Arch Shrine", "Combine 1 Ten and 7 rainbow Ones!", "What is 10 + 7?", "1 Ten and 7 Ones makes Seventeen!", "10 + 7 = 17! Artist Seventeen!", 70, 4, 0, "place-value", 10, 7, 17, 17, 1, 1, [14, 16, 17, 18], 17, "master-6-8", "Place Value 10+7", "place-value", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-1|master-6-8", "shrine-seven-1-master-6-8-v3", "Share Fourteen by Two", "shrine-seven-1", 7, "Rainbow Arch Shrine", "Share 14 rainbow gems evenly between 2 rainbow arches!", "What is 14 ÷ 2?", "7 + 7 = 14!", "14 ÷ 2 = 7! Seven in each arch!", 70, 4, 0, "fair-share", 14, 2, 7, 14, 2, 7, [5, 6, 7, 8], 7, "master-6-8", "Halving 14", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-2|explorer-2-4", "shrine-seven-2-explorer-2-4-v0", "Six Plus One Rainbow", "shrine-seven-2", 7, "Prism Bond Shrine", "Six adds one violet crown block to reach Seven!", "What is 6 + 1?", "6 and 1 more is 7!", "6 + 1 = 7!", 45, 2, 0, "combine", 6, 1, 7, 7, 1, 1, [6, 7, 8], 7, "explorer-2-4", "Make 7", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-2|explorer-2-4", "shrine-seven-2-explorer-2-4-v1", "Four, Five, Six, ...", "shrine-seven-2", 7, "Prism Bond Shrine", "Follow the rainbow colors up the arch!", "4, 5, 6, ... Which number shines at the top?", "After 6 comes 7!", "4, 5, 6, 7! Lucky Seven!", 45, 2, 0, "sequence", 6, 1, 7, 7, 1, 1, [5, 6, 7], 7, "explorer-2-4", "Counting Sequence", "patterns", [4, 5, 6, -1])
+	_p(_shrine_puzzle_bank, "shrine-seven-2|explorer-2-4", "shrine-seven-2-explorer-2-4-v2", "Five Plus One Rainbow", "shrine-seven-2", 7, "Prism Bond Shrine", "Five sky blocks welcome 1 indigo crystal!", "What is 5 + 1?", "5 and 1 more is 6!", "5 + 1 = 6! Six!", 45, 2, 0, "combine", 5, 1, 6, 6, 1, 1, [4, 5, 6], 6, "explorer-2-4", "Add 1 (+1)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-2|explorer-2-4", "shrine-seven-2-explorer-2-4-v3", "Two Needs Three for Five", "shrine-seven-2", 7, "Prism Bond Shrine", "Two blocks shine in the rainbow 5-frame!", "2 + ? = 5? How many empty spots remain?", "Count the empty slots: 3!", "2 + 3 = 5! Five!", 45, 2, 0, "number-bond", 2, 3, 3, 5, 1, 1, [2, 3, 4], 3, "explorer-2-4", "Bonds to 5", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-2|builder-4-6", "shrine-seven-2-builder-4-6-v0", "Seven Bond to Ten", "shrine-seven-2", 7, "Prism Bond Shrine", "Fill the rainbow 10-frame starting with 7 colors!", "7 + ? = 10?", "Tap the 3 empty squares after 7 to fill 10!", "7 + 3 = 10! Rainbow Bond Champion!", 55, 3, 0, "ten-frame", 7, 3, 3, 10, 2, 5, [2, 3, 4, 5], 3, "builder-4-6", "7 + 3 = 10", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-2|builder-4-6", "shrine-seven-2-builder-4-6-v1", "Three Needs Seven for Ten", "shrine-seven-2", 7, "Prism Bond Shrine", "Start with Three and fill the rainbow 10-frame!", "3 + ? = 10? How many empty spots remain?", "3 + 7 = 10!", "3 + 7 = 10! Lucky Seven fills it up!", 55, 3, 0, "ten-frame", 3, 7, 7, 10, 2, 5, [5, 6, 7, 8], 7, "builder-4-6", "3 + 7 = 10", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-2|builder-4-6", "shrine-seven-2-builder-4-6-v2", "Seven Number Bond to Ten", "shrine-seven-2", 7, "Prism Bond Shrine", "Complete the crystal prism bond to 10!", "7 + ? = 10?", "Count up from 7 to 10: 8, 9, 10 — 3!", "7 + 3 = 10! Prism glowing!", 55, 3, 0, "number-bond", 7, 3, 3, 10, 1, 1, [2, 3, 4, 5], 3, "builder-4-6", "Bonds to 10", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-2|builder-4-6", "shrine-seven-2-builder-4-6-v3", "Six Plus Three", "shrine-seven-2", 7, "Prism Bond Shrine", "Six teams up with Three under the prism!", "What is 6 + 3?", "6, 7, 8, 9!", "6 + 3 = 9! Nine!", 55, 3, 0, "combine", 6, 3, 9, 9, 1, 1, [7, 8, 9, 10], 9, "builder-4-6", "Addition within 10", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-2|master-6-8", "shrine-seven-2-master-6-8-v0", "Seven Plus Eight Bridge", "shrine-seven-2", 7, "Prism Bond Shrine", "Lucky Seven teams up with Octoblock Eight!", "What is 7 + 8?", "7 + 7 = 14, plus 1 more makes 15!", "7 + 8 = 15! Super-Hush-Five Fifteen!", 70, 4, 0, "combine", 7, 8, 15, 15, 1, 1, [13, 14, 15, 16], 15, "master-6-8", "Near-Doubles with 7", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-2|master-6-8", "shrine-seven-2-master-6-8-v1", "Seven Plus Six Bridge", "shrine-seven-2", 7, "Prism Bond Shrine", "Lucky Seven meets Dice Six!", "What is 7 + 6?", "6 + 6 = 12, plus 1 more makes 13!", "7 + 6 = 13! Thirteen!", 70, 4, 0, "combine", 7, 6, 13, 13, 1, 1, [12, 13, 14, 15], 13, "master-6-8", "Near-Doubles with 7", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-2|master-6-8", "shrine-seven-2-master-6-8-v2", "Seven Plus Five", "shrine-seven-2", 7, "Prism Bond Shrine", "Rainbow Seven invites High-Five Five!", "What is 7 + 5?", "7 + 3 = 10, plus 2 more makes 12!", "7 + 5 = 12! Twelve!", 70, 4, 0, "combine", 7, 5, 12, 12, 1, 1, [11, 12, 13, 14], 12, "master-6-8", "Make-10 Bridge", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-2|master-6-8", "shrine-seven-2-master-6-8-v3", "Seven Plus Nine", "shrine-seven-2", 7, "Prism Bond Shrine", "Seven teams up with Square Nine!", "What is 7 + 9?", "9 + 1 = 10, plus 6 left makes 16!", "7 + 9 = 16! Big Square Sixteen!", 70, 4, 0, "combine", 7, 9, 16, 16, 1, 1, [14, 15, 16, 17], 16, "master-6-8", "Make-10 Bridge", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-3|explorer-2-4", "shrine-seven-3-explorer-2-4-v0", "Six Under Seven", "shrine-seven-3", 7, "Rainbow Horizon Shrine", "Seven gently removes 1 rainbow crystal!", "What is 7 − 1?", "Step back 1 from 7: 6!", "7 − 1 = 6!", 45, 2, 0, "take-away", 7, 1, 6, 7, 1, 1, [5, 6, 7], 6, "explorer-2-4", "Subtract from 7", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-3|explorer-2-4", "shrine-seven-3-explorer-2-4-v1", "Seven Minus Two", "shrine-seven-3", 7, "Rainbow Horizon Shrine", "Two orange blocks float down from Seven!", "What is 7 − 2?", "Count back 2 from 7: 6, 5!", "7 − 2 = 5! Five!", 45, 2, 0, "take-away", 7, 2, 5, 7, 1, 1, [4, 5, 6], 5, "explorer-2-4", "Subtract from 7", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-3|explorer-2-4", "shrine-seven-3-explorer-2-4-v2", "Seven Minus Three", "shrine-seven-3", 7, "Rainbow Horizon Shrine", "Three yellow stripes wave goodbye to Seven!", "What is 7 − 3?", "3 + 4 = 7, so 7 − 3 = 4!", "7 − 3 = 4! Square Four!", 45, 2, 0, "take-away", 7, 3, 4, 7, 1, 1, [3, 4, 5], 4, "explorer-2-4", "Subtract from 7", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-3|explorer-2-4", "shrine-seven-3-explorer-2-4-v3", "Seven Minus Five", "shrine-seven-3", 7, "Rainbow Horizon Shrine", "Seven sets aside the 5 bottom rainbow blocks!", "What is 7 − 5?", "5 + 2 = 7!", "7 − 5 = 2! Two!", 45, 2, 0, "take-away", 7, 5, 2, 7, 1, 1, [1, 2, 3], 2, "explorer-2-4", "Subtract from 7", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-3|builder-4-6", "shrine-seven-3-builder-4-6-v0", "Ten Take Away Seven", "shrine-seven-3", 7, "Rainbow Horizon Shrine", "Ten lets Lucky Seven lead the rainbow parade!", "What is 10 − 7?", "7 + 3 = 10, so 10 − 7 leaves 3!", "10 − 7 = 3! Three pops out!", 55, 3, 0, "take-away", 10, 7, 3, 10, 1, 1, [2, 3, 4, 5], 3, "builder-4-6", "Subtract 7 (−7)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-3|builder-4-6", "shrine-seven-3-builder-4-6-v1", "Nine Take Away Seven", "shrine-seven-3", 7, "Rainbow Horizon Shrine", "Nine gives 7 blocks to Lucky Seven!", "What is 9 − 7?", "7 + 2 = 9!", "9 − 7 = 2! Two left!", 55, 3, 0, "take-away", 9, 7, 2, 9, 1, 1, [1, 2, 3, 4], 2, "builder-4-6", "Subtract 7 (−7)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-3|builder-4-6", "shrine-seven-3-builder-4-6-v2", "Eight Take Away Seven", "shrine-seven-3", 7, "Rainbow Horizon Shrine", "Octoblock Eight lends 7 blocks to Seven!", "What is 8 − 7?", "7 and 1 make 8!", "8 − 7 = 1! Only One left!", 55, 3, 0, "take-away", 8, 7, 1, 8, 1, 1, [1, 2, 3, 4], 1, "builder-4-6", "Subtract 7 (−7)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-3|builder-4-6", "shrine-seven-3-builder-4-6-v3", "Ten Take Away Three", "shrine-seven-3", 7, "Rainbow Horizon Shrine", "Ten removes 3 blocks to reveal Lucky Seven!", "What is 10 − 3?", "7 + 3 = 10!", "10 − 3 = 7! Lucky Seven!", 55, 3, 0, "take-away", 10, 3, 7, 10, 1, 1, [5, 6, 7, 8], 7, "builder-4-6", "Subtract 3 (−3)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-3|master-6-8", "shrine-seven-3-master-6-8-v0", "Seventeen Minus Seven", "shrine-seven-3", 7, "Rainbow Horizon Shrine", "Artistic Seventeen paints with a Ten and a Seven!", "What is 17 − 7?", "Take away the 7 Ones from 10 + 7 -> just 10 left!", "17 − 7 = 10! Clean Place-Value Ten!", 70, 4, 0, "take-away", 17, 7, 10, 17, 1, 1, [7, 10, 11, 14], 10, "master-6-8", "Subtract 7 from Teen", "place-value", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-3|master-6-8", "shrine-seven-3-master-6-8-v1", "Fourteen Minus Seven", "shrine-seven-3", 7, "Rainbow Horizon Shrine", "Extreme Fourteen splits in half!", "What is 14 − 7?", "7 + 7 = 14!", "14 − 7 = 7! Half of 14 is Seven!", 70, 4, 0, "take-away", 14, 7, 7, 14, 1, 1, [6, 7, 8, 9], 7, "master-6-8", "Halving 14", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-3|master-6-8", "shrine-seven-3-master-6-8-v2", "Seventeen Minus Ten", "shrine-seven-3", 7, "Rainbow Horizon Shrine", "Seventeen takes off the full Ten-block!", "What is 17 − 10?", "10 + 7 − 10 leaves 7 Ones!", "17 − 10 = 7! Lucky Seven!", 70, 4, 0, "take-away", 17, 10, 7, 17, 1, 1, [6, 7, 8, 10], 7, "master-6-8", "Subtract 10 from Teen", "place-value", [])
+	_p(_shrine_puzzle_bank, "shrine-seven-3|master-6-8", "shrine-seven-3-master-6-8-v3", "Fifteen Minus Seven", "shrine-seven-3", 7, "Rainbow Horizon Shrine", "Fifteen shares 7 rainbow blocks!", "What is 15 − 7?", "7 + 8 = 15, so 15 − 7 = 8!", "15 − 7 = 8! Octoblock Eight!", 70, 4, 0, "take-away", 15, 7, 8, 15, 1, 1, [7, 8, 9, 10], 8, "master-6-8", "Subtract 7 (−7)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-1|explorer-2-4", "shrine-ten-1-explorer-2-4-v0", "Count All Ten!", "shrine-ten-1", 10, "Ten-Frame Fuel Shrine", "Ten fuels up her shiny red-bordered space rocket!", "Ten has 5 fuel blocks loaded. How many more make 10? 5 + ? = 10", "Tap the empty spots to fill 10: 1, 2, 3, 4, 5!", "5 + 5 = 10! Rocket ready!", 45, 2, 0, "ten-frame", 5, 5, 5, 10, 2, 5, [3, 4, 5], 5, "explorer-2-4", "Make 10 Fuel", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-1|explorer-2-4", "shrine-ten-1-explorer-2-4-v1", "Nine Fuel Cells + One", "shrine-ten-1", 10, "Ten-Frame Fuel Shrine", "Nine fuel cells sit in the rocket bay!", "9 + ? = 10? How many more make 10?", "Just 1 empty slot left!", "9 + 1 = 10! Blast off!", 45, 2, 0, "ten-frame", 9, 1, 1, 10, 2, 5, [1, 2, 3], 1, "explorer-2-4", "Make 10 Fuel", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-1|explorer-2-4", "shrine-ten-1-explorer-2-4-v2", "Count the Rocket Five-Frame", "shrine-ten-1", 10, "Ten-Frame Fuel Shrine", "Count the glowing white-and-red fuel cells!", "How many fuel blocks are inside the 5-frame?", "Count 1, 2, 3, 4, 5!", "Five fuel blocks!", 45, 2, 0, "count-blocks", 5, 0, 5, 5, 1, 1, [3, 4, 5], 5, "explorer-2-4", "5-Frame Counting", "counting", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-1|explorer-2-4", "shrine-ten-1-explorer-2-4-v3", "Rocket Two-by-Five", "shrine-ten-1", 10, "Ten-Frame Fuel Shrine", "Ten stands like a tall 2-by-5 rocket!", "2 rows of 5 fuel cells — how many in all? 2 × 5 = ?", "5 + 5 = 10!", "2 × 5 = 10! Rocket Ten!", 45, 2, 0, "array-grid", 2, 5, 10, 10, 2, 5, [8, 9, 10], 10, "explorer-2-4", "Make 10", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-1|builder-4-6", "shrine-ten-1-builder-4-6-v0", "Seven Needs Three for Ten", "shrine-ten-1", 10, "Ten-Frame Fuel Shrine", "Load the last fuel cells into Ten’s Rocket!", "7 + ? = 10?", "Count the empty slots: 1, 2, 3!", "7 + 3 = 10! Fuel tanks full!", 55, 3, 0, "ten-frame", 7, 3, 3, 10, 2, 5, [2, 3, 4, 5], 3, "builder-4-6", "Bonds to 10", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-1|builder-4-6", "shrine-ten-1-builder-4-6-v1", "Six Needs Four for Ten", "shrine-ten-1", 10, "Ten-Frame Fuel Shrine", "Fuel bay #2 already holds 6 rocket blocks!", "6 + ? = 10?", "Count the empty squares: 4!", "6 + 4 = 10! Ready for launch!", 55, 3, 0, "ten-frame", 6, 4, 4, 10, 2, 5, [3, 4, 5, 6], 4, "builder-4-6", "Bonds to 10", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-1|builder-4-6", "shrine-ten-1-builder-4-6-v2", "Four Needs Six for Ten", "shrine-ten-1", 10, "Ten-Frame Fuel Shrine", "Four green blocks sit in the launch 10-frame!", "4 + ? = 10?", "4 + 6 = 10!", "4 + 6 = 10! Full power!", 55, 3, 0, "ten-frame", 4, 6, 6, 10, 2, 5, [4, 5, 6, 7], 6, "builder-4-6", "Bonds to 10", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-1|builder-4-6", "shrine-ten-1-builder-4-6-v3", "One Needs Nine for Ten", "shrine-ten-1", 10, "Ten-Frame Fuel Shrine", "Just One red block is in the 10-frame!", "1 + ? = 10?", "9 empty slots left!", "1 + 9 = 10! Rocket ready!", 55, 3, 0, "ten-frame", 1, 9, 9, 10, 2, 5, [7, 8, 9, 10], 9, "builder-4-6", "Bonds to 10", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-1|master-6-8", "shrine-ten-1-master-6-8-v0", "Two Tens Make Twenty!", "shrine-ten-1", 10, "Ten-Frame Fuel Shrine", "Twin Rockets of 10 ignite side by side!", "What is 10 + 10?", "2 Tens and 0 Ones makes 20!", "10 + 10 = 20! Twenty liftoff!", 70, 4, 0, "combine", 10, 10, 20, 20, 1, 1, [15, 18, 20, 22], 20, "master-6-8", "Two Tens = 20", "place-value", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-1|master-6-8", "shrine-ten-1-master-6-8-v1", "Ten Plus Eight Thrusters", "shrine-ten-1", 10, "Ten-Frame Fuel Shrine", "Dock 1 Ten with 8 speedy Ones!", "What is 10 + 8?", "1 Ten and 8 Ones = 18!", "10 + 8 = 18! Super Speedy Eighteen!", 70, 4, 0, "place-value", 10, 8, 18, 18, 1, 1, [16, 17, 18, 20], 18, "master-6-8", "Place Value 10+8", "place-value", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-1|master-6-8", "shrine-ten-1-master-6-8-v2", "Fourteen Needs Six for Twenty", "shrine-ten-1", 10, "Ten-Frame Fuel Shrine", "Fill the twin 10-frame rocket bay to 20!", "14 blocks are loaded. How many more make 20? 14 + ? = 20", "4 + 6 = 10, so 14 + 6 = 20!", "14 + 6 = 20! Twenty liftoff!", 70, 4, 0, "number-bond", 14, 6, 6, 20, 1, 1, [4, 5, 6, 8], 6, "master-6-8", "Bonds to 20", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-1|master-6-8", "shrine-ten-1-master-6-8-v3", "Ten Rows of Two", "shrine-ten-1", 10, "Ten-Frame Fuel Shrine", "Look at Ten’s tall 10-row rocket gantry!", "10 rows of 2 thrusters — what is 10 × 2?", "Count by 2s ten times: 20!", "10 × 2 = 20! Two-Tens Tango!", 70, 4, 0, "array-grid", 10, 2, 20, 20, 10, 2, [12, 16, 20, 22], 20, "master-6-8", "Tens Arrays", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-2|explorer-2-4", "shrine-ten-2-explorer-2-4-v0", "Nine Plus One Rocket", "shrine-ten-2", 10, "Rocket Gantry Shrine", "Nine sneezes right up to launch pad 10 with One’s help!", "What is 9 + 1?", "9... one more makes 10!", "9 + 1 = 10! Blast off!", 45, 2, 0, "combine", 9, 1, 10, 10, 1, 1, [8, 9, 10], 10, "explorer-2-4", "9 + 1 = 10", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-2|explorer-2-4", "shrine-ten-2-explorer-2-4-v1", "Five Plus Five Launch", "shrine-ten-2", 10, "Rocket Gantry Shrine", "Two Fives ignite the space gantry!", "What is 5 + 5?", "5 and 5 make 10!", "5 + 5 = 10! Liftoff!", 45, 2, 0, "combine", 5, 5, 10, 10, 1, 1, [8, 9, 10], 10, "explorer-2-4", "5 + 5 = 10", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-2|explorer-2-4", "shrine-ten-2-explorer-2-4-v2", "Countdown 5-4-3-2...", "shrine-ten-2", 10, "Rocket Gantry Shrine", "Count down the final rocket seconds!", "5, 4, 3, ... What comes next?", "Count down: 5, 4, 3, 2!", "Two! Almost blastoff!", 45, 2, 0, "sequence", 3, 1, 2, 2, 1, 1, [1, 2, 3], 2, "explorer-2-4", "Countdown Pattern", "patterns", [5, 4, 3, -1])
+	_p(_shrine_puzzle_bank, "shrine-ten-2|explorer-2-4", "shrine-ten-2-explorer-2-4-v3", "Ten Minus Two", "shrine-ten-2", 10, "Rocket Gantry Shrine", "Ten stages 2 small fin blocks off the nose cone!", "What is 10 − 2?", "8 + 2 = 10!", "10 − 2 = 8! Octoblock!", 45, 2, 0, "take-away", 10, 2, 8, 10, 1, 1, [7, 8, 9], 8, "explorer-2-4", "Subtract from 10", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-2|builder-4-6", "shrine-ten-2-builder-4-6-v0", "Countdown Subtract!", "shrine-ten-2", 10, "Rocket Gantry Shrine", "Ten stages a rocket booster separation!", "What is 10 − 4?", "6 + 4 = 10, so 10 − 4 = 6!", "10 − 4 = 6! Smooth stage separation!", 55, 3, 0, "take-away", 10, 4, 6, 10, 1, 1, [4, 5, 6, 7], 6, "builder-4-6", "Subtract from 10", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-2|builder-4-6", "shrine-ten-2-builder-4-6-v1", "Ten Minus Six", "shrine-ten-2", 10, "Rocket Gantry Shrine", "Ten detaches 6 purple stage pods!", "What is 10 − 6?", "6 + 4 = 10!", "10 − 6 = 4! Four!", 55, 3, 0, "take-away", 10, 6, 4, 10, 1, 1, [3, 4, 5, 6], 4, "builder-4-6", "Subtract from 10", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-2|builder-4-6", "shrine-ten-2-builder-4-6-v2", "Ten Minus Five", "shrine-ten-2", 10, "Rocket Gantry Shrine", "Ten splits cleanly in two!", "What is 10 − 5?", "Half of 10 is 5!", "10 − 5 = 5! High five!", 55, 3, 0, "take-away", 10, 5, 5, 10, 1, 1, [4, 5, 6, 7], 5, "builder-4-6", "Subtract from 10", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-2|builder-4-6", "shrine-ten-2-builder-4-6-v3", "Three Needs Seven Rocket", "shrine-ten-2", 10, "Rocket Gantry Shrine", "Complete the rocket bond to 10!", "3 + ? = 10?", "3 + 7 = 10!", "3 + 7 = 10! Blast off!", 55, 3, 0, "number-bond", 3, 7, 7, 10, 1, 1, [6, 7, 8, 9], 7, "builder-4-6", "Bonds to 10", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-2|master-6-8", "shrine-ten-2-master-6-8-v0", "Ten + Six Place Value", "shrine-ten-2", 10, "Rocket Gantry Shrine", "Dock 1 Ten with 6 yellow-indigo cargo blocks!", "What number is 10 + 6?", "1 Ten and 6 Ones makes Sixteen (16)!", "10 + 6 = 16! Square Sixteen aboard!", 70, 4, 0, "place-value", 10, 6, 16, 16, 1, 1, [14, 15, 16, 17], 16, "master-6-8", "Place Value 10+6", "place-value", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-2|master-6-8", "shrine-ten-2-master-6-8-v1", "Ten + Three Place Value", "shrine-ten-2", 10, "Rocket Gantry Shrine", "Dock 1 Ten with 3 juggling cargo blocks!", "What number is 10 + 3?", "1 Ten and 3 Ones makes Thirteen (13)!", "10 + 3 = 13! Thirteen!", 70, 4, 0, "place-value", 10, 3, 13, 13, 1, 1, [11, 12, 13, 14], 13, "master-6-8", "Place Value 10+3", "place-value", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-2|master-6-8", "shrine-ten-2-master-6-8-v2", "Eighteen Minus Ten", "shrine-ten-2", 10, "Rocket Gantry Shrine", "Launch 1 Ten off from Eighteen!", "What is 18 − 10?", "Take away 1 Ten from 10 + 8 -> 8 Ones left!", "18 − 10 = 8! Octoblock Eight!", 70, 4, 0, "take-away", 18, 10, 8, 18, 1, 1, [6, 8, 9, 10], 8, "master-6-8", "Subtract 10 from Teen", "place-value", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-2|master-6-8", "shrine-ten-2-master-6-8-v3", "Ten + Nine Place Value", "shrine-ten-2", 10, "Rocket Gantry Shrine", "Dock 1 Ten with 9 grey square blocks!", "What number is 10 + 9?", "One less than 20 is 19!", "10 + 9 = 19! Crazy-Shapes Nineteen!", 70, 4, 0, "place-value", 10, 9, 19, 19, 1, 1, [17, 18, 19, 20], 19, "master-6-8", "Place Value 10+9", "place-value", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-3|explorer-2-4", "shrine-ten-3-explorer-2-4-v0", "Ten Countdown 10, 9, 8...", "shrine-ten-3", 10, "Twin Rocket Share Shrine", "Check the launch bay 10-frame! 8 boosters are lit.", "8 + ? = 10? How many more boosters do we need?", "Count the empty slots: 9, 10 — that is 2!", "8 + 2 = 10! Engines roaring!", 45, 2, 0, "ten-frame", 8, 2, 2, 10, 2, 5, [1, 2, 3], 2, "explorer-2-4", "8 + 2 = 10", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-3|explorer-2-4", "shrine-ten-3-explorer-2-4-v1", "Share Ten in Two Rockets", "shrine-ten-3", 10, "Twin Rocket Share Shrine", "Split 10 fuel blocks evenly between 2 twin shuttles!", "What is 10 ÷ 2?", "5 + 5 = 10!", "10 ÷ 2 = 5! Five in each shuttle!", 45, 2, 0, "fair-share", 10, 2, 5, 10, 2, 5, [4, 5, 6], 5, "explorer-2-4", "Halving 10", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-3|explorer-2-4", "shrine-ten-3-explorer-2-4-v2", "Eight Plus Two", "shrine-ten-3", 10, "Twin Rocket Share Shrine", "Eight and Two team up on the rocket pad!", "What is 8 + 2?", "8... 9, 10!", "8 + 2 = 10! Blast off!", 45, 2, 0, "combine", 8, 2, 10, 10, 1, 1, [8, 9, 10], 10, "explorer-2-4", "8 + 2 = 10", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-3|explorer-2-4", "shrine-ten-3-explorer-2-4-v3", "Ten Minus Nine", "shrine-ten-3", 10, "Twin Rocket Share Shrine", "Nine blocks launch off, leaving how many on Ten?", "What is 10 − 9?", "9 + 1 = 10!", "10 − 9 = 1! Just One left!", 45, 2, 0, "take-away", 10, 9, 1, 10, 1, 1, [1, 2, 3], 1, "explorer-2-4", "Subtract from 10", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-3|builder-4-6", "shrine-ten-3-builder-4-6-v0", "Ten Minus Three", "shrine-ten-3", 10, "Twin Rocket Share Shrine", "Ten shares 3 fuel pods with Juggler Three!", "What is 10 − 3?", "Count back 3 from 10: 9, 8, 7!", "10 − 3 = 7! Rainbow booster!", 55, 3, 0, "take-away", 10, 3, 7, 10, 1, 1, [6, 7, 8, 9], 7, "builder-4-6", "Subtract from 10", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-3|builder-4-6", "shrine-ten-3-builder-4-6-v1", "Eight Plus Two Bond", "shrine-ten-3", 10, "Twin Rocket Share Shrine", "Complete the rocket bond from 8 to 10!", "8 + ? = 10?", "8, 9, 10 — 2 more!", "8 + 2 = 10! Full rocket!", 55, 3, 0, "number-bond", 8, 2, 2, 10, 1, 1, [1, 2, 3, 4], 2, "builder-4-6", "8 + 2 = 10", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-3|builder-4-6", "shrine-ten-3-builder-4-6-v2", "Share Ten Into Five Pods", "shrine-ten-3", 10, "Twin Rocket Share Shrine", "Split 10 fuel crystals evenly into 5 pods!", "What is 10 ÷ 5?", "5 × 2 = 10!", "10 ÷ 5 = 2! Two in every pod!", 55, 3, 0, "fair-share", 10, 5, 2, 10, 5, 2, [1, 2, 3, 5], 2, "builder-4-6", "Divide 10 by 5", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-3|builder-4-6", "shrine-ten-3-builder-4-6-v3", "Ten Minus Eight", "shrine-ten-3", 10, "Twin Rocket Share Shrine", "Octoblock Eight borrows 8 cells from Ten!", "What is 10 − 8?", "8 + 2 = 10!", "10 − 8 = 2! Two left!", 55, 3, 0, "take-away", 10, 8, 2, 10, 1, 1, [1, 2, 3, 4], 2, "builder-4-6", "Subtract from 10", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-3|master-6-8", "shrine-ten-3-master-6-8-v0", "Share 20 Between Two Rockets", "shrine-ten-3", 10, "Twin Rocket Share Shrine", "Split 20 star fuel cells evenly into 2 twin rockets!", "What is 20 ÷ 2?", "Half of 20 is 1 Ten = 10 in each rocket!", "20 ÷ 2 = 10! Both rockets loaded!", 70, 4, 0, "fair-share", 20, 2, 10, 20, 2, 10, [5, 8, 10, 12], 10, "master-6-8", "Fair-Share Tens", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-3|master-6-8", "shrine-ten-3-master-6-8-v1", "Share 20 Across Four Rockets", "shrine-ten-3", 10, "Twin Rocket Share Shrine", "Divide 20 rocket stars equally across 4 ships!", "What is 20 ÷ 4?", "4 × 5 = 20!", "20 ÷ 4 = 5! Five stars per ship!", 70, 4, 0, "fair-share", 20, 4, 5, 20, 4, 5, [4, 5, 6, 10], 5, "master-6-8", "Divide 20 by 4", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-3|master-6-8", "shrine-ten-3-master-6-8-v2", "Share 20 Across Five Rockets", "shrine-ten-3", 10, "Twin Rocket Share Shrine", "Five mini-shuttles share 20 fuel blocks evenly!", "What is 20 ÷ 5?", "5 × 4 = 20!", "20 ÷ 5 = 4! Four blocks in each shuttle!", 70, 4, 0, "fair-share", 20, 5, 4, 20, 5, 4, [3, 4, 5, 6], 4, "master-6-8", "Divide 20 by 5", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-ten-3|master-6-8", "shrine-ten-3-master-6-8-v3", "Two-by-Ten Fuel Array", "shrine-ten-3", 10, "Twin Rocket Share Shrine", "Two rows of 10 launch batteries line the bay!", "What is 2 × 10?", "10 + 10 = 20!", "2 × 10 = 20! Twenty ready!", 70, 4, 0, "array-grid", 2, 10, 20, 20, 2, 10, [12, 16, 20, 24], 20, "master-6-8", "Multiply by 10", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-1|explorer-2-4", "shrine-twelve-1-explorer-2-4-v0", "Six + Six Garden", "shrine-twelve-1", 12, "Rectangle Array Shrine", "Twelve shows how small doubles bloom together!", "Count 3 blocks + 3 blocks in this garden bed! What is 3 + 3?", "Count both threes: 1, 2, 3, 4, 5, 6!", "3 + 3 = 6! Halfway to Twelve!", 45, 2, 0, "combine", 3, 3, 6, 6, 1, 1, [5, 6, 7], 6, "explorer-2-4", "Doubles for Gardens", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-1|explorer-2-4", "shrine-twelve-1-explorer-2-4-v1", "Two Rows of Three Blooms", "shrine-twelve-1", 12, "Rectangle Array Shrine", "Look at 2 neat rows of 3 garden flowers!", "What is 2 × 3?", "3 + 3 = 6!", "2 × 3 = 6! Super mini rectangle!", 45, 2, 0, "array-grid", 2, 3, 6, 6, 2, 3, [4, 5, 6], 6, "explorer-2-4", "2×3 Rectangle", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-1|explorer-2-4", "shrine-twelve-1-explorer-2-4-v2", "Two Rows of Four Blooms", "shrine-twelve-1", 12, "Rectangle Array Shrine", "Look at 2 rows of 4 green garden tiles!", "What is 2 × 4?", "4 + 4 = 8!", "2 × 4 = 8! Eight blooms!", 45, 2, 0, "array-grid", 2, 4, 8, 8, 2, 4, [6, 8, 10], 8, "explorer-2-4", "2×4 Rectangle", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-1|explorer-2-4", "shrine-twelve-1-explorer-2-4-v3", "Three Rows of Two Blooms", "shrine-twelve-1", 12, "Rectangle Array Shrine", "Three rows of 2 sunny orange petals!", "What is 3 × 2?", "2 + 2 + 2 = 6!", "3 × 2 = 6! Six!", 45, 2, 0, "array-grid", 3, 2, 6, 6, 3, 2, [4, 5, 6], 6, "explorer-2-4", "3×2 Rectangle", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-1|builder-4-6", "shrine-twelve-1-builder-4-6-v0", "Twelve 3×4 Super Array", "shrine-twelve-1", 12, "Rectangle Array Shrine", "Twelve arranges 3 neat rows of 4 flower tiles!", "How many flower blocks are in 3 rows of 4? 3 × 4 = ?", "Count by 4s three times: 4, 8, 12!", "3 × 4 = 12! I am a Super Rectangle!", 60, 3, 0, "array-grid", 3, 4, 12, 12, 3, 4, [8, 10, 12, 16], 12, "builder-4-6", "Super Rectangle 3×4", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-1|builder-4-6", "shrine-twelve-1-builder-4-6-v1", "Twelve 4×3 Super Array", "shrine-twelve-1", 12, "Rectangle Array Shrine", "Flip the Super Rectangle sideways: 4 rows of 3!", "What is 4 × 3?", "Count by 3s four times: 3, 6, 9, 12!", "4 × 3 = 12! Still Super Rectangle Twelve!", 60, 3, 0, "array-grid", 4, 3, 12, 12, 4, 3, [8, 10, 12, 15], 12, "builder-4-6", "Super Rectangle 4×3", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-1|builder-4-6", "shrine-twelve-1-builder-4-6-v2", "Six Plus Six Garden", "shrine-twelve-1", 12, "Rectangle Array Shrine", "Two Sixes grow side by side into Twelve!", "What is 6 + 6?", "6 + 6 = 12!", "6 + 6 = 12! Twelve!", 60, 3, 0, "combine", 6, 6, 12, 12, 1, 1, [10, 11, 12, 14], 12, "builder-4-6", "Double Six", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-1|builder-4-6", "shrine-twelve-1-builder-4-6-v3", "Two Rows of Five Blooms", "shrine-twelve-1", 12, "Rectangle Array Shrine", "Check out 2 rows of 5 orange flower beds!", "What is 2 × 5?", "5 + 5 = 10!", "2 × 5 = 10! Ten blooms!", 60, 3, 0, "array-grid", 2, 5, 10, 10, 2, 5, [8, 10, 12, 15], 10, "builder-4-6", "2×5 Rectangle", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-1|master-6-8", "shrine-twelve-1-master-6-8-v0", "Two By Six Gardens", "shrine-twelve-1", 12, "Rectangle Array Shrine", "Reshape Twelve’s 12 flowers into 2 tall rows of 6!", "What is 2 × 6?", "Same Super Rectangle 12 arranged as 2 × 6!", "2 × 6 = 12! Ray-tastic rectangle!", 70, 4, 0, "array-grid", 2, 6, 12, 12, 2, 6, [10, 12, 14, 16], 12, "master-6-8", "Super Rectangle 2×6", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-1|master-6-8", "shrine-twelve-1-master-6-8-v1", "Missing Column of Twelve", "shrine-twelve-1", 12, "Rectangle Array Shrine", "Twelve flowers stand in 3 equal garden rows!", "12 = 3 × ? How many columns wide is each row?", "Count by 3s to 12: 3, 6, 9, 12 — 4 columns!", "12 = 3 × 4! Super Rectangle factor!", 70, 4, 0, "array-grid", 3, 4, 4, 12, 3, 4, [2, 3, 4, 6], 4, "master-6-8", "Factor Pairs of 12", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-1|master-6-8", "shrine-twelve-1-master-6-8-v2", "Six Rows of Two", "shrine-twelve-1", 12, "Rectangle Array Shrine", "Twelve stands tall in 6 narrow rows of 2!", "What is 6 × 2?", "Count by 2s six times: 2, 4, 6, 8, 10, 12!", "6 × 2 = 12! Super Rectangle!", 70, 4, 0, "array-grid", 6, 2, 12, 12, 6, 2, [8, 10, 12, 14], 12, "master-6-8", "Super Rectangle 6×2", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-1|master-6-8", "shrine-twelve-1-master-6-8-v3", "Two-Row Factor of Twelve", "shrine-twelve-1", 12, "Rectangle Array Shrine", "Reshape 12 blooms into 2 long beds!", "12 = 2 × ? How many blooms in each row?", "Half of 12 is 6!", "12 = 2 × 6! Six per row!", 70, 4, 0, "array-grid", 2, 6, 6, 12, 2, 6, [3, 4, 6, 8], 6, "master-6-8", "Factor Pairs of 12", "multiplication-arrays", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-2|explorer-2-4", "shrine-twelve-2-explorer-2-4-v0", "Add Two More!", "shrine-twelve-2", 12, "Ten-and-Two Sun Shrine", "Start with 4 blocks and grow 2 more flower buds!", "What is 4 + 2?", "Count up 2 from 4: 5, 6!", "4 + 2 = 6!", 45, 2, 0, "combine", 4, 2, 6, 6, 1, 1, [5, 6, 7], 6, "explorer-2-4", "Add 2 (+2)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-2|explorer-2-4", "shrine-twelve-2-explorer-2-4-v1", "Two Plus Two Garden", "shrine-twelve-2", 12, "Ten-and-Two Sun Shrine", "Two buds bloom beside Two more!", "What is 2 + 2?", "2 and 2 make 4!", "2 + 2 = 4! Four!", 45, 2, 0, "combine", 2, 2, 4, 4, 1, 1, [3, 4, 5], 4, "explorer-2-4", "Add 2 (+2)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-2|explorer-2-4", "shrine-twelve-2-explorer-2-4-v2", "Three Plus Two Buds", "shrine-twelve-2", 12, "Ten-and-Two Sun Shrine", "Three adds 2 bright garden leaves!", "What is 3 + 2?", "3... 4, 5!", "3 + 2 = 5! Five!", 45, 2, 0, "combine", 3, 2, 5, 5, 1, 1, [4, 5, 6], 5, "explorer-2-4", "Add 2 (+2)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-2|explorer-2-4", "shrine-twelve-2-explorer-2-4-v3", "Five Plus Two Flowers", "shrine-twelve-2", 12, "Ten-and-Two Sun Shrine", "Five joins Two in the sunny patch!", "What is 5 + 2?", "5... 6, 7!", "5 + 2 = 7! Seven!", 45, 2, 0, "combine", 5, 2, 7, 7, 1, 1, [5, 6, 7], 7, "explorer-2-4", "Add 2 (+2)", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-2|builder-4-6", "shrine-twelve-2-builder-4-6-v0", "Ten + Two Makes Twelve", "shrine-twelve-2", 12, "Ten-and-Two Sun Shrine", "Twelve is built from 1 Ten and 2 shiny orange Ones!", "What is 10 + 2?", "1 Ten and 2 Ones = 12!", "10 + 2 = 12! Super Rectangle Twelve!", 60, 3, 0, "place-value", 10, 2, 12, 12, 1, 1, [10, 11, 12, 14], 12, "builder-4-6", "10 + 2 = 12", "place-value", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-2|builder-4-6", "shrine-twelve-2-builder-4-6-v1", "Eight Plus Four Garden", "shrine-twelve-2", 12, "Ten-and-Two Sun Shrine", "Eight welcomes Four into the garden conservatory!", "What is 8 + 4?", "8 + 2 = 10, plus 2 more makes 12!", "8 + 4 = 12! Twelve!", 60, 3, 0, "combine", 8, 4, 12, 12, 1, 1, [10, 11, 12, 14], 12, "builder-4-6", "Make 12", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-2|builder-4-6", "shrine-twelve-2-builder-4-6-v2", "Nine Plus Three Garden", "shrine-twelve-2", 12, "Ten-and-Two Sun Shrine", "Nine teams up with Three under the sun!", "What is 9 + 3?", "9 + 1 = 10, plus 2 more makes 12!", "9 + 3 = 12! Super Rectangle!", 60, 3, 0, "combine", 9, 3, 12, 12, 1, 1, [10, 11, 12, 13], 12, "builder-4-6", "Make 12", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-2|builder-4-6", "shrine-twelve-2-builder-4-6-v3", "Twelve Minus Two", "shrine-twelve-2", 12, "Ten-and-Two Sun Shrine", "Twelve removes her 2 orange Ones!", "What is 12 − 2?", "10 + 2 − 2 = 10!", "12 − 2 = 10! Rocket Ten!", 60, 3, 0, "take-away", 12, 2, 10, 12, 1, 1, [8, 9, 10, 11], 10, "builder-4-6", "Subtract 2 (−2)", "place-value", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-2|master-6-8", "shrine-twelve-2-master-6-8-v0", "Twelve Minus Five", "shrine-twelve-2", 12, "Ten-and-Two Sun Shrine", "Twelve sends 5 flower petals floating over the brook!", "What is 12 − 5?", "12 − 2 = 10, then 10 − 3 = 7!", "12 − 5 = 7! Seven blooms in the sun!", 70, 4, 0, "take-away", 12, 5, 7, 12, 1, 1, [6, 7, 8, 9], 7, "master-6-8", "Subtract from 12", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-2|master-6-8", "shrine-twelve-2-master-6-8-v1", "Twelve Minus Three", "shrine-twelve-2", 12, "Ten-and-Two Sun Shrine", "Twelve passes 3 petals to Three!", "What is 12 − 3?", "9 + 3 = 12!", "12 − 3 = 9! Nine!", 70, 4, 0, "take-away", 12, 3, 9, 12, 1, 1, [8, 9, 10, 11], 9, "master-6-8", "Subtract from 12", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-2|master-6-8", "shrine-twelve-2-master-6-8-v2", "Twelve Minus Four", "shrine-twelve-2", 12, "Ten-and-Two Sun Shrine", "Twelve lends 4 blocks to Square Four!", "What is 12 − 4?", "8 + 4 = 12!", "12 − 4 = 8! Octoblock!", 70, 4, 0, "take-away", 12, 4, 8, 12, 1, 1, [6, 7, 8, 9], 8, "master-6-8", "Subtract from 12", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-2|master-6-8", "shrine-twelve-2-master-6-8-v3", "Twelve Plus Six", "shrine-twelve-2", 12, "Ten-and-Two Sun Shrine", "Twelve welcomes Dice Six into the sun shrine!", "What is 12 + 6?", "10 + 2 + 6 = 18!", "12 + 6 = 18! Super Speedy Eighteen!", 70, 4, 0, "combine", 12, 6, 18, 18, 1, 1, [16, 17, 18, 20], 18, "master-6-8", "Addition to 20", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-3|explorer-2-4", "shrine-twelve-3-explorer-2-4-v0", "Grow to Twelve Pattern", "shrine-twelve-3", 12, "Four-Bed Garden Shrine", "Step up the sunny garden tiles by +2s!", "What comes next: 2, 4, 6, ... ?", "Count by 2s: 2, 4, 6, 8!", "2, 4, 6, 8! Octoblock garden!", 45, 2, 0, "sequence", 6, 2, 8, 8, 1, 1, [7, 8, 9], 8, "explorer-2-4", "Skip Count by 2s", "patterns", [2, 4, 6, -1])
+	_p(_shrine_puzzle_bank, "shrine-twelve-3|explorer-2-4", "shrine-twelve-3-explorer-2-4-v1", "Share Four in Two Beds", "shrine-twelve-3", 12, "Four-Bed Garden Shrine", "Plant 4 blooms evenly across 2 garden beds!", "What is 4 ÷ 2?", "2 + 2 = 4!", "4 ÷ 2 = 2! Two in each bed!", 45, 2, 0, "fair-share", 4, 2, 2, 4, 2, 2, [1, 2, 3], 2, "explorer-2-4", "Fair Share", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-3|explorer-2-4", "shrine-twelve-3-explorer-2-4-v2", "Skip Two More", "shrine-twelve-3", 12, "Four-Bed Garden Shrine", "Hop across the +2 garden stones!", "2, 4, ... Which tile hops next?", "4 + 2 = 6!", "2, 4, 6! Six!", 45, 2, 0, "sequence", 4, 2, 6, 6, 1, 1, [5, 6, 7], 6, "explorer-2-4", "Skip Count by 2s", "patterns", [2, 4, -1])
+	_p(_shrine_puzzle_bank, "shrine-twelve-3|explorer-2-4", "shrine-twelve-3-explorer-2-4-v3", "Share Six in Three Beds", "shrine-twelve-3", 12, "Four-Bed Garden Shrine", "Plant 6 seeds evenly into 3 flower pots!", "What is 6 ÷ 3?", "2 in every pot makes 6!", "6 ÷ 3 = 2! Two in each pot!", 45, 2, 0, "fair-share", 6, 3, 2, 6, 3, 2, [1, 2, 3], 2, "explorer-2-4", "Fair Share", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-3|builder-4-6", "shrine-twelve-3-builder-4-6-v0", "Half of Twelve", "shrine-twelve-3", 12, "Four-Bed Garden Shrine", "Split Twelve right down the middle!", "What is 12 − 6?", "6 + 6 = 12, so half of 12 is 6!", "12 − 6 = 6! Balanced symmetry!", 60, 3, 0, "take-away", 12, 6, 6, 12, 1, 1, [4, 5, 6, 8], 6, "builder-4-6", "Half of 12", "add-sub", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-3|builder-4-6", "shrine-twelve-3-builder-4-6-v1", "Reach Twelve by Twos", "shrine-twelve-3", 12, "Four-Bed Garden Shrine", "Keep skipping by +2s all the way to Twelve!", "6, 8, 10, ... Which Super Rectangle blooms next?", "10 + 2 = 12!", "6, 8, 10, 12! Twelve!", 60, 3, 0, "sequence", 10, 2, 12, 12, 1, 1, [11, 12, 14, 16], 12, "builder-4-6", "Skip Count by 2s", "patterns", [6, 8, 10, -1])
+	_p(_shrine_puzzle_bank, "shrine-twelve-3|builder-4-6", "shrine-twelve-3-builder-4-6-v2", "Share Twelve in Two Beds", "shrine-twelve-3", 12, "Four-Bed Garden Shrine", "Share 12 flower seeds equally between 2 long beds!", "What is 12 ÷ 2?", "6 + 6 = 12!", "12 ÷ 2 = 6! Six in each bed!", 60, 3, 0, "fair-share", 12, 2, 6, 12, 2, 6, [4, 5, 6, 8], 6, "builder-4-6", "Half of 12", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-3|builder-4-6", "shrine-twelve-3-builder-4-6-v3", "Bond to Twelve", "shrine-twelve-3", 12, "Four-Bed Garden Shrine", "Seven blooms are planted in the 12-bed conservatory!", "7 + ? = 12? How many more make 12?", "Count on from 7 to 12: 5 more!", "7 + 5 = 12! Twelve!", 60, 3, 0, "number-bond", 7, 5, 5, 12, 1, 1, [4, 5, 6, 7], 5, "builder-4-6", "Bonds to 12", "bonds-to-10", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-3|master-6-8", "shrine-twelve-3-master-6-8-v0", "Share Twelve in 4 Beds", "shrine-twelve-3", 12, "Four-Bed Garden Shrine", "Plant all 12 flower blocks equally in 4 garden beds!", "What is 12 ÷ 4?", "4 rows of 3 make 12! Put 3 in every bed.", "12 ÷ 4 = 3! Every bed has 3 blooms!", 70, 4, 0, "fair-share", 12, 4, 3, 12, 4, 3, [2, 3, 4, 6], 3, "master-6-8", "Divide 12 by 4", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-3|master-6-8", "shrine-twelve-3-master-6-8-v1", "Share Twelve in 3 Beds", "shrine-twelve-3", 12, "Four-Bed Garden Shrine", "Divide 12 blossoms equally among 3 garden rows!", "What is 12 ÷ 3?", "3 × 4 = 12!", "12 ÷ 3 = 4! Four in every bed!", 70, 4, 0, "fair-share", 12, 3, 4, 12, 3, 4, [2, 3, 4, 6], 4, "master-6-8", "Divide 12 by 3", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-3|master-6-8", "shrine-twelve-3-master-6-8-v2", "Share Twelve in 6 Beds", "shrine-twelve-3", 12, "Four-Bed Garden Shrine", "Put an equal number of flowers into 6 mini-beds!", "What is 12 ÷ 6?", "6 × 2 = 12!", "12 ÷ 6 = 2! Two in every bed!", 70, 4, 0, "fair-share", 12, 6, 2, 12, 6, 2, [2, 3, 4, 6], 2, "master-6-8", "Divide 12 by 6", "division-fair-share", [])
+	_p(_shrine_puzzle_bank, "shrine-twelve-3|master-6-8", "shrine-twelve-3-master-6-8-v3", "Share Eighteen in 3 Beds", "shrine-twelve-3", 12, "Four-Bed Garden Shrine", "Eighteen sunflowers divide evenly across 3 big beds!", "What is 18 ÷ 3?", "3 × 6 = 18!", "18 ÷ 3 = 6! Six in every bed!", 70, 4, 0, "fair-share", 18, 3, 6, 18, 3, 6, [4, 5, 6, 9], 6, "master-6-8", "Divide 18 by 3", "division-fair-share", [])
 
-		"npc-six":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("six-2-4", "Six's Lucky Dice", "npc-six", 6, "Six",
-					"In the mix with Six! Let's roll the big purple die!",
-					"Count the white dots on this lucky die!",
-					"Three dots on the left and three on the right makes...!",
-					"Roll on! 6 dots on the die! You've got eagle eyes!",
-					45, 3, 6, "dice-dots", 6, 0, 6, 6, 3, 2, [3, 4, 5, 6], 6, lvl, "Dice Subitizing")
-			elif lvl == "master-6-8":
-				return _make_puzzle("six-6-8", "Six's Fair-Share Game", "npc-six", 6, "Six",
-					"Dice Plaza loves fair games! Let's share blocks equally!",
-					"Share 18 blocks fairly into 3 equal groups: 18 ÷ 3 = ?",
-					"What times 3 makes 18?",
-					"Fair share win! 18 ÷ 3 = 6 in every group!",
-					65, 5, 6, "fair-share", 18, 3, 6, 18, 3, 6, [4, 5, 6, 9], 6, lvl, "Fair Sharing Division")
-			return _make_puzzle("six-4-6", "Six's Dice Take-Away", "npc-six", 6, "Six",
-				"Time for a quick subtraction trick at Dice Plaza!",
-				"9 − 3 = ? How many blocks stay?",
-				"Start at 9 and count back 3: 8, 7, ...!",
-				"Spot on! 9 − 3 = 6! Lucky Six!",
-				55, 4, 6, "take-away", 9, 3, 6, 9, 1, 1, [4, 5, 6, 7], 6, lvl, "Subtraction within 10")
+func _init_realm_host_puzzles() -> void:
+	_p(_realm_host_puzzle_bank, "realm-one|explorer-2-4", "host-realm-one-explorer-2-4-v0", "Two's Meadow Pair", "host-realm-one", 2, "Two", "Welcome to Meadow Isle! I am Two, and I love matching pairs!", "One shoe plus one shoe makes how many shoes in a pair? What is 1 + 1?", "Count both shoes together: 1, then 2!", "Two! 1 + 1 = 2 — a tip-top pair of dancing shoes!", 22, 1, 2, "combine", 1, 1, 2, 2, 1, 1, [1, 2, 3], 2, "explorer-2-4", "Adding 1 + 1", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-one|explorer-2-4", "host-realm-one-explorer-2-4-v1", "Two Plus One Hop", "host-realm-one", 2, "Two", "Look at the clover patch! One more friend wants to hop with me.", "If 2 blocks are joined by 1 more block, what is 2 + 1?", "Start at 2 and count on 1 more: 3!", "Three! 2 + 1 = 3 — three happy meadow hops!", 22, 1, 0, "combine", 2, 1, 3, 3, 1, 1, [2, 3, 4], 3, "explorer-2-4", "Counting on +1", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-one|explorer-2-4", "host-realm-one-explorer-2-4-v2", "Butterfly Take-Away", "host-realm-one", 2, "Two", "Three butterflies landed on my shoes, and 1 fluttered away.", "Start with 3 blocks and take away 1. What is 3 - 1?", "Count the 2 blocks left after 1 flies away!", "Two! 3 - 1 = 2 — right back to Two!", 24, 1, 0, "take-away", 3, 1, 2, 3, 1, 1, [1, 2, 3], 2, "explorer-2-4", "Subtraction within 3", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-one|explorer-2-4", "host-realm-one-explorer-2-4-v3", "Double Two Shoes", "host-realm-one", 2, "Two", "Two pairs of shoes make a double-two team!", "Put 2 blocks together with 2 more blocks. What is 2 + 2?", "Count all 4 blocks across both pairs!", "Four! 2 + 2 = 4 — four sturdy square feet!", 24, 1, 0, "combine", 2, 2, 4, 4, 1, 1, [2, 3, 4], 4, "explorer-2-4", "Doubles to 4", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-one|builder-4-6", "host-realm-one-builder-4-6-v0", "Two and Three Picnic", "host-realm-one", 2, "Two", "Hello explorer! Let us add two picnic baskets to three baskets.", "What is 2 + 3?", "Start at 3 and count up 2 steps: 4, 5!", "Five! 2 + 3 = 5 — a high-five picnic!", 28, 1, 0, "combine", 2, 3, 5, 5, 1, 1, [4, 5, 6, 7], 5, "builder-4-6", "Addition within 10", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-one|builder-4-6", "host-realm-one-builder-4-6-v1", "Fill the Meadow Ten-Frame", "host-realm-one", 2, "Two", "I filled 2 spaces on this 10-frame. Help me fill the rest!", "2 + ___ = 10. How many empty spaces make 10?", "Count every empty cell on the 10-frame!", "Eight! 2 + 8 = 10 — a full meadow 10-frame!", 30, 1, 0, "ten-frame", 2, 8, 8, 10, 2, 5, [6, 7, 8, 9], 8, "builder-4-6", "Make 10", "bonds-to-10", [])
+	_p(_realm_host_puzzle_bank, "realm-one|builder-4-6", "host-realm-one-builder-4-6-v2", "Minus One Pair", "host-realm-one", 2, "Two", "We had 6 clover stones, and I took 2 for my dancing shoes.", "What is 6 - 2?", "Count back 2 from 6: 5, 4!", "Four! 6 - 2 = 4 — shiny clover stones left!", 28, 1, 0, "take-away", 6, 2, 4, 6, 1, 1, [3, 4, 5, 6], 4, "builder-4-6", "Subtracting 2", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-one|builder-4-6", "host-realm-one-builder-4-6-v3", "Meadow Bond to Six", "host-realm-one", 2, "Two", "Six flowers split into 4 on the left and a missing part on the right.", "4 + ___ = 6. Which missing part completes the bond to 6?", "Start at 4 and count up to 6: 5, 6 — that is 2!", "Two! 4 + 2 = 6 — the flower bond is complete!", 30, 1, 2, "number-bond", 4, 2, 2, 6, 1, 1, [1, 2, 3, 4], 2, "builder-4-6", "Number bonds to 6", "bonds-to-10", [])
+	_p(_realm_host_puzzle_bank, "realm-one|master-6-8", "host-realm-one-master-6-8-v0", "Pairs of Five Array", "host-realm-one", 2, "Two", "Let us line up 2 rows with 5 meadow stepping stones in each row!", "What is 2 × 5?", "Count by twos 5 times, or add 5 + 5!", "Ten! 2 × 5 = 10 — ten neat stepping stones!", 36, 2, 0, "array-grid", 2, 5, 10, 10, 2, 5, [8, 10, 12, 14], 10, "master-6-8", "Multiplying by 2", "multiplication-arrays", [])
+	_p(_realm_host_puzzle_bank, "realm-one|master-6-8", "host-realm-one-master-6-8-v1", "Fair Share Into Two Baskets", "host-realm-one", 2, "Two", "Twelve meadow berries need to be shared equally between 2 baskets!", "Share 12 blocks equally into 2 baskets. What is 12 ÷ 2?", "Deal 12 blocks one by one into the 2 baskets until empty!", "Six! 12 ÷ 2 = 6 berries in each basket!", 38, 2, 0, "fair-share", 12, 2, 6, 12, 2, 6, [4, 5, 6, 8], 6, "master-6-8", "Halving and division by 2", "division-fair-share", [])
+	_p(_realm_host_puzzle_bank, "realm-one|master-6-8", "host-realm-one-master-6-8-v2", "Two Groups of Seven", "host-realm-one", 2, "Two", "Double seven rainbows shine across Meadow Isle today!", "What is 2 × 7?", "Double 7 is 7 + 7!", "Fourteen! 2 × 7 = 14 — a double-rainbow wonder!", 38, 2, 0, "array-grid", 2, 7, 14, 14, 2, 7, [12, 14, 16, 18], 14, "master-6-8", "Doubling & ×2 facts", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-one|master-6-8", "host-realm-one-master-6-8-v3", "Ten Minus Two", "host-realm-one", 2, "Two", "A rocket of 10 meadow stars dropped 2 shooting stars.", "What is 10 - 2?", "Remember the bond: 2 + 8 = 10!", "Eight! 10 - 2 = 8 — eight stars glowing bright!", 36, 2, 0, "take-away", 10, 2, 8, 10, 1, 1, [6, 7, 8, 9], 8, "master-6-8", "Subtraction from 10", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-three|explorer-2-4", "host-realm-three-explorer-2-4-v0", "Two Trios Juggle", "host-realm-three", 9, "Nine", "Ta-da! Welcome to Circus Cove! I am Nine, and I love teams of 3!", "Three juggling balls plus three more make how many? What is 3 + 3?", "Count all the blocks in both groups of 3!", "Six! 3 + 3 = 6 — twice as much juggling fun!", 22, 1, 0, "combine", 3, 3, 6, 6, 1, 1, [4, 5, 6], 6, "explorer-2-4", "Doubles of 3", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-three|explorer-2-4", "host-realm-three-explorer-2-4-v1", "Building Nine!", "host-realm-three", 9, "Nine", "Six circus blocks wait on stage, and 3 more join the stack.", "What is 6 + 3?", "Start at 6 and count up 3: 7, 8, 9!", "Nine! 6 + 3 = 9 — that is me, a 3-by-3 square!", 24, 1, 9, "combine", 6, 3, 9, 9, 1, 1, [7, 8, 9], 9, "explorer-2-4", "Making 9", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-three|explorer-2-4", "host-realm-three-explorer-2-4-v2", "Circus Curtain Take-Away", "host-realm-three", 9, "Nine", "Nine balloons floated up, then 3 popped with a soft pop!", "What is 9 - 3?", "Count back 3 from 9: 8, 7, 6!", "Six! 9 - 3 = 6 balloons still floating!", 24, 1, 0, "take-away", 9, 3, 6, 9, 1, 1, [4, 5, 6], 6, "explorer-2-4", "Subtracting 3", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-three|explorer-2-4", "host-realm-three-explorer-2-4-v3", "Five and Four Acrobats", "host-realm-three", 9, "Nine", "Five acrobats on the left ring, 4 acrobats on the right ring!", "What is 5 + 4?", "Start at 5 and count 4 more: 6, 7, 8, 9!", "Nine! 5 + 4 = 9 — ready for the grand finale!", 24, 1, 9, "combine", 5, 4, 9, 9, 1, 1, [7, 8, 9], 9, "explorer-2-4", "Addition to 9", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-three|builder-4-6", "host-realm-three-builder-4-6-v0", "One Short of Ten", "host-realm-three", 9, "Nine", "I am 9, just 1 sneeze away from 10! Look at this 10-frame.", "9 + ___ = 10. How many blocks fill the last spot?", "Count the empty space left on the 10-frame!", "One! 9 + 1 = 10 — quick, hold onto your tissues!", 28, 1, 0, "ten-frame", 9, 1, 1, 10, 2, 5, [1, 2, 3, 4], 1, "builder-4-6", "Make 10 from 9", "bonds-to-10", [])
+	_p(_realm_host_puzzle_bank, "realm-three|builder-4-6", "host-realm-three-builder-4-6-v1", "Nine Split Into Parts", "host-realm-three", 9, "Nine", "My square of 9 splits into 3 on the left and a mystery partner.", "3 + ___ = 9. What is the missing part?", "Count up from 3 to 9, or think of 3 + 6!", "Six! 3 + 6 = 9 — a brilliant circus bond!", 30, 1, 0, "number-bond", 3, 6, 6, 9, 1, 1, [4, 5, 6, 7], 6, "builder-4-6", "Number bonds to 9", "bonds-to-10", [])
+	_p(_realm_host_puzzle_bank, "realm-three|builder-4-6", "host-realm-three-builder-4-6-v2", "Ten Minus One", "host-realm-three", 9, "Nine", "Ten circus hats sat on the table, and a breeze blew 1 away!", "What is 10 - 1?", "One less than 10 is right before 10!", "Nine! 10 - 1 = 9 — right back to square Nine!", 28, 1, 9, "take-away", 10, 1, 9, 10, 1, 1, [7, 8, 9, 10], 9, "builder-4-6", "One less from 10", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-three|builder-4-6", "host-realm-three-builder-4-6-v3", "Three-by-Three Square", "host-realm-three", 9, "Nine", "Look at my favorite shape: 3 rows with 3 blocks in every row!", "3 rows of 3 blocks make a square. What is 3 × 3?", "Count by threes: 3, 6, 9!", "Nine! 3 × 3 = 9 — a super-neat 3-by-3 square!", 32, 1, 9, "array-grid", 3, 3, 9, 9, 3, 3, [6, 8, 9, 12], 9, "builder-4-6", "Square of 3", "multiplication-arrays", [])
+	_p(_realm_host_puzzle_bank, "realm-three|master-6-8", "host-realm-three-master-6-8-v0", "Circus Marching Threes", "host-realm-three", 9, "Nine", "Three rows of 5 jugglers march into the big top!", "What is 3 × 5?", "Count by fives 3 times: 5, 10, 15!", "Fifteen! 3 × 5 = 15 — step-squad precision!", 36, 2, 0, "array-grid", 3, 5, 15, 15, 3, 5, [12, 14, 15, 18], 15, "master-6-8", "Multiplying 3 × 5", "multiplication-arrays", [])
+	_p(_realm_host_puzzle_bank, "realm-three|master-6-8", "host-realm-three-master-6-8-v1", "Share Eighteen Juggling Pins", "host-realm-three", 9, "Nine", "Eighteen juggling pins must be shared equally among 3 circus rings!", "Share 18 blocks into 3 equal baskets. What is 18 ÷ 3?", "Deal all 18 blocks into 3 baskets and count one basket!", "Six! 18 ÷ 3 = 6 pins in every ring!", 38, 2, 0, "fair-share", 18, 3, 6, 18, 3, 6, [5, 6, 7, 9], 6, "master-6-8", "Dividing by 3", "division-fair-share", [])
+	_p(_realm_host_puzzle_bank, "realm-three|master-6-8", "host-realm-three-master-6-8-v2", "Nine Plus Six", "host-realm-three", 9, "Nine", "Nine circus rings plus 6 more rings join the center pole!", "What is 9 + 6?", "Borrow 1 from 6 to make 10, then add the 5 left: 10 + 5!", "Fifteen! 9 + 6 = 15 — clever make-10 strategy!", 36, 2, 0, "combine", 9, 6, 15, 15, 1, 1, [13, 14, 15, 16], 15, "master-6-8", "Bridging through 10", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-three|master-6-8", "host-realm-three-master-6-8-v3", "Fifteen Minus Nine", "host-realm-three", 9, "Nine", "Fifteen confetti stars landed on stage; we swept 9 of them up!", "What is 15 - 9?", "Since 9 + 6 = 15, taking away 9 leaves 6!", "Six! 15 - 9 = 6 — spot-on subtraction!", 38, 2, 0, "take-away", 15, 9, 6, 15, 1, 1, [4, 5, 6, 7], 6, "master-6-8", "Subtraction within 20", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-four|explorer-2-4", "host-realm-four-explorer-2-4-v0", "Four Plus Four Club", "host-realm-four", 16, "Sixteen", "Hut-two! Welcome to Square Fortress! I am Sixteen, king of squares!", "Four square blocks plus four more square blocks equal what? Find 4 + 4.", "Count all the blocks in both groups of 4!", "Eight! 4 + 4 = 8 — double four power!", 22, 1, 0, "combine", 4, 4, 8, 8, 1, 1, [6, 7, 8], 8, "explorer-2-4", "Doubles to 8", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-four|explorer-2-4", "host-realm-four-explorer-2-4-v1", "Mini Two-by-Two Square", "host-realm-four", 16, "Sixteen", "Look at this fortress tile: 2 rows with 2 stones in each row!", "2 rows of 2 blocks make a square. How many blocks in all?", "Count every stone in the 2-by-2 square!", "Four! 2 × 2 = 4 — a solid square foundation!", 24, 1, 0, "array-grid", 2, 2, 4, 4, 2, 2, [2, 3, 4], 4, "explorer-2-4", "Small squares", "multiplication-arrays", [])
+	_p(_realm_host_puzzle_bank, "realm-four|explorer-2-4", "host-realm-four-explorer-2-4-v2", "Fortress Wall Subtraction", "host-realm-four", 16, "Sixteen", "Six stone bricks stood on the wall, and 2 rolled down the ramp.", "What is 6 - 2?", "Take away 2 from 6 and count what remains!", "Four! 6 - 2 = 4 — a neat square of four left!", 24, 1, 0, "take-away", 6, 2, 4, 6, 1, 1, [3, 4, 5], 4, "explorer-2-4", "Subtraction within 6", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-four|explorer-2-4", "host-realm-four-explorer-2-4-v3", "Four Plus One Tower", "host-realm-four", 16, "Sixteen", "A 4-block square gets 1 block placed on top!", "What is 4 + 1?", "One more than 4 is the next number: 5!", "Five! 4 + 1 = 5 — high five from the tower!", 22, 1, 0, "combine", 4, 1, 5, 5, 1, 1, [3, 4, 5], 5, "explorer-2-4", "Counting on +1", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-four|builder-4-6", "host-realm-four-builder-4-6-v0", "Four to Ten Frame", "host-realm-four", 16, "Sixteen", "Four square knights stand in the 10-frame. How many more make 10?", "4 + ___ = 10. Count the empty slots in the 10-frame!", "Count every empty space left in the 10-frame!", "Six! 4 + 6 = 10 — the ten-frame shield is ready!", 28, 1, 0, "ten-frame", 4, 6, 6, 10, 2, 5, [4, 5, 6, 7], 6, "builder-4-6", "Make 10", "bonds-to-10", [])
+	_p(_realm_host_puzzle_bank, "realm-four|builder-4-6", "host-realm-four-builder-4-6-v1", "Double Eight to Sixteen", "host-realm-four", 16, "Sixteen", "Two Octoblocks stand side by side! Together they make me, Sixteen!", "What is 8 + 8?", "8 + 2 makes 10, then add the remaining 6: 10 + 6!", "Sixteen! 8 + 8 = 16 — a giant 4-by-4 square!", 32, 1, 16, "combine", 8, 8, 16, 16, 1, 1, [12, 14, 16, 18], 16, "builder-4-6", "Doubles to 16", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-four|builder-4-6", "host-realm-four-builder-4-6-v2", "One Ten and Six Ones", "host-realm-four", 16, "Sixteen", "See me as one tall Ten tower beside 6 extra square cubes!", "What is 10 + 6?", "One ten and 6 ones combine to make sixteen!", "Sixteen! 10 + 6 = 16 — square party time!", 30, 1, 16, "place-value", 10, 6, 16, 16, 1, 1, [14, 15, 16, 17], 16, "builder-4-6", "Place value 10 + ones", "place-value", [])
+	_p(_realm_host_puzzle_bank, "realm-four|builder-4-6", "host-realm-four-builder-4-6-v3", "Eight Split in Half", "host-realm-four", 16, "Sixteen", "Eight fortress bricks split into 4 on one gate and a partner on the other.", "4 + ___ = 8. What missing part balances 8?", "Four plus what same number makes 8?", "Four! 4 + 4 = 8 — both fortress gates match!", 28, 1, 0, "number-bond", 4, 4, 4, 8, 1, 1, [2, 3, 4, 5], 4, "builder-4-6", "Number bonds to 8", "bonds-to-10", [])
+	_p(_realm_host_puzzle_bank, "realm-four|master-6-8", "host-realm-four-master-6-8-v0", "The Four-by-Four Square", "host-realm-four", 16, "Sixteen", "Behold my true square formation: 4 rows of 4 blocks!", "What is 4 × 4?", "Count by fours 4 times: 4, 8, 12, 16!", "Sixteen! 4 × 4 = 16 — I am Sixteen, a 4-by-4 square!", 38, 2, 16, "array-grid", 4, 4, 16, 16, 4, 4, [12, 14, 16, 20], 16, "master-6-8", "Square numbers", "multiplication-arrays", [])
+	_p(_realm_host_puzzle_bank, "realm-four|master-6-8", "host-realm-four-master-6-8-v1", "Share Sixteen Among Four", "host-realm-four", 16, "Sixteen", "Sixteen shields must be divided equally into 4 fortress towers!", "Share 16 blocks equally into 4 baskets. What is 16 ÷ 4?", "Deal 16 blocks equally into the 4 baskets!", "Four! 16 ÷ 4 = 4 shields in every tower!", 38, 2, 0, "fair-share", 16, 4, 4, 16, 4, 4, [2, 3, 4, 8], 4, "master-6-8", "Dividing by 4", "division-fair-share", [])
+	_p(_realm_host_puzzle_bank, "realm-four|master-6-8", "host-realm-four-master-6-8-v2", "Sixteen Minus Four", "host-realm-four", 16, "Sixteen", "Sixteen guards marched out, and 4 stayed behind to guard the gate.", "What is 16 - 4?", "Subtract 4 ones from 6 ones: 6 - 4 = 2, plus 10 makes 12!", "Twelve! 16 - 4 = 12 — super-rectangle Twelve joins in!", 36, 2, 0, "take-away", 16, 4, 12, 16, 1, 1, [10, 12, 14, 15], 12, "master-6-8", "Subtracting within 20", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-four|master-6-8", "host-realm-four-master-6-8-v3", "Four Rows of Five", "host-realm-four", 16, "Sixteen", "Four rows of 5 guard stones pave the courtyard bridge.", "What is 4 × 5?", "Count by fives 4 times: 5, 10, 15, 20!", "Twenty! 4 × 5 = 20 — fortress bridge secured!", 38, 2, 0, "array-grid", 4, 5, 20, 20, 4, 5, [16, 18, 20, 24], 20, "master-6-8", "Multiplying by 4", "multiplication-arrays", [])
+	_p(_realm_host_puzzle_bank, "realm-five|explorer-2-4", "host-realm-five-explorer-2-4-v0", "Five Plus One Star", "host-realm-five", 15, "Fifteen", "Hush, agent Fifteen here! Let us count twinkling stars on the atoll.", "Five stars plus one more star make how many? What is 5 + 1?", "Start at 5 and count 1 more: 6!", "Six! 5 + 1 = 6 — stealthy and bright!", 22, 1, 0, "combine", 5, 1, 6, 6, 1, 1, [4, 5, 6], 6, "explorer-2-4", "Adding to 5", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-five|explorer-2-4", "host-realm-five-explorer-2-4-v1", "Two High-Fives!", "host-realm-five", 15, "Fifteen", "Slap both gloves together: 5 stars on the left, 5 stars on the right!", "What is 5 + 5?", "Two fives make a whole ten!", "Ten! 5 + 5 = 10 — double high-five!", 24, 1, 0, "combine", 5, 5, 10, 10, 1, 1, [8, 9, 10], 10, "explorer-2-4", "Doubles of 5", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-five|explorer-2-4", "host-realm-five-explorer-2-4-v2", "Shooting Star Take-Away", "host-realm-five", 15, "Fifteen", "Seven starfish rested on the reef, and 2 swam into the tide.", "What is 7 - 2?", "Count back 2 from 7: 6, 5!", "Five! 7 - 2 = 5 — five-point starfish!", 24, 1, 0, "take-away", 7, 2, 5, 7, 1, 1, [4, 5, 6], 5, "explorer-2-4", "Subtraction within 10", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-five|explorer-2-4", "host-realm-five-explorer-2-4-v3", "Three and Two Step", "host-realm-five", 15, "Fifteen", "Three coral shells plus two pearl shells complete a small step!", "What is 3 + 2?", "Count all 5 blocks together!", "Five! 3 + 2 = 5 — mission accomplished!", 22, 1, 0, "combine", 3, 2, 5, 5, 1, 1, [3, 4, 5], 5, "explorer-2-4", "Addition to 5", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-five|builder-4-6", "host-realm-five-builder-4-6-v0", "Secret Code Ten Plus Five", "host-realm-five", 15, "Fifteen", "My step-squad code is simple: one Ten plus one Five!", "What is 10 + 5?", "One ten and 5 ones make fifteen!", "Fifteen! 10 + 5 = 15 — Super Special Secret Step Squad!", 30, 1, 15, "place-value", 10, 5, 15, 15, 1, 1, [13, 14, 15, 16], 15, "builder-4-6", "Place value 10 + 5", "place-value", [])
+	_p(_realm_host_puzzle_bank, "realm-five|builder-4-6", "host-realm-five-builder-4-6-v1", "Halfway to Ten", "host-realm-five", 15, "Fifteen", "Five stars light up the top row of this 10-frame. Fill the bottom row!", "5 + ___ = 10. How many empty slots complete 10?", "Count the empty bottom row on the 10-frame!", "Five! 5 + 5 = 10 — the starlight frame is glowing!", 28, 1, 0, "ten-frame", 5, 5, 5, 10, 2, 5, [3, 4, 5, 6], 5, "builder-4-6", "Make 10", "bonds-to-10", [])
+	_p(_realm_host_puzzle_bank, "realm-five|builder-4-6", "host-realm-five-builder-4-6-v2", "Fifteen Minus Five", "host-realm-five", 15, "Fifteen", "Start with 15 star badges and hand out 5 to the reef helpers.", "What is 15 - 5?", "Take away the 5 ones from 15 and only the 10 remains!", "Ten! 15 - 5 = 10 — ten badges left cleanly!", 30, 1, 0, "take-away", 15, 5, 10, 15, 1, 1, [8, 9, 10, 12], 10, "builder-4-6", "Subtracting ones from teens", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-five|builder-4-6", "host-realm-five-builder-4-6-v3", "Atoll Bond to Ten", "host-realm-five", 15, "Fifteen", "Ten shells split into 6 on one rock and a hidden group on the other.", "6 + ___ = 10. Find the missing part!", "Start at 6 and count up to 10: 7, 8, 9, 10!", "Four! 6 + 4 = 10 — you unlocked the shell bond!", 30, 1, 0, "number-bond", 6, 4, 4, 10, 1, 1, [3, 4, 5, 6], 4, "builder-4-6", "Number bonds to 10", "bonds-to-10", [])
+	_p(_realm_host_puzzle_bank, "realm-five|master-6-8", "host-realm-five-master-6-8-v0", "Five by Three Array", "host-realm-five", 15, "Fifteen", "Five rows of 3 starlight lanterns line the secret pier!", "What is 5 × 3?", "Count by threes 5 times, or count by fives 3 times: 5, 10, 15!", "Fifteen! 5 × 3 = 15 — lanterns all aglow!", 36, 2, 15, "array-grid", 5, 3, 15, 15, 5, 3, [12, 15, 18, 20], 15, "master-6-8", "Multiplying by 5", "multiplication-arrays", [])
+	_p(_realm_host_puzzle_bank, "realm-five|master-6-8", "host-realm-five-master-6-8-v1", "Share Fifteen Starfish", "host-realm-five", 15, "Fifteen", "Fifteen glowing starfish need to be placed equally into 3 tide pools!", "Share 15 blocks equally into 3 baskets. What is 15 ÷ 3?", "Deal 15 blocks evenly into the 3 baskets!", "Five! 15 ÷ 3 = 5 starfish in every pool!", 38, 2, 0, "fair-share", 15, 3, 5, 15, 3, 5, [3, 4, 5, 6], 5, "master-6-8", "Dividing 15 by 3", "division-fair-share", [])
+	_p(_realm_host_puzzle_bank, "realm-five|master-6-8", "host-realm-five-master-6-8-v2", "Five Groups of Four", "host-realm-five", 15, "Fifteen", "Five star boats each carry 4 explorers across the lagoon.", "What is 5 × 4?", "Skip-count by fives 4 times: 5, 10, 15, 20!", "Twenty! 5 × 4 = 20 — smooth sailing!", 38, 2, 0, "array-grid", 5, 4, 20, 20, 5, 4, [15, 18, 20, 25], 20, "master-6-8", "Multiplying 5 × 4", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-five|master-6-8", "host-realm-five-master-6-8-v3", "Twenty Minus Five", "host-realm-five", 15, "Fifteen", "Twenty stars shone overhead, and 5 hid behind a cloud.", "What is 20 - 5?", "Count back by 5 from 20: 15!", "Fifteen! 20 - 5 = 15 — right back to Step Squad Fifteen!", 36, 2, 15, "take-away", 20, 5, 15, 20, 1, 1, [12, 14, 15, 16], 15, "master-6-8", "Subtraction from 20", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-six|explorer-2-4", "host-realm-six-explorer-2-4-v0", "Octoblock Double Four", "host-realm-six", 8, "Eight", "Octoblock, jump! I am Eight, and I brought dice games to Dice Kingdom!", "Four spots plus four spots equal how many? What is 4 + 4?", "Count all 8 blocks together!", "Eight! 4 + 4 = 8 — Octoblock power!", 22, 1, 8, "combine", 4, 4, 8, 8, 1, 1, [6, 7, 8], 8, "explorer-2-4", "Doubles to 8", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-six|explorer-2-4", "host-realm-six-explorer-2-4-v1", "Dice Six Plus Two", "host-realm-six", 8, "Eight", "A die rolled 6, and a mini die rolled 2!", "What is 6 + 2?", "Start at 6 and count up 2: 7, 8!", "Eight! 6 + 2 = 8 — what a super roll!", 24, 1, 8, "combine", 6, 2, 8, 8, 1, 1, [6, 7, 8], 8, "explorer-2-4", "Counting on +2", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-six|explorer-2-4", "host-realm-six-explorer-2-4-v2", "Eight Minus Two Legs", "host-realm-six", 8, "Eight", "Start with 8 dice blocks and take away 2 of them!", "What is 8 - 2?", "Count back 2 from 8: 7, 6!", "Six! 8 - 2 = 6 — a full six-face die!", 24, 1, 0, "take-away", 8, 2, 6, 8, 1, 1, [5, 6, 7], 6, "explorer-2-4", "Subtracting 2", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-six|explorer-2-4", "host-realm-six-explorer-2-4-v3", "Five and Three Roll", "host-realm-six", 8, "Eight", "One die shows 5 pips and the second die shows 3 pips!", "What is 5 + 3?", "Start at 5 and count 3 more: 6, 7, 8!", "Eight! 5 + 3 = 8 — eight mighty tentacles!", 24, 1, 8, "combine", 5, 3, 8, 8, 1, 1, [6, 7, 8], 8, "explorer-2-4", "Addition to 8", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-six|builder-4-6", "host-realm-six-builder-4-6-v0", "Octoblock Ten-Frame", "host-realm-six", 8, "Eight", "Eight blocks fill this 10-frame. How many more fill all 10 spots?", "8 + ___ = 10. Count the empty cells on the 10-frame!", "Look closely at the bottom right: 2 empty spots!", "Two! 8 + 2 = 10 — Octoblock reaches Ten!", 28, 1, 0, "ten-frame", 8, 2, 2, 10, 2, 5, [1, 2, 3, 4], 2, "builder-4-6", "Make 10", "bonds-to-10", [])
+	_p(_realm_host_puzzle_bank, "realm-six|builder-4-6", "host-realm-six-builder-4-6-v1", "Eight Split Into Three and More", "host-realm-six", 8, "Eight", "My number 8 splits into 3 on one side and a mystery part on the other.", "3 + ___ = 8. Which missing number makes 8?", "Count up from 3 to 8: 4, 5, 6, 7, 8!", "Five! 3 + 5 = 8 — dice bond unlocked!", 30, 1, 0, "number-bond", 3, 5, 5, 8, 1, 1, [4, 5, 6, 7], 5, "builder-4-6", "Number bonds to 8", "bonds-to-10", [])
+	_p(_realm_host_puzzle_bank, "realm-six|builder-4-6", "host-realm-six-builder-4-6-v2", "Ten Minus Two", "host-realm-six", 8, "Eight", "Ten dice stacked high, then 2 rolled off the board!", "What is 10 - 2?", "Since 8 + 2 = 10, taking away 2 leaves 8!", "Eight! 10 - 2 = 8 — Octoblock stands tall!", 28, 1, 8, "take-away", 10, 2, 8, 10, 1, 1, [6, 7, 8, 9], 8, "builder-4-6", "Subtracting from 10", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-six|builder-4-6", "host-realm-six-builder-4-6-v3", "Two Rows of Four", "host-realm-six", 8, "Eight", "Look at Octoblock standing in 2 neat rows of 4!", "2 rows of 4 blocks each. What is 2 × 4?", "Add 4 + 4 to count both rows!", "Eight! 2 × 4 = 8 — sleek rectangle power!", 30, 1, 8, "array-grid", 2, 4, 8, 8, 2, 4, [6, 8, 10, 12], 8, "builder-4-6", "Multiplication 2 × 4", "multiplication-arrays", [])
+	_p(_realm_host_puzzle_bank, "realm-six|master-6-8", "host-realm-six-master-6-8-v0", "Two Rows of Eight", "host-realm-six", 8, "Eight", "Two Octoblocks march side by side: 2 rows of 8 blocks!", "What is 2 × 8?", "Double 8: 8 + 8 = 16!", "Sixteen! 2 × 8 = 16 — double Octoblock power!", 36, 2, 0, "array-grid", 2, 8, 16, 16, 2, 8, [12, 14, 16, 18], 16, "master-6-8", "Multiplying by 8", "multiplication-arrays", [])
+	_p(_realm_host_puzzle_bank, "realm-six|master-6-8", "host-realm-six-master-6-8-v1", "Split Sixteen Into Two", "host-realm-six", 8, "Eight", "Sixteen dice tokens need to be shared equally into 2 treasure chests!", "Share 16 blocks equally into 2 baskets. What is 16 ÷ 2?", "Half of 16 is the same as splitting two eights!", "Eight! 16 ÷ 2 = 8 tokens in each chest!", 38, 2, 8, "fair-share", 16, 2, 8, 16, 2, 8, [6, 7, 8, 9], 8, "master-6-8", "Dividing 16 by 2", "division-fair-share", [])
+	_p(_realm_host_puzzle_bank, "realm-six|master-6-8", "host-realm-six-master-6-8-v2", "Fourteen Minus Six", "host-realm-six", 8, "Eight", "Fourteen dice blocks rolled out, and 6 were tucked into a box.", "What is 14 - 6?", "Subtract 4 to reach 10, then subtract 2 more to get 8!", "Eight! 14 - 6 = 8 — Octoblock cheers!", 38, 2, 8, "take-away", 14, 6, 8, 14, 1, 1, [6, 7, 8, 9], 8, "master-6-8", "Subtraction within 20", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-six|master-6-8", "host-realm-six-master-6-8-v3", "Eight Plus Six", "host-realm-six", 8, "Eight", "Combine Octoblock 8 with Six the dice champion!", "What is 8 + 6?", "Take 2 from 6 to turn 8 into 10, plus 4 left over makes 14!", "Fourteen! 8 + 6 = 14 — double seven rainbow team!", 36, 2, 0, "combine", 8, 6, 14, 14, 1, 1, [12, 13, 14, 15], 14, "master-6-8", "Bridging 10", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-seven|explorer-2-4", "host-realm-seven-explorer-2-4-v0", "Six Plus One Rainbow", "host-realm-seven", 17, "Seventeen", "Hello artist! I am Seventeen, and I love painting 17 rainbow swirls!", "Six paint jars plus one more make all the rainbow colors. What is 6 + 1?", "One more than 6 is 7!", "Seven! 6 + 1 = 7 rainbow colors!", 22, 1, 0, "combine", 6, 1, 7, 7, 1, 1, [5, 6, 7], 7, "explorer-2-4", "Adding 1 to 6", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-seven|explorer-2-4", "host-realm-seven-explorer-2-4-v1", "Five and Two Paintbrushes", "host-realm-seven", 17, "Seventeen", "I hold 5 brushes on one tray and 2 brushes on the other.", "What is 5 + 2?", "Start at 5 and count up 2: 6, 7!", "Seven! 5 + 2 = 7 — colorful strokes!", 24, 1, 0, "combine", 5, 2, 7, 7, 1, 1, [5, 6, 7], 7, "explorer-2-4", "Addition to 7", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-seven|explorer-2-4", "host-realm-seven-explorer-2-4-v2", "Eight Minus One Cloud", "host-realm-seven", 17, "Seventeen", "Eight paint pots stood on the easel, and 1 tipped over cleanly.", "What is 8 - 1?", "Count 1 step back from 8!", "Seven! 8 - 1 = 7 — lucky rainbow Seven!", 24, 1, 0, "take-away", 8, 1, 7, 8, 1, 1, [5, 6, 7], 7, "explorer-2-4", "One less within 10", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-seven|explorer-2-4", "host-realm-seven-explorer-2-4-v3", "Four and Three Colors", "host-realm-seven", 17, "Seventeen", "Four warm colors plus three cool colors fill my rainbow palette!", "What is 4 + 3?", "Count all 7 blocks across both trays!", "Seven! 4 + 3 = 7 — ready to paint the sky!", 24, 1, 0, "combine", 4, 3, 7, 7, 1, 1, [6, 7, 8], 7, "explorer-2-4", "Addition to 7", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-seven|builder-4-6", "host-realm-seven-builder-4-6-v0", "Ten and Seven Make Me!", "host-realm-seven", 17, "Seventeen", "I am Seventeen — painted from one bright Ten and one lucky Seven!", "What is 10 + 7?", "Put 1 ten and 7 ones together to get seventeen!", "Seventeen! 10 + 7 = 17 — time to paint 17 stars!", 30, 1, 17, "place-value", 10, 7, 17, 17, 1, 1, [15, 16, 17, 18], 17, "builder-4-6", "Place value 10 + 7", "place-value", [])
+	_p(_realm_host_puzzle_bank, "realm-seven|builder-4-6", "host-realm-seven-builder-4-6-v1", "Seven on a Ten-Frame", "host-realm-seven", 17, "Seventeen", "Seven rainbow gems shine on this 10-frame. How many more make 10?", "7 + ___ = 10. Count the empty slots!", "Count the 3 empty spots on the bottom right!", "Three! 7 + 3 = 10 — bright rainbow bond!", 28, 1, 0, "ten-frame", 7, 3, 3, 10, 2, 5, [2, 3, 4, 5], 3, "builder-4-6", "Make 10", "bonds-to-10", [])
+	_p(_realm_host_puzzle_bank, "realm-seven|builder-4-6", "host-realm-seven-builder-4-6-v2", "Seventeen Minus Seven", "host-realm-seven", 17, "Seventeen", "If 7 rainbow colors take a bow and leave Seventeen, who stays behind?", "What is 17 - 7?", "Take away the 7 ones from 17, leaving the Ten!", "Ten! 17 - 7 = 10 — a crisp white Ten!", 30, 1, 0, "take-away", 17, 7, 10, 17, 1, 1, [8, 9, 10, 11], 10, "builder-4-6", "Teen subtraction", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-seven|builder-4-6", "host-realm-seven-builder-4-6-v3", "Rainbow Bond to Seven", "host-realm-seven", 17, "Seventeen", "Seven gemstones split into 4 on one brush and a hidden pair on the other.", "4 + ___ = 7. What is the missing part?", "Start at 4 and count up to 7: 5, 6, 7!", "Three! 4 + 3 = 7 — artistic perfection!", 28, 1, 0, "number-bond", 4, 3, 3, 7, 1, 1, [2, 3, 4, 5], 3, "builder-4-6", "Number bonds to 7", "bonds-to-10", [])
+	_p(_realm_host_puzzle_bank, "realm-seven|master-6-8", "host-realm-seven-master-6-8-v0", "Seventeen Minus Ten", "host-realm-seven", 17, "Seventeen", "Take Ten away from my 17 blocks to see my lucky rainbow part!", "What is 17 - 10?", "17 is 10 + 7, so removing 10 leaves 7!", "Seven! 17 - 10 = 7 — lucky rainbow Seven!", 36, 2, 0, "take-away", 17, 10, 7, 17, 1, 1, [6, 7, 8, 9], 7, "master-6-8", "Place value subtraction", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-seven|master-6-8", "host-realm-seven-master-6-8-v1", "Share Fourteen Rainbows", "host-realm-seven", 17, "Seventeen", "Fourteen rainbow banners are split evenly into 2 sanctuary tents!", "Share 14 blocks equally into 2 baskets. What is 14 ÷ 2?", "Deal 14 blocks equally into 2 baskets — double 7 makes 14!", "Seven! 14 ÷ 2 = 7 banners in each tent!", 38, 2, 0, "fair-share", 14, 2, 7, 14, 2, 7, [5, 6, 7, 8], 7, "master-6-8", "Dividing by 2", "division-fair-share", [])
+	_p(_realm_host_puzzle_bank, "realm-seven|master-6-8", "host-realm-seven-master-6-8-v2", "Eleven Plus Six", "host-realm-seven", 17, "Seventeen", "Football fan Eleven teamed up with Dice Six to paint a mural!", "What is 11 + 6?", "Keep the 1 ten, and add the ones: 1 + 6 = 7, so 10 + 7 = 17!", "Seventeen! 11 + 6 = 17 — masterpiece complete!", 38, 2, 17, "combine", 11, 6, 17, 17, 1, 1, [15, 16, 17, 18], 17, "master-6-8", "Adding within 20", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-seven|master-6-8", "host-realm-seven-master-6-8-v3", "Twenty Minus Three", "host-realm-seven", 17, "Seventeen", "Twenty paint tubes arrived, and we already used 3 of them!", "What is 20 - 3?", "Count back 3 from 20: 19, 18, 17!", "Seventeen! 20 - 3 = 17 — seventeen bright colors!", 38, 2, 17, "take-away", 20, 3, 17, 20, 1, 1, [15, 16, 17, 18], 17, "master-6-8", "Subtraction from 20", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-ten|explorer-2-4", "host-realm-ten-explorer-2-4-v0", "Nine Plus One Launch", "host-realm-ten", 20, "Twenty", "Two tens are better than one! I am Twenty, captain of Rocket Outpost!", "Nine boosters plus one final booster make a full Ten! What is 9 + 1?", "Count 1 more after 9: 10!", "Ten! 9 + 1 = 10 — rocket blast-off!", 22, 1, 0, "combine", 9, 1, 10, 10, 1, 1, [8, 9, 10], 10, "explorer-2-4", "Making 10", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-ten|explorer-2-4", "host-realm-ten-explorer-2-4-v1", "Two Rocket Gloves", "host-realm-ten", 20, "Twenty", "Five fuel cells on the left wing, 5 fuel cells on the right wing!", "What is 5 + 5?", "Two fives combine to make 10!", "Ten! 5 + 5 = 10 — rockets fueled!", 24, 1, 0, "combine", 5, 5, 10, 10, 1, 1, [8, 9, 10], 10, "explorer-2-4", "Doubles to 10", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-ten|explorer-2-4", "host-realm-ten-explorer-2-4-v2", "Rocket Countdown", "host-realm-ten", 20, "Twenty", "Ten rocket tiles stand on the pad, then 1 detaches for orbit.", "What is 10 - 1?", "Count 1 step backward from 10: 9!", "Nine! 10 - 1 = 9 — smooth countdown!", 24, 1, 0, "take-away", 10, 1, 9, 10, 1, 1, [7, 8, 9], 9, "explorer-2-4", "Countdown from 10", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-ten|explorer-2-4", "host-realm-ten-explorer-2-4-v3", "Seven Plus Three Boosters", "host-realm-ten", 20, "Twenty", "Seven silver blocks and three red blocks lock together!", "What is 7 + 3?", "Start at 7 and count up 3: 8, 9, 10!", "Ten! 7 + 3 = 10 — all thrusters ready!", 24, 1, 0, "combine", 7, 3, 10, 10, 1, 1, [8, 9, 10], 10, "explorer-2-4", "Bonds to 10", "bonds-to-10", [])
+	_p(_realm_host_puzzle_bank, "realm-ten|builder-4-6", "host-realm-ten-builder-4-6-v0", "Two Tens Make Twenty!", "host-realm-ten", 20, "Twenty", "Put Ten together with another Ten and you get dancing Twenty!", "What is 10 + 10?", "Two tens equal twenty!", "Twenty! 10 + 10 = 20 — two tens Tango time!", 32, 1, 20, "combine", 10, 10, 20, 20, 1, 1, [16, 18, 20, 22], 20, "builder-4-6", "Adding tens", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-ten|builder-4-6", "host-realm-ten-builder-4-6-v1", "Twenty Minus Ten", "host-realm-ten", 20, "Twenty", "Start with 20 rocket blocks and launch one Ten stage into space!", "What is 20 - 10?", "Two tens take away one ten leaves 1 ten!", "Ten! 20 - 10 = 10 — clean stage separation!", 30, 1, 0, "take-away", 20, 10, 10, 20, 1, 1, [8, 10, 12, 15], 10, "builder-4-6", "Subtracting tens", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-ten|builder-4-6", "host-realm-ten-builder-4-6-v2", "One Rocket Plus Nine", "host-realm-ten", 20, "Twenty", "Only 1 block is inside this 10-frame. How many more fill the rocket?", "1 + ___ = 10. Count the empty slots in the 10-frame!", "Ten minus 1 empty spot leaves 9!", "Nine! 1 + 9 = 10 — rocket frame charged!", 28, 1, 0, "ten-frame", 1, 9, 9, 10, 2, 5, [7, 8, 9, 10], 9, "builder-4-6", "Make 10", "bonds-to-10", [])
+	_p(_realm_host_puzzle_bank, "realm-ten|builder-4-6", "host-realm-ten-builder-4-6-v3", "Partner Ten to Twenty", "host-realm-ten", 20, "Twenty", "Twenty splits evenly with 10 on the left side. What goes on the right?", "10 + ___ = 20. Find the missing part to make 20!", "How many more do you add to 10 to reach 20?", "Ten! 10 + 10 = 20 — perfect rocket balance!", 32, 1, 0, "number-bond", 10, 10, 10, 20, 1, 1, [8, 10, 12, 15], 10, "builder-4-6", "Bonds to 20", "bonds-to-10", [])
+	_p(_realm_host_puzzle_bank, "realm-ten|master-6-8", "host-realm-ten-master-6-8-v0", "Two Rows of Ten", "host-realm-ten", 20, "Twenty", "Look at our rocket fleet lined up in 2 rows of 10!", "What is 2 × 10?", "Count by tens 2 times: 10, 20!", "Twenty! 2 × 10 = 20 — full fleet ready!", 38, 2, 20, "array-grid", 2, 10, 20, 20, 2, 10, [15, 18, 20, 25], 20, "master-6-8", "Multiplying by 10", "multiplication-arrays", [])
+	_p(_realm_host_puzzle_bank, "realm-ten|master-6-8", "host-realm-ten-master-6-8-v1", "Share Twenty Rocket Cores", "host-realm-ten", 20, "Twenty", "Twenty star cores must power 4 rocket bays equally!", "Share 20 blocks equally into 4 baskets. What is 20 ÷ 4?", "Deal 20 blocks evenly across 4 baskets — 4 × 5 = 20!", "Five! 20 ÷ 4 = 5 cores per rocket bay!", 38, 2, 0, "fair-share", 20, 4, 5, 20, 4, 5, [4, 5, 6, 10], 5, "master-6-8", "Dividing 20 by 4", "division-fair-share", [])
+	_p(_realm_host_puzzle_bank, "realm-ten|master-6-8", "host-realm-ten-master-6-8-v2", "Twenty Minus Six", "host-realm-ten", 20, "Twenty", "Twenty moon rocks were gathered, and 6 went into the rover.", "What is 20 - 6?", "Since 10 - 6 = 4, 20 - 6 equals 14!", "Fourteen! 20 - 6 = 14 — out-of-this-world math!", 38, 2, 0, "take-away", 20, 6, 14, 20, 1, 1, [12, 13, 14, 16], 14, "master-6-8", "Subtracting from 20", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-ten|master-6-8", "host-realm-ten-master-6-8-v3", "Twelve Plus Eight", "host-realm-ten", 20, "Twenty", "Super-rectangle Twelve teamed up with Octoblock Eight for liftoff!", "What is 12 + 8?", "Add the ones first: 2 + 8 = 10, plus the 10 from 12 makes 20!", "Twenty! 12 + 8 = 20 — welcome to orbital Twenty!", 38, 2, 20, "combine", 12, 8, 20, 20, 1, 1, [18, 19, 20, 21], 20, "master-6-8", "Adding to 20", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-twelve|explorer-2-4", "host-realm-twelve-explorer-2-4-v0", "Double Six Array", "host-realm-twelve", 18, "Eighteen", "Zoom! Welcome to Array Gardens! I am Eighteen, master of speedy shapes!", "Six garden tiles plus six more tiles make how many? What is 6 + 6?", "Count all 12 tiles across both groups of 6!", "Twelve! 6 + 6 = 12 — two sixes make super Twelve!", 24, 1, 0, "combine", 6, 6, 12, 12, 1, 1, [10, 11, 12], 12, "explorer-2-4", "Doubles to 12", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-twelve|explorer-2-4", "host-realm-twelve-explorer-2-4-v1", "Nine Plus Three Hedge", "host-realm-twelve", 18, "Eighteen", "Nine flowers in the tall bed, plus 3 flowers by the path!", "What is 9 + 3?", "Start at 9 and count 3 more: 10, 11, 12!", "Twelve! 9 + 3 = 12 — neat garden rectangle!", 24, 1, 0, "combine", 9, 3, 12, 12, 1, 1, [10, 11, 12], 12, "explorer-2-4", "Adding to 12", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-twelve|explorer-2-4", "host-realm-twelve-explorer-2-4-v2", "Ten Plus Two Row", "host-realm-twelve", 18, "Eighteen", "One tall Ten tree plus 2 flower cubes stand at the garden gate!", "What is 10 + 2?", "Ten and 2 more make twelve!", "Twelve! 10 + 2 = 12 — welcome to Array Gardens!", 24, 1, 0, "place-value", 10, 2, 12, 12, 1, 1, [10, 11, 12], 12, "explorer-2-4", "Place value 10 + 2", "place-value", [])
+	_p(_realm_host_puzzle_bank, "realm-twelve|explorer-2-4", "host-realm-twelve-explorer-2-4-v3", "Twelve Minus Two", "host-realm-twelve", 18, "Eighteen", "Twelve garden lanterns glowed, and 2 were carried indoors.", "What is 12 - 2?", "Take away the 2 ones from 12, leaving 10!", "Ten! 12 - 2 = 10 — ten glowing lanterns!", 24, 1, 0, "take-away", 12, 2, 10, 12, 1, 1, [8, 9, 10], 10, "explorer-2-4", "Subtracting ones from 12", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-twelve|builder-4-6", "host-realm-twelve-builder-4-6-v0", "Ten Plus Eight Equals Eighteen!", "host-realm-twelve", 18, "Eighteen", "I am Eighteen — built from one speedy Ten and one Octoblock Eight!", "What is 10 + 8?", "Put 1 ten and 8 ones together: eighteen!", "Eighteen! 10 + 8 = 18 — ready to zoom in rectangles!", 30, 1, 18, "place-value", 10, 8, 18, 18, 1, 1, [16, 17, 18, 19], 18, "builder-4-6", "Place value 10 + 8", "place-value", [])
+	_p(_realm_host_puzzle_bank, "realm-twelve|builder-4-6", "host-realm-twelve-builder-4-6-v1", "Two Nines Race", "host-realm-twelve", 18, "Eighteen", "Two square Nines race down the garden track side by side!", "What is 9 + 9?", "9 + 9 is 1 less than 10 + 9, or 10 + 8 = 18!", "Eighteen! 9 + 9 = 18 — blazing speed!", 32, 1, 18, "combine", 9, 9, 18, 18, 1, 1, [16, 17, 18, 20], 18, "builder-4-6", "Doubles to 18", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-twelve|builder-4-6", "host-realm-twelve-builder-4-6-v2", "Eighteen Minus Eight", "host-realm-twelve", 18, "Eighteen", "Start with 18 garden tiles and take away 8 of them!", "What is 18 - 8?", "Remove the 8 ones from 18 to leave 10!", "Ten! 18 - 8 = 10 — clean ten-block garden bed!", 30, 1, 0, "take-away", 18, 8, 10, 18, 1, 1, [8, 9, 10, 12], 10, "builder-4-6", "Teen subtraction", "add-sub", [])
+	_p(_realm_host_puzzle_bank, "realm-twelve|builder-4-6", "host-realm-twelve-builder-4-6-v3", "Twelve Plus What Makes Eighteen?", "host-realm-twelve", 18, "Eighteen", "Eighteen garden steps split into 12 on one terrace and the rest on top.", "12 + ___ = 18. Find the missing part!", "Count on from 12 to 18: 13, 14, 15, 16, 17, 18!", "Six! 12 + 6 = 18 — rectangle harmony!", 32, 1, 0, "number-bond", 12, 6, 6, 18, 1, 1, [4, 5, 6, 8], 6, "builder-4-6", "Number bonds to 18", "bonds-to-10", [])
+	_p(_realm_host_puzzle_bank, "realm-twelve|master-6-8", "host-realm-twelve-master-6-8-v0", "Three by Six Racer", "host-realm-twelve", 18, "Eighteen", "Watch me reshape into 3 sleek rows of 6 blocks!", "What is 3 × 6?", "Add 6 + 6 + 6 to count all 3 rows!", "Eighteen! 3 × 6 = 18 — fastest rectangle on the track!", 38, 2, 18, "array-grid", 3, 6, 18, 18, 3, 6, [15, 16, 18, 21], 18, "master-6-8", "Multiplying 3 × 6", "multiplication-arrays", [])
+	_p(_realm_host_puzzle_bank, "realm-twelve|master-6-8", "host-realm-twelve-master-6-8-v1", "Share Eighteen Seeds Into Six", "host-realm-twelve", 18, "Eighteen", "Eighteen flower bulbs must be divided equally into 6 garden planters!", "Share 18 blocks equally into 6 baskets. What is 18 ÷ 6?", "Deal all 18 blocks evenly into the 6 baskets!", "Three! 18 ÷ 6 = 3 bulbs per planter!", 40, 2, 0, "fair-share", 18, 6, 3, 18, 6, 3, [2, 3, 4, 6], 3, "master-6-8", "Dividing 18 by 6", "division-fair-share", [])
+	_p(_realm_host_puzzle_bank, "realm-twelve|master-6-8", "host-realm-twelve-master-6-8-v2", "Two Rows of Nine", "host-realm-twelve", 18, "Eighteen", "Now I flatten into 2 super-long rows of 9 blocks!", "What is 2 × 9?", "Double 9: 9 + 9 = 18!", "Eighteen! 2 × 9 = 18 — another super-rectangle!", 38, 2, 18, "array-grid", 2, 9, 18, 18, 2, 9, [14, 16, 18, 20], 18, "master-6-8", "Multiplying 2 × 9", "multiplication-arrays", [])
+	_p(_realm_host_puzzle_bank, "realm-twelve|master-6-8", "host-realm-twelve-master-6-8-v3", "Eighteen Minus Nine", "host-realm-twelve", 18, "Eighteen", "Half of Eighteen marches away to race the upper track!", "What is 18 - 9?", "Since 9 + 9 = 18, taking away 9 leaves 9!", "Nine! 18 - 9 = 9 — right down the middle!", 38, 2, 0, "take-away", 18, 9, 9, 18, 1, 1, [7, 8, 9, 10], 9, "master-6-8", "Halving and subtraction", "add-sub", [])
 
-		"npc-seven":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("seven-2-4", "Seven's Rainbow Count", "npc-seven", 7, "Seven",
-					"What a lucky rainbow day! Look at my colorful arch!",
-					"How many rainbow blocks make Seven?",
-					"Count each color from red at the bottom to violet at the top!",
-					"Lucky 7! Every rainbow color shines bright!",
-					45, 4, 7, "count-blocks", 7, 0, 7, 7, 7, 1, [5, 6, 7, 8], 7, lvl, "Counting to 7")
-			elif lvl == "master-6-8":
-				return _make_puzzle("seven-6-8", "Seven's Rainbow Place Value", "npc-seven", 7, "Seven",
-					"Let's paint a big teen number at Rainbow Overlook!",
-					"10 white blocks + 7 rainbow blocks = ?",
-					"One Ten and 7 Ones is...",
-					"Colorful! 10 + 7 = 17! Time to paint!",
-					65, 5, 17, "place-value", 10, 7, 17, 17, 1, 1, [15, 16, 17, 18], 17, lvl, "Teen Place Value")
-			return _make_puzzle("seven-4-6", "Seven's Ten-Frame Rainbow", "npc-seven", 7, "Seven",
-				"7 blocks are in the ten-frame! Let's fill it up to 10!",
-				"7 + ? = 10! How many empty slots are left?",
-				"Look at the 3 empty squares in the bottom row!",
-				"Lucky 7 + 3 = 10! Rainbow power!",
-				55, 4, 10, "ten-frame", 7, 3, 3, 10, 2, 5, [2, 3, 4, 5], 3, lvl, "Ten-Frame to 10")
-
-		"npc-ten":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("ten-2-4", "Ten's Rocket Countdown", "npc-ten", 10, "Ten",
-					"Ten! Ready for rocket blast-off at the Launchpad!",
-					"9 blocks plus 1 more block makes what?",
-					"Count one more after 9: nine, ...!",
-					"10! TEN! BLAST OFF! Way to go, astronaut!",
-					50, 4, 10, "combine", 9, 1, 10, 10, 1, 1, [8, 9, 10, 11], 10, lvl, "Plus One to 10")
-			elif lvl == "master-6-8":
-				return _make_puzzle("ten-6-8", "Ten's Twin Boosters", "npc-ten", 10, "Ten",
-					"We have 20 fuel blocks to split evenly between 2 rocket boosters!",
-					"20 ÷ 2 = ? How many blocks go into each booster?",
-					"Two equal groups of 10 make 20!",
-					"Ignition! 20 ÷ 2 = 10 blocks per booster!",
-					70, 5, 10, "fair-share", 20, 2, 10, 20, 2, 10, [8, 10, 12, 15], 10, lvl, "Halving & Division")
-			return _make_puzzle("ten-4-6", "Ten's Launchpad Bond", "npc-ten", 10, "Ten",
-				"Mission control needs exactly 10 blocks for launch!",
-				"8 + ? = 10! How many more fuel blocks do we need?",
-				"Count up from 8 to 10: 9, 10!",
-				"8 + 2 = 10! Ten rocket stars ready for launch!",
-				55, 4, 10, "number-bond", 8, 2, 2, 10, 1, 1, [1, 2, 3, 4], 2, lvl, "Making 10")
-
-		_: # npc-twelve
-			if lvl == "explorer-2-4":
-				return _make_puzzle("twelve-2-4", "Twelve's Block Party", "npc-twelve", 12, "Twelve",
-					"I'm Twelve! Let's practice friendly adding together!",
-					"2 orange blocks + 1 red block = ?",
-					"Count 2, then 1 more: 1, 2, ...!",
-					"Super! 2 + 1 = 3! Three Cheers!",
-					45, 4, 3, "combine", 2, 1, 3, 3, 1, 1, [2, 3, 4, 5], 3, lvl, "Adding +1")
-			elif lvl == "master-6-8":
-				return _make_puzzle("twelve-6-8", "Twelve's Factor Summit", "npc-twelve", 12, "Twelve",
-					"Super Rectangle power! I can arrange 12 into neat rectangles!",
-					"3 rows × ? columns = 12!",
-					"Count by 3s until you hit 12: 3, 6, 9, 12!",
-					"Super Rectangle 3 × 4 = 12! You mastered factors!",
-					75, 6, 12, "array-grid", 3, 4, 4, 12, 3, 4, [2, 3, 4, 6], 4, lvl, "Factor Puzzle")
-			return _make_puzzle("twelve-4-6", "Twelve's Even Skip-Count", "npc-twelve", 12, "Twelve",
-				"At Super Rectangle Summit we love counting by twos!",
-				"Complete the pattern: 6, 8, 10, ... ?",
-				"Add 2 more after 10: 10 + 2 = ?",
-				"6, 8, 10, 12! You reached Super Rectangle Twelve!",
-				60, 5, 12, "sequence", 10, 2, 12, 12, 1, 1, [11, 12, 13, 14], 12, lvl, "Skip Counting by 2s", [6, 8, 10, -1])
-
-
-func get_chest_puzzle(chest_id: String, edu_level: String) -> Dictionary:
-	var lvl: String = edu_level if edu_level in ["explorer-2-4", "builder-4-6", "master-6-8"] else "builder-4-6"
-	match chest_id:
-		"chest-1":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("c1-2-4", "Meadow Cove Treasure", "chest-1", 3, "Treasure Chest",
-					"A sparkling golden lock! Look at the dice clue!",
-					"How many dots unlock the Meadow Cove Chest?",
-					"Count each bright white dot: 1, 2, 3!",
-					"Click! The chest pops open with golden stars!",
-					35, 3, 0, "dice-dots", 3, 0, 3, 3, 1, 1, [2, 3, 4, 5], 3, lvl, "Dice Subitizing")
-			elif lvl == "master-6-8":
-				return _make_puzzle("c1-6-8", "Meadow Array Lock", "chest-1", 12, "Treasure Chest",
-					"An enchanted array lock seals this cove chest!",
-					"2 rows × 6 columns = ?",
-					"Double 6 is 6 + 6!",
-					"Unlocked! 2 × 6 = 12 golden treasures!",
-					55, 5, 0, "array-grid", 2, 6, 12, 12, 2, 6, [10, 12, 14, 16], 12, lvl, "2× Multiplication")
-			return _make_puzzle("c1-4-6", "Meadow Cove Sum", "chest-1", 7, "Treasure Chest",
-				"Solve the block sum to pop open this treasure chest!",
-				"3 + 4 = ?",
-				"Start at 4 and count 3 more: 5, 6, 7!",
-				"Pop! 3 + 4 = 7! Starlight treasure is yours!",
-				45, 4, 0, "combine", 3, 4, 7, 7, 1, 1, [5, 6, 7, 8], 7, lvl, "Addition within 10")
-
-		"chest-2":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("c2-2-4", "Orchard Clearing Chest", "chest-2", 3, "Treasure Chest",
-					"Two orange blocks meet one red block on the lock!",
-					"2 + 1 = ?",
-					"Count 2, and add 1 more!",
-					"2 + 1 = 3! The lid swings open!",
-					35, 3, 0, "combine", 2, 1, 3, 3, 1, 1, [2, 3, 4, 5], 3, lvl, "Adding +1")
-			elif lvl == "master-6-8":
-				return _make_puzzle("c2-6-8", "Orchard Share Lock", "chest-2", 4, "Treasure Chest",
-					"Share the orchard gems evenly into 4 baskets!",
-					"16 ÷ 4 = ?",
-					"4 × ? = 16!",
-					"16 ÷ 4 = 4! Smooth fair sharing!",
-					55, 5, 0, "fair-share", 16, 4, 4, 16, 4, 4, [3, 4, 5, 8], 4, lvl, "Division by 4")
-			return _make_puzzle("c2-4-6", "Orchard Take-Away Lock", "chest-2", 6, "Treasure Chest",
-				"Take away 4 blocks from 10 to unlock the orchard chest!",
-				"10 − 4 = ?",
-				"4 + ? = 10 — remember Four and Six!",
-				"10 − 4 = 6! Sparkling rewards inside!",
-				45, 4, 0, "take-away", 10, 4, 6, 10, 1, 1, [4, 5, 6, 7], 6, lvl, "Subtraction from 10")
-
-		"chest-3":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("c3-2-4", "Starlight Sequence Chest", "chest-3", 4, "Treasure Chest",
-					"Follow the stepping-stone numbers to open the chest!",
-					"What comes next: 2, 3, ... ?",
-					"Count along: 1, 2, 3, ...!",
-					"4! You found the missing stepping stone!",
-					35, 3, 0, "sequence", 2, 3, 4, 4, 1, 1, [3, 4, 5, 6], 4, lvl, "Counting Sequence", [2, 3, -1])
-			elif lvl == "master-6-8":
-				return _make_puzzle("c3-6-8", "Starlight Place-Value Chest", "chest-3", 19, "Treasure Chest",
-					"A shimmering Ten-and-Nine lock guards the grove!",
-					"10 + 9 = ?",
-					"Combine 1 Ten and 9 Ones!",
-					"10 + 9 = 19! Crazy-shape treasure unlocked!",
-					55, 5, 0, "place-value", 10, 9, 19, 19, 1, 1, [17, 18, 19, 20], 19, lvl, "Teen Place Value")
-			return _make_puzzle("c3-4-6", "Starlight Ten-Frame Chest", "chest-3", 4, "Treasure Chest",
-				"Fill the ten-frame to spring open the grove chest!",
-				"6 + ? = 10",
-				"Count the empty boxes in the ten-frame!",
-				"6 + 4 = 10! Ten-frame master!",
-				45, 4, 0, "ten-frame", 6, 4, 4, 10, 2, 5, [3, 4, 5, 6], 4, lvl, "Ten-Frame Missing Addend")
-
-		"chest-4":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("c4-2-4", "Dice Overlook Chest", "chest-4", 5, "Treasure Chest",
-					"Count the dots on the chest's golden die!",
-					"How many dots are shown?",
-					"Four corners plus one right in the middle!",
-					"5 dots! High five!",
-					35, 3, 0, "dice-dots", 5, 0, 5, 5, 2, 2, [3, 4, 5, 6], 5, lvl, "Dice Subitizing")
-			elif lvl == "master-6-8":
-				return _make_puzzle("c4-6-8", "Dice Overlook Factor Chest", "chest-4", 5, "Treasure Chest",
-					"Find the missing width of this 20-block array!",
-					"4 rows × ? columns = 20",
-					"Count by 4s: 4, 8, 12, 16, 20!",
-					"4 × 5 = 20! Twenty treasure unlocked!",
-					60, 5, 0, "array-grid", 4, 5, 5, 20, 4, 5, [3, 4, 5, 6], 5, lvl, "Missing Factor")
-			return _make_puzzle("c4-4-6", "Dice Overlook Bond Chest", "chest-4", 8, "Treasure Chest",
-				"Complete the number bond to 10!",
-				"2 + ? = 10",
-				"10 take away 2 leaves...!",
-				"2 + 8 = 10! Octoblock approves!",
-				45, 4, 0, "number-bond", 2, 8, 8, 10, 1, 1, [6, 7, 8, 9], 8, lvl, "Number Bond to 10")
-
-		"chest-5":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("c5-2-4", "Rainbow Ridge Chest", "chest-5", 5, "Treasure Chest",
-					"Four blocks plus one more opens the ridge chest!",
-					"4 + 1 = ?",
-					"One more after 4 is...!",
-					"4 + 1 = 5! Awesome!",
-					35, 3, 0, "combine", 4, 1, 5, 5, 1, 1, [3, 4, 5, 6], 5, lvl, "Adding +1")
-			elif lvl == "master-6-8":
-				return _make_puzzle("c5-6-8", "Rainbow Array Chest", "chest-5", 18, "Treasure Chest",
-					"Three colorful rows of six blocks await!",
-					"3 × 6 = ?",
-					"6 + 6 = 12, plus 6 more is...!",
-					"3 × 6 = 18! Super speedy rectangle!",
-					60, 5, 0, "array-grid", 3, 6, 18, 18, 3, 6, [15, 16, 18, 20], 18, lvl, "3×6 Array")
-			return _make_puzzle("c5-4-6", "Rainbow Skip-Count Chest", "chest-5", 8, "Treasure Chest",
-				"Skip count by 2s up Rainbow Ridge!",
-				"2, 4, 6, ... ?",
-				"Add 2 to 6!",
-				"2, 4, 6, 8! Octoblock cheer!",
-				45, 4, 0, "sequence", 6, 2, 8, 8, 1, 1, [7, 8, 9, 10], 8, lvl, "Skip Counting by 2s", [2, 4, 6, -1])
-
-		_: # chest-6
-			if lvl == "explorer-2-4":
-				return _make_puzzle("c6-2-4", "Sunrise Beach Chest", "chest-6", 6, "Treasure Chest",
-					"Shells on the beach count up by one!",
-					"4, 5, ... ? What comes next?",
-					"Count 4, 5, ...!",
-					"6! Sunrise Beach treasure unlocked!",
-					35, 3, 0, "sequence", 4, 5, 6, 6, 1, 1, [5, 6, 7, 8], 6, lvl, "Counting Sequence", [4, 5, -1])
-			elif lvl == "master-6-8":
-				return _make_puzzle("c6-6-8", "Sunrise Fair-Share Chest", "chest-6", 3, "Treasure Chest",
-					"Share 15 seashells evenly among 5 friends!",
-					"15 ÷ 5 = ?",
-					"How many 5s make 15?",
-					"15 ÷ 5 = 3 shells each! Fair share star!",
-					55, 5, 0, "fair-share", 15, 5, 3, 15, 5, 3, [2, 3, 4, 5], 3, lvl, "Division by 5")
-			return _make_puzzle("c6-4-6", "Sunrise Subtraction Chest", "chest-6", 5, "Treasure Chest",
-				"8 waves came in and 3 rolled back out!",
-				"8 − 3 = ?",
-				"Count back 3 from 8: 7, 6, 5!",
-				"8 − 3 = 5! Sunny treasure!",
-				45, 4, 0, "take-away", 8, 3, 5, 8, 1, 1, [4, 5, 6, 7], 5, lvl, "Subtraction within 10")
-
-
-func get_shrine_puzzle(shrine_id: String, edu_lvl: String) -> Dictionary:
-	var lvl: String = edu_lvl if edu_lvl in ["explorer-2-4", "builder-4-6", "master-6-8"] else "builder-4-6"
-	match shrine_id:
-		"shrine-one-1":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-one-1-24", "One Little Block Shrine", shrine_id, 1, "One",
-					"Welcome to One's Meadow Isle! Let's count 1!",
-					"How many red blocks are on the sunny pedestal?",
-					"Just tap: One!",
-					"1! One wonderful block!",
-					40, 2, 0, "counting", 1, 0, 1, 1, 1, 1, [1, 2, 3], 1, lvl, "Counting 1")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-one-1-68", "Multiply by One Shrine", shrine_id, 7, "Seven",
-					"Any number multiplied by One stays itself!",
-					"7 × 1 = ?",
-					"One group of Seven equals Seven!",
-					"7 × 1 = 7! One keeps every number steady!",
-					65, 4, 0, "array-grid", 7, 1, 7, 7, 7, 1, [1, 6, 7, 8], 7, lvl, "Multiplying by 1")
-			return _make_puzzle("s-one-1-46", "Add One More (+1)!", shrine_id, 5, "Five",
-				"Watch Four hop up and invite One beside him!",
-				"What is 4 + 1?",
-				"Count one step after 4!",
-				"4 + 1 = 5! High five!",
-				50, 3, 0, "combine", 4, 1, 5, 5, 1, 1, [3, 4, 5, 6], 5, lvl, "Add 1 (+1)")
-
-		"shrine-one-2":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-one-2-24", "One More Stepping Stone", shrine_id, 2, "Two",
-					"One hopped onto another One!",
-					"1 + 1 = ?",
-					"Count them: 1, 2!",
-					"1 + 1 = 2! Hello, Two!",
-					40, 2, 0, "combine", 1, 1, 2, 2, 1, 1, [1, 2, 3], 2, lvl, "Adding 1 + 1")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-one-2-68", "Subtract One from Ten", shrine_id, 9, "Nine",
-					"Ten lets one little block hop away down the slide!",
-					"What is 10 − 1?",
-					"One step before 10 is... 9!",
-					"10 − 1 = 9! Neat Three-by-Three Nine!",
-					65, 4, 0, "take-away", 10, 1, 9, 10, 1, 1, [8, 9, 10, 11], 9, lvl, "Subtract 1 (−1)")
-			return _make_puzzle("s-one-2-46", "Step Back One", shrine_id, 3, "Three",
-				"Four gives One a turn to play in the meadow!",
-				"What is 4 − 1?",
-				"Start at 4 and count back 1: 3!",
-				"4 − 1 = 3! Look at me, I'm Three!",
-				50, 3, 0, "take-away", 4, 1, 3, 4, 1, 1, [2, 3, 4, 5], 3, lvl, "Take Away 1")
-
-		"shrine-one-3":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-one-3-24", "Two Plus One", shrine_id, 3, "Three",
-					"Two steps out, then One lands right on top!",
-					"What is 2 + 1?",
-					"2 and 1 more makes 3!",
-					"2 + 1 = 3! Three! Me!",
-					40, 2, 0, "combine", 2, 1, 3, 3, 1, 1, [2, 3, 4], 3, lvl, "2 + 1 = 3")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-one-3-68", "Made of Ten Ones", shrine_id, 1, "One",
-					"Even Big Ten is built out of single Ones stacked tall!",
-					"Nine already has 9 Ones! How many more 1-blocks make 10 (9 + ___ = 10)?",
-					"9 plus just 1 more makes 10!",
-					"9 + 1 = 10! Just One more completes Ten!",
-					65, 4, 0, "ten-frame", 9, 0, 10, 10, 2, 5, [1, 2, 5, 10], 1, lvl, "Counting by Ones")
-			return _make_puzzle("s-one-3-46", "Step Pattern (+1)", shrine_id, 4, "Four",
-				"Follow the meadow stones growing by One!",
-				"What comes next: 1, 2, 3, ___?",
-				"3 + 1 = ...!",
-				"4! Every number grows when you add One!",
-				50, 3, 0, "sequence", 3, 1, 4, 4, 1, 1, [2, 3, 4, 5], 4, lvl, "Counting +1 Pattern", [1, 2, 3, -1])
-
-		"shrine-three-1":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-three-1-24", "Juggler's Three Balls", shrine_id, 3, "Three",
-					"Look! Three juggles bright yellow circus balls!",
-					"Count the juggling balls! How many are there?",
-					"Tap each cube: 1, 2, 3!",
-					"1, 2, 3! Three! Me!",
-					40, 2, 0, "counting", 3, 0, 3, 3, 1, 1, [2, 3, 4], 3, lvl, "Counting 3")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-three-1-68", "3×3 Circus Array", shrine_id, 9, "Nine",
-					"Three jugglers juggle 3 clubs each in a square ring!",
-					"What is 3 rows × 3 columns?",
-					"3 + 3 + 3 = 9!",
-					"3 × 3 = 9! Nine square circus star!",
-					65, 4, 0, "array-grid", 3, 3, 9, 9, 3, 3, [6, 8, 9, 12], 9, lvl, "3 × 3 Square")
-			return _make_puzzle("s-three-1-46", "Double Three!", shrine_id, 6, "Six",
-				"Two yellow Threes hop together on the trapeze!",
-				"What is 3 + 3?",
-				"Count: 3... 4, 5, 6!",
-				"3 + 3 = 6! Six rolls the dice!",
-				55, 3, 0, "combine", 3, 3, 6, 6, 1, 1, [4, 5, 6, 9], 6, lvl, "Doubles: 3 + 3")
-
-		"shrine-three-2":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-three-2-24", "Three Plus One", shrine_id, 4, "Four",
-					"Three invites One into the circus ring!",
-					"What is 3 + 1?",
-					"3 and 1 more makes Four!",
-					"3 + 1 = 4! Square Numberblock Four!",
-					40, 2, 0, "combine", 3, 1, 4, 4, 1, 1, [3, 4, 5], 4, lvl, "3 + 1 = 4")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-three-2-68", "Skip-Count by 3s", shrine_id, 12, "Twelve",
-					"Jump through the fiery hoops counting by Threes!",
-					"What comes next: 3, 6, 9, ___?",
-					"9 + 3 = 12!",
-					"3, 6, 9, 12! Twelve the Super-Rectangle!",
-					70, 4, 0, "sequence", 9, 3, 12, 12, 1, 1, [10, 11, 12, 15], 12, lvl, "Skip Count by 3s", [3, 6, 9, -1])
-			return _make_puzzle("s-three-2-46", "Three Minus One", shrine_id, 2, "Two",
-				"Three passes 1 ball to One!",
-				"What is 3 − 1?",
-				"Take 1 away from 3!",
-				"3 − 1 = 2! Two dances out!",
-				50, 3, 0, "take-away", 3, 1, 2, 3, 1, 1, [1, 2, 3, 4], 2, lvl, "Subtract from 3")
-
-		"shrine-three-3":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-three-3-24", "Make 3 With 2 + 1", shrine_id, 3, "Three",
-					"How do Two and One make Three?",
-					"What is 2 + 1?",
-					"2 + 1 = 3!",
-					"2 + 1 = 3! Look at me!",
-					40, 2, 0, "combine", 2, 1, 3, 3, 1, 1, [2, 3, 4], 3, lvl, "Building 3")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-three-3-68", "Circus Fair Share (÷ 3)", shrine_id, 3, "Three",
-					"Share 9 circus prizes fairly among 3 friends!",
-					"What is 9 ÷ 3?",
-					"Each of the 3 baskets gets 3 blocks!",
-					"9 ÷ 3 = 3! Fair circus sharing!",
-					70, 4, 0, "fair-share", 9, 3, 3, 9, 3, 3, [2, 3, 4, 6], 3, lvl, "Divide by 3")
-			return _make_puzzle("s-three-3-46", "Ten Minus Three", shrine_id, 7, "Seven",
-				"Ten drops 3 blocks onto the trampoline!",
-				"What is 10 − 3?",
-				"3 + 7 = 10, so 10 − 3 = 7!",
-				"10 − 3 = 7! Lucky Rainbow Seven!",
-				55, 3, 0, "take-away", 10, 3, 7, 10, 1, 1, [5, 6, 7, 8], 7, lvl, "10 − 3 Bond")
-
-		"shrine-four-1":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-four-1-24", "Four Corners Square", shrine_id, 4, "Four",
-					"I love being a neat 2×2 square! Count my corners!",
-					"How many green blocks make Four?",
-					"Count: 1, 2, 3, 4!",
-					"Four! 2 tall and 2 wide!",
-					40, 2, 0, "counting", 4, 0, 4, 4, 2, 2, [3, 4, 5], 4, lvl, "Counting 4")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-four-1-68", "4×4 Mega-Square!", shrine_id, 16, "Sixteen",
-					"Four squares of Four assemble in the fortress!",
-					"What is 4 rows × 4 columns?",
-					"4 + 4 + 4 + 4 = 16!",
-					"4 × 4 = 16! Sixteen Giant Square!",
-					70, 4, 0, "array-grid", 4, 4, 16, 16, 4, 4, [8, 12, 16, 20], 16, lvl, "Square 4 × 4")
-			return _make_puzzle("s-four-1-46", "Build Four with Twos", shrine_id, 4, "Four",
-				"Two pairs of Twos click together!",
-				"What is 2 + 2?",
-				"Two plus Two makes Four!",
-				"2 + 2 = 4! Square sweet square!",
-				50, 3, 0, "combine", 2, 2, 4, 4, 2, 2, [2, 3, 4, 6], 4, lvl, "Doubles: 2 + 2 = 4")
-
-		"shrine-four-2":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-four-2-24", "Three Meets One", shrine_id, 4, "Four",
-					"Wait for me, Three! +1 makes a Square!",
-					"What is 3 + 1?",
-					"Count one more than 3: 4!",
-					"3 + 1 = 4! Hooray for Square!",
-					40, 2, 0, "combine", 3, 1, 4, 4, 1, 1, [3, 4, 5], 4, lvl, "Adding to 4")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-four-2-68", "Twelve Minus Four", shrine_id, 8, "Eight",
-					"Octoblock springs out from the emerald gate!",
-					"What is 12 − 4?",
-					"Count back 4 from 12, or recall 8 + 4 = 12!",
-					"12 − 4 = 8! Octoblock Smash!",
-					70, 4, 0, "take-away", 12, 4, 8, 12, 1, 1, [6, 8, 9, 10], 8, lvl, "Subtract 4 (−4)")
-			return _make_puzzle("s-four-2-46", "Double Four = Octoblock!", shrine_id, 8, "Eight",
-				"Two Fours link arms inside Emerald Fortress!",
-				"What is 4 + 4?",
-				"4 and 4 more makes 8!",
-				"4 + 4 = 8! Super Octoblock!",
-				55, 3, 0, "combine", 4, 4, 8, 8, 1, 1, [6, 7, 8, 9], 8, lvl, "Doubles: 4 + 4")
-
-		"shrine-four-3":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-four-3-24", "Half of Four", shrine_id, 2, "Two",
-					"Split Four neatly down the middle!",
-					"What is 4 − 2?",
-					"Take away one column of 2 -> 2 left!",
-					"4 − 2 = 2! Two Twos make Four!",
-					45, 2, 0, "take-away", 4, 2, 2, 4, 1, 1, [1, 2, 3], 2, lvl, "Subtract 2 from 4")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-four-3-68", "Share Among 4 Turrets", shrine_id, 4, "Four",
-					"Share 16 emerald crystals equally across 4 fortress turrets!",
-					"What is 16 ÷ 4?",
-					"4 × 4 = 16 -> each turret gets 4!",
-					"16 ÷ 4 = 4 crystals per turret!",
-					70, 4, 0, "fair-share", 16, 4, 4, 16, 4, 4, [2, 3, 4, 8], 4, lvl, "Divide by 4")
-			return _make_puzzle("s-four-3-46", "Four Plus Six Makes Ten", shrine_id, 10, "Ten",
-				"Four and Six hold up the Fortress Arch to 10!",
-				"How many more does 4 need to make 10 (4 + ___ = 10)?",
-				"Fill the 10-frame from 4 up to 10!",
-				"4 + 6 = 10! Number Bonds to Ten!",
-				55, 3, 0, "ten-frame", 4, 6, 6, 10, 2, 5, [4, 5, 6, 7], 6, lvl, "4 + 6 = 10 Bond")
-
-		"shrine-five-1":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-five-1-24", "Five High-Five Fingers", shrine_id, 5, "Five",
-					"Count the glowing star blocks on Five's stage!",
-					"How many cyan blocks make Five?",
-					"Count 1, 2, 3, 4, 5!",
-					"5! Gimme five!",
-					40, 2, 0, "counting", 5, 0, 5, 5, 1, 1, [4, 5, 6], 5, lvl, "Counting 5")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-five-1-68", "Three Fives Orchestra", shrine_id, 15, "Fifteen",
-					"Three Fives take the starlight stage together!",
-					"What is 3 rows × 5 columns?",
-					"Count by 5s three times: 5, 10, 15!",
-					"3 × 5 = 15! Super-Hush-Five Quartet!",
-					70, 4, 0, "array-grid", 3, 5, 15, 15, 3, 5, [10, 12, 15, 20], 15, lvl, "Fives Multiplication")
-			return _make_puzzle("s-five-1-46", "3 + 2 = Five!", shrine_id, 5, "Five",
-				"Three the Juggler teams up with Two for the spotlight!",
-				"What is 3 + 2?",
-				"Start at 3 and count 2 more: 4, 5!",
-				"3 + 2 = 5! Rockstar Five!",
-				55, 3, 0, "combine", 3, 2, 5, 5, 1, 1, [4, 5, 6, 7], 5, lvl, "Bonds of 5")
-
-		"shrine-five-2":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-five-2-24", "Four and One Make Five", shrine_id, 5, "Five",
-					"Four steps onto the stage and One hops up beside him!",
-					"What is 4 + 1?",
-					"4 and 1 more makes 5!",
-					"4 + 1 = 5! Five shines bright!",
-					45, 2, 0, "combine", 4, 1, 5, 5, 1, 1, [4, 5, 6], 5, lvl, "Adding to 5")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-five-2-68", "Count by Fives to 20", shrine_id, 20, "Twenty",
-					"Follow the glowing star stepping stones: 5, 10, 15...!",
-					"What comes next when counting by 5s: 5, 10, 15, ___?",
-					"15 + 5 = 20!",
-					"5, 10, 15, 20! Big Tango Twenty!",
-					70, 4, 0, "sequence", 15, 5, 20, 20, 1, 1, [16, 18, 20, 25], 20, lvl, "Skip Count by 5s", [5, 10, 15, -1])
-			return _make_puzzle("s-five-2-46", "Five Plus Five!", shrine_id, 10, "Ten",
-				"Two Fives give each other a gigantic double high-five!",
-				"What is 5 + 5?",
-				"Two hands of 5 fingers make... 10!",
-				"5 + 5 = 10! Double High Five = Ten!",
-				55, 3, 0, "combine", 5, 5, 10, 10, 1, 1, [8, 9, 10, 12], 10, lvl, "5 + 5 = 10")
-
-		"shrine-five-3":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-five-3-24", "Five Take Away Two", shrine_id, 3, "Three",
-					"Five lends 2 guitar picks to Two!",
-					"What is 5 − 2?",
-					"Count back 2 from 5: 4, 3!",
-					"5 − 2 = 3! Three rocks out!",
-					45, 2, 0, "take-away", 5, 2, 3, 5, 1, 1, [2, 3, 4], 3, lvl, "Subtract from 5")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-five-3-68", "Share 15 Guitar Picks (÷ 5)", shrine_id, 3, "Three",
-					"Share 15 golden picks fairly among 5 bandmates!",
-					"What is 15 ÷ 5?",
-					"Count by 5s to 15: 5, 10, 15 (3 groups)!",
-					"15 ÷ 5 = 3! Every bandmate gets 3 picks!",
-					70, 4, 0, "fair-share", 15, 5, 3, 15, 5, 3, [2, 3, 4, 5], 3, lvl, "Divide by 5")
-			return _make_puzzle("s-five-3-46", "Ten Minus Five", shrine_id, 5, "Five",
-				"Ten splits cleanly right down the middle!",
-				"What is 10 − 5?",
-				"10 is 5 + 5! Take away 5 leaves 5!",
-				"10 − 5 = 5! High five!",
-				55, 3, 0, "take-away", 10, 5, 5, 10, 1, 1, [3, 4, 5, 6], 5, lvl, "Half of 10")
-
-		"shrine-six-1":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-six-1-24", "Roll the Indigo Die", shrine_id, 6, "Six",
-					"In the mix, I am Six! Count the 6 dots on my face!",
-					"How many purple blocks make Six?",
-					"Count 1, 2, 3, 4, 5, 6!",
-					"6! Roll a Six!",
-					45, 2, 0, "dice-dots", 6, 0, 6, 6, 3, 2, [4, 5, 6], 6, lvl, "Subitizing 6")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-six-1-68", "Three Sixes Array", shrine_id, 18, "Eighteen",
-					"Speedy Eighteen races across the 3×6 game board!",
-					"What is 3 rows × 6 columns?",
-					"6 + 6 = 12, and 12 + 6 = 18!",
-					"3 × 6 = 18! Super Speedy Eighteen!",
-					70, 4, 0, "array-grid", 3, 6, 18, 18, 3, 6, [12, 16, 18, 20], 18, lvl, "3 × 6 Array")
-			return _make_puzzle("s-six-1-46", "Double Six Dice", shrine_id, 12, "Twelve",
-				"Two Six dice roll together for a double Twelve!",
-				"What is 6 + 6?",
-				"6 + 6 makes Super-Rectangle Twelve!",
-				"6 + 6 = 12! Twelve double-six win!",
-				55, 3, 0, "combine", 6, 6, 12, 12, 1, 1, [10, 11, 12, 14], 12, lvl, "Doubles: 6 + 6")
-
-		"shrine-six-2":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-six-2-24", "Five + One Makes Six!", shrine_id, 6, "Six",
-					"Five takes one extra step forward!",
-					"What is 5 + 1?",
-					"1 more than 5 is 6!",
-					"5 + 1 = 6! Six loves games!",
-					45, 2, 0, "combine", 5, 1, 6, 6, 1, 1, [5, 6, 7], 6, lvl, "5 + 1 = 6")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-six-2-68", "Six Plus Six = Twelve, Minus Two!", shrine_id, 10, "Ten",
-					"What happens when you add 4 to 6?",
-					"How many more does 6 need to reach 10 (6 + ___ = 10)?",
-					"Fill 6 in the ten-frame -> 4 spots left!",
-					"6 + 4 = 10! Complete Number Bond!",
-					65, 4, 0, "ten-frame", 6, 4, 4, 10, 2, 5, [3, 4, 5, 6], 4, lvl, "Bonds to 10")
-			return _make_puzzle("s-six-2-46", "Four + Two = Six", shrine_id, 6, "Six",
-				"Four joins Two on the Game Plaza tiles!",
-				"What is 4 + 2?",
-				"Count on 2 from 4: 5, 6!",
-				"4 + 2 = 6! Perfect Dice Six!",
-				55, 3, 0, "combine", 4, 2, 6, 6, 1, 1, [4, 5, 6, 8], 6, lvl, "Bonds of 6")
-
-		"shrine-six-3":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-six-3-24", "Six Take Away Three", shrine_id, 3, "Three",
-					"Split Six into two equal columns of 3!",
-					"What is 6 − 3?",
-					"3 + 3 = 6, so 6 − 3 leaves 3!",
-					"6 − 3 = 3! Half of Six is Three!",
-					45, 2, 0, "take-away", 6, 3, 3, 6, 1, 1, [2, 3, 4], 3, lvl, "Half of 6")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-six-3-68", "Six-Face Fair Share", shrine_id, 2, "Two",
-					"Share 12 game tokens evenly across the 6 faces of a die!",
-					"What is 12 ÷ 6?",
-					"6 × 2 = 12 -> 2 tokens per face!",
-					"12 ÷ 6 = 2 tokens per face!",
-					70, 4, 0, "fair-share", 12, 6, 2, 12, 6, 2, [2, 3, 4, 6], 2, lvl, "Divide by 6")
-			return _make_puzzle("s-six-3-46", "Six Plus Two", shrine_id, 8, "Eight",
-				"Six rolls a Two and climbs onto Octoblock!",
-				"What is 6 + 2?",
-				"Count 2 after 6: 7, 8!",
-				"6 + 2 = 8! Octoblock climbs!",
-				55, 3, 0, "combine", 6, 2, 8, 8, 1, 1, [6, 7, 8, 9], 8, lvl, "6 + 2 = 8")
-
-		"shrine-seven-1":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-seven-1-24", "Seven Rainbow Colors", shrine_id, 7, "Seven",
-					"Red, orange, yellow, green, blue, indigo, violet!",
-					"How many rainbow colors are stacked in Seven?",
-					"Count all 7 bright rainbow blocks!",
-					"7! Lucky Number Seven!",
-					45, 2, 0, "counting", 7, 0, 7, 7, 1, 1, [5, 6, 7], 7, lvl, "Counting 7")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-seven-1-68", "Double Rainbow 7 + 7", shrine_id, 14, "Fourteen",
-					"Two Rainbows of Seven skate together on Rainbow Glade!",
-					"What is 7 + 7?",
-					"10 + 4 = 14! Extreme Fourteen!",
-					"7 + 7 = 14! Skateboarding Double Seven!",
-					70, 4, 0, "combine", 7, 7, 14, 14, 1, 1, [12, 13, 14, 15], 14, lvl, "Doubles: 7 + 7")
-			return _make_puzzle("s-seven-1-46", "Five and Two Make Seven!", shrine_id, 7, "Seven",
-				"Five plus Two creates a glowing 7-color rainbow!",
-				"What is 5 + 2?",
-				"5... 6, 7!",
-				"5 + 2 = 7! Lucky Rainbow Seven!",
-				55, 3, 0, "combine", 5, 2, 7, 7, 1, 1, [6, 7, 8, 9], 7, lvl, "5 + 2 = 7")
-
-		"shrine-seven-2":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-seven-2-24", "Six + One Rainbow", shrine_id, 7, "Seven",
-					"Six catches one more prism drop!",
-					"What is 6 + 1?",
-					"One more than 6 is 7!",
-					"6 + 1 = 7! Shine bright!",
-					45, 2, 0, "combine", 6, 1, 7, 7, 1, 1, [6, 7, 8], 7, lvl, "6 + 1 = 7")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-seven-2-68", "Seven Plus Eight", shrine_id, 15, "Fifteen",
-					"Double 7 is 14... so 7 + 8 is just 1 more!",
-					"What is 7 + 8?",
-					"7 + 7 = 14, plus 1 = 15!",
-					"7 + 8 = 15! Near-Double Pro!",
-					70, 4, 0, "combine", 7, 8, 15, 15, 1, 1, [13, 14, 15, 16], 15, lvl, "Near Double 7 + 8")
-			return _make_puzzle("s-seven-2-46", "Seven Bonds to Ten!", shrine_id, 3, "Three",
-				"Light up the missing rainbow gems to fill 10!",
-				"7 + ___ = 10?",
-				"Fill the empty 3 slots next to 7!",
-				"7 + 3 = 10! Sparkling Prism Bond!",
-				55, 3, 0, "ten-frame", 7, 3, 3, 10, 2, 5, [2, 3, 4, 5], 3, lvl, "7 + 3 = 10 Bond")
-
-		"shrine-seven-3":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-seven-3-24", "Seven Minus One", shrine_id, 6, "Six",
-					"One block steps off the rainbow tower!",
-					"What is 7 − 1?",
-					"One step before 7 is 6!",
-					"7 − 1 = 6! Indigo Six!",
-					45, 2, 0, "take-away", 7, 1, 6, 7, 1, 1, [5, 6, 7], 6, lvl, "7 − 1 = 6")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-seven-3-68", "Seventeen Minus Seven", shrine_id, 10, "Ten",
-					"Artistic Seventeen paints with a Ten and a Seven!",
-					"What is 17 − 7?",
-					"Take away the 7 Ones from 10 + 7 -> just 10 left!",
-					"17 − 7 = 10! Clean Place-Value Ten!",
-					70, 4, 0, "take-away", 17, 7, 10, 17, 1, 1, [7, 10, 11, 14], 10, lvl, "Subtract 7 from Teen")
-			return _make_puzzle("s-seven-3-46", "Ten Take Away Seven", shrine_id, 3, "Three",
-				"Ten lets Lucky Seven lead the rainbow parade!",
-				"What is 10 − 7?",
-				"7 + 3 = 10, so 10 − 7 leaves 3!",
-				"10 − 7 = 3! Three pops out!",
-				55, 3, 0, "take-away", 10, 7, 3, 10, 1, 1, [2, 3, 4, 5], 3, lvl, "Subtract 7 (−7)")
-
-		"shrine-ten-1":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-ten-1-24", "Count All Ten!", shrine_id, 10, "Ten",
-					"Ten fuels up her shiny red-bordered space rocket!",
-					"Ten has 5 fuel blocks loaded. How many more make 10 (5 + ___ = 10)?",
-					"Tap the empty spots to fill 10: 1, 2, 3, 4, 5!",
-					"5 + 5 = 10! Rocket ready!",
-					45, 2, 0, "ten-frame", 5, 5, 5, 10, 2, 5, [3, 4, 5], 5, lvl, "Make 10 Fuel")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-ten-1-68", "Two Tens = Twenty!", shrine_id, 20, "Twenty",
-					"Two full Ten rockets dock to form Giant Twenty!",
-					"What is 10 + 10?",
-					"1 Ten + 1 Ten = 2 Tens = 20!",
-					"10 + 10 = 20! Big Two-Tens Twenty!",
-					70, 4, 0, "combine", 10, 10, 20, 20, 1, 1, [10, 15, 18, 20], 20, lvl, "10 + 10 = 20")
-			return _make_puzzle("s-ten-1-46", "Seven Needs Three for Ten", shrine_id, 3, "Three",
-				"Load the last fuel cells into Ten's Rocket!",
-				"7 + ___ = 10?",
-				"Count the empty slots: 1, 2, 3!",
-				"7 + 3 = 10! Fuel tanks full!",
-				55, 3, 0, "ten-frame", 7, 3, 3, 10, 2, 5, [2, 3, 4, 5], 3, lvl, "Bonds to 10")
-
-		"shrine-ten-2":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-ten-2-24", "Blast-Off +1 to Ten!", shrine_id, 10, "Ten",
-					"Nine gets 1 final booster block for launch!",
-					"What is 9 + 1?",
-					"One more after 9 is 10!",
-					"9 + 1 = 10! Ten, nine, eight... BLAST OFF!",
-					45, 2, 0, "combine", 9, 1, 10, 10, 1, 1, [8, 9, 10], 10, lvl, "9 + 1 = 10")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-ten-2-68", "Ten and Six = Sixteen!", shrine_id, 16, "Sixteen",
-					"Ten Teams up with Six for orbital math!",
-					"What is 10 + 6?",
-					"1 Ten and 6 Ones = 16!",
-					"10 + 6 = 16! Square Sixteen Rocket!",
-					70, 4, 0, "place-value", 10, 6, 16, 16, 1, 1, [14, 15, 16, 18], 16, lvl, "10 + Ones Place Value")
-			return _make_puzzle("s-ten-2-46", "Countdown Take-Away", shrine_id, 6, "Six",
-				"Ten detaches 4 booster blocks after liftoff!",
-				"What is 10 − 4?",
-				"4 + 6 = 10, so 10 − 4 = 6!",
-				"10 − 4 = 6! Smooth stage separation!",
-				55, 3, 0, "take-away", 10, 4, 6, 10, 1, 1, [4, 5, 6, 7], 6, lvl, "Countdown 10 − 4")
-
-		"shrine-ten-3":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-ten-3-24", "One Booster Detached", shrine_id, 9, "Nine",
-					"Ten lets 1 tiny capsule float down softly!",
-					"What is 10 − 1?",
-					"Count back 1 from 10: 9!",
-					"10 − 1 = 9! Nine-blocks square!",
-					45, 2, 0, "take-away", 10, 1, 9, 10, 1, 1, [8, 9, 10], 9, lvl, "10 − 1 = 9")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-ten-3-68", "Share 20 Between 2 Rockets", shrine_id, 10, "Ten",
-					"Share 20 fuel cells evenly between 2 space rockets!",
-					"What is 20 ÷ 2?",
-					"10 + 10 = 20 -> 10 for each rocket!",
-					"20 ÷ 2 = 10! Twin Ten Rockets ready!",
-					70, 4, 0, "fair-share", 20, 2, 10, 20, 2, 10, [5, 8, 10, 12], 10, lvl, "Half of 20 (÷ 2)")
-			return _make_puzzle("s-ten-3-46", "8 + ___ = 10 Bond", shrine_id, 2, "Two",
-				"Octoblock fills 8 rocket slots. Finish the Ten!",
-				"8 + ___ = 10?",
-				"Tap the 2 empty slots!",
-				"8 + 2 = 10! Rocket bond complete!",
-				55, 3, 0, "ten-frame", 8, 2, 2, 10, 2, 5, [1, 2, 3, 4], 2, lvl, "8 + 2 = 10 Bond")
-
-		"shrine-twelve-1":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-twelve-1-24", "Ten Plus Two = Twelve!", shrine_id, 12, "Twelve",
-					"Look at Twelve: 1 orange Ten and 2 orange Ones!",
-					"What is 10 + 2?",
-					"10, 11, 12!",
-					"10 + 2 = 12! Twelve! Super Rectangle!",
-					45, 2, 0, "place-value", 10, 2, 12, 12, 1, 1, [10, 11, 12], 12, lvl, "10 + 2 = 12")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-twelve-1-68", "Two Sixes Conservatory", shrine_id, 12, "Twelve",
-					"Twelve rearranges her garden beds into 2×6!",
-					"What is 2 rows × 6 columns?",
-					"Double 6 = 12!",
-					"2 × 6 = 12! Super-Rectangle Array!",
-					70, 4, 0, "array-grid", 2, 6, 12, 12, 2, 6, [8, 10, 12, 16], 12, lvl, "2 × 6 Array")
-			return _make_puzzle("s-twelve-1-46", "3×4 Super Rectangle!", shrine_id, 12, "Twelve",
-				"Twelve snaps into 3 rows of 4 garden planters!",
-				"What is 3 rows × 4 columns?",
-				"Count by 4s: 4, 8, 12!",
-				"3 × 4 = 12! Twelve in array meditation!",
-				60, 3, 0, "array-grid", 3, 4, 12, 12, 3, 4, [7, 10, 12, 16], 12, lvl, "3 × 4 Array")
-
-		"shrine-twelve-2":
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-twelve-2-24", "Eleven Adds One!", shrine_id, 12, "Twelve",
-					"Footballer Eleven kicks one more ball into the goal!",
-					"What is 11 + 1?",
-					"One more after 11 is 12!",
-					"11 + 1 = 12! Goal for Twelve!",
-					45, 2, 0, "combine", 11, 1, 12, 12, 1, 1, [10, 11, 12], 12, lvl, "11 + 1 = 12")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-twelve-2-68", "Twelve Minus Five", shrine_id, 7, "Seven",
-					"Twelve shares 5 sunlit flowers with Five!",
-					"What is 12 − 5?",
-					"5 + 7 = 12, so 12 − 5 = 7!",
-					"12 − 5 = 7! Lucky Seven blooms!",
-					70, 4, 0, "take-away", 12, 5, 7, 12, 1, 1, [5, 6, 7, 8], 7, lvl, "12 − 5 Subtraction")
-			return _make_puzzle("s-twelve-2-46", "Twelve Take Away Two", shrine_id, 10, "Ten",
-				"Twelve sets aside her 2 Ones to rest!",
-				"What is 12 − 2?",
-				"Take the 2 Ones away from 10 + 2 -> 10!",
-				"12 − 2 = 10! Clean Ten!",
-				55, 3, 0, "take-away", 12, 2, 10, 12, 1, 1, [8, 9, 10, 11], 10, lvl, "12 − 2 = 10")
-
-		_: # shrine-twelve-3
-			if lvl == "explorer-2-4":
-				return _make_puzzle("s-twelve-3-24", "Six + Six Sunflowers", shrine_id, 12, "Twelve",
-					"Two rows of 6 sunflowers bloom side by side!",
-					"What is 6 + 6?",
-					"Double 6 makes 12!",
-					"6 + 6 = 12! Twelve! Super Rectangle!",
-					45, 2, 0, "combine", 6, 6, 12, 12, 1, 1, [10, 12, 14], 12, lvl, "6 + 6 = 12")
-			elif lvl == "master-6-8":
-				return _make_puzzle("s-twelve-3-68", "Four-Bed Garden Share", shrine_id, 3, "Three",
-					"Plant 12 glowing roses equally in 4 garden beds!",
-					"What is 12 ÷ 4?",
-					"3 rows of 4 -> 3 in each of the 4 beds!",
-					"12 ÷ 4 = 3 roses per bed! Super Array Sharing!",
-					70, 4, 0, "fair-share", 12, 4, 3, 12, 4, 3, [2, 3, 4, 6], 3, lvl, "Divide 12 by 4")
-			return _make_puzzle("s-twelve-3-46", "Half of Twelve (12 ÷ 2)", shrine_id, 6, "Six",
-				"Share 12 clock petals evenly into 2 halves!",
-				"What is 12 ÷ 2?",
-				"6 + 6 = 12 -> half of 12 is 6!",
-				"12 ÷ 2 = 6! Two matching Sixes!",
-				60, 3, 0, "fair-share", 12, 2, 6, 12, 2, 6, [4, 5, 6, 8], 6, lvl, "Half of 12")
+func _init_realm_chest_puzzles() -> void:
+	_p(_realm_chest_puzzle_bank, "realm-one|explorer-2-4", "realm-chest-one-explorer-2-4-v0", "One's Meadow Chest Lock", "realm-chest-one", 1, "Meadow Trophy Chest", "A sparkling chest hides behind the clover! Solve the lock to open it!", "One glowing gem plus two more gems unlock the clasp. What is 1 + 2?", "Start at 1 and count 2 more: 2, 3!", "Three! 1 + 2 = 3 — the Meadow Isle chest pops open!", 40, 3, 3, "combine", 1, 2, 3, 3, 1, 1, [2, 3, 4], 3, "explorer-2-4", "Adding 1 + 2", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-one|explorer-2-4", "realm-chest-one-explorer-2-4-v1", "Four Minus One Clasp", "realm-chest-one", 1, "Meadow Trophy Chest", "Four golden keys guard the chest, and 1 spins into the keyhole.", "What is 4 - 1?", "Step back 1 from 4: 3!", "Three! 4 - 1 = 3 — treasure unlocked!", 40, 3, 0, "take-away", 4, 1, 3, 4, 1, 1, [1, 2, 3], 3, "explorer-2-4", "Subtracting 1", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-one|builder-4-6", "realm-chest-one-builder-4-6-v0", "One-to-Ten Chest Lock", "realm-chest-one", 1, "Meadow Trophy Chest", "Only 1 block sits in this treasure 10-frame. Fill the rest to unlock!", "1 + ___ = 10. How many empty slots complete 10?", "Take 1 away from 10 to count the empty spaces: 9!", "Nine! 1 + 9 = 10 — golden chest unlocked!", 55, 4, 9, "ten-frame", 1, 9, 9, 10, 2, 5, [7, 8, 9, 10], 9, "builder-4-6", "Bonds to 10", "bonds-to-10", [])
+	_p(_realm_chest_puzzle_bank, "realm-one|builder-4-6", "realm-chest-one-builder-4-6-v1", "Meadow Key Subtraction", "realm-chest-one", 1, "Meadow Trophy Chest", "Eight meadow coins shone on the lid, and 3 slipped inside.", "What is 8 - 3?", "Count back 3 from 8: 7, 6, 5!", "Five! 8 - 3 = 5 — crisp and clear!", 55, 4, 0, "take-away", 8, 3, 5, 8, 1, 1, [4, 5, 6, 7], 5, "builder-4-6", "Subtraction within 10", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-one|master-6-8", "realm-chest-one-master-6-8-v0", "Identity Hero Lock", "realm-chest-one", 1, "Meadow Trophy Chest", "Anything times One stays itself! Unlock the chest with identity power.", "What is 1 × 9?", "One group of 9 blocks is just 9!", "Nine! 1 × 9 = 9 — Number One magic!", 70, 5, 9, "array-grid", 1, 9, 9, 9, 1, 9, [1, 8, 9, 10], 9, "master-6-8", "Multiplying by 1", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-one|master-6-8", "realm-chest-one-master-6-8-v1", "Fourteen Minus Five", "realm-chest-one", 1, "Meadow Trophy Chest", "Fourteen emerald blocks guard the clasp; slide 5 away to open!", "What is 14 - 5?", "Subtract 4 down to 10, then subtract 1 more to reach 9!", "Nine! 14 - 5 = 9 — treasure claimed!", 70, 5, 0, "take-away", 14, 5, 9, 14, 1, 1, [7, 8, 9, 10], 9, "master-6-8", "Subtraction within 20", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-three|explorer-2-4", "realm-chest-three-explorer-2-4-v0", "Juggler Trio Chest", "realm-chest-three", 3, "Circus Big Top Chest", "Two circus bells plus 1 more bell chime to unlock the chest!", "What is 2 + 1?", "Count up 1 from 2: 3!", "Three! 2 + 1 = 3 — Look at Three!", 40, 3, 3, "combine", 2, 1, 3, 3, 1, 1, [2, 3, 4], 3, "explorer-2-4", "Making 3", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-three|explorer-2-4", "realm-chest-three-explorer-2-4-v1", "Three Plus Two Balls", "realm-chest-three", 3, "Circus Big Top Chest", "Three yellow juggling balls meet 2 blue balls by the chest!", "What is 3 + 2?", "Start at 3 and count 2 more: 4, 5!", "Five! 3 + 2 = 5 — juggling treasure found!", 40, 3, 0, "combine", 3, 2, 5, 5, 1, 1, [4, 5, 6], 5, "explorer-2-4", "Addition to 5", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-three|builder-4-6", "realm-chest-three-builder-4-6-v0", "Three Plus Six Square", "realm-chest-three", 3, "Circus Big Top Chest", "Three circus rings join 6 hoops atop the treasure lid!", "What is 3 + 6?", "Start at the bigger number 6 and count up 3: 7, 8, 9!", "Nine! 3 + 6 = 9 — square chest unlocked!", 55, 4, 9, "combine", 3, 6, 9, 9, 1, 1, [7, 8, 9, 10], 9, "builder-4-6", "Addition within 10", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-three|builder-4-6", "realm-chest-three-builder-4-6-v1", "Three-to-Ten Chest Frame", "realm-chest-three", 3, "Circus Big Top Chest", "Three yellow blocks sit on the 10-frame clasp.", "3 + ___ = 10. How many more make 10?", "Count the empty slots: 7!", "Seven! 3 + 7 = 10 — circus chest flies open!", 55, 4, 0, "ten-frame", 3, 7, 7, 10, 2, 5, [5, 6, 7, 8], 7, "builder-4-6", "Bonds to 10", "bonds-to-10", [])
+	_p(_realm_chest_puzzle_bank, "realm-three|master-6-8", "realm-chest-three-master-6-8-v0", "Three by Four Circus Box", "realm-chest-three", 3, "Circus Big Top Chest", "The lock shows 3 rows of 4 juggling tokens!", "What is 3 × 4?", "Skip-count by threes 4 times: 3, 6, 9, 12!", "Twelve! 3 × 4 = 12 — grand circus array!", 70, 5, 12, "array-grid", 3, 4, 12, 12, 3, 4, [9, 12, 15, 16], 12, "master-6-8", "Multiplying 3 × 4", "multiplication-arrays", [])
+	_p(_realm_chest_puzzle_bank, "realm-three|master-6-8", "realm-chest-three-master-6-8-v1", "Share Twelve Coins in Three", "realm-chest-three", 3, "Circus Big Top Chest", "Divide 12 treasure coins evenly into 3 circus hats!", "Share 12 blocks equally into 3 baskets. What is 12 ÷ 3?", "Deal 12 blocks equally across 3 baskets!", "Four! 12 ÷ 3 = 4 coins in every hat!", 70, 5, 0, "fair-share", 12, 3, 4, 12, 3, 4, [3, 4, 5, 6], 4, "master-6-8", "Dividing by 3", "division-fair-share", [])
+	_p(_realm_chest_puzzle_bank, "realm-four|explorer-2-4", "realm-chest-four-explorer-2-4-v0", "Square Pair Lock", "realm-chest-four", 4, "Square Bastion Chest", "Two sturdy square tiles plus 2 more form the fortress clasp!", "What is 2 + 2?", "Count both pairs: 1, 2, 3, 4!", "Four! 2 + 2 = 4 — square lock unlocked!", 40, 3, 4, "combine", 2, 2, 4, 4, 1, 1, [2, 3, 4], 4, "explorer-2-4", "Doubles to 4", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-four|explorer-2-4", "realm-chest-four-explorer-2-4-v1", "Five Minus One Corner", "realm-chest-four", 4, "Square Bastion Chest", "Five blocks stacked by the gate; remove 1 to leave a neat 4!", "What is 5 - 1?", "One less than 5 is 4!", "Four! 5 - 1 = 4 — solid fortress chest!", 40, 3, 0, "take-away", 5, 1, 4, 5, 1, 1, [3, 4, 5], 4, "explorer-2-4", "Subtracting 1", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-four|builder-4-6", "realm-chest-four-builder-4-6-v0", "Square Bond to Ten", "realm-chest-four", 4, "Square Bastion Chest", "Ten golden bricks split into 4 on the left side of the chest lock.", "4 + ___ = 10. Find the missing part!", "Start at 4 and count up to 10: 6!", "Six! 4 + 6 = 10 — the square lock clicks open!", 55, 4, 0, "number-bond", 4, 6, 6, 10, 1, 1, [4, 5, 6, 7], 6, "builder-4-6", "Number bonds to 10", "bonds-to-10", [])
+	_p(_realm_chest_puzzle_bank, "realm-four|builder-4-6", "realm-chest-four-builder-4-6-v1", "Twelve Minus Four", "realm-chest-four", 4, "Square Bastion Chest", "Twelve fortress rivets held the lid, and 4 unscrewed cleanly.", "What is 12 - 4?", "Take away 2 to hit 10, then 2 more to hit 8!", "Eight! 12 - 4 = 8 — Octoblock springs the chest!", 55, 4, 8, "take-away", 12, 4, 8, 12, 1, 1, [6, 7, 8, 9], 8, "builder-4-6", "Subtraction within 20", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-four|master-6-8", "realm-chest-four-master-6-8-v0", "Four Rows of Three", "realm-chest-four", 4, "Square Bastion Chest", "Arrange 4 fortress rows of 3 blocks to pop the master seal!", "What is 4 × 3?", "Count by fours 3 times: 4, 8, 12!", "Twelve! 4 × 3 = 12 — super-rectangle reward!", 70, 5, 12, "array-grid", 4, 3, 12, 12, 4, 3, [8, 12, 16, 20], 12, "master-6-8", "Multiplying 4 × 3", "multiplication-arrays", [])
+	_p(_realm_chest_puzzle_bank, "realm-four|master-6-8", "realm-chest-four-master-6-8-v1", "Share Twenty Fortress Gems", "realm-chest-four", 4, "Square Bastion Chest", "Twenty square gems share evenly into 4 chests!", "Share 20 blocks equally into 4 baskets. What is 20 ÷ 4?", "Deal 20 blocks evenly across 4 baskets!", "Five! 20 ÷ 4 = 5 gems in every corner chest!", 70, 5, 0, "fair-share", 20, 4, 5, 20, 4, 5, [4, 5, 6, 8], 5, "master-6-8", "Dividing by 4", "division-fair-share", [])
+	_p(_realm_chest_puzzle_bank, "realm-five|explorer-2-4", "realm-chest-five-explorer-2-4-v0", "High-Five Pearl Lock", "realm-chest-five", 5, "Starlight Encore Chest", "Four star pearls plus 1 more pearl open the reef chest!", "What is 4 + 1?", "One more than 4 is 5!", "Five! 4 + 1 = 5 — high five!", 40, 3, 5, "combine", 4, 1, 5, 5, 1, 1, [3, 4, 5], 5, "explorer-2-4", "Making 5", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-five|explorer-2-4", "realm-chest-five-explorer-2-4-v1", "Six Minus One Wave", "realm-chest-five", 5, "Starlight Encore Chest", "Six seashells rested by the tide; 1 floated out to sea.", "What is 6 - 1?", "Count back 1 from 6: 5!", "Five! 6 - 1 = 5 — starlight treasure!", 40, 3, 0, "take-away", 6, 1, 5, 6, 1, 1, [4, 5, 6], 5, "explorer-2-4", "One less within 6", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-five|builder-4-6", "realm-chest-five-builder-4-6-v0", "Five Plus Four Stars", "realm-chest-five", 5, "Starlight Encore Chest", "A high-five of 5 stars meets 4 more stars on the atoll chest!", "What is 5 + 4?", "Start at 5 and count up 4: 6, 7, 8, 9!", "Nine! 5 + 4 = 9 — chest lid swings open!", 55, 4, 0, "combine", 5, 4, 9, 9, 1, 1, [7, 8, 9, 10], 9, "builder-4-6", "Addition within 10", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-five|builder-4-6", "realm-chest-five-builder-4-6-v1", "Ten Minus Five", "realm-chest-five", 5, "Starlight Encore Chest", "Ten glowing gems sit on the clasp; lift 5 away to see who stays!", "What is 10 - 5?", "Half of 10 is 5!", "Five! 10 - 5 = 5 — Five unlocks the vault!", 55, 4, 5, "take-away", 10, 5, 5, 10, 1, 1, [3, 4, 5, 6], 5, "builder-4-6", "Halves of 10", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-five|master-6-8", "realm-chest-five-master-6-8-v0", "Five by Two Starlight Array", "realm-chest-five", 5, "Starlight Encore Chest", "Five rows of 2 starlight crystals shine on this coral lock!", "What is 5 × 2?", "Skip-count by twos 5 times: 2, 4, 6, 8, 10!", "Ten! 5 × 2 = 10 — crystal treasure claimed!", 70, 5, 10, "array-grid", 5, 2, 10, 10, 5, 2, [8, 10, 12, 15], 10, "master-6-8", "Multiplying 5 × 2", "multiplication-arrays", [])
+	_p(_realm_chest_puzzle_bank, "realm-five|master-6-8", "realm-chest-five-master-6-8-v1", "Share Fifteen Reef Pearls", "realm-chest-five", 5, "Starlight Encore Chest", "Divide 15 glowing pearls equally into 5 oyster shells!", "Share 15 blocks equally into 5 baskets. What is 15 ÷ 5?", "Deal 15 blocks evenly into the 5 baskets!", "Three! 15 ÷ 5 = 3 pearls per shell!", 70, 5, 0, "fair-share", 15, 5, 3, 15, 5, 3, [2, 3, 4, 5], 3, "master-6-8", "Dividing by 5", "division-fair-share", [])
+	_p(_realm_chest_puzzle_bank, "realm-six|explorer-2-4", "realm-chest-six-explorer-2-4-v0", "Double Three Dice Lock", "realm-chest-six", 6, "Dice Vault Chest", "Two dice both rolled 3! Add them up to unlock the Dice Kingdom chest!", "What is 3 + 3?", "Count all pips on both dice: 6!", "Six! 3 + 3 = 6 — roll-out Six!", 40, 3, 6, "combine", 3, 3, 6, 6, 1, 1, [4, 5, 6], 6, "explorer-2-4", "Doubles to 6", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-six|explorer-2-4", "realm-chest-six-explorer-2-4-v1", "Five Plus One Roll", "realm-chest-six", 6, "Dice Vault Chest", "Roll 5, then nudge 1 more pip to reach 6!", "What is 5 + 1?", "One more than 5 is 6!", "Six! 5 + 1 = 6 — top dice roll!", 40, 3, 6, "combine", 5, 1, 6, 6, 1, 1, [4, 5, 6], 6, "explorer-2-4", "Making 6", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-six|builder-4-6", "realm-chest-six-builder-4-6-v0", "Six-to-Ten Dice Frame", "realm-chest-six", 6, "Dice Vault Chest", "Six dice blocks shine in the 10-frame lock. How many more make 10?", "6 + ___ = 10. Count the empty slots!", "Count the 4 open spaces in the bottom row!", "Four! 6 + 4 = 10 — jackpot chest unlocked!", 55, 4, 0, "ten-frame", 6, 4, 4, 10, 2, 5, [2, 3, 4, 5], 4, "builder-4-6", "Bonds to 10", "bonds-to-10", [])
+	_p(_realm_chest_puzzle_bank, "realm-six|builder-4-6", "realm-chest-six-builder-4-6-v1", "Nine Minus Three Dice", "realm-chest-six", 6, "Dice Vault Chest", "Nine purple pips glowed on the chest, and 3 blinked off.", "What is 9 - 3?", "Count back 3 from 9: 8, 7, 6!", "Six! 9 - 3 = 6 — dice treasure opened!", 55, 4, 0, "take-away", 9, 3, 6, 9, 1, 1, [4, 5, 6, 7], 6, "builder-4-6", "Subtraction within 10", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-six|master-6-8", "realm-chest-six-master-6-8-v0", "Six Rows of Three", "realm-chest-six", 6, "Dice Vault Chest", "Six rows of 3 golden dice blocks lock the vault!", "What is 6 × 3?", "Skip-count by sixes 3 times: 6, 12, 18!", "Eighteen! 6 × 3 = 18 — dazzling dice array!", 70, 5, 18, "array-grid", 6, 3, 18, 18, 6, 3, [12, 15, 18, 24], 18, "master-6-8", "Multiplying 6 × 3", "multiplication-arrays", [])
+	_p(_realm_chest_puzzle_bank, "realm-six|master-6-8", "realm-chest-six-master-6-8-v1", "Share Twelve in Six Cups", "realm-chest-six", 6, "Dice Vault Chest", "Share 12 treasure dice equally among 6 shaker cups!", "Share 12 blocks equally into 6 baskets. What is 12 ÷ 6?", "Deal 12 blocks evenly into 6 baskets!", "Two! 12 ÷ 6 = 2 dice in every cup!", 70, 5, 0, "fair-share", 12, 6, 2, 12, 6, 2, [1, 2, 3, 4], 2, "master-6-8", "Dividing by 6", "division-fair-share", [])
+	_p(_realm_chest_puzzle_bank, "realm-seven|explorer-2-4", "realm-chest-seven-explorer-2-4-v0", "Rainbow Four Plus Three", "realm-chest-seven", 7, "Crystal Prism Chest", "Four rainbow ribbons meet 3 golden ribbons on this chest!", "What is 4 + 3?", "Start at 4 and count up 3: 5, 6, 7!", "Seven! 4 + 3 = 7 — lucky rainbow unlocked!", 40, 3, 7, "combine", 4, 3, 7, 7, 1, 1, [5, 6, 7], 7, "explorer-2-4", "Making 7", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-seven|explorer-2-4", "realm-chest-seven-explorer-2-4-v1", "Nine Minus Two Colors", "realm-chest-seven", 7, "Crystal Prism Chest", "Nine prisms shimmered by the arch, and 2 zoomed up to the sky.", "What is 9 - 2?", "Count back 2 from 9: 8, 7!", "Seven! 9 - 2 = 7 — rainbow sanctuary opens!", 40, 3, 0, "take-away", 9, 2, 7, 9, 1, 1, [6, 7, 8], 7, "explorer-2-4", "Subtraction within 10", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-seven|builder-4-6", "realm-chest-seven-builder-4-6-v0", "Rainbow Bond to Ten", "realm-chest-seven", 7, "Crystal Prism Chest", "Ten prism crystals split into 7 on the left and a partner on the right.", "7 + ___ = 10. Find the missing part!", "Start at 7 and count up to 10: 8, 9, 10!", "Three! 7 + 3 = 10 — prism lock solved!", 55, 4, 0, "number-bond", 7, 3, 3, 10, 1, 1, [2, 3, 4, 5], 3, "builder-4-6", "Number bonds to 10", "bonds-to-10", [])
+	_p(_realm_chest_puzzle_bank, "realm-seven|builder-4-6", "realm-chest-seven-builder-4-6-v1", "Ten Plus Seven Prisms", "realm-chest-seven", 7, "Crystal Prism Chest", "Combine 1 bright Ten with lucky Seven to pop the clasp!", "What is 10 + 7?", "One ten and 7 ones make seventeen!", "Seventeen! 10 + 7 = 17 — Seventeen sparkles inside!", 55, 4, 17, "place-value", 10, 7, 17, 17, 1, 1, [15, 16, 17, 18], 17, "builder-4-6", "Place value 10 + 7", "place-value", [])
+	_p(_realm_chest_puzzle_bank, "realm-seven|master-6-8", "realm-chest-seven-master-6-8-v0", "Double Rainbow Array", "realm-chest-seven", 7, "Crystal Prism Chest", "Two rows of 7 rainbow arches span the sanctuary!", "What is 2 × 7?", "Double 7 is 7 + 7 = 14!", "Fourteen! 2 × 7 = 14 — Double Lucky Skateboarder!", 70, 5, 14, "array-grid", 2, 7, 14, 14, 2, 7, [12, 14, 16, 18], 14, "master-6-8", "Multiplying 2 × 7", "multiplication-arrays", [])
+	_p(_realm_chest_puzzle_bank, "realm-seven|master-6-8", "realm-chest-seven-master-6-8-v1", "Fourteen Minus Seven", "realm-chest-seven", 7, "Crystal Prism Chest", "Start with 14 rainbow gems and tuck 7 away in the pouch.", "What is 14 - 7?", "Since 7 + 7 = 14, taking away 7 leaves 7!", "Seven! 14 - 7 = 7 — perfectly balanced rainbow!", 70, 5, 0, "take-away", 14, 7, 7, 14, 1, 1, [5, 6, 7, 8], 7, "master-6-8", "Halving 14", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-ten|explorer-2-4", "realm-chest-ten-explorer-2-4-v0", "Eight Plus Two Fuel Lock", "realm-chest-ten", 10, "Spaceport Cargo Chest", "Eight rocket cells plus 2 extra boosters power up this vault!", "What is 8 + 2?", "Count up 2 from 8: 9, 10!", "Ten! 8 + 2 = 10 — Ten launches the chest open!", 40, 3, 10, "combine", 8, 2, 10, 10, 1, 1, [8, 9, 10], 10, "explorer-2-4", "Making 10", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-ten|explorer-2-4", "realm-chest-ten-explorer-2-4-v1", "Ten Minus Three Countdown", "realm-chest-ten", 10, "Spaceport Cargo Chest", "Ten star beacons lit the pad, and 3 blasted off early.", "What is 10 - 3?", "Since 7 + 3 = 10, 10 - 3 leaves 7!", "Seven! 10 - 3 = 7 — mission unlock complete!", 40, 3, 0, "take-away", 10, 3, 7, 10, 1, 1, [6, 7, 8], 7, "explorer-2-4", "Subtraction from 10", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-ten|builder-4-6", "realm-chest-ten-builder-4-6-v0", "Ten Plus Four Rocket Cargo", "realm-chest-ten", 10, "Spaceport Cargo Chest", "One Ten crate plus 4 moon-cube crates wait at the outpost chest!", "What is 10 + 4?", "Put 1 ten and 4 ones together: fourteen!", "Fourteen! 10 + 4 = 14 — cargo chest unlocked!", 55, 4, 14, "place-value", 10, 4, 14, 14, 1, 1, [12, 13, 14, 15], 14, "builder-4-6", "Place value 10 + 4", "place-value", [])
+	_p(_realm_chest_puzzle_bank, "realm-ten|builder-4-6", "realm-chest-ten-builder-4-6-v1", "Two Plus Missing Rocket Blocks", "realm-chest-ten", 10, "Spaceport Cargo Chest", "Two blocks sit in the fuel 10-frame. Fill the rest to blast off!", "2 + ___ = 10. Count the empty slots!", "Ten take away 2 filled blocks leaves 8 empty slots!", "Eight! 2 + 8 = 10 — rocket vault opened!", 55, 4, 0, "ten-frame", 2, 8, 8, 10, 2, 5, [6, 7, 8, 9], 8, "builder-4-6", "Bonds to 10", "bonds-to-10", [])
+	_p(_realm_chest_puzzle_bank, "realm-ten|master-6-8", "realm-chest-ten-master-6-8-v0", "Ten Plus Nine Deep Space", "realm-chest-ten", 10, "Spaceport Cargo Chest", "Combine 1 Ten booster with 9 star fuel cubes!", "What is 10 + 9?", "One ten and 9 ones make nineteen!", "Nineteen! 10 + 9 = 19 — crazy-shapes rocket master!", 70, 5, 0, "place-value", 10, 9, 19, 19, 1, 1, [17, 18, 19, 20], 19, "master-6-8", "Place value 10 + 9", "place-value", [])
+	_p(_realm_chest_puzzle_bank, "realm-ten|master-6-8", "realm-chest-ten-master-6-8-v1", "Split Twenty Into Two Rocket Pods", "realm-chest-ten", 10, "Spaceport Cargo Chest", "Twenty star crystals split evenly between 2 rocket bays!", "Share 20 blocks equally into 2 baskets. What is 20 ÷ 2?", "Two tens make 20, so half of 20 is 10!", "Ten! 20 ÷ 2 = 10 crystals in each pod!", 70, 5, 10, "fair-share", 20, 2, 10, 20, 2, 10, [5, 8, 10, 12], 10, "master-6-8", "Halving 20", "division-fair-share", [])
+	_p(_realm_chest_puzzle_bank, "realm-twelve|explorer-2-4", "realm-chest-twelve-explorer-2-4-v0", "Ten and Two Garden Lock", "realm-chest-twelve", 12, "Array Clock Chest", "One tall Ten and 2 little flowers unlock Array Gardens chest!", "What is 10 + 2?", "One ten and 2 ones make twelve!", "Twelve! 10 + 2 = 12 — super-rectangle unlocked!", 40, 3, 12, "place-value", 10, 2, 12, 12, 1, 1, [10, 11, 12], 12, "explorer-2-4", "Place value 10 + 2", "place-value", [])
+	_p(_realm_chest_puzzle_bank, "realm-twelve|explorer-2-4", "realm-chest-twelve-explorer-2-4-v1", "Eight Plus Four Blossoms", "realm-chest-twelve", 12, "Array Clock Chest", "Eight petals on the trellis plus 4 more along the arch!", "What is 8 + 4?", "Add 2 to 8 to get 10, then add 2 more for 12!", "Twelve! 8 + 4 = 12 — chest blooms open!", 40, 3, 12, "combine", 8, 4, 12, 12, 1, 1, [10, 11, 12], 12, "explorer-2-4", "Adding to 12", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-twelve|builder-4-6", "realm-chest-twelve-builder-4-6-v0", "Twelve Minus Five Petals", "realm-chest-twelve", 12, "Array Clock Chest", "Twelve garden blocks stood in a rectangle, and 5 went to water roses.", "What is 12 - 5?", "Take away 2 to reach 10, then 3 more to reach 7!", "Seven! 12 - 5 = 7 — clean garden subtraction!", 55, 4, 0, "take-away", 12, 5, 7, 12, 1, 1, [5, 6, 7, 8], 7, "builder-4-6", "Subtraction within 20", "add-sub", [])
+	_p(_realm_chest_puzzle_bank, "realm-twelve|builder-4-6", "realm-chest-twelve-builder-4-6-v1", "Garden Bond to Twelve", "realm-chest-twelve", 12, "Array Clock Chest", "Twelve stones split with 9 on the terrace path. How many finish 12?", "9 + ___ = 12. Find the missing part!", "Start at 9 and count up to 12: 10, 11, 12!", "Three! 9 + 3 = 12 — array lock clicked!", 55, 4, 0, "number-bond", 9, 3, 3, 12, 1, 1, [2, 3, 4, 5], 3, "builder-4-6", "Number bonds to 12", "bonds-to-10", [])
+	_p(_realm_chest_puzzle_bank, "realm-twelve|master-6-8", "realm-chest-twelve-master-6-8-v0", "Two Rows of Six", "realm-chest-twelve", 12, "Array Clock Chest", "Two neat rows of 6 topiary blocks guard the final garden clasp!", "What is 2 × 6?", "Double 6 is 6 + 6 = 12!", "Twelve! 2 × 6 = 12 — rectangle garden treasure!", 70, 5, 12, "array-grid", 2, 6, 12, 12, 2, 6, [8, 10, 12, 14], 12, "master-6-8", "Multiplying 2 × 6", "multiplication-arrays", [])
+	_p(_realm_chest_puzzle_bank, "realm-twelve|master-6-8", "realm-chest-twelve-master-6-8-v1", "Share Sixteen Garden Bulbs", "realm-chest-twelve", 12, "Array Clock Chest", "Divide 16 flower bulbs evenly among 4 stone planters!", "Share 16 blocks equally into 4 baskets. What is 16 ÷ 4?", "Deal 16 blocks equally across the 4 baskets — 4 × 4 = 16!", "Four! 16 ÷ 4 = 4 bulbs in every planter!", 70, 5, 0, "fair-share", 16, 4, 4, 16, 4, 4, [2, 3, 4, 6], 4, "master-6-8", "Dividing 16 by 4", "division-fair-share", [])

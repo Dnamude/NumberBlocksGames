@@ -25,6 +25,30 @@ export interface VoiceEventRecord {
   voiceName?: string;
   pitch?: number;
   timestamp: number;
+  mode?: 'clip' | 'speech';
+  kind?: 'prompt' | 'celebration' | 'hint' | 'catchphrase';
+}
+
+export function normalizeMathSpeech(text: string): string {
+  return text
+    .replace(/ah-?choo/gi, 'Achoo')
+    .replace(/_{2,}/g, ' what number ')
+    .replace(/,?\s*\.\.\.\s*\?/g, ', what number ')
+    .replace(/\?\s*(?=[+\-−×÷=])/g, ' what number ')
+    .replace(/([+\-−×÷=])\s*\?/g, '$1 what number ')
+    .replace(/,?\s*\.\.\./g, ', ')
+    .replace(/\+/g, ' plus ')
+    .replace(/×/g, ' times ')
+    .replace(/÷/g, ' divided by ')
+    .replace(/−/g, ' minus ')
+    .replace(/\b(\d+)\s*-\s*(?=\d+\b)/g, '$1 minus ')
+    .replace(/(\d+)\s*-\s*(?=what number)/gi, '$1 minus ')
+    .replace(/\s+-\s+/g, ' minus ')
+    .replace(/=/g, ' equals ')
+    .replace(/,\s*,+/g, ',')
+    .replace(/\s+([,?!.])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 interface StepNote {
@@ -1423,7 +1447,9 @@ export class SoundEngine {
     text: string | undefined,
     usedStudioClip: boolean,
     voiceName?: string,
-    pitch?: number
+    pitch?: number,
+    mode?: 'clip' | 'speech',
+    kind?: 'prompt' | 'celebration' | 'hint' | 'catchphrase'
   ): void {
     const profile =
       CHARACTER_VOICE_PROFILES[speaker] ?? CHARACTER_VOICE_PROFILES.announcer;
@@ -1436,6 +1462,8 @@ export class SoundEngine {
       voiceName,
       pitch: pitch ?? profile.webSpeechPitch,
       timestamp: Date.now(),
+      mode: mode ?? (usedStudioClip ? 'clip' : 'speech'),
+      kind,
     };
   }
 
@@ -1863,7 +1891,97 @@ export class SoundEngine {
       this.playClip(clipId, spec.catchphrase, id, priority);
       return;
     }
-    this.speakWithCharacterProfileInternal(id, spec.catchphrase, priority, true);
+    this.speakWithCharacterProfileInternal(
+      id,
+      spec.catchphrase,
+      priority,
+      true,
+      undefined,
+      'catchphrase'
+    );
+  }
+
+  public speakCharacterPrompt(
+    speaker: VoiceSpeakerId,
+    text: string,
+    priority: 'high' | 'normal' = 'high'
+  ): void {
+    if (this.disposed || !this.settings.voiceEnabled) return;
+    const normalized = normalizeMathSpeech(text);
+    if (!normalized) return;
+
+    if (priority === 'normal' && this.isVoiceBusy()) {
+      return;
+    }
+
+    if (priority === 'high') {
+      this.voiceSeqGen++;
+      this.clearFollowUpSpeechTimer();
+      this.stopActiveVoiceBuffers();
+      this.cancelSpeech();
+    }
+
+    this.speakWithCharacterProfileInternal(
+      speaker,
+      normalized,
+      priority,
+      false,
+      [],
+      'prompt'
+    );
+  }
+
+  public speakCharacterCelebration(
+    speaker: VoiceSpeakerId,
+    text: string,
+    priority: 'high' | 'normal' = 'high'
+  ): void {
+    if (this.disposed || !this.settings.voiceEnabled) return;
+    const normalized = normalizeMathSpeech(text);
+    if (!normalized) return;
+
+    if (priority === 'normal' && this.isVoiceBusy()) {
+      return;
+    }
+
+    if (priority === 'high') {
+      this.voiceSeqGen++;
+      this.clearFollowUpSpeechTimer();
+      this.stopActiveVoiceBuffers();
+      this.cancelSpeech();
+    }
+
+    this.speakWithCharacterProfileInternal(
+      speaker,
+      normalized,
+      priority,
+      false,
+      [],
+      'celebration'
+    );
+  }
+
+  public speakCharacterHint(
+    speaker: VoiceSpeakerId,
+    text: string
+  ): void {
+    if (this.disposed || !this.settings.voiceEnabled) return;
+    const normalized = normalizeMathSpeech(text);
+    if (!normalized) return;
+
+    this.voiceSeqGen++;
+    this.clearFollowUpSpeechTimer();
+    this.stopActiveVoiceBuffers();
+    this.cancelSpeech();
+
+    this.speakWithCharacterProfileInternal(
+      speaker,
+      normalized,
+      'high',
+      false,
+      [],
+      'hint'
+    );
   }
 
   public playCharacterCelebration(
@@ -3078,16 +3196,11 @@ export class SoundEngine {
     text: string,
     priority: 'high' | 'normal',
     bumpSeq: boolean,
-    studioOverrideClipIds?: string[]
+    studioOverrideClipIds?: string[],
+    eventKind?: VoiceEventRecord['kind']
   ): void {
     if (this.disposed || !this.settings.voiceEnabled) return;
-    const normalized = text
-      .replace(/ah-?choo/gi, 'Achoo')
-      .replace(/×/g, ' times ')
-      .replace(/÷/g, ' divided by ')
-      .replace(/−/g, ' minus ')
-      .replace(/\s+/g, ' ')
-      .trim();
+    const normalized = normalizeMathSpeech(text);
     if (!normalized) return;
 
     const profile =
@@ -3136,14 +3249,17 @@ export class SoundEngine {
       tunedPitch = Math.min(1.65, profile.webSpeechPitch * 1.16);
     }
     const clampedPitch = Math.max(0.5, Math.min(2.0, tunedPitch));
+    const usedStudio = Boolean(studioOverrideClipIds && studioOverrideClipIds.length > 0);
 
     this.recordVoiceEvent(
       studioOverrideClipIds ?? [],
       speaker,
       normalized,
-      Boolean(studioOverrideClipIds && studioOverrideClipIds.length > 0),
+      usedStudio,
       selectedVoice?.name,
-      clampedPitch
+      clampedPitch,
+      usedStudio ? 'clip' : 'speech',
+      eventKind
     );
 
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;

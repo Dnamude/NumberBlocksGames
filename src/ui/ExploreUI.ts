@@ -58,6 +58,9 @@ const EXPLORE_NPC_ROLE_MAP: Record<string, string> = {
   ...Object.fromEntries(EXPLORE_NPCS.map((n) => [n.id, n.role])),
   chest: 'Treasure Chest',
   morph: 'Magic Morph Pad',
+  shrine: 'Realm Shrine',
+  'realm-host': 'Realm Host',
+  'realm-chest': 'Realm Treasure',
 };
 
 const FALLBACK_COLORS: Record<number, string> = {
@@ -612,6 +615,7 @@ function createPromptActionSvg(kind: ExplorePromptAction['kind']): SVGSVGElement
     case 'hop-out':
       return createKartSvg('nb-explore-prompt-svg');
     case 'open-chest':
+    case 'open-realm-chest':
       return createChestSvg('nb-explore-prompt-svg');
     case 'morph-pad':
       return createGaragePickSvg();
@@ -624,6 +628,7 @@ function createPromptActionSvg(kind: ExplorePromptAction['kind']): SVGSVGElement
     case 'locked-realm':
       return createMapSvg('nb-explore-prompt-svg');
     case 'talk-npc':
+    case 'talk-realm-host':
     case 'fountain':
     case 'ramp':
     default:
@@ -2436,10 +2441,28 @@ export class ExploreUI {
           0,
           Math.min(frames * cellsPerFrame, Math.round(visual.leftNum ?? visual.highlightNum ?? 6))
         );
-        const added = Math.max(
-          0,
-          Math.min(frames * cellsPerFrame - filled, Math.round(visual.rightNum ?? 0))
-        );
+        const promptLower = puzzle.prompt.toLowerCase();
+        const isCountingOnly =
+          puzzle.skillKey === 'counting' ||
+          (visual.totalNum !== undefined &&
+            visual.leftNum !== undefined &&
+            visual.totalNum === visual.leftNum &&
+            !promptLower.includes('?') &&
+            !promptLower.includes('___') &&
+            !promptLower.includes('more') &&
+            !promptLower.includes('empty') &&
+            !promptLower.includes('left to'));
+        const isMissingAddend =
+          !isCountingOnly &&
+          filled > 0 &&
+          targetCap > filled &&
+          puzzle.correctChoice === targetCap - filled;
+        const added = isMissingAddend
+          ? 0
+          : Math.max(
+              0,
+              Math.min(frames * cellsPerFrame - filled, Math.round(visual.rightNum ?? 0))
+            );
         const primarySpec = getNbSpecSafe(Math.max(1, filled));
         const primaryColor =
           primarySpec.primaryColor.toLowerCase() === '#ffffff'
@@ -2488,6 +2511,14 @@ export class ExploreUI {
               const cell = el('span', 'nb-vis-tf-cell is-empty');
               cell.dataset.countStep = String(idx + 1);
               cell.dataset.countMissingStep = String(idx - filled + 1);
+              if (isMissingAddend && idx < targetCap) {
+                cell.textContent = '?';
+                cell.style.display = 'inline-flex';
+                cell.style.alignItems = 'center';
+                cell.style.justifyContent = 'center';
+                cell.style.fontWeight = '800';
+                cell.style.color = '#e65100';
+              }
               tray.appendChild(cell);
             }
           }
@@ -2498,31 +2529,65 @@ export class ExploreUI {
       }
 
       case 'number-bond': {
-        const bond = this.createNumberBondTree(visual);
+        const bond = this.createNumberBondTree(visual, puzzle);
         this.puzzleVisualStageEl.appendChild(bond);
         break;
       }
 
       case 'equation-blocks': {
         const left = Math.max(1, Math.min(20, Math.round(visual.leftNum ?? visual.parts?.[0] ?? 3)));
-        const right = Math.max(1, Math.min(20, Math.round(visual.rightNum ?? visual.parts?.[1] ?? 2)));
+        const right = Math.max(1, Math.min(20, Math.abs(Math.round(visual.rightNum ?? visual.parts?.[1] ?? 2))));
         const promptLower = puzzle.prompt.toLowerCase();
         const op: '+' | '−' | '×' | '÷' =
-          promptLower.includes('×') || promptLower.includes('times') || promptLower.includes('groups of')
-            ? '×'
-            : promptLower.includes('÷') || promptLower.includes('share')
-              ? '÷'
-              : promptLower.includes('−') ||
-                  promptLower.includes(' - ') ||
-                  promptLower.includes('take away') ||
-                  promptLower.includes('left') ||
-                  promptLower.includes('minus')
-                ? '−'
-                : '+';
+          visual.op === '-'
+            ? '−'
+            : visual.op === '+' || visual.op === '×' || visual.op === '÷'
+              ? visual.op
+              : promptLower.includes('×') || promptLower.includes('times') || promptLower.includes('groups of')
+                ? '×'
+                : promptLower.includes('÷') || promptLower.includes('share')
+                  ? '÷'
+                  : promptLower.includes('−') ||
+                      promptLower.includes(' - ') ||
+                      promptLower.includes('take away') ||
+                      promptLower.includes('left') ||
+                      promptLower.includes('minus')
+                    ? '−'
+                    : '+';
 
         const eqWrap = el('div', 'nb-vis-eq-wrap');
         let stepCounter = 0;
         const remainTarget = op === '−' ? Math.max(0, left - right) : 0;
+
+        const buildCubeEl = (val: number, idx: number, faded: boolean, isLeft: boolean): HTMLElement => {
+          const isStruck = isLeft && op === '−' && idx >= remainTarget;
+          const isGhost = faded || isStruck;
+          const c = el('span', isGhost ? 'nb-vis-mini-cube is-ghost' : 'nb-vis-mini-cube');
+          if (isStruck) {
+            c.style.borderColor = '#ef5350';
+            c.style.backgroundColor = 'rgba(239, 83, 80, 0.16)';
+            c.style.opacity = '0.55';
+            c.style.display = 'inline-flex';
+            c.style.alignItems = 'center';
+            c.style.justifyContent = 'center';
+            c.style.fontSize = '10px';
+            c.style.lineHeight = '1';
+            c.style.fontWeight = '900';
+            c.style.color = '#c62828';
+            c.textContent = '×';
+            c.setAttribute('aria-label', 'Taken away block');
+          } else if (!faded) {
+            stepCounter += 1;
+            c.dataset.countStep = String(stepCounter);
+            if (isLeft && op === '−' && idx < remainTarget) {
+              c.dataset.countRemainStep = String(idx + 1);
+            }
+            const fill = getBlockFillColor(val, idx);
+            c.style.backgroundColor = fill;
+            if (fill.toLowerCase() === '#ffffff') c.style.borderColor = '#E53935';
+          }
+          return c;
+        };
 
         const makeGroup = (val: number, faded = false, isLeft = false): HTMLElement => {
           const box = el('button', faded ? 'nb-vis-eq-group is-faded is-clickable' : 'nb-vis-eq-group is-clickable') as HTMLButtonElement;
@@ -2531,20 +2596,41 @@ export class ExploreUI {
           const chip = el('span', 'nb-vis-eq-chip', String(val));
           applyNbBadgeStyle(chip, clampNbId(val));
           const cubes = el('div', 'nb-vis-eq-cubes');
-          const shown = Math.min(10, val);
-          for (let i = 0; i < shown; i += 1) {
-            const c = el('span', faded ? 'nb-vis-mini-cube is-ghost' : 'nb-vis-mini-cube');
-            if (!faded) {
-              stepCounter += 1;
-              c.dataset.countStep = String(stepCounter);
-              if (isLeft && op === '−' && i < remainTarget) {
-                c.dataset.countRemainStep = String(i + 1);
+          if (val > 10) {
+            cubes.style.maxWidth = 'none';
+            cubes.style.flexDirection = 'column';
+            cubes.style.alignItems = 'center';
+            cubes.style.gap = '4px';
+
+            const tenRod = el('div', 'nb-vis-eq-ten-rod');
+            tenRod.style.display = 'grid';
+            tenRod.style.gridTemplateColumns = 'repeat(5, 13px)';
+            tenRod.style.gap = '2.5px';
+            tenRod.style.padding = '3px';
+            tenRod.style.borderRadius = '6px';
+            tenRod.style.border = '2px solid #E53935';
+            tenRod.style.backgroundColor = 'rgba(255, 235, 238, 0.55)';
+            tenRod.style.boxShadow = '0 0 0 1px rgba(255, 179, 0, 0.5)';
+
+            const onesWrap = el('div', 'nb-vis-eq-ones');
+            onesWrap.style.display = 'grid';
+            onesWrap.style.gridTemplateColumns = `repeat(${Math.min(5, val - 10)}, 13px)`;
+            onesWrap.style.gap = '2.5px';
+            onesWrap.style.justifyContent = 'center';
+
+            for (let i = 0; i < val; i += 1) {
+              const cubeEl = buildCubeEl(val, i, faded, isLeft);
+              if (i < 10) {
+                tenRod.appendChild(cubeEl);
+              } else {
+                onesWrap.appendChild(cubeEl);
               }
-              const fill = getBlockFillColor(val, i);
-              c.style.backgroundColor = fill;
-              if (fill.toLowerCase() === '#ffffff') c.style.borderColor = '#E53935';
             }
-            cubes.appendChild(c);
+            cubes.append(tenRod, onesWrap);
+          } else {
+            for (let i = 0; i < val; i += 1) {
+              cubes.appendChild(buildCubeEl(val, i, faded, isLeft));
+            }
           }
           box.append(chip, cubes);
           box.addEventListener('click', () => {
@@ -2592,18 +2678,55 @@ export class ExploreUI {
       }
 
       case 'array-grid': {
-        const rows = Math.max(1, Math.min(6, Math.round(visual.rows ?? visual.leftNum ?? 3)));
+        const rows = Math.max(1, Math.min(10, Math.round(visual.rows ?? visual.leftNum ?? 3)));
         const cols = Math.max(1, Math.min(10, Math.round(visual.cols ?? visual.rightNum ?? 4)));
-        const total = clampNbId(rows * cols);
+        const product = rows * cols;
+        const total = clampNbId(product);
+        const promptLower = puzzle.prompt.toLowerCase();
+        const askColFactor =
+          puzzle.correctChoice !== product &&
+          puzzle.correctChoice === cols &&
+          (promptLower.includes('× ?') ||
+            promptLower.includes('× ___') ||
+            promptLower.includes('column') ||
+            promptLower.includes('across') ||
+            promptLower.includes('each row') ||
+            promptLower.includes('per row'));
+        const askRowFactor =
+          puzzle.correctChoice !== product &&
+          puzzle.correctChoice === rows &&
+          !askColFactor &&
+          (promptLower.includes('? ×') ||
+            promptLower.includes('___ ×') ||
+            promptLower.includes('how many rows'));
+        const isMissingFactor =
+          askColFactor ||
+          askRowFactor ||
+          (puzzle.correctChoice !== product &&
+            (puzzle.correctChoice === cols || puzzle.correctChoice === rows));
+
+        const dimsLabel = askRowFactor
+          ? `? rows × ${cols} columns = ${product}`
+          : isMissingFactor
+            ? `${rows} rows × ? columns = ${product}`
+            : `${rows} rows × ${cols} across`;
 
         const wrap = el('div', 'nb-vis-array-wrap');
-        const dims = el('button', 'nb-vis-array-dims is-clickable', `${rows} rows × ${cols} across`) as HTMLButtonElement;
+        const dims = el('button', 'nb-vis-array-dims is-clickable', dimsLabel) as HTMLButtonElement;
         dims.type = 'button';
         dims.addEventListener('click', () => {
-          this.handlers.onExploreSpeakNumber?.(rows * cols);
+          if (puzzle.correctChoice !== product) {
+            this.handlers.onExploreSpeakNumber?.(product);
+          } else {
+            this.handlers.onExploreSpeakNumber?.(rows);
+          }
         });
         const grid = el('div', 'nb-vis-array-grid');
         grid.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+        if (cols >= 8 || rows > 6) {
+          grid.classList.add('is-compact');
+          grid.style.gap = '3px';
+        }
         for (let r = 0; r < rows; r += 1) {
           for (let c = 0; c < cols; c += 1) {
             const cellIdx = r * cols + c;
@@ -2611,6 +2734,10 @@ export class ExploreUI {
             cell.type = 'button';
             cell.dataset.countStep = String(cellIdx + 1);
             cell.setAttribute('aria-label', `Block ${cellIdx + 1}`);
+            if (cols >= 8 || rows > 6) {
+              cell.style.width = '18px';
+              cell.style.height = '18px';
+            }
             const fill = getBlockFillColor(total, cellIdx);
             cell.style.backgroundColor = fill;
             if (fill.toLowerCase() === '#ffffff') {
@@ -2628,8 +2755,12 @@ export class ExploreUI {
       }
 
       case 'fair-share': {
-        const total = Math.max(2, Math.min(20, Math.round(visual.totalNum ?? visual.leftNum ?? 8)));
-        const groups = Math.max(2, Math.min(6, Math.round(visual.rightNum ?? visual.cols ?? 2)));
+        const groups = Math.max(2, Math.min(6, Math.round(visual.rightNum ?? visual.rows ?? visual.cols ?? 2)));
+        const rawDividend =
+          visual.leftNum !== undefined && visual.leftNum >= groups
+            ? visual.leftNum
+            : visual.totalNum ?? visual.leftNum;
+        const total = Math.max(groups, Math.min(24, Math.round(visual.totalNum ?? rawDividend ?? groups * 2)));
         const perGroup = Math.max(1, Math.floor(total / groups));
 
         const wrap = el('div', 'nb-vis-share-wrap');
@@ -2645,7 +2776,7 @@ export class ExploreUI {
             const stepIdx = g * perGroup + b;
             const cube = el('span', 'nb-vis-mini-cube');
             cube.dataset.countStep = String(stepIdx + 1);
-            const fill = getBlockFillColor(total, stepIdx);
+            const fill = getBlockFillColor(clampNbId(total), stepIdx);
             cube.style.backgroundColor = fill;
             if (fill.toLowerCase() === '#ffffff') cube.style.borderColor = '#E53935';
             cubes.appendChild(cube);
@@ -2711,7 +2842,7 @@ export class ExploreUI {
             cube.dataset.countStep = String(pvStep);
             cube.style.backgroundColor =
               isRainbowId(ones) ? getBlockFillColor(ones, o) : oneFill;
-            if (cube.style.backgroundColor.toLowerCase() === 'rgb(255, 255, 255)') {
+            if (oneFill.toLowerCase() === '#ffffff' && !isRainbowId(ones)) {
               cube.style.borderColor = '#E53935';
             }
             onesRow.appendChild(cube);
@@ -2729,12 +2860,34 @@ export class ExploreUI {
     }
   }
 
-  private createNumberBondTree(visual: ExploreVisualModel): HTMLElement {
+  private createNumberBondTree(visual: ExploreVisualModel, puzzle?: ExplorePuzzle): HTMLElement {
     const parts = visual.parts ?? [];
-    const hasTotal = visual.totalNum !== undefined && visual.totalNum > 0;
+    const promptAsksMissing = puzzle
+      ? puzzle.prompt.includes('?') ||
+        puzzle.prompt.includes('___') ||
+        /how many more|need|missing/i.test(puzzle.prompt)
+      : false;
+    const rawTotal = visual.totalNum;
     const leftVal = visual.leftNum ?? parts[0];
-    const rightVal = visual.rightNum ?? parts[1];
-    const totalLabel = hasTotal ? String(visual.totalNum) : '?';
+    const rawRight = visual.rightNum ?? parts[1];
+    const hideTotalAsAnswer =
+      rawTotal !== undefined &&
+      puzzle !== undefined &&
+      rawTotal === puzzle.correctChoice &&
+      leftVal !== undefined &&
+      rawRight !== undefined &&
+      promptAsksMissing;
+    const hideRightAsAnswer =
+      rawRight !== undefined &&
+      puzzle !== undefined &&
+      rawRight === puzzle.correctChoice &&
+      rawTotal !== undefined &&
+      leftVal !== undefined &&
+      promptAsksMissing;
+    const effectiveTotal = hideTotalAsAnswer ? undefined : rawTotal;
+    const rightVal = hideRightAsAnswer ? undefined : rawRight;
+    const hasTotal = effectiveTotal !== undefined && effectiveTotal > 0;
+    const totalLabel = hasTotal ? String(effectiveTotal) : '?';
     const leftLabel = leftVal !== undefined ? String(leftVal) : '?';
     const rightLabel = rightVal !== undefined ? String(rightVal) : '?';
 
@@ -2779,7 +2932,7 @@ export class ExploreUI {
       return el('div', 'nb-vis-bond-node is-mystery', label);
     };
 
-    const topNode = makeBondNode(totalLabel, visual.totalNum);
+    const topNode = makeBondNode(totalLabel, effectiveTotal);
     topNode.classList.add('is-whole');
     const bottomRow = el('div', 'nb-vis-bond-parts');
     bottomRow.append(
@@ -2816,8 +2969,21 @@ export class ExploreUI {
       Math.round(visual.leftNum ?? (isBond ? visual.parts?.[0] ?? 0 : 0))
     );
 
+    const promptLower = puzzle.prompt.toLowerCase();
+    const looksLikeCountingOnly =
+      isCounting ||
+      puzzle.skillKey === 'counting' ||
+      (visual.totalNum !== undefined &&
+        visual.leftNum !== undefined &&
+        visual.totalNum === visual.leftNum &&
+        !promptLower.includes('?') &&
+        !promptLower.includes('___') &&
+        !promptLower.includes('more') &&
+        !promptLower.includes('empty') &&
+        !promptLower.includes('left to'));
+
     const isMissingAddend =
-      !isCounting &&
+      !looksLikeCountingOnly &&
       rawStart > 0 &&
       rawCap > rawStart &&
       puzzle.correctChoice === rawCap - rawStart;
@@ -2837,7 +3003,7 @@ export class ExploreUI {
 
     const wrap = el('div', 'nb-manip-wrap nb-manip-tap-fill');
     if (isBond) {
-      wrap.appendChild(this.createNumberBondTree(visual));
+      wrap.appendChild(this.createNumberBondTree(visual, puzzle));
     } else if (!isMissingAddend) {
       // Show the reference blocks to count above the interactive builder tray
       const refCount = Math.max(
@@ -3056,19 +3222,17 @@ export class ExploreUI {
   ): void {
     const basketCount = Math.max(
       2,
-      Math.min(6, Math.round(visual.rows ?? visual.rightNum ?? visual.cols ?? 2))
+      Math.min(6, Math.round(visual.rightNum ?? visual.rows ?? visual.cols ?? 2))
     );
-    const totalPool = Math.max(
-      basketCount,
-      Math.min(
-        24,
-        Math.round(
-          visual.totalNum ??
-            puzzle.manipulativeTarget ??
-            basketCount * Math.max(1, puzzle.correctChoice)
-        )
-      )
-    );
+    const rawLeft = visual.leftNum;
+    const rawTotal = visual.totalNum;
+    const safeDividend =
+      rawLeft !== undefined && rawLeft >= basketCount
+        ? rawLeft
+        : rawTotal !== undefined && rawTotal >= basketCount
+          ? rawTotal
+          : rawLeft ?? rawTotal ?? basketCount * 2;
+    const totalPool = Math.max(basketCount, Math.min(24, Math.round(safeDividend)));
 
     const basketCounts = new Array<number>(basketCount).fill(0);
 
@@ -3236,16 +3400,15 @@ export class ExploreUI {
         20,
         Math.round(
           visual.totalNum ??
-            puzzle.manipulativeTarget ??
-            (visual.rows ?? 3) * (visual.cols ?? 4)
+            ((visual.rows ?? 3) * (visual.cols ?? 4))
         )
       )
     );
-    let activeRows = Math.max(1, Math.min(20, Math.round(visual.rows ?? visual.leftNum ?? 3)));
+    let activeRows = Math.max(1, Math.min(10, Math.round(visual.rows ?? visual.leftNum ?? 3)));
     let activeCols = Math.max(
       1,
       Math.min(
-        20,
+        10,
         Math.round(visual.cols ?? visual.rightNum ?? Math.max(1, Math.round(total / activeRows)))
       )
     );
@@ -3255,13 +3418,40 @@ export class ExploreUI {
       activeCols = Math.max(1, Math.round(total / activeRows));
     }
 
+    const promptLower = puzzle.prompt.toLowerCase();
+    const askColFactor =
+      puzzle.correctChoice !== total &&
+      puzzle.correctChoice === activeCols &&
+      (promptLower.includes('× ?') ||
+        promptLower.includes('× ___') ||
+        promptLower.includes('column') ||
+        promptLower.includes('across') ||
+        promptLower.includes('each row') ||
+        promptLower.includes('per row'));
+    const askRowFactor =
+      puzzle.correctChoice !== total &&
+      puzzle.correctChoice === activeRows &&
+      !askColFactor &&
+      (promptLower.includes('? ×') ||
+        promptLower.includes('___ ×') ||
+        promptLower.includes('how many rows'));
+    const isMissingFactor =
+      askColFactor ||
+      askRowFactor ||
+      (puzzle.correctChoice !== total &&
+        (puzzle.correctChoice === activeCols || puzzle.correctChoice === activeRows));
+
     const layouts = getFactorLayoutsForNumber(total, activeCols, activeRows);
 
     const wrap = el('div', 'nb-vis-array-wrap nb-manip-array-wrap');
     const dimsBtn = el('button', 'nb-vis-array-dims is-clickable') as HTMLButtonElement;
     dimsBtn.type = 'button';
     dimsBtn.addEventListener('click', () => {
-      this.handlers.onExploreSpeakNumber?.(total);
+      if (puzzle.correctChoice !== total) {
+        this.handlers.onExploreSpeakNumber?.(total);
+      } else {
+        this.handlers.onExploreSpeakNumber?.(activeRows);
+      }
     });
 
     const grid = el('div', 'nb-vis-array-grid is-glow-array');
@@ -3269,11 +3459,18 @@ export class ExploreUI {
     const factorBtns: Array<{ cols: number; rows: number; btn: HTMLButtonElement }> = [];
 
     const renderGrid = (): void => {
-      dimsBtn.textContent = `${activeRows} rows × ${activeCols} across = ${total}`;
+      if (askRowFactor) {
+        dimsBtn.textContent = `? rows × ${activeCols} columns = ${total}`;
+      } else if (isMissingFactor) {
+        dimsBtn.textContent = `${activeRows} rows × ? columns = ${total}`;
+      } else {
+        dimsBtn.textContent = `${activeRows} rows × ${activeCols} across = ?`;
+      }
       grid.replaceChildren();
       grid.style.gridTemplateColumns = `repeat(${activeCols}, 1fr)`;
-      const compact = activeRows > 6 || activeCols > 8;
+      const compact = activeRows > 6 || activeCols >= 8;
       grid.classList.toggle('is-compact', compact);
+      grid.style.gap = compact ? '3px' : '';
 
       for (let r = 0; r < activeRows; r += 1) {
         for (let c = 0; c < activeCols; c += 1) {
@@ -3282,6 +3479,10 @@ export class ExploreUI {
           cell.type = 'button';
           cell.dataset.countStep = String(cellIdx + 1);
           cell.setAttribute('aria-label', `Array block ${cellIdx + 1}`);
+          if (compact) {
+            cell.style.width = '18px';
+            cell.style.height = '18px';
+          }
           const fill = getBlockFillColor(clampNbId(total), cellIdx);
           cell.style.backgroundColor = fill;
           if (fill.toLowerCase() === '#ffffff') {
@@ -3314,22 +3515,26 @@ export class ExploreUI {
       }
     };
 
-    for (const layout of layouts) {
-      const fBtn = el(
-        'button',
-        'nb-btn nb-btn--white nb-manip-factor-btn',
-        `${layout.cols}×${layout.rows}`
-      ) as HTMLButtonElement;
-      fBtn.type = 'button';
-      fBtn.setAttribute('aria-label', `Reshape to ${layout.cols} by ${layout.rows}`);
-      fBtn.addEventListener('click', () => {
-        activeCols = layout.cols;
-        activeRows = layout.rows;
-        renderGrid();
-        this.handlers.onExploreReshapeLayout?.(layout.cols, layout.rows);
-      });
-      factorBtns.push({ cols: layout.cols, rows: layout.rows, btn: fBtn });
-      factorsRow.appendChild(fBtn);
+    if (!isMissingFactor) {
+      for (const layout of layouts) {
+        const fBtn = el(
+          'button',
+          'nb-btn nb-btn--white nb-manip-factor-btn',
+          `${layout.cols}×${layout.rows}`
+        ) as HTMLButtonElement;
+        fBtn.type = 'button';
+        fBtn.setAttribute('aria-label', `Reshape to ${layout.cols} by ${layout.rows}`);
+        fBtn.addEventListener('click', () => {
+          activeCols = layout.cols;
+          activeRows = layout.rows;
+          renderGrid();
+          this.handlers.onExploreReshapeLayout?.(layout.cols, layout.rows);
+        });
+        factorBtns.push({ cols: layout.cols, rows: layout.rows, btn: fBtn });
+        factorsRow.appendChild(fBtn);
+      }
+    } else {
+      factorsRow.hidden = true;
     }
 
     renderGrid();
@@ -3417,7 +3622,7 @@ export class ExploreUI {
     const solvedSet = new Set(hud.completedShrineIds ?? []);
 
     // Keep Hub compact until a realm opens, then zoom out cleanly to include satellite islands
-    let extent = unlockedSet.size > 0 ? 204 : 115;
+    let extent = unlockedSet.size > 0 ? 236 : 115;
     extent = Math.max(extent, Math.abs(hud.worldX) + 26, Math.abs(hud.worldZ) + 26);
     const span = extent * 2;
     const pad = size * 0.08;
@@ -3525,7 +3730,7 @@ export class ExploreUI {
     ctx.fill();
     ctx.stroke();
 
-    // 4. Markers (blobs -> realms -> chests/morph/fountain -> shrines -> NPCs -> parked kart -> player)
+    // 4. Markers (blobs -> realms -> chests/morph/fountain -> shrines -> hosts/NPCs -> parked kart -> player)
     const dotScale = unlockedSet.size > 0 ? 0.78 : 1.0;
     const drawMarker = (m: ExploreMinimapMarker): void => {
       const { cx, cy } = proj(m.x, m.z);
@@ -3552,7 +3757,7 @@ export class ExploreUI {
       } else if (m.kind === 'shrine') {
         const done = solvedSet.has(m.id) || Boolean(m.completed);
         ctx.fillStyle = done ? '#10B981' : '#FFD54F';
-        ctx.strokeStyle = '#1b2a4a';
+        ctx.strokeStyle = done ? '#ffffff' : '#1b2a4a';
         ctx.lineWidth = 1.3;
         ctx.beginPath();
         ctx.arc(0, 0, 3.6, 0, Math.PI * 2);
@@ -3580,15 +3785,15 @@ export class ExploreUI {
         ctx.lineWidth = 1.5;
         ctx.fillRect(-3.8, -3.8, 7.6, 7.6);
         ctx.strokeRect(-3.8, -3.8, 7.6, 7.6);
-      } else if (m.kind === 'chest') {
+      } else if (m.kind === 'chest' || m.kind === 'realm-chest') {
         ctx.fillStyle = m.completed ? 'rgba(200, 210, 224, 0.55)' : '#FFB300';
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 1.2;
         ctx.fillRect(-3, -2.5, 6, 5);
         ctx.strokeRect(-3, -2.5, 6, 5);
-      } else if (m.kind === 'npc') {
+      } else if (m.kind === 'npc' || m.kind === 'realm-host') {
         const done = Boolean(m.completed);
-        ctx.fillStyle = done ? '#66BB6A' : '#FFD54F';
+        ctx.fillStyle = done ? '#66BB6A' : m.kind === 'realm-host' ? '#FFCA28' : '#FFD54F';
         ctx.strokeStyle = done ? '#ffffff' : '#1b2a4a';
         ctx.lineWidth = 1.5;
         ctx.beginPath();
@@ -3610,10 +3815,12 @@ export class ExploreUI {
       realm: 2,
       fountain: 3,
       chest: 4,
+      'realm-chest': 4,
       pad: 5,
       shrine: 6,
       morph: 7,
       npc: 8,
+      'realm-host': 8,
       kart: 9,
       player: 10,
     };
@@ -3782,8 +3989,19 @@ export class ExploreUI {
           ) as HTMLButtonElement;
           sBtn.type = 'button';
           sBtn.dataset.teleportId = sh.id;
-          sBtn.textContent = `${sh.completed ? '✓' : '★'} ${sh.label.replace(' Shrine', '')}`;
-          sBtn.title = `${sh.label} (${sh.subtitle})`;
+          if (sh.completed) {
+            sBtn.style.flexDirection = 'column';
+            sBtn.style.gap = '2px';
+            const titleLine = el('span', undefined, `✓ ${sh.label.replace(' Shrine', '')}`);
+            const subLine = el('span', undefined, '✓ Solved • Tap for New Q');
+            subLine.style.fontSize = '0.58rem';
+            subLine.style.opacity = '0.92';
+            sBtn.append(titleLine, subLine);
+            sBtn.title = `${sh.label} (${sh.subtitle}) — ✓ Solved • Tap for New Q`;
+          } else {
+            sBtn.textContent = `★ ${sh.label.replace(' Shrine', '')}`;
+            sBtn.title = `${sh.label} (${sh.subtitle})`;
+          }
           this.listen(sBtn, 'click', () => {
             this.selectedTeleportId = sh.id;
             this.handlers.onExploreTeleport?.(sh.id);
@@ -3791,6 +4009,38 @@ export class ExploreUI {
           shrineRow.appendChild(sBtn);
         }
         stack.appendChild(shrineRow);
+
+        const extras = points.filter(
+          (p) =>
+            p.realmId === realm.id &&
+            (p.kind === 'realm-host' || p.kind === 'realm-chest' || p.kind === 'pad')
+        );
+        if (extras.length > 0) {
+          const extraRow = el('div', 'nb-worldmap-shrine-row');
+          for (const ex of extras) {
+            const eBtn = el(
+              'button',
+              `nb-worldmap-shrine-btn${ex.completed ? ' is-done' : ''}`
+            ) as HTMLButtonElement;
+            eBtn.type = 'button';
+            eBtn.dataset.teleportId = ex.id;
+            const icon = ex.completed
+              ? '✓'
+              : ex.kind === 'realm-chest'
+                ? '🎁'
+                : ex.kind === 'pad'
+                  ? '◆'
+                  : '💬';
+            eBtn.textContent = `${icon} ${ex.label}`;
+            eBtn.title = `${ex.label} (${ex.subtitle})`;
+            this.listen(eBtn, 'click', () => {
+              this.selectedTeleportId = ex.id;
+              this.handlers.onExploreTeleport?.(ex.id);
+            });
+            extraRow.appendChild(eBtn);
+          }
+          stack.appendChild(extraRow);
+        }
       }
 
       this.worldMapListEl.appendChild(stack);
@@ -3811,10 +4061,14 @@ export class ExploreUI {
 
     if (pt.unlocked) {
       this.worldMapDetailTitleEl.textContent = pt.label;
-      this.worldMapDetailSubEl.textContent = pt.subtitle;
+      this.worldMapDetailSubEl.textContent =
+        pt.kind === 'shrine' && pt.completed
+          ? `${pt.subtitle} • ✓ Solved • Tap for New Q`
+          : pt.subtitle;
       this.worldMapActionBtn.disabled = false;
       this.worldMapActionBtn.className = 'nb-btn nb-btn--green nb-worldmap-go-btn';
-      this.worldMapActionBtn.textContent = 'Teleport Here!';
+      this.worldMapActionBtn.textContent =
+        pt.kind === 'shrine' && pt.completed ? 'Warp for New Q!' : 'Teleport Here!';
       this.worldMapActionBtn.dataset.teleportTarget = pt.id;
     } else {
       this.worldMapDetailTitleEl.textContent = `🔒 ${pt.label}`;
@@ -3850,7 +4104,7 @@ export class ExploreUI {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const half = size * 0.5;
-    const worldSpan = 424;
+    const worldSpan = 476;
     const pad = 20;
     const scale = (size - pad * 2) / worldSpan;
     const proj = (x: number, z: number): { cx: number; cy: number } => ({
@@ -3873,7 +4127,7 @@ export class ExploreUI {
     ctx.strokeStyle = 'rgba(186, 230, 253, 0.2)';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.arc(half, half, 160 * scale, 0, Math.PI * 2);
+    ctx.arc(half, half, 178 * scale, 0, Math.PI * 2);
     ctx.stroke();
 
     ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
@@ -4010,13 +4264,26 @@ export class ExploreUI {
       });
     }
 
-    // 5. Shrines & Hub Landmarks/NPCs
+    // 5. Shrines, Hosts, Chests, Pads & Hub Landmarks/NPCs
     for (const pt of points) {
       if (pt.kind === 'realm') continue;
-      if (pt.kind === 'shrine' && !pt.unlocked) continue;
+      if (
+        (pt.kind === 'shrine' ||
+          pt.kind === 'realm-host' ||
+          pt.kind === 'realm-chest' ||
+          pt.kind === 'pad') &&
+        !pt.unlocked
+      ) {
+        continue;
+      }
       const p = proj(pt.x, pt.z);
       const isSelected = this.selectedTeleportId === pt.id;
-      const r = pt.kind === 'shrine' ? 8 : pt.kind === 'npc' ? 10.5 : 9;
+      const r =
+        pt.kind === 'shrine'
+          ? 8.5
+          : pt.kind === 'npc' || pt.kind === 'realm-host'
+            ? 10.5
+            : 8;
 
       ctx.save();
       if (isSelected) {
@@ -4030,18 +4297,18 @@ export class ExploreUI {
       if (pt.kind === 'shrine') {
         const done = solvedSet.has(pt.id) || Boolean(pt.completed);
         ctx.fillStyle = done ? '#10B981' : '#FFD54F';
-        ctx.strokeStyle = '#1b2a4a';
-        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = done ? '#ffffff' : '#1b2a4a';
+        ctx.lineWidth = done ? 2 : 1.6;
         ctx.beginPath();
         ctx.arc(p.cx, p.cy, r, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
-        ctx.fillStyle = '#0f172a';
+        ctx.fillStyle = done ? '#ffffff' : '#0f172a';
         ctx.font = '800 9px sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(done ? '✓' : '★', p.cx, p.cy + 0.5);
-      } else if (pt.kind === 'npc' && pt.numberId) {
+      } else if ((pt.kind === 'npc' || pt.kind === 'realm-host') && pt.numberId) {
         const spec = getNbSpecSafe(pt.numberId);
         ctx.fillStyle = spec.primaryColor;
         ctx.strokeStyle = pt.completed ? '#10B981' : '#ffffff';
@@ -4055,6 +4322,22 @@ export class ExploreUI {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(String(pt.numberId), p.cx, p.cy + 0.5);
+      } else if (pt.kind === 'realm-chest') {
+        ctx.fillStyle = pt.completed ? '#94a3b8' : '#FFB300';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.6;
+        ctx.fillRect(p.cx - 6, p.cy - 5, 12, 10);
+        ctx.strokeRect(p.cx - 6, p.cy - 5, 12, 10);
+      } else if (pt.kind === 'pad') {
+        ctx.save();
+        ctx.translate(p.cx, p.cy);
+        ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = pt.completed ? '#00E5FF' : '#FFCA28';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.6;
+        ctx.fillRect(-5.5, -5.5, 11, 11);
+        ctx.strokeRect(-5.5, -5.5, 11, 11);
+        ctx.restore();
       } else {
         ctx.fillStyle = pt.accentHex ?? '#29B6F6';
         ctx.strokeStyle = '#ffffff';

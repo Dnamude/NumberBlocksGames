@@ -46,3 +46,7 @@ global_illumination/sdfgi/probe_ray_count=1
 global_illumination/sdfgi/frames_to_converge=5
 global_illumination/sdfgi/frames_to_update_lights=4
 textures/vram_compression/import_etc2_astc=true
+
+[audio]
+
+general/text_to_speech=true

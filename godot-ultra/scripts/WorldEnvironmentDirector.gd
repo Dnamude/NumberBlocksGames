@@ -29,8 +29,8 @@ func _ensure_nodes() -> void:
 	env.background_mode = Environment.BG_SKY
 	env.sky = Sky.new()
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
-	env.tonemap_white = 6.0
-	env.tonemap_exposure = 1.04
+	env.tonemap_white = 6.5
+	env.tonemap_exposure = 1.06
 	env.adjustment_enabled = true
 	env.adjustment_saturation = 1.10
 	env.adjustment_contrast = 1.04
@@ -38,18 +38,18 @@ func _ensure_nodes() -> void:
 	# Global illumination, ambient occlusion, reflections & glow
 	env.sdfgi_enabled = true
 	env.sdfgi_use_occlusion = true
-	env.sdfgi_bounce_feedback = 0.52
+	env.sdfgi_bounce_feedback = 0.56
 	env.sdfgi_cascades = 4
 	env.sdfgi_min_cell_size = 0.45
-	env.sdfgi_energy = 1.05
+	env.sdfgi_energy = 1.10
 
 	env.ssao_enabled = true
 	env.ssao_radius = 1.35
-	env.ssao_intensity = 1.2
+	env.ssao_intensity = 1.25
 
 	env.ssil_enabled = true
 	env.ssil_radius = 4.0
-	env.ssil_intensity = 0.75
+	env.ssil_intensity = 0.85
 
 	env.ssr_enabled = true
 	env.ssr_max_steps = 48
@@ -58,18 +58,18 @@ func _ensure_nodes() -> void:
 	env.ssr_depth_tolerance = 0.25
 
 	env.volumetric_fog_enabled = true
-	env.volumetric_fog_density = 0.0022
-	env.volumetric_fog_anisotropy = 0.45
-	env.volumetric_fog_gi_inject = 0.65
+	env.volumetric_fog_density = 0.0020
+	env.volumetric_fog_anisotropy = 0.48
+	env.volumetric_fog_gi_inject = 0.72
 
 	env.fog_enabled = true
 	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
-	env.fog_density = 0.00042
-	env.fog_sky_affect = 0.35
+	env.fog_density = 0.00034
+	env.fog_sky_affect = 0.30
 
 	env.glow_enabled = true
 	env.glow_hdr_threshold = 1.32
-	env.glow_intensity = 0.42
+	env.glow_intensity = 0.44
 	env.glow_bloom = 0.06
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
 
@@ -91,11 +91,11 @@ func _ensure_nodes() -> void:
 	sun_light.name = "SunLight"
 	sun_light.shadow_enabled = true
 	sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	sun_light.directional_shadow_max_distance = 220.0
+	sun_light.directional_shadow_max_distance = 260.0
 	sun_light.directional_shadow_blend_splits = true
-	sun_light.directional_shadow_split_1 = 0.08
-	sun_light.directional_shadow_split_2 = 0.22
-	sun_light.directional_shadow_split_3 = 0.52
+	sun_light.directional_shadow_split_1 = 0.07
+	sun_light.directional_shadow_split_2 = 0.21
+	sun_light.directional_shadow_split_3 = 0.50
 	sun_light.shadow_bias = 0.04
 	sun_light.shadow_normal_bias = 1.5
 	sun_light.light_angular_distance = 1.2
@@ -184,7 +184,8 @@ func set_atmosphere(theme: String) -> void:
 			env.ambient_light_color = Color("#E1F5FE")
 			env.ambient_light_sky_contribution = 0.92
 			env.ambient_light_energy = 0.95
-			env.tonemap_exposure = 1.04
+			env.tonemap_white = 6.5
+			env.tonemap_exposure = 1.06
 
 	_apply_sky_resource(hdri_path, sky_top, sky_horizon, ground_col)
 	sun_light.light_color = sun_col
@@ -232,7 +233,7 @@ func _refresh_biome_and_weather() -> void:
 	var vol_albedo := Color("#E3F7FF")
 	var vol_emission := Color("#90D8F5")
 	var vol_emission_energy := 0.16
-	var exp_fog_density := 0.00024
+	var exp_fog_density := 0.00028
 
 	match _current_course:
 		"grand-prix":
@@ -241,7 +242,7 @@ func _refresh_biome_and_weather() -> void:
 			vol_albedo = Color("#FFF0DB")
 			vol_emission = Color("#FFCC99")
 			vol_emission_energy = 0.15
-			exp_fog_density = 0.00022
+			exp_fog_density = 0.00024
 		"coaster":
 			# Glowing cloud sea under the elevated Sky Coaster viaduct!
 			_base_vol_density = 0.0068
@@ -251,13 +252,13 @@ func _refresh_biome_and_weather() -> void:
 			vol_emission_energy = 0.62
 			exp_fog_density = 0.00048
 		_:
-			# classic Alpine meadow
-			_base_vol_density = 0.00085
+			# classic Alpine meadow / R = 178m Explore archipelago crisp atmospheric depth
+			_base_vol_density = 0.00072
 			fog_col = Color("#C8F2E4")
 			vol_albedo = Color("#E4FFF6")
 			vol_emission = Color("#A5E8D5")
 			vol_emission_energy = 0.18
-			exp_fog_density = 0.00025
+			exp_fog_density = 0.00034
 
 	if _current_atmosphere == "sunset":
 		fog_col = fog_col.lerp(Color("#FF9E75"), 0.55)
@@ -282,6 +283,7 @@ func _refresh_biome_and_weather() -> void:
 		env.ssr_max_steps = 48
 
 	env.fog_light_color = fog_col
+	env.fog_sky_affect = 0.30
 	env.volumetric_fog_albedo = vol_albedo
 	env.volumetric_fog_emission = vol_emission
 	env.volumetric_fog_emission_energy = vol_emission_energy
@@ -326,25 +328,26 @@ func apply_quality_tier(quality: String, is_split_screen: bool) -> void:
 			sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 			sun_light.directional_shadow_max_distance = 185.0
 		_:
-			# Ultra (default): full v3.0.4 Forward+ look — 4-cascade SDFGI + SSIL + SSAO + SSR + Volumetric Fog
+			# Ultra (default): max Forward+ look — 4-cascade SDFGI + SSIL + SSAO + SSR + Volumetric Fog + 260m shadows
 			env.sdfgi_enabled = true
 			env.sdfgi_cascades = 4
 			env.sdfgi_min_cell_size = 0.45
 			env.sdfgi_use_occlusion = true
-			env.sdfgi_bounce_feedback = 0.52
-			env.sdfgi_energy = 1.05
+			env.sdfgi_bounce_feedback = 0.56
+			env.sdfgi_energy = 1.10
 			env.sdfgi_y_scale = Environment.SDFGI_Y_SCALE_75_PERCENT
 			env.ssr_enabled = true
 			env.ssr_max_steps = 64 if is_wet else 48
 			env.ssil_enabled = true
 			env.ssil_radius = 4.0
-			env.ssil_intensity = 0.75
+			env.ssil_intensity = 0.85
 			env.ssao_enabled = true
 			env.ssao_radius = 1.35
-			env.ssao_intensity = 1.2
+			env.ssao_intensity = 1.25
 			env.volumetric_fog_enabled = true
+			env.fog_enabled = true
 			sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-			sun_light.directional_shadow_max_distance = 220.0
+			sun_light.directional_shadow_max_distance = 260.0
 
 func set_dof_drama(enabled: bool, focus_dist: float = 18.0, blur_amount: float = 0.035) -> void:
 	_ensure_nodes()
