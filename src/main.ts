@@ -1,5 +1,6 @@
 import './ui/styles.css';
 import { SoundEngine } from './audio/SoundEngine';
+import { mathProgressStore } from './data/mathProgressStore';
 import { DEFAULT_PARENT_SETTINGS } from './data/numberblocks';
 import { AssetLibrary } from './engine/AssetLibrary';
 import { GameSimulation } from './engine/GameSimulation';
@@ -13,6 +14,7 @@ import {
   ExploreHudState,
   GameMode,
   GameScreen,
+  MathProgressSummary,
   NumberblockId,
   ParentSettings,
 } from './types/game';
@@ -29,6 +31,14 @@ type SimWithExplore = GameSimulation & {
   morphExploreNumber?: (target: NumberblockId) => void;
   closeExploreMorphPad?: () => void;
   setExploreEducationLevel?: (level: EducationLevel) => void;
+  splitExploreNumber?: () => void;
+  cycleExploreSuperRectangle?: () => void;
+  setExploreLayout?: (cols: number, rows: number) => void;
+  speakExplorePuzzlePrompt?: () => void;
+  speakExploreNumber?: (num: number) => void;
+  triggerExploreCountAlong?: () => void;
+  resetExploreProgress?: () => void;
+  getProgressSummary?: () => MathProgressSummary;
 };
 
 type UIHandlersWithExplore = UIHandlers & {
@@ -41,6 +51,13 @@ type UIHandlersWithExplore = UIHandlers & {
   onExploreCloseMorphPad?: () => void;
   onExploreSetEducationLevel?: (level: EducationLevel) => void;
   onExploreOpenGarage?: () => void;
+  onExploreSplit?: () => void;
+  onExploreReshapeLayout?: (cols: number, rows: number) => void;
+  onExploreSpeakPrompt?: () => void;
+  onExploreSpeakNumber?: (num: number) => void;
+  onExploreTriggerCountAlong?: () => void;
+  onResetIslandProgress?: () => void;
+  onGetProgressSummary?: () => MathProgressSummary;
 };
 
 declare global {
@@ -51,6 +68,7 @@ declare global {
       getSelectedRacer: () => NumberblockId;
       getPlayerLane: () => number;
       getExploreState: () => ExploreHudState | null;
+      getProgressSummary: () => MathProgressSummary | null;
     };
   }
 }
@@ -256,6 +274,7 @@ function bootstrap(): void {
       sim?.triggerActivePower();
     },
     onPauseToggle: () => {
+      sound.unlock();
       sim?.togglePause();
     },
     onExploreToggleVehicle: () => {
@@ -297,6 +316,32 @@ function bootstrap(): void {
       sound.unlock();
       sim?.openGarage();
     },
+    onExploreSplit: () => {
+      sound.unlock();
+      sim?.splitExploreNumber?.();
+    },
+    onExploreReshapeLayout: (cols, rows) => {
+      sound.unlock();
+      sim?.setExploreLayout?.(cols, rows);
+    },
+    onExploreSpeakPrompt: () => {
+      sound.unlock();
+      sim?.speakExplorePuzzlePrompt?.();
+    },
+    onExploreSpeakNumber: (num) => {
+      sound.unlock();
+      sim?.speakExploreNumber?.(num);
+    },
+    onExploreTriggerCountAlong: () => {
+      sound.unlock();
+      sim?.triggerExploreCountAlong?.();
+    },
+    onResetIslandProgress: () => {
+      sound.unlock();
+      sim?.resetExploreProgress?.();
+    },
+    onGetProgressSummary: () =>
+      sim?.getProgressSummary?.() ?? mathProgressStore.getSummary(),
   };
 
   const ui = new UIManager(uiRoot, currentSettings, uiHandlers);
@@ -325,6 +370,7 @@ function bootstrap(): void {
     getSelectedRacer: () => sim?.getSelectedRacer() ?? 4,
     getPlayerLane: () => sim?.getPlayerNormalizedLane?.() ?? 0,
     getExploreState: () => sim?.getExploreState?.() ?? null,
+    getProgressSummary: () => sim?.getProgressSummary?.() ?? null,
   };
 
   // Unlock Web Audio on first user interaction across desktop, touch & Safari
@@ -452,6 +498,18 @@ function bootstrap(): void {
           if (!e.repeat && screen === 'playing') {
             e.preventDefault();
             sim.summonExploreKart?.();
+          }
+          break;
+        case 'KeyX':
+          if (!e.repeat && screen === 'playing' && !puzzleOpen && !morphPadOpen) {
+            e.preventDefault();
+            sim.splitExploreNumber?.();
+          }
+          break;
+        case 'KeyV':
+          if (!e.repeat && screen === 'playing') {
+            e.preventDefault();
+            sim.cycleExploreSuperRectangle?.();
           }
           break;
         case 'KeyQ':

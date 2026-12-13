@@ -74,6 +74,7 @@ var _prev_p_pressed: bool = false
 var _prev_esc_pressed: bool = false
 var _title_cam_time: float = 0.0
 var _last_title_course: String = ""
+var _last_title_mode: String = ""
 var _cam1_look_smooth: Vector3 = Vector3.ZERO
 var _cam2_look_smooth: Vector3 = Vector3.ZERO
 var _cam1_look_init: bool = false
@@ -146,6 +147,19 @@ var _explore_stars: int = 0
 var _explore_blobs: int = 0
 var _explore_befriended: Dictionary = {}
 var _explore_opened_chests: Dictionary = {}
+var _explore_activated_pads: Dictionary = {}
+var _explore_transformed_districts: Dictionary = {}
+var _explore_collected_blob_ids: Dictionary = {}
+var _explore_pad_feedback: String = ""
+var _explore_combine_cooldown: float = 0.0
+var _explore_bounce_cooldown: float = 0.0
+var _explore_active_cols: int = 0
+var _explore_active_rows: int = 0
+
+var _count_along_active: bool = false
+var _count_along_step: int = 0
+var _count_along_total: int = 0
+var _count_along_timer: float = 0.0
 
 var _explore_prompt_kind: String = ""
 var _explore_prompt_target: String = ""
@@ -162,11 +176,40 @@ var _explore_morph_focus_id: int = 4
 var _exp_prev_e: bool = false
 var _exp_prev_f: bool = false
 var _exp_prev_c: bool = false
+var _exp_prev_x: bool = false
+var _exp_prev_v: bool = false
+var _exp_prev_g: bool = false
 var _exp_prev_space: bool = false
 var _exp_prev_1: bool = false
 var _exp_prev_2: bool = false
 var _exp_prev_3: bool = false
 var _exp_prev_4: bool = false
+
+# 2-Player Co-Op Split-Screen Explore state
+var _explore_p2_active: bool = false
+var _explore_p2_id: int = 2
+var _explore_p2_on_foot: bool = true
+var _explore_p2_actor: NumberblockBuilder = null
+var _explore_p2_kart: NumberblockKart = null
+var _explore_p2_actor_pos: Vector3 = Vector3(-3.2, 0.0, 56.0)
+var _explore_p2_actor_vy: float = 0.0
+var _explore_p2_actor_yaw: float = PI
+var _explore_p2_kart_pos: Vector3 = Vector3(-4.5, 0.0, 56.0)
+var _explore_p2_kart_vy: float = 0.0
+var _explore_p2_kart_yaw: float = PI
+var _explore_p2_kart_speed: float = 0.0
+var _explore_p2_boost_timer: float = 0.0
+var _explore_p2_hopping: bool = false
+var _explore_p2_hop_t: float = 0.0
+var _explore_p2_hop_start: Vector3 = Vector3.ZERO
+var _explore_p2_hop_end: Vector3 = Vector3.ZERO
+var _explore_p2_hop_into_kart: bool = false
+var _explore_p2_cam_yaw: float = PI
+var _explore_p2_combine_cd: float = 0.0
+var _explore_p2_bounce_cd: float = 0.0
+var _exp_p2_prev_hop: bool = false
+var _exp_p2_prev_jump: bool = false
+var _exp_p2_rctrl_down: bool = false
 
 
 func _ready() -> void:
@@ -414,6 +457,12 @@ func _connect_hud_signals() -> void:
 	_hud.explore_morph_number.connect(_on_explore_morph_number)
 	_hud.explore_close_morph_pad.connect(_on_explore_close_morph_pad)
 	_hud.explore_education_level_changed.connect(_on_education_level_changed)
+	_hud.explore_split_requested.connect(_on_explore_split)
+	_hud.explore_reshape_requested.connect(_on_explore_reshape)
+	_hud.explore_speak_prompt_requested.connect(_on_explore_speak_prompt)
+	_hud.explore_count_along_requested.connect(_on_explore_count_along)
+	_hud.explore_team_combine_requested.connect(_on_explore_team_combine)
+	_hud.reset_island_progress_requested.connect(_on_reset_island_progress)
 
 	_garage.count_step.connect(func(cur: int, tot: int, kind: String) -> void:
 		if kind.ends_with("_done"):
@@ -447,18 +496,22 @@ func _apply_environment_settings() -> void:
 	var course: String = str(s.get("course_layout", "grand-prix"))
 	var weather: String = str(s.get("weather", "clear"))
 	var quality: String = str(s.get("quality_tier", "ultra"))
-	var split: bool = bool(s.get("split_screen", false)) and _screen in ["countdown", "playing"]
+	var split_setting: bool = bool(s.get("split_screen", false))
+	var split: bool = split_setting and _screen in ["countdown", "playing", "explore"]
 	_apply_viewport_quality(quality, split)
 	if _screen == "explore":
-		_env_director.setup(atmo, "classic", weather, quality, false)
+		_env_director.setup(atmo, "classic", weather, quality, split)
 		var exp_night: bool = atmo in ["sunset", "starlight"]
 		if is_instance_valid(_explore_kart):
 			_explore_kart.set_night_lights(exp_night)
+		if is_instance_valid(_explore_p2_kart):
+			_explore_p2_kart.set_night_lights(exp_night)
+		_sync_explore_split_screen(split_setting)
 		return
 	_env_director.setup(atmo, course, weather, quality, split)
 
-	# If on title screen and course layout changed, rebuild the live 3D title track & showcase grid!
-	if _screen == "title" and course != _last_title_course:
+	# If on title screen and course layout or mode changed, rebuild the live 3D title showcase!
+	if _screen == "title" and (course != _last_title_course or _hud.selected_mode != _last_title_mode):
 		_rebuild_title_showcase(s)
 		return
 
@@ -470,6 +523,8 @@ func _apply_environment_settings() -> void:
 	for tk in _title_karts:
 		if is_instance_valid(tk):
 			tk.set_night_lights(night_on)
+	if is_instance_valid(_explore_kart):
+		_explore_kart.set_night_lights(night_on)
 
 
 func _clear_race_entities() -> void:
@@ -516,17 +571,10 @@ func _enter_title() -> void:
 	var quality: String = str(s.get("quality_tier", "ultra"))
 	_apply_viewport_quality(quality, false)
 	_env_director.setup(str(s.get("atmosphere_theme", "morning")), str(s.get("course_layout", "grand-prix")), str(s.get("weather", "clear")), quality, false)
-	_rebuild_title_showcase(s)
-
-	if is_instance_valid(_pcam_title):
-		var grid_mid: Vector3 = _track_gen.get_world_position(33.0, 0.0, 0.0)
-		var eye: Vector3 = grid_mid + Vector3(sin(_title_cam_time * 0.28) * 1.4, 9.4 + sin(_title_cam_time * 0.45) * 0.14, -31.5 + cos(_title_cam_time * 0.28) * 0.6)
-		_pcam_title.global_transform = Transform3D(Basis.looking_at((grid_mid + Vector3(0.0, 0.85, 8.0)) - eye, Vector3.UP), eye)
-		_pcam_title.set_fov(50.0)
-	_set_active_pcam(_pcam_title)
-
 	_hud.selected_racer = _selected_racer
 	_hud.show_screen("title")
+	_rebuild_title_showcase(s)
+	_set_active_pcam(_pcam_title)
 
 
 func _rebuild_title_showcase(s: Dictionary) -> void:
@@ -536,11 +584,54 @@ func _rebuild_title_showcase(s: Dictionary) -> void:
 	_title_karts.clear()
 
 	_last_title_course = str(s.get("course_layout", "grand-prix"))
+	_last_title_mode = _hud.selected_mode if is_instance_valid(_hud) else "rally-math"
+	var night_on: bool = str(s.get("atmosphere_theme", "morning")) in ["sunset", "starlight"]
+
+	if _last_title_mode == "explore":
+		_track_gen.clear_track()
+		_clear_explore_entities()
+		_explore_world = ExploreWorldScript.new()
+		_explore_world.name = "TitleIslandDiorama"
+		_world_root.add_child(_explore_world)
+		_explore_world.build_island()
+
+		var k_pos := Vector3(
+			ExploreWorldScript.KART_SPAWN_POS.x,
+			_explore_world.sample_ground_height(ExploreWorldScript.KART_SPAWN_POS.x, ExploreWorldScript.KART_SPAWN_POS.z),
+			ExploreWorldScript.KART_SPAWN_POS.z
+		)
+		_explore_kart = NumberblockKart.new(_selected_racer)
+		_explore_kart.name = "TitleIslandKart"
+		_racers_root.add_child(_explore_kart)
+		_explore_kart.position = k_pos
+		_explore_kart.rotation.y = PI
+		_explore_kart.set_driver_occupied(false)
+		_explore_kart.set_night_lights(night_on)
+
+		var a_pos := Vector3(
+			ExploreWorldScript.PLAYER_SPAWN_POS.x,
+			_explore_world.sample_ground_height(ExploreWorldScript.PLAYER_SPAWN_POS.x, ExploreWorldScript.PLAYER_SPAWN_POS.z),
+			ExploreWorldScript.PLAYER_SPAWN_POS.z
+		)
+		_explore_actor = NumberblockBuilder.new(_selected_racer, 0.50)
+		_explore_actor.name = "TitleIslandActor"
+		_racers_root.add_child(_explore_actor)
+		_explore_actor.position = a_pos
+		_explore_actor.rotation.y = PI
+		_explore_actor.set_anim_state("wave")
+
+		if is_instance_valid(_pcam_title):
+			var eye := Vector3(sin(_title_cam_time * 0.22) * 14.0, 12.2, 76.0 + cos(_title_cam_time * 0.22) * 4.0)
+			var look_t := Vector3(0.0, 2.2, 20.0)
+			_pcam_title.global_transform = Transform3D(Basis.looking_at(look_t - eye, Vector3.UP), eye)
+			_pcam_title.set_fov(54.0)
+		return
+
+	_clear_explore_entities()
 	_track_gen.build_track("rally-math", 10, 950.0, s)
 
 	# Spawn full 10-kart F1 staggered starting grid showcase (matches Web title screen!)
 	var showcase_ids: Array[int] = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
-	var night_on: bool = str(s.get("atmosphere_theme", "morning")) in ["sunset", "starlight"]
 	for idx in range(showcase_ids.size()):
 		var slot: Dictionary = _track_gen.get_f1_grid_slot(idx)
 		var tk := NumberblockKart.new(showcase_ids[idx])
@@ -550,6 +641,12 @@ func _rebuild_title_showcase(s: Dictionary) -> void:
 		tk.position = (slot.position as Vector3) + (smp.up as Vector3) * 0.06
 		tk.basis = Basis(-(smp.right as Vector3), smp.up as Vector3, smp.tangent as Vector3).orthonormalized()
 		_title_karts.append(tk)
+
+	if is_instance_valid(_pcam_title):
+		var grid_mid: Vector3 = _track_gen.get_world_position(33.0, 0.0, 0.0)
+		var eye: Vector3 = grid_mid + Vector3(sin(_title_cam_time * 0.28) * 1.4, 9.4 + sin(_title_cam_time * 0.45) * 0.14, -31.5 + cos(_title_cam_time * 0.28) * 0.6)
+		_pcam_title.global_transform = Transform3D(Basis.looking_at((grid_mid + Vector3(0.0, 0.85, 8.0)) - eye, Vector3.UP), eye)
+		_pcam_title.set_fov(50.0)
 
 
 func _enter_garage() -> void:
@@ -787,20 +884,38 @@ func _process(dt: float) -> void:
 	_poll_controller_navigation(dt)
 
 	if _screen == "title":
+		if is_instance_valid(_hud) and _hud.selected_mode != _last_title_mode:
+			_rebuild_title_showcase(_gd_settings())
 		_title_cam_time += dt
-		var grid_mid: Vector3 = _track_gen.get_world_position(33.0, 0.0, 0.0)
-		var eye: Vector3 = grid_mid + Vector3(sin(_title_cam_time * 0.28) * 1.4, 9.4 + sin(_title_cam_time * 0.45) * 0.14, -31.5 + cos(_title_cam_time * 0.28) * 0.6)
-		var look_t: Vector3 = grid_mid + Vector3(0.0, 0.85, 8.0)
-		if is_instance_valid(_pcam_title):
-			_pcam_title.global_transform = Transform3D(Basis.looking_at(look_t - eye, Vector3.UP), eye)
-			_pcam_title.set_fov(50.0)
+		if _last_title_mode == "explore" and is_instance_valid(_explore_world):
+			var eye_d := Vector3(sin(_title_cam_time * 0.22) * 14.0, 12.2 + sin(_title_cam_time * 0.35) * 0.45, 76.0 + cos(_title_cam_time * 0.22) * 4.0)
+			var look_d := Vector3(0.0, 2.2, 20.0)
+			if is_instance_valid(_pcam_title):
+				_pcam_title.global_transform = Transform3D(Basis.looking_at(look_d - eye_d, Vector3.UP), eye_d)
+				_pcam_title.set_fov(54.0)
+			else:
+				_cam1.fov = 54.0
+				_cam1.look_at_from_position(eye_d, look_d, Vector3.UP)
+			_explore_world.update_world(dt, _title_cam_time, Vector3(0.0, 0.0, 56.0), {}, {})
+			if is_instance_valid(_explore_actor):
+				_explore_actor.update_anim(dt, 0.25, 0.0)
+			if is_instance_valid(_explore_kart):
+				_explore_kart.update_visuals(dt, 0.0, 0.0, {}, false, "idle")
+			_env_director.update_follow_light(Vector3(0.0, 0.0, 30.0), dt)
 		else:
-			_cam1.fov = 50.0
-			_cam1.look_at_from_position(eye, look_t, Vector3.UP)
-		for i in range(_title_karts.size()):
-			if is_instance_valid(_title_karts[i]):
-				_title_karts[i].update_visuals(dt, 0.0, 0.0, {}, false, "celebrate" if i == 6 else "idle")
-		_env_director.update_follow_light(grid_mid, dt)
+			var grid_mid: Vector3 = _track_gen.get_world_position(33.0, 0.0, 0.0)
+			var eye: Vector3 = grid_mid + Vector3(sin(_title_cam_time * 0.28) * 1.4, 9.4 + sin(_title_cam_time * 0.45) * 0.14, -31.5 + cos(_title_cam_time * 0.28) * 0.6)
+			var look_t: Vector3 = grid_mid + Vector3(0.0, 0.85, 8.0)
+			if is_instance_valid(_pcam_title):
+				_pcam_title.global_transform = Transform3D(Basis.looking_at(look_t - eye, Vector3.UP), eye)
+				_pcam_title.set_fov(50.0)
+			else:
+				_cam1.fov = 50.0
+				_cam1.look_at_from_position(eye, look_t, Vector3.UP)
+			for i in range(_title_karts.size()):
+				if is_instance_valid(_title_karts[i]):
+					_title_karts[i].update_visuals(dt, 0.0, 0.0, {}, false, "celebrate" if i == 6 else "idle")
+			_env_director.update_follow_light(grid_mid, dt)
 	elif _screen == "garage":
 		_garage.update_garage(dt)
 		if is_instance_valid(_pcam_garage):
@@ -1551,6 +1666,11 @@ func _save_photo_png() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if event is InputEventKey:
+		var kev := event as InputEventKey
+		if kev.keycode == KEY_CTRL and kev.location == KEY_LOCATION_RIGHT:
+			_exp_p2_rctrl_down = kev.pressed
+
 	if _screen == "explore" and not _paused:
 		if event is InputEventMouseButton:
 			var mb := event as InputEventMouseButton
@@ -2439,18 +2559,22 @@ func _gd_settings() -> Dictionary:
 
 
 # ---------------------------------------------------------------------------
-# Explore Numberland RPG Mode Controller
+# Explore Numberland RPG Mode Controller (Wave 4 Complete)
 # ---------------------------------------------------------------------------
 
 func _clear_explore_entities() -> void:
 	_explore_hopping = false
+	_explore_p2_hopping = false
 	_explore_rmb_dragging = false
+	_count_along_active = false
 	_explore_active_puzzle = {}
 	_explore_active_target_kind = ""
 	_explore_active_target_id = ""
 	_explore_active_npc_pos = Vector3.ZERO
 	_explore_active_puzzle_solved = false
+	_explore_pad_feedback = ""
 	if is_instance_valid(_explore_world):
+		_explore_world.clear_dialogue_blocks()
 		_explore_world.clear_world()
 		_explore_world.queue_free()
 		_explore_world = null
@@ -2460,22 +2584,32 @@ func _clear_explore_entities() -> void:
 	if is_instance_valid(_explore_kart):
 		_explore_kart.queue_free()
 		_explore_kart = null
+	_clear_explore_p2_entities()
+
+
+func _clear_explore_p2_entities() -> void:
+	_explore_p2_active = false
+	_explore_p2_hopping = false
+	if is_instance_valid(_explore_p2_actor):
+		_explore_p2_actor.queue_free()
+		_explore_p2_actor = null
+	if is_instance_valid(_explore_p2_kart):
+		_explore_p2_kart.queue_free()
+		_explore_p2_kart = null
 
 
 func _start_explore() -> void:
 	var s: Dictionary = _gd_settings()
 	_screen = "explore"
-	_vp2_container.visible = false
-	_vp2.render_target_update_mode = SubViewport.UPDATE_DISABLED
-	_cam2.current = false
 	_garage.set_active_preview(false)
 	_track_gen.clear_track()
 
 	var quality: String = str(s.get("quality_tier", "ultra"))
 	var atmo: String = str(s.get("atmosphere_theme", "morning"))
 	var weather: String = str(s.get("weather", "clear"))
-	_apply_viewport_quality(quality, false)
-	_env_director.setup(atmo, "classic", weather, quality, false)
+	var split_on: bool = bool(s.get("split_screen", false))
+	_apply_viewport_quality(quality, split_on)
+	_env_director.setup(atmo, "classic", weather, quality, split_on)
 
 	_explore_world = ExploreWorldScript.new()
 	_explore_world.name = "ExploreWorld"
@@ -2486,6 +2620,45 @@ func _start_explore() -> void:
 	_explore_on_foot = true
 	_explore_elapsed = 0.0
 	_explore_hopping = false
+	_explore_combine_cooldown = 0.0
+	_explore_bounce_cooldown = 0.0
+	_explore_active_cols = 0
+	_explore_active_rows = 0
+
+	_explore_xp = 0
+	_explore_xp_into = 0
+	_explore_level = 1
+	_explore_stars = 0
+	_explore_blobs = 0
+	_explore_befriended.clear()
+	_explore_opened_chests.clear()
+	_explore_activated_pads.clear()
+	_explore_transformed_districts.clear()
+	_explore_collected_blob_ids.clear()
+
+	# Load persistent Island Save if available!
+	var saved: Dictionary = _gd().load_island_progress() if _gd() != null else {}
+	if not saved.is_empty():
+		_explore_xp = maxi(0, int(saved.get("xp", 0)))
+		_explore_xp_into = maxi(0, int(saved.get("xp_into", 0)))
+		_explore_level = maxi(1, int(saved.get("level", 1)))
+		_explore_stars = maxi(0, int(saved.get("stars", 0)))
+		if saved.has("player_id"):
+			_explore_player_id = clampi(int(saved.get("player_id", _explore_player_id)), 1, 20)
+			_selected_racer = _explore_player_id
+		_restore_dict_flags(saved.get("befriended", {}), _explore_befriended)
+		_restore_dict_flags(saved.get("opened_chests", {}), _explore_opened_chests)
+		_restore_dict_flags(saved.get("activated_pads", {}), _explore_activated_pads)
+		_restore_dict_flags(saved.get("transformed_districts", {}), _explore_transformed_districts)
+		_restore_dict_flags(saved.get("collected_blobs", {}), _explore_collected_blob_ids)
+
+		for bid in _explore_collected_blob_ids.keys():
+			_explore_world.mark_blob_collected_by_id(str(bid))
+		_explore_blobs = _explore_collected_blob_ids.size()
+		for pid in _explore_activated_pads.keys():
+			_explore_world.set_pad_activated(str(pid), true)
+		for did in _explore_transformed_districts.keys():
+			_explore_world.apply_district_transform(str(did), false)
 
 	_explore_kart_pos = Vector3(
 		ExploreWorldScript.KART_SPAWN_POS.x,
@@ -2521,20 +2694,17 @@ func _start_explore() -> void:
 	_explore_actor.position = _explore_actor_pos
 	_explore_actor.rotation.y = _explore_actor_yaw
 
-	_explore_xp = 0
-	_explore_xp_into = 0
-	_explore_level = 1
-	_explore_stars = 0
-	_explore_blobs = 0
-	_explore_befriended.clear()
-	_explore_opened_chests.clear()
 	_explore_prompt_kind = ""
 	_explore_prompt_target = ""
 	_explore_prompt_label = ""
+	_explore_pad_feedback = ""
 	_explore_cam_yaw = PI
 	_explore_cam_pitch = 0.34
 
+	_sync_explore_split_screen(split_on)
+
 	_cam1_look_init = false
+	_cam2_look_init = false
 	_set_active_pcam(_pcam_chase_p1)
 	_update_explore_camera(0.0)
 
@@ -2546,6 +2716,90 @@ func _start_explore() -> void:
 	_unlock_explore_sticker("numberland-explorer", "Island Explorer Unlocked!", "Walk around Numberland & meet your friends!")
 
 
+func _restore_dict_flags(raw_val: Variant, target: Dictionary) -> void:
+	if raw_val is Dictionary:
+		for k in (raw_val as Dictionary).keys():
+			if bool((raw_val as Dictionary)[k]):
+				target[str(k)] = true
+	elif raw_val is Array:
+		for item in (raw_val as Array):
+			target[str(item)] = true
+
+
+func _save_explore_progress() -> void:
+	if _gd() == null:
+		return
+	_gd().save_island_progress({
+		"xp": _explore_xp,
+		"xp_into": _explore_xp_into,
+		"level": _explore_level,
+		"stars": _explore_stars,
+		"player_id": _explore_player_id,
+		"befriended": _explore_befriended.duplicate(true),
+		"opened_chests": _explore_opened_chests.duplicate(true),
+		"activated_pads": _explore_activated_pads.duplicate(true),
+		"transformed_districts": _explore_transformed_districts.duplicate(true),
+		"collected_blobs": _explore_collected_blob_ids.duplicate(true),
+	})
+
+
+func _on_reset_island_progress() -> void:
+	if _gd() != null:
+		_gd().reset_island_progress()
+	if _screen == "explore":
+		_start_explore()
+		_hud.show_explore_toast("Island Progress Reset!", "Ready for a fresh Numberland adventure!", Color("#F59E0B"))
+
+
+func _sync_explore_split_screen(split_on: bool) -> void:
+	if _screen != "explore" or not is_instance_valid(_explore_world):
+		return
+	_vp2_container.visible = split_on
+	_vp2.render_target_update_mode = SubViewport.UPDATE_ALWAYS if split_on else SubViewport.UPDATE_DISABLED
+	_cam2.current = split_on
+
+	if split_on and not _explore_p2_active:
+		_explore_p2_active = true
+		_explore_p2_id = 2 if _explore_player_id != 2 else 1
+		_explore_p2_on_foot = true
+		_explore_p2_hopping = false
+		_explore_p2_combine_cd = 0.0
+		_explore_p2_bounce_cd = 0.0
+
+		var k2_x: float = _explore_kart_pos.x - 4.2
+		var k2_z: float = _explore_kart_pos.z
+		_explore_p2_kart_pos = Vector3(k2_x, _explore_world.sample_ground_height(k2_x, k2_z), k2_z)
+		_explore_p2_kart_yaw = PI
+		_explore_p2_kart_vy = 0.0
+		_explore_p2_kart_speed = 0.0
+		_explore_p2_boost_timer = 0.0
+
+		var night_on: bool = str(_gd_settings().get("atmosphere_theme", "morning")) in ["sunset", "starlight"]
+		_explore_p2_kart = NumberblockKart.new(_explore_p2_id)
+		_explore_p2_kart.name = "ExploreP2ParkedKart"
+		_racers_root.add_child(_explore_p2_kart)
+		_explore_p2_kart.position = _explore_p2_kart_pos
+		_explore_p2_kart.rotation.y = _explore_p2_kart_yaw
+		_explore_p2_kart.set_driver_occupied(false)
+		_explore_p2_kart.set_night_lights(night_on)
+
+		var a2_x: float = _explore_actor_pos.x - 4.2
+		var a2_z: float = _explore_actor_pos.z
+		_explore_p2_actor_pos = Vector3(a2_x, _explore_world.sample_ground_height(a2_x, a2_z), a2_z)
+		_explore_p2_actor_yaw = PI
+		_explore_p2_actor_vy = 0.0
+		_explore_p2_cam_yaw = PI
+		_explore_p2_actor = NumberblockBuilder.new(_explore_p2_id, 0.50)
+		_explore_p2_actor.name = "ExploreP2Actor"
+		_racers_root.add_child(_explore_p2_actor)
+		_explore_p2_actor.position = _explore_p2_actor_pos
+		_explore_p2_actor.rotation.y = _explore_p2_actor_yaw
+		_cam2_look_init = false
+		_update_explore_p2_camera(0.0)
+	elif not split_on and _explore_p2_active:
+		_clear_explore_p2_entities()
+
+
 func _on_education_level_changed(level: String) -> void:
 	if _gd() != null:
 		_gd().settings["education_level"] = level
@@ -2554,12 +2808,18 @@ func _on_education_level_changed(level: String) -> void:
 	if _screen != "explore" or not is_instance_valid(_explore_world):
 		return
 	if _hud.is_explore_puzzle_open() and not _explore_active_puzzle_solved and not _explore_active_target_id.is_empty():
+		var weakest: String = _gd().get_weakest_skill(level) if _gd() != null else ""
 		if _explore_active_target_kind == "npc":
-			_explore_active_puzzle = _explore_world.get_npc_puzzle(_explore_active_target_id, level)
+			_explore_active_puzzle = _explore_world.pick_adaptive_npc_puzzle(_explore_active_target_id, level, weakest)
 		elif _explore_active_target_kind == "chest":
 			_explore_active_puzzle = _explore_world.get_chest_puzzle(_explore_active_target_id, level)
 		_explore_puz_focus_idx = 0
+		_count_along_active = false
+		_hud.set_explore_count_along_step(0, 0)
 		_hud.show_explore_puzzle(_explore_active_puzzle, false, "", 0)
+		if _explore_active_npc_pos != Vector3.ZERO:
+			var mid_p: Vector3 = (_get_explore_focus_pos() + _explore_active_npc_pos) * 0.5
+			_explore_world.show_dialogue_blocks(mid_p, _explore_active_puzzle)
 	_push_explore_hud()
 
 
@@ -2573,22 +2833,50 @@ func _cycle_education_level(dir: int) -> void:
 
 
 func _read_explore_move_vector() -> Vector2:
-	# Combines Input.get_vector (Arrows + mapped D-pad/stick) with WASD & raw HID gamepad fallback
-	var v: Vector2 = Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
+	# In 2P Split-Screen Explore, P1 uses WASD + Joy0 ONLY (leaving Arrow keys + Joy1 exclusively for P2!)
 	var kx: float = 0.0
 	var ky: float = 0.0
-	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
-		kx -= 1.0
-	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
-		kx += 1.0
-	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
-		ky += 1.0
-	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
-		ky -= 1.0
+	if _explore_p2_active:
+		if Input.is_key_pressed(KEY_A): kx -= 1.0
+		if Input.is_key_pressed(KEY_D): kx += 1.0
+		if Input.is_key_pressed(KEY_W): ky += 1.0
+		if Input.is_key_pressed(KEY_S): ky -= 1.0
+	else:
+		if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): kx -= 1.0
+		if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): kx += 1.0
+		if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP): ky += 1.0
+		if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN): ky -= 1.0
 
-	var out := Vector2(kx if absf(kx) > 0.05 else v.x, ky if absf(ky) > 0.05 else -v.y)
-	for dev_id in Input.get_connected_joypads():
+	var out := Vector2(kx, ky)
+	var pads: Array[int] = Input.get_connected_joypads()
+	var target_pads: Array[int] = [pads[0]] if (_explore_p2_active and not pads.is_empty()) else pads
+	for dev_id in target_pads:
 		var js: Dictionary = _read_joy_state_for_device(dev_id)
+		var lx: float = float(js["lx"])
+		var ly: float = float(js["ly"])
+		if bool(js["d_left"]): lx = clampf(lx - 1.0, -1.0, 1.0)
+		if bool(js["d_right"]): lx = clampf(lx + 1.0, -1.0, 1.0)
+		if bool(js["d_up"]): ly = clampf(ly - 1.0, -1.0, 1.0)
+		if bool(js["d_down"]): ly = clampf(ly + 1.0, -1.0, 1.0)
+		if absf(lx) > absf(out.x): out.x = lx
+		if absf(ly) > absf(out.y): out.y = -ly
+	if out.length() > 1.0:
+		out = out.normalized()
+	return out
+
+
+func _read_explore_p2_move_vector() -> Vector2:
+	var kx: float = 0.0
+	var ky: float = 0.0
+	if Input.is_key_pressed(KEY_LEFT): kx -= 1.0
+	if Input.is_key_pressed(KEY_RIGHT): kx += 1.0
+	if Input.is_key_pressed(KEY_UP): ky += 1.0
+	if Input.is_key_pressed(KEY_DOWN): ky -= 1.0
+
+	var out := Vector2(kx, ky)
+	var pads: Array[int] = Input.get_connected_joypads()
+	if pads.size() >= 2:
+		var js: Dictionary = _read_joy_state_for_device(pads[1])
 		var lx: float = float(js["lx"])
 		var ly: float = float(js["ly"])
 		if bool(js["d_left"]): lx = clampf(lx - 1.0, -1.0, 1.0)
@@ -2606,7 +2894,13 @@ func _update_explore(dt: float) -> void:
 	if not is_instance_valid(_explore_world):
 		return
 	_explore_elapsed += dt
+	_explore_combine_cooldown = maxf(0.0, _explore_combine_cooldown - dt)
+	_explore_bounce_cooldown = maxf(0.0, _explore_bounce_cooldown - dt)
+	_explore_p2_combine_cd = maxf(0.0, _explore_p2_combine_cd - dt)
+	_explore_p2_bounce_cd = maxf(0.0, _explore_p2_bounce_cd - dt)
+
 	_handle_explore_hotkeys()
+	_update_count_along(dt)
 
 	var modal_open: bool = _hud.is_explore_puzzle_open() or _hud.is_explore_morph_open()
 	var move_v: Vector2 = Vector2.ZERO if modal_open else _read_explore_move_vector()
@@ -2640,17 +2934,77 @@ func _update_explore(dt: float) -> void:
 	else:
 		_step_explore_kart(dt, move_v, modal_open)
 
+	if _explore_p2_active:
+		_update_explore_p2(dt, modal_open)
+		_update_explore_p2_camera(dt)
+
 	var p_pos: Vector3 = _get_explore_focus_pos()
 	_explore_world.update_world(dt, _explore_elapsed, p_pos, _explore_befriended, _explore_opened_chests)
 	_check_explore_blob_collection(p_pos)
+	_check_explore_buddy_combine()
+	_check_explore_weight_pads()
 	_update_explore_proximity(p_pos)
 	_push_explore_hud()
+
+
+func _update_count_along(dt: float) -> void:
+	if not _count_along_active or not is_instance_valid(_explore_world):
+		return
+	_count_along_timer -= dt
+	if _count_along_timer > 0.0:
+		return
+	if _count_along_step < _count_along_total:
+		_count_along_step += 1
+		_count_along_timer = 0.56
+		_audio.play_number(clampi(_count_along_step, 1, 20))
+		_hud.set_explore_count_along_step(_count_along_step, _count_along_total)
+		_explore_world.highlight_dialogue_block(_count_along_step - 1)
+	else:
+		_count_along_active = false
+		_count_along_step = 0
+		_hud.set_explore_count_along_step(0, 0)
+		_explore_world.highlight_dialogue_block(-1)
+
+
+func _on_explore_speak_prompt() -> void:
+	if _screen != "explore" or _explore_active_puzzle.is_empty():
+		return
+	var lnum: int = int(_explore_active_puzzle.get("left_num", 1))
+	var rnum: int = int(_explore_active_puzzle.get("right_num", 0))
+	var tot: int = int(_explore_active_puzzle.get("total_num", 1))
+	var vkind: String = str(_explore_active_puzzle.get("visual_kind", "combine"))
+	if vkind in ["combine", "place-value"] and rnum > 0:
+		_audio.play_equation_voice(clampi(lnum, 1, 20), "+", clampi(rnum, 1, 20), clampi(tot, 1, 20))
+	elif vkind == "take-away" and rnum > 0:
+		_audio.play_equation_voice(clampi(lnum, 1, 20), "-", clampi(rnum, 1, 20), clampi(int(_explore_active_puzzle.get("correct_choice", 1)), 1, 20))
+	else:
+		_audio.play_catchphrase(int(_explore_active_puzzle.get("speaker_number", 4)))
+
+
+func _on_explore_count_along() -> void:
+	if _screen != "explore" or _explore_active_puzzle.is_empty():
+		return
+	var tot: int = int(_explore_active_puzzle.get("manipulative_target", _explore_active_puzzle.get("total_num", 5)))
+	var vkind: String = str(_explore_active_puzzle.get("visual_kind", "combine"))
+	if vkind == "ten-frame":
+		tot = 10
+	elif vkind == "dice-dots":
+		tot = int(_explore_active_puzzle.get("left_num", 6))
+	elif vkind == "fair-share":
+		tot = int(_explore_active_puzzle.get("right_num", 3))
+	_count_along_total = clampi(tot, 1, 16)
+	_count_along_step = 0
+	_count_along_timer = 0.05
+	_count_along_active = true
 
 
 func _handle_explore_hotkeys() -> void:
 	var e_down: bool = Input.is_key_pressed(KEY_E) or Input.is_key_pressed(KEY_ENTER) or Input.is_key_pressed(KEY_KP_ENTER)
 	var f_down: bool = Input.is_key_pressed(KEY_F)
 	var c_down: bool = Input.is_key_pressed(KEY_C)
+	var x_down: bool = Input.is_key_pressed(KEY_X)
+	var v_down: bool = Input.is_key_pressed(KEY_V)
+	var g_down: bool = Input.is_key_pressed(KEY_G)
 	var sp_down: bool = Input.is_key_pressed(KEY_SPACE)
 	var k1: bool = Input.is_key_pressed(KEY_1)
 	var k2: bool = Input.is_key_pressed(KEY_2)
@@ -2660,6 +3014,9 @@ func _handle_explore_hotkeys() -> void:
 	var e_just: bool = e_down and not _exp_prev_e
 	var f_just: bool = f_down and not _exp_prev_f
 	var c_just: bool = c_down and not _exp_prev_c
+	var x_just: bool = x_down and not _exp_prev_x
+	var v_just: bool = v_down and not _exp_prev_v
+	var g_just: bool = g_down and not _exp_prev_g
 	var sp_just: bool = sp_down and not _exp_prev_space
 
 	if _hud.is_explore_puzzle_open():
@@ -2684,17 +3041,43 @@ func _handle_explore_hotkeys() -> void:
 			_on_explore_toggle_vehicle()
 		if c_just:
 			_summon_explore_kart()
+		if x_just:
+			_on_explore_split()
+		if v_just:
+			_on_explore_reshape(0, 0)
+		if g_just:
+			_on_explore_team_combine()
 		if sp_just:
 			_explore_trigger_jump()
 
 	_exp_prev_e = e_down
 	_exp_prev_f = f_down
 	_exp_prev_c = c_down
+	_exp_prev_x = x_down
+	_exp_prev_v = v_down
+	_exp_prev_g = g_down
 	_exp_prev_space = sp_down
 	_exp_prev_1 = k1
 	_exp_prev_2 = k2
 	_exp_prev_3 = k3
 	_exp_prev_4 = k4
+
+	if _explore_p2_active and not _hud.is_explore_puzzle_open() and not _hud.is_explore_morph_open():
+		var pads: Array[int] = Input.get_connected_joypads()
+		var j2_a: bool = false
+		var j2_b: bool = false
+		if pads.size() >= 2:
+			var js2: Dictionary = _read_joy_state_for_device(pads[1])
+			j2_a = bool(js2["a"])
+			j2_b = bool(js2["b"])
+		var p2_hop_down: bool = Input.is_key_pressed(KEY_SLASH) or _exp_p2_rctrl_down or j2_a
+		var p2_jump_down: bool = Input.is_key_pressed(KEY_PERIOD) or j2_b
+		if p2_hop_down and not _exp_p2_prev_hop:
+			_on_explore_p2_toggle_vehicle()
+		if p2_jump_down and not _exp_p2_prev_jump:
+			_explore_p2_trigger_jump()
+		_exp_p2_prev_hop = p2_hop_down
+		_exp_p2_prev_jump = p2_jump_down
 
 
 func _explore_trigger_jump() -> void:
@@ -2710,6 +3093,57 @@ func _explore_trigger_jump() -> void:
 		if _explore_kart_pos.y <= gy + 0.14:
 			_explore_kart_vy = 8.8
 			_audio.play_sfx("jump")
+
+
+func _explore_p2_trigger_jump() -> void:
+	if not _explore_p2_active or _explore_p2_hopping or not is_instance_valid(_explore_world):
+		return
+	if _explore_p2_on_foot:
+		var gy: float = _explore_world.sample_ground_height(_explore_p2_actor_pos.x, _explore_p2_actor_pos.z)
+		if _explore_p2_actor_pos.y <= gy + 0.14:
+			_explore_p2_actor_vy = 9.6
+			_audio.play_sfx("jump")
+	else:
+		var gy: float = _explore_world.sample_ground_height(_explore_p2_kart_pos.x, _explore_p2_kart_pos.z)
+		if _explore_p2_kart_pos.y <= gy + 0.14:
+			_explore_p2_kart_vy = 8.8
+			_audio.play_sfx("jump")
+
+
+func _compute_nearby_look_yaw(actor_pos: Vector3, actor_yaw: float) -> float:
+	if not is_instance_valid(_explore_world):
+		return 0.0
+	var best_d: float = 9.5
+	var best_pos: Vector3 = Vector3.ZERO
+	var found: bool = false
+	for e in _explore_world.npcs:
+		var np: Vector3 = e["pos"] as Vector3
+		var d: float = Vector2(actor_pos.x - np.x, actor_pos.z - np.z).length()
+		if d < best_d:
+			best_d = d
+			best_pos = np
+			found = true
+	for c in _explore_world.chests:
+		var cp: Vector3 = c["pos"] as Vector3
+		var d: float = Vector2(actor_pos.x - cp.x, actor_pos.z - cp.z).length()
+		if d < best_d:
+			best_d = d
+			best_pos = cp
+			found = true
+	for b in _explore_world.buddies:
+		var bn: Node3D = b.get("node") as Node3D
+		if not is_instance_valid(bn):
+			continue
+		var bp: Vector3 = bn.position
+		var d: float = Vector2(actor_pos.x - bp.x, actor_pos.z - bp.z).length()
+		if d < best_d:
+			best_d = d
+			best_pos = bp
+			found = true
+	if not found:
+		return 0.0
+	var to_target: float = atan2(best_pos.x - actor_pos.x, best_pos.z - actor_pos.z)
+	return angle_difference(actor_yaw, to_target)
 
 
 func _step_explore_on_foot(dt: float, move_v: Vector2, modal_open: bool) -> void:
@@ -2734,6 +3168,12 @@ func _step_explore_on_foot(dt: float, move_v: Vector2, modal_open: bool) -> void
 			_audio.play_sfx("jump")
 
 	var gy: float = _explore_world.sample_ground_height(_explore_actor_pos.x, _explore_actor_pos.z)
+	var bounce_v: float = _explore_world.check_bounce_pad_at(_explore_actor_pos.x, _explore_actor_pos.z)
+	if bounce_v > 0.0 and _explore_bounce_cooldown <= 0.0 and _explore_actor_vy <= 0.6 and _explore_actor_pos.y <= gy + 0.35:
+		_explore_actor_vy = bounce_v
+		_explore_bounce_cooldown = 0.45
+		_audio.play_sfx("jump")
+
 	_explore_actor_vy -= 26.0 * dt
 	_explore_actor_pos.y += _explore_actor_vy * dt
 	var airborne: bool = false
@@ -2754,6 +3194,7 @@ func _step_explore_on_foot(dt: float, move_v: Vector2, modal_open: bool) -> void
 		elif _explore_prompt_kind == "talk-npc":
 			anim = "wave"
 		_explore_actor.set_anim_state(anim)
+		_explore_actor.set_look_yaw(_compute_nearby_look_yaw(_explore_actor_pos, _explore_actor_yaw))
 		_explore_actor.update_anim(dt, cur_speed / 9.0, 0.0)
 
 	if is_instance_valid(_explore_kart):
@@ -2769,7 +3210,9 @@ func _step_explore_kart(dt: float, move_v: Vector2, modal_open: bool) -> void:
 	var drift_held: bool = false
 	if not modal_open:
 		drift_held = Input.is_key_pressed(KEY_SHIFT)
-		for dev_id in Input.get_connected_joypads():
+		var pads: Array[int] = Input.get_connected_joypads()
+		var t_pads: Array[int] = [pads[0]] if (_explore_p2_active and not pads.is_empty()) else pads
+		for dev_id in t_pads:
 			var js: Dictionary = _read_joy_state_for_device(dev_id)
 			if bool(js["b"]) or bool(js["r1"]) or bool(js["r2"]):
 				drift_held = true
@@ -2823,6 +3266,13 @@ func _step_explore_kart(dt: float, move_v: Vector2, modal_open: bool) -> void:
 		_explore_boost_timer = maxf(_explore_boost_timer, 1.5)
 		_audio.play_sfx("jump")
 
+	var bounce_v: float = _explore_world.check_bounce_pad_at(_explore_kart_pos.x, _explore_kart_pos.z)
+	if bounce_v > 0.0 and _explore_bounce_cooldown <= 0.0 and _explore_kart_vy <= 1.0 and _explore_kart_pos.y <= gy + 0.45:
+		_explore_kart_vy = bounce_v * 0.92
+		_explore_boost_timer = maxf(_explore_boost_timer, 1.2)
+		_explore_bounce_cooldown = 0.45
+		_audio.play_sfx("jump")
+
 	_explore_kart_vy -= 24.0 * dt
 	_explore_kart_pos.y += _explore_kart_vy * dt
 	var airborne: bool = false
@@ -2832,7 +3282,6 @@ func _step_explore_kart(dt: float, move_v: Vector2, modal_open: bool) -> void:
 	else:
 		airborne = true
 
-	# Sample forward slope for realistic kart pitch on ramps & hills
 	var ahead := Vector3(_explore_kart_pos.x + kfwd.x * 1.1, 0.0, _explore_kart_pos.z + kfwd.z * 1.1)
 	var ahead_y: float = _explore_world.sample_ground_height(ahead.x, ahead.z)
 	var slope_pitch: float = -atan2(ahead_y - gy, 1.1) if not airborne else clampf(-_explore_kart_vy * 0.028, -0.25, 0.25)
@@ -2854,6 +3303,172 @@ func _step_explore_kart(dt: float, move_v: Vector2, modal_open: bool) -> void:
 	_audio.update_engine(absf(_explore_kart_speed), boosting, airborne, 0.55 if is_drifting else 0.0, absf(_explore_kart_speed) > 0.6)
 
 
+func _update_explore_p2(dt: float, modal_open: bool) -> void:
+	var move_v: Vector2 = Vector2.ZERO if modal_open else _read_explore_p2_move_vector()
+	if _explore_p2_hopping:
+		_explore_p2_hop_t += dt
+		var u: float = clampf(_explore_p2_hop_t / _explore_hop_dur, 0.0, 1.0)
+		if is_instance_valid(_explore_p2_actor):
+			var arc_y: float = sin(u * PI) * 2.15
+			_explore_p2_actor.global_position = _explore_p2_hop_start.lerp(_explore_p2_hop_end, u) + Vector3(0.0, arc_y, 0.0)
+			_explore_p2_actor.set_anim_state("hop")
+			_explore_p2_actor.update_anim(dt, 0.85, 0.0)
+		if u >= 1.0:
+			_explore_p2_hopping = false
+			if _explore_p2_hop_into_kart:
+				_explore_p2_on_foot = false
+				if is_instance_valid(_explore_p2_actor):
+					_explore_p2_actor.visible = false
+				if is_instance_valid(_explore_p2_kart):
+					_explore_p2_kart.set_driver_occupied(true)
+					_explore_p2_kart.trigger_transform_pop()
+			else:
+				_explore_p2_on_foot = true
+				_explore_p2_actor_pos = _explore_p2_hop_end
+				if is_instance_valid(_explore_p2_actor):
+					_explore_p2_actor.visible = true
+					_explore_p2_actor.position = _explore_p2_actor_pos
+					_explore_p2_actor.set_anim_state("idle")
+		return
+
+	if _explore_p2_on_foot:
+		var cam_fwd := Vector3(sin(_explore_p2_cam_yaw), 0.0, cos(_explore_p2_cam_yaw)).normalized()
+		var cam_right := cam_fwd.cross(Vector3.UP).normalized()
+		var move_len: float = move_v.length()
+		var cur_speed: float = 0.0
+		if move_len > 0.06 and not modal_open:
+			var wish: Vector3 = (cam_right * move_v.x + cam_fwd * move_v.y).normalized()
+			cur_speed = 9.2 * minf(1.0, move_len)
+			_explore_p2_actor_pos.x += wish.x * cur_speed * dt
+			_explore_p2_actor_pos.z += wish.z * cur_speed * dt
+			_explore_p2_actor_pos = _clamp_island_xz(_explore_p2_actor_pos)
+			_explore_p2_actor_yaw = lerp_angle(_explore_p2_actor_yaw, atan2(wish.x, wish.z), clampf(dt * 13.0, 0.0, 1.0))
+
+		var gy: float = _explore_world.sample_ground_height(_explore_p2_actor_pos.x, _explore_p2_actor_pos.z)
+		var bounce_v: float = _explore_world.check_bounce_pad_at(_explore_p2_actor_pos.x, _explore_p2_actor_pos.z)
+		if bounce_v > 0.0 and _explore_p2_bounce_cd <= 0.0 and _explore_p2_actor_vy <= 0.6 and _explore_p2_actor_pos.y <= gy + 0.35:
+			_explore_p2_actor_vy = bounce_v
+			_explore_p2_bounce_cd = 0.45
+			_audio.play_sfx("jump")
+
+		_explore_p2_actor_vy -= 26.0 * dt
+		_explore_p2_actor_pos.y += _explore_p2_actor_vy * dt
+		var airborne: bool = false
+		if _explore_p2_actor_pos.y <= gy:
+			_explore_p2_actor_pos.y = gy
+			_explore_p2_actor_vy = 0.0
+		else:
+			airborne = true
+
+		if is_instance_valid(_explore_p2_actor):
+			_explore_p2_actor.position = _explore_p2_actor_pos
+			_explore_p2_actor.rotation.y = _explore_p2_actor_yaw
+			var anim: String = "hop" if airborne else ("walk" if cur_speed > 0.5 else "idle")
+			_explore_p2_actor.set_anim_state(anim)
+			_explore_p2_actor.set_look_yaw(_compute_nearby_look_yaw(_explore_p2_actor_pos, _explore_p2_actor_yaw))
+			_explore_p2_actor.update_anim(dt, cur_speed / 9.0, 0.0)
+		if is_instance_valid(_explore_p2_kart):
+			_explore_p2_kart.set_boost_visual(false, dt)
+			_explore_p2_kart.update_visuals(dt, 0.0, 0.0, {}, false, "idle")
+	else:
+		var throttle: float = 0.0 if modal_open else move_v.y
+		var steer: float = 0.0 if modal_open else move_v.x
+		if _explore_p2_boost_timer > 0.0:
+			_explore_p2_boost_timer = maxf(0.0, _explore_p2_boost_timer - dt)
+		var boosting: bool = _explore_p2_boost_timer > 0.0
+		var target_max: float = 31.0 if boosting else 22.0
+		if throttle > 0.08:
+			_explore_p2_kart_speed = move_toward(_explore_p2_kart_speed, target_max * throttle, 16.5 * dt)
+		elif throttle < -0.08:
+			_explore_p2_kart_speed = move_toward(_explore_p2_kart_speed, -9.5 * absf(throttle), 24.0 * dt)
+		else:
+			_explore_p2_kart_speed = move_toward(_explore_p2_kart_speed, 0.0, 12.5 * dt)
+
+		var tf: float = clampf(absf(_explore_p2_kart_speed) / 4.5, 0.35, 1.0)
+		if _explore_p2_kart_speed < -0.5:
+			tf = -tf
+		_explore_p2_kart_yaw -= steer * 2.25 * tf * dt
+		var kfwd := Vector3(sin(_explore_p2_kart_yaw), 0.0, cos(_explore_p2_kart_yaw)).normalized()
+		_explore_p2_kart_pos.x += kfwd.x * _explore_p2_kart_speed * dt
+		_explore_p2_kart_pos.z += kfwd.z * _explore_p2_kart_speed * dt
+		_explore_p2_kart_pos = _clamp_island_xz(_explore_p2_kart_pos)
+
+		var gy: float = _explore_world.sample_ground_height(_explore_p2_kart_pos.x, _explore_p2_kart_pos.z)
+		var bounce_v: float = _explore_world.check_bounce_pad_at(_explore_p2_kart_pos.x, _explore_p2_kart_pos.z)
+		if bounce_v > 0.0 and _explore_p2_bounce_cd <= 0.0 and _explore_p2_kart_vy <= 1.0 and _explore_p2_kart_pos.y <= gy + 0.45:
+			_explore_p2_kart_vy = bounce_v * 0.92
+			_explore_p2_boost_timer = maxf(_explore_p2_boost_timer, 1.2)
+			_explore_p2_bounce_cd = 0.45
+			_audio.play_sfx("jump")
+
+		_explore_p2_kart_vy -= 24.0 * dt
+		_explore_p2_kart_pos.y += _explore_p2_kart_vy * dt
+		var airborne: bool = false
+		if _explore_p2_kart_pos.y <= gy:
+			_explore_p2_kart_pos.y = gy
+			_explore_p2_kart_vy = 0.0
+		else:
+			airborne = true
+
+		_explore_p2_actor_pos = _explore_p2_kart_pos
+		_explore_p2_actor_yaw = _explore_p2_kart_yaw
+		if is_instance_valid(_explore_p2_kart):
+			_explore_p2_kart.position = _explore_p2_kart_pos
+			_explore_p2_kart.rotation.y = _explore_p2_kart_yaw
+			var anim_s: String = "boost" if boosting else ("airborne" if airborne else ("racing" if absf(_explore_p2_kart_speed) > 0.6 else "idle"))
+			_explore_p2_kart.set_boost_visual(boosting, dt)
+			_explore_p2_kart.update_visuals(dt, _explore_p2_kart_speed, steer, {}, airborne, anim_s)
+		if absf(_explore_p2_kart_speed) > 1.2:
+			_explore_p2_cam_yaw = lerp_angle(_explore_p2_cam_yaw, _explore_p2_kart_yaw, clampf(dt * 4.2, 0.0, 1.0))
+
+	# P2 Golden Blob collection
+	var p2_pos: Vector3 = _explore_p2_actor_pos if _explore_p2_on_foot else _explore_p2_kart_pos
+	_check_explore_blob_collection(p2_pos)
+
+
+func _on_explore_p2_toggle_vehicle() -> void:
+	if _screen != "explore" or not _explore_p2_active or not is_instance_valid(_explore_world) or _explore_p2_hopping:
+		return
+	if _explore_p2_on_foot:
+		var kd: float = Vector2(_explore_p2_actor_pos.x - _explore_p2_kart_pos.x, _explore_p2_actor_pos.z - _explore_p2_kart_pos.z).length()
+		if kd > 6.5:
+			var right_v := Vector3(cos(_explore_p2_actor_yaw), 0.0, -sin(_explore_p2_actor_yaw)).normalized()
+			var target_p: Vector3 = _clamp_island_xz(_explore_p2_actor_pos + right_v * 3.0)
+			target_p.y = _explore_world.sample_ground_height(target_p.x, target_p.z)
+			_explore_p2_kart_pos = target_p
+			_explore_p2_kart_yaw = _explore_p2_actor_yaw
+			if is_instance_valid(_explore_p2_kart):
+				_explore_p2_kart.position = _explore_p2_kart_pos
+				_explore_p2_kart.rotation.y = _explore_p2_kart_yaw
+		_explore_p2_hopping = true
+		_explore_p2_hop_t = 0.0
+		_explore_p2_hop_into_kart = true
+		_explore_p2_hop_start = _explore_p2_actor_pos
+		_explore_p2_hop_end = _explore_p2_kart_pos + Vector3(0.0, 0.75, 0.0)
+		_audio.play_sfx("jump")
+	else:
+		_explore_p2_kart_speed = 0.0
+		_explore_p2_boost_timer = 0.0
+		if is_instance_valid(_explore_p2_kart):
+			_explore_p2_kart.set_driver_occupied(false)
+			_explore_p2_kart.set_boost_visual(false, 0.016)
+		var side_v := Vector3(cos(_explore_p2_kart_yaw), 0.0, -sin(_explore_p2_kart_yaw)).normalized()
+		var land_p: Vector3 = _clamp_island_xz(_explore_p2_kart_pos + side_v * 2.6)
+		land_p.y = _explore_world.sample_ground_height(land_p.x, land_p.z)
+		_explore_p2_actor_pos = _explore_p2_kart_pos + Vector3(0.0, 0.7, 0.0)
+		_explore_p2_actor_yaw = _explore_p2_kart_yaw
+		if is_instance_valid(_explore_p2_actor):
+			_explore_p2_actor.position = _explore_p2_actor_pos
+			_explore_p2_actor.rotation.y = _explore_p2_actor_yaw
+			_explore_p2_actor.visible = true
+		_explore_p2_hopping = true
+		_explore_p2_hop_t = 0.0
+		_explore_p2_hop_into_kart = false
+		_explore_p2_hop_start = _explore_p2_actor_pos
+		_explore_p2_hop_end = land_p
+		_audio.play_sfx("jump")
+
+
 func _clamp_island_xz(pos: Vector3) -> Vector3:
 	var r: float = sqrt(pos.x * pos.x + pos.z * pos.z)
 	if r > ExploreWorldScript.MAX_PLAYABLE_RADIUS and r > 0.001:
@@ -2870,10 +3485,227 @@ func _check_explore_blob_collection(p_pos: Vector3) -> void:
 		var bp: Vector3 = b.get("base_pos", Vector3.ZERO) as Vector3
 		if Vector2(p_pos.x - bp.x, p_pos.z - bp.z).length() < 2.6:
 			_explore_world.collect_blob(i)
-			_explore_blobs += 1
+			var bid: String = str(b.get("blob_id", "blob-%d" % i))
+			_explore_collected_blob_ids[bid] = true
+			_explore_blobs = _explore_collected_blob_ids.size()
 			_explore_stars += 1
 			_grant_explore_xp(15)
 			_audio.play_sfx("blob")
+			_save_explore_progress()
+
+
+func _check_explore_buddy_combine() -> void:
+	if not is_instance_valid(_explore_world):
+		return
+	if _explore_on_foot and not _explore_hopping and _explore_combine_cooldown <= 0.0:
+		for i in range(_explore_world.buddies.size()):
+			var b: Dictionary = _explore_world.buddies[i]
+			if float(b.get("cooldown", 0.0)) > 0.0:
+				continue
+			var bn: Node3D = b.get("node") as Node3D
+			if not is_instance_valid(bn):
+				continue
+			if Vector2(_explore_actor_pos.x - bn.position.x, _explore_actor_pos.z - bn.position.z).length() < 2.15:
+				var add_n: int = int(b.get("number_id", 1))
+				if _explore_player_id + add_n <= 20:
+					var res_d: Dictionary = _explore_world.consume_buddy(i)
+					if not res_d.is_empty():
+						var old_id: int = _explore_player_id
+						var new_id: int = old_id + add_n
+						_explore_player_id = new_id
+						_selected_racer = new_id
+						_explore_active_cols = 0
+						_explore_active_rows = 0
+						_explore_combine_cooldown = 0.85
+						if is_instance_valid(_explore_actor):
+							_explore_actor.build(new_id, 0.50)
+						if is_instance_valid(_explore_kart):
+							_explore_kart.set_driver(new_id)
+						_explore_stars += 2
+						_grant_explore_xp(25)
+						_audio.play_sfx("success")
+						_audio.play_equation_voice(old_id, "+", add_n, new_id)
+						_hud.show_explore_toast("%d + %d = %d!" % [old_id, add_n, new_id], "Combined with a Numberblock friend! +25 XP", Color("#22C55E"))
+						_unlock_explore_sticker("friend-combiner", "Friend Combiner Unlocked!", "You combined with a friend on Numberland Island!")
+						_save_explore_progress()
+						break
+
+	if _explore_p2_active and _explore_p2_on_foot and not _explore_p2_hopping and _explore_p2_combine_cd <= 0.0:
+		for i in range(_explore_world.buddies.size()):
+			var b2: Dictionary = _explore_world.buddies[i]
+			if float(b2.get("cooldown", 0.0)) > 0.0:
+				continue
+			var bn2: Node3D = b2.get("node") as Node3D
+			if not is_instance_valid(bn2):
+				continue
+			if Vector2(_explore_p2_actor_pos.x - bn2.position.x, _explore_p2_actor_pos.z - bn2.position.z).length() < 2.15:
+				var add2: int = int(b2.get("number_id", 1))
+				if _explore_p2_id + add2 <= 20:
+					var res2: Dictionary = _explore_world.consume_buddy(i)
+					if not res2.is_empty():
+						var old2: int = _explore_p2_id
+						_explore_p2_id = old2 + add2
+						_explore_p2_combine_cd = 0.85
+						if is_instance_valid(_explore_p2_actor):
+							_explore_p2_actor.build(_explore_p2_id, 0.50)
+						if is_instance_valid(_explore_p2_kart):
+							_explore_p2_kart.set_driver(_explore_p2_id)
+						_explore_stars += 2
+						_grant_explore_xp(20)
+						_audio.play_sfx("success")
+						_hud.show_explore_toast("P2: %d + %d = %d!" % [old2, add2, _explore_p2_id], "Player 2 powered up!", Color("#38BDF8"))
+						_save_explore_progress()
+						break
+
+
+func _on_explore_split() -> void:
+	if _screen != "explore" or not is_instance_valid(_explore_world) or _explore_hopping:
+		return
+	if not _explore_on_foot or _explore_player_id <= 1:
+		return
+	if _hud.is_explore_puzzle_open() or _hud.is_explore_morph_open():
+		return
+	var old_id: int = _explore_player_id
+	var new_id: int = old_id - 1
+	_explore_player_id = new_id
+	_selected_racer = new_id
+	_explore_active_cols = 0
+	_explore_active_rows = 0
+	_explore_combine_cooldown = 0.9
+
+	var fwd_dir := Vector3(-sin(_explore_actor_yaw), 0.0, -cos(_explore_actor_yaw)).normalized()
+	_explore_world.spawn_split_buddy(1, _explore_actor_pos, fwd_dir)
+	if is_instance_valid(_explore_actor):
+		_explore_actor.build(new_id, 0.50)
+	if is_instance_valid(_explore_kart):
+		_explore_kart.set_driver(new_id)
+	_audio.play_sfx("split")
+	_audio.play_equation_voice(old_id, "-", 1, new_id)
+	_hud.show_explore_toast("Split! %d − 1 = %d" % [old_id, new_id], "A +1 buddy popped out beside you!", Color("#F97316"))
+	_save_explore_progress()
+	_push_explore_hud()
+
+
+func _on_explore_reshape(cols: int = 0, rows: int = 0) -> void:
+	if _screen != "explore" or not is_instance_valid(_explore_actor):
+		return
+	var layouts: Array[Vector2i] = _explore_actor.get_array_layouts()
+	if layouts.size() <= 1:
+		return
+	var target_c: int = cols
+	var target_r: int = rows
+	if target_c <= 0 or target_r <= 0 or target_c * target_r != _explore_player_id:
+		var cur_idx: int = -1
+		for i in range(layouts.size()):
+			if layouts[i].x == _explore_active_cols and layouts[i].y == _explore_active_rows:
+				cur_idx = i
+				break
+		var next_v: Vector2i = layouts[(cur_idx + 1) % layouts.size()]
+		target_c = next_v.x
+		target_r = next_v.y
+	_explore_active_cols = target_c
+	_explore_active_rows = target_r
+	_explore_actor.set_array_layout(target_c, target_r)
+	if is_instance_valid(_explore_kart):
+		_explore_kart.set_array_layout(target_c, target_r)
+	_audio.play_sfx("ability")
+	_hud.show_explore_toast("Super Rectangle %d × %d = %d!" % [target_c, target_r, _explore_player_id], "Reshaped array layout!", Color("#8B5CF6"))
+	_unlock_explore_sticker("super-shaper", "Super Shaper Unlocked!", "Reshaped a Numberblock into a new rectangle!")
+	_push_explore_hud()
+
+
+func _on_explore_team_combine() -> void:
+	if _screen != "explore" or not _explore_p2_active or not is_instance_valid(_explore_world):
+		return
+	var p1_p: Vector3 = _get_explore_focus_pos()
+	var p2_p: Vector3 = _explore_p2_actor_pos if _explore_p2_on_foot else _explore_p2_kart_pos
+	if Vector2(p1_p.x - p2_p.x, p1_p.z - p2_p.z).length() > 5.8:
+		return
+	var sum_id: int = _explore_player_id + _explore_p2_id
+	if sum_id > 20:
+		_hud.show_explore_toast("Too Big Together!", "%d + %d = %d (Max 20!)" % [_explore_player_id, _explore_p2_id, sum_id], Color("#F59E0B"))
+		return
+	var old_p1: int = _explore_player_id
+	var old_p2: int = _explore_p2_id
+	_explore_player_id = sum_id
+	_selected_racer = sum_id
+	_explore_p2_id = 1
+	_explore_active_cols = 0
+	_explore_active_rows = 0
+	if is_instance_valid(_explore_actor):
+		_explore_actor.build(_explore_player_id, 0.50)
+	if is_instance_valid(_explore_kart):
+		_explore_kart.set_driver(_explore_player_id)
+	if is_instance_valid(_explore_p2_actor):
+		_explore_p2_actor.build(1, 0.50)
+	if is_instance_valid(_explore_p2_kart):
+		_explore_p2_kart.set_driver(1)
+	_explore_stars += 3
+	_grant_explore_xp(30)
+	_audio.play_sfx("victory")
+	_audio.play_equation_voice(old_p1, "+", old_p2, sum_id)
+	_hud.show_explore_toast("CO-OP COMBINE! %d + %d = %d!" % [old_p1, old_p2, sum_id], "2P Teamwork Power! +30 XP", Color("#7C3AED"))
+	_unlock_explore_sticker("split-screen-team", "Co-Op Team Turbo Unlocked!", "Combined forces in 2-Player Co-Op!")
+	_unlock_explore_sticker("friend-combiner", "Friend Combiner Unlocked!", "You combined with a friend!")
+	_save_explore_progress()
+	_push_explore_hud()
+
+
+func _check_explore_weight_pads() -> void:
+	_explore_pad_feedback = ""
+	if not is_instance_valid(_explore_world):
+		return
+	var p1_pos: Vector3 = _get_explore_focus_pos()
+	var p2_pos: Vector3 = _explore_p2_actor_pos if _explore_p2_on_foot else _explore_p2_kart_pos
+	for pspec in ExploreWorldScript.WEIGHT_PAD_SPECS:
+		var pid: String = str(pspec["id"])
+		var wpos: Vector3 = pspec["pos"] as Vector3
+		var d1: float = Vector2(p1_pos.x - wpos.x, p1_pos.z - wpos.z).length()
+		var d2: float = Vector2(p2_pos.x - wpos.x, p2_pos.z - wpos.z).length() if _explore_p2_active else 999.0
+		var on_pad_1: bool = d1 < 3.6
+		var on_pad_2: bool = _explore_p2_active and d2 < 3.6
+		if not on_pad_1 and not on_pad_2:
+			continue
+
+		if bool(_explore_activated_pads.get(pid, false)):
+			_explore_pad_feedback = "✓ %s Unlocked!" % str(pspec["title"])
+			continue
+
+		var valid_nums: Array = pspec["valid_numbers"] as Array
+		var matched: bool = false
+		var coop_matched: bool = false
+		if on_pad_1 and (_explore_player_id in valid_nums):
+			matched = true
+		elif on_pad_2 and (_explore_p2_id in valid_nums):
+			matched = true
+		elif on_pad_1 and on_pad_2 and ((_explore_player_id + _explore_p2_id) in valid_nums):
+			matched = true
+			coop_matched = true
+
+		if matched:
+			_explore_activated_pads[pid] = true
+			_explore_world.set_pad_activated(pid, true)
+			var did: String = str(pspec["district_id"])
+			_explore_transformed_districts[did] = true
+			_explore_world.apply_district_transform(did, true)
+			var rxp: int = int(pspec["reward_xp"])
+			var rst: int = int(pspec["reward_stars"])
+			_explore_stars += rst
+			_grant_explore_xp(rxp)
+			_audio.play_sfx("victory")
+			_hud.show_explore_toast(
+				"★ %s!" % str(pspec["title"]),
+				str(pspec["unlock_msg"]) + " (+%d XP)" % rxp,
+				Color("#06B6D4")
+			)
+			_unlock_explore_sticker("pad-master", "Weight Pad Master Unlocked!", "Unlocked a Weight Pad with the exact Numberblock!")
+			if coop_matched:
+				_unlock_explore_sticker("split-screen-team", "Co-Op Team Turbo Unlocked!", "Activated a Weight Pad together in 2P!")
+			if _explore_transformed_districts.size() >= 3:
+				_unlock_explore_sticker("world-builder", "World Builder Unlocked!", "Transformed 3 districts on Numberland Island!")
+			_save_explore_progress()
+		else:
+			_explore_pad_feedback = str(pspec["hint_prompt"])
 
 
 func _update_explore_proximity(p_pos: Vector3) -> void:
@@ -2935,6 +3767,7 @@ func _on_explore_interact() -> void:
 		return
 
 	var edu_lvl: String = str(_gd_settings().get("education_level", "builder-4-6"))
+	var weakest: String = _gd().get_weakest_skill(edu_lvl) if _gd() != null else ""
 	match _explore_prompt_kind:
 		"talk-npc":
 			_explore_active_target_kind = "npc"
@@ -2945,11 +3778,15 @@ func _on_explore_interact() -> void:
 				if str(n_entry["id"]) == _explore_prompt_target:
 					_explore_active_npc_pos = n_entry["pos"] as Vector3
 					break
-			_explore_active_puzzle = _explore_world.get_npc_puzzle(_explore_prompt_target, edu_lvl)
+			_explore_active_puzzle = _explore_world.pick_adaptive_npc_puzzle(_explore_prompt_target, edu_lvl, weakest)
 			_explore_puz_focus_idx = 0
+			_count_along_active = false
 			_audio.play_sfx("click")
 			_audio.play_catchphrase(int(_explore_active_puzzle.get("speaker_number", 4)))
 			_hud.show_explore_puzzle(_explore_active_puzzle, false, "", 0)
+			if _explore_active_npc_pos != Vector3.ZERO:
+				var mid_npc: Vector3 = (_get_explore_focus_pos() + _explore_active_npc_pos) * 0.5
+				_explore_world.show_dialogue_blocks(mid_npc, _explore_active_puzzle)
 
 		"open-chest":
 			_explore_active_target_kind = "chest"
@@ -2962,8 +3799,12 @@ func _on_explore_interact() -> void:
 					break
 			_explore_active_puzzle = _explore_world.get_chest_puzzle(_explore_prompt_target, edu_lvl)
 			_explore_puz_focus_idx = 0
+			_count_along_active = false
 			_audio.play_sfx("click")
 			_hud.show_explore_puzzle(_explore_active_puzzle, false, "", 0)
+			if _explore_active_npc_pos != Vector3.ZERO:
+				var mid_ch: Vector3 = (_get_explore_focus_pos() + _explore_active_npc_pos) * 0.5
+				_explore_world.show_dialogue_blocks(mid_ch, _explore_active_puzzle)
 
 		"morph-pad":
 			_explore_morph_focus_id = _explore_player_id
@@ -2988,7 +3829,6 @@ func _on_explore_toggle_vehicle() -> void:
 		_explore_hop_end = _explore_kart_pos + Vector3(0.0, 0.75, 0.0)
 		_audio.play_sfx("jump")
 	else:
-		# Hop out smoothly to the side of the kart
 		_explore_kart_speed = 0.0
 		_explore_boost_timer = 0.0
 		_explore_drift_charge = 0.0
@@ -3039,14 +3879,26 @@ func _on_explore_answer_puzzle(choice: int) -> void:
 	if _screen != "explore" or _explore_active_puzzle.is_empty() or _explore_active_puzzle_solved:
 		return
 	var correct: int = int(_explore_active_puzzle.get("correct_choice", 0))
-	if choice == correct:
+	var skill_key: String = str(_explore_active_puzzle.get("skill_key", "counting"))
+	var is_right: bool = (choice == correct)
+	if _gd() != null:
+		_gd().record_math_attempt(skill_key, is_right)
+
+	if is_right:
 		_explore_active_puzzle_solved = true
+		_count_along_active = false
+		_hud.set_explore_count_along_step(0, 0)
+		if is_instance_valid(_explore_world):
+			_explore_world.highlight_dialogue_block(-1)
 		var xp_r: int = int(_explore_active_puzzle.get("xp_reward", 50))
 		var star_r: int = int(_explore_active_puzzle.get("star_reward", 4))
 		var first_clear: bool = true
 		if _explore_active_target_kind == "npc":
 			first_clear = not bool(_explore_befriended.get(_explore_active_target_id, false))
 			_explore_befriended[_explore_active_target_id] = true
+			if _explore_active_target_id in ["npc-three", "npc-four", "npc-five", "npc-seven", "npc-ten", "npc-twelve"]:
+				_explore_transformed_districts[_explore_active_target_id] = true
+				_explore_world.apply_district_transform(_explore_active_target_id, true)
 		elif _explore_active_target_kind == "chest":
 			first_clear = not bool(_explore_opened_chests.get(_explore_active_target_id, false))
 			_explore_opened_chests[_explore_active_target_id] = true
@@ -3067,15 +3919,22 @@ func _on_explore_answer_puzzle(choice: int) -> void:
 			_unlock_explore_sticker("numberland-explorer", "Island Explorer Unlocked!", "You made a Numberblock friend on the island!")
 		if _explore_befriended.size() >= 3:
 			_unlock_explore_sticker("quest-hero", "Math Quest Hero Unlocked!", "Helped 3 Numberblock friends on Numberland Island!")
+		if _explore_transformed_districts.size() >= 3:
+			_unlock_explore_sticker("world-builder", "World Builder Unlocked!", "Transformed 3 districts on Numberland Island!")
+		_save_explore_progress()
 		_push_explore_hud()
 	else:
 		_audio.play_sfx("error")
+		_hud.mark_explore_choice_missed(choice)
 		var hint: String = str(_explore_active_puzzle.get("hint", "Count carefully and try again!"))
 		_hud.show_explore_puzzle(_explore_active_puzzle, false, hint, _explore_puz_focus_idx)
 
 
 func _on_explore_close_puzzle() -> void:
+	_count_along_active = false
 	_hud.close_explore_puzzle()
+	if is_instance_valid(_explore_world):
+		_explore_world.clear_dialogue_blocks()
 	_explore_active_puzzle = {}
 	_explore_active_target_kind = ""
 	_explore_active_target_id = ""
@@ -3087,6 +3946,8 @@ func _on_explore_morph_number(num_id: int) -> void:
 	var cid: int = clampi(num_id, 1, 20)
 	_explore_player_id = cid
 	_selected_racer = cid
+	_explore_active_cols = 0
+	_explore_active_rows = 0
 	if is_instance_valid(_explore_actor):
 		_explore_actor.build(cid, 0.50)
 	if is_instance_valid(_explore_kart):
@@ -3096,6 +3957,7 @@ func _on_explore_morph_number(num_id: int) -> void:
 	_hud.close_explore_morph_pad()
 	var spec: Dictionary = _gd().get_spec(cid) if _gd() != null else {}
 	_hud.show_explore_toast("Morphed into #%d %s!" % [cid, str(spec.get("name", str(cid)))], "Ready to explore Numberland!", Color("#A855F7"))
+	_save_explore_progress()
 	_push_explore_hud()
 
 
@@ -3137,13 +3999,13 @@ func _update_explore_camera(dt: float) -> void:
 	var target_fov: float = 56.0
 
 	if _hud.is_explore_puzzle_open() and _explore_active_npc_pos != Vector3.ZERO:
-		# Cozy 3/4 portrait dialogue framing between player and NPC/Chest
+		# Cozy 3/4 portrait dialogue framing keeping top 60% clear for 3D scene + floating blocks!
 		var mid: Vector3 = (focus + _explore_active_npc_pos) * 0.5
 		var span: Vector3 = _explore_active_npc_pos - focus
 		var side_dir := Vector3(-span.z, 0.0, span.x).normalized() if span.length() > 0.2 else Vector3.RIGHT
 		var back_dir := -span.normalized() if span.length() > 0.2 else Vector3(0.0, 0.0, 1.0)
-		desired_pos = mid + side_dir * 4.2 + back_dir * 3.8 + Vector3(0.0, 2.35, 0.0)
-		desired_look = _explore_active_npc_pos + Vector3(0.0, 1.35, 0.0)
+		desired_pos = mid + side_dir * 4.4 + back_dir * 4.0 + Vector3(0.0, 2.25, 0.0)
+		desired_look = mid + Vector3(0.0, 1.35, 0.0)
 		target_fov = 48.0
 	else:
 		var fwd := Vector3(sin(_explore_cam_yaw), 0.0, cos(_explore_cam_yaw)).normalized()
@@ -3172,6 +4034,30 @@ func _update_explore_camera(dt: float) -> void:
 		_pcam_chase_p1.global_transform = Transform3D(Basis.looking_at(f_cam, Vector3.UP), cur_pos)
 
 
+func _update_explore_p2_camera(dt: float) -> void:
+	if not _explore_p2_active or not is_instance_valid(_cam2):
+		return
+	var focus2: Vector3 = _explore_p2_actor_pos if _explore_p2_on_foot else _explore_p2_kart_pos
+	if _explore_p2_on_foot and _explore_p2_hopping and is_instance_valid(_explore_p2_actor):
+		focus2 = _explore_p2_actor.global_position
+	var fwd := Vector3(sin(_explore_p2_cam_yaw), 0.0, cos(_explore_p2_cam_yaw)).normalized()
+	var dist: float = 6.2 if _explore_p2_on_foot else (7.8 if _explore_p2_boost_timer > 0.0 else 7.2)
+	var height: float = 2.85 if _explore_p2_on_foot else 3.35
+	var desired_pos: Vector3 = focus2 - fwd * cos(0.34) * dist + Vector3(0.0, sin(0.34) * dist + height * 0.55, 0.0)
+	var desired_look: Vector3 = focus2 + fwd * 3.6 + Vector3(0.0, 1.25, 0.0)
+	var pos_alpha: float = 1.0 - exp(-9.5 * maxf(0.001, dt))
+	var look_alpha: float = 1.0 - exp(-12.0 * maxf(0.001, dt))
+	if dt <= 0.0 or not _cam2_look_init or _cam2.global_position.distance_to(desired_pos) > 36.0:
+		_cam2.global_position = desired_pos
+		_cam2_look_smooth = desired_look
+		_cam2_look_init = true
+	else:
+		_cam2.global_position = _cam2.global_position.lerp(desired_pos, pos_alpha)
+		_cam2_look_smooth = _cam2_look_smooth.lerp(desired_look, look_alpha)
+	if _cam2.global_position.distance_squared_to(_cam2_look_smooth) > 0.05:
+		_cam2.look_at(_cam2_look_smooth, Vector3.UP)
+
+
 func _push_explore_hud() -> void:
 	if not is_instance_valid(_explore_world):
 		return
@@ -3181,6 +4067,18 @@ func _push_explore_hud() -> void:
 	map_snap["player_pos"] = Vector2(p_pos.x, p_pos.z)
 	map_snap["heading_rad"] = _explore_actor_yaw if _explore_on_foot else _explore_kart_yaw
 	map_snap["kart_pos"] = Vector2(_explore_kart_pos.x, _explore_kart_pos.z)
+
+	var p2_pos: Vector3 = _explore_p2_actor_pos if _explore_p2_on_foot else _explore_p2_kart_pos
+	var can_team: bool = _explore_p2_active and Vector2(p_pos.x - p2_pos.x, p_pos.z - p2_pos.z).length() <= 5.5 and (_explore_player_id + _explore_p2_id <= 20)
+	if _explore_p2_active:
+		map_snap["has_p2"] = true
+		map_snap["p2_pos"] = Vector2(p2_pos.x, p2_pos.z)
+		var p2_spec: Dictionary = _gd().get_spec(_explore_p2_id) if _gd() != null else {}
+		map_snap["p2_color"] = p2_spec.get("primary_color", Color("#29B6F6"))
+	else:
+		map_snap["has_p2"] = false
+
+	var avail_layouts: Array[Vector2i] = _explore_actor.get_array_layouts() if is_instance_valid(_explore_actor) else []
 
 	_hud.update_explore_hud({
 		"player_id": _explore_player_id,
@@ -3196,10 +4094,21 @@ func _push_explore_hud() -> void:
 		"chests_total": _explore_world.chests.size(),
 		"blobs_done": _explore_blobs,
 		"blobs_total": _explore_world.blobs.size(),
+		"pads_done": _explore_activated_pads.size(),
+		"pads_total": ExploreWorldScript.WEIGHT_PAD_SPECS.size(),
 		"biome": _explore_world.get_biome_name(p_pos.x, p_pos.z),
 		"kart_dist": Vector2(p_pos.x - _explore_kart_pos.x, p_pos.z - _explore_kart_pos.z).length(),
 		"speed_kmh": absf(_explore_kart_speed) * 3.6,
 		"prompt_label": _explore_prompt_label,
 		"education_level": edu_lvl,
+		"can_split": _explore_on_foot and _explore_player_id > 1,
+		"available_layouts": avail_layouts,
+		"active_cols": _explore_active_cols,
+		"active_rows": _explore_active_rows,
+		"split_screen": _explore_p2_active,
+		"p2_id": _explore_p2_id,
+		"p2_on_foot": _explore_p2_on_foot,
+		"can_team_combine": can_team,
+		"pad_feedback": _explore_pad_feedback,
 		"map": map_snap,
 	})

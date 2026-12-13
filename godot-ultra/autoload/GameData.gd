@@ -2,6 +2,18 @@ extends Node
 
 const SETTINGS_PATH := "user://settings.json"
 const STICKERS_PATH := "user://stickers.json"
+const PROGRESS_PATH := "user://progress.json"
+
+const MATH_SKILL_ORDER: Array[String] = [
+	"counting",
+	"subitizing",
+	"bonds-to-10",
+	"add-sub",
+	"patterns",
+	"multiplication-arrays",
+	"division-fair-share",
+	"place-value",
+]
 
 const RAINBOW_HEX := [
 	"#E53935", # 1 Red
@@ -55,9 +67,14 @@ const STICKER_CATALOG := [
 	{"id": "split-screen-team", "title": "Co-Op Team Turbo", "desc": "Race together in 2-Player Split-Screen!", "color": "#7E57C2"},
 	{"id": "numberland-explorer", "title": "Island Explorer", "desc": "Hop out of your kart and explore Numberland on foot!", "color": "#10B981"},
 	{"id": "quest-hero", "title": "Math Quest Hero", "desc": "Help 3 Numberblock friends on Numberland Island!", "color": "#F59E0B"},
+	{"id": "pad-master", "title": "Weight Pad Master", "desc": "Unlock a Weight Pad with the exact right Numberblock!", "color": "#26C6DA"},
+	{"id": "super-shaper", "title": "Super Rectangle Shaper", "desc": "Reshape a Numberblock into a new rectangle array!", "color": "#FF7043"},
+	{"id": "world-builder", "title": "World Builder", "desc": "Transform 3 districts on Numberland Island!", "color": "#66BB6A"},
 ]
 
 var stickers: Dictionary = {}
+var math_skills: Dictionary = {}
+var island_save: Dictionary = {}
 var _specs_cache: Dictionary = {}
 
 const COURSE_SPECS := {
@@ -125,6 +142,7 @@ func _ready() -> void:
 	_build_all_specs()
 	load_settings()
 	_load_stickers()
+	load_progress()
 
 func clamp_nb_id(n: int) -> int:
 	return clampi(n, 1, 20)
@@ -211,6 +229,146 @@ func _load_stickers() -> void:
 	var parsed: Variant = JSON.parse_string(text)
 	if parsed is Dictionary:
 		stickers = parsed
+
+func _ensure_math_skills_defaults() -> void:
+	for k in MATH_SKILL_ORDER:
+		if not math_skills.has(k) or not (math_skills[k] is Dictionary):
+			math_skills[k] = {
+				"attempts": 0,
+				"correct": 0,
+				"streak": 0,
+				"mastery_pct": 0,
+			}
+
+func load_progress() -> void:
+	_ensure_math_skills_defaults()
+	if not FileAccess.file_exists(PROGRESS_PATH):
+		return
+	var file := FileAccess.open(PROGRESS_PATH, FileAccess.READ)
+	if file == null:
+		return
+	var text := file.get_as_text()
+	file.close()
+	var parsed: Variant = JSON.parse_string(text)
+	if parsed is Dictionary:
+		var saved_skills: Variant = parsed.get("math_skills", {})
+		if saved_skills is Dictionary:
+			for k in MATH_SKILL_ORDER:
+				if (saved_skills as Dictionary).has(k) and (saved_skills as Dictionary)[k] is Dictionary:
+					var src: Dictionary = (saved_skills as Dictionary)[k]
+					math_skills[k] = {
+						"attempts": maxi(0, int(src.get("attempts", 0))),
+						"correct": maxi(0, int(src.get("correct", 0))),
+						"streak": maxi(0, int(src.get("streak", 0))),
+						"mastery_pct": clampi(int(src.get("mastery_pct", 0)), 0, 100),
+					}
+		var saved_island: Variant = parsed.get("island_save", {})
+		if saved_island is Dictionary:
+			island_save = (saved_island as Dictionary).duplicate(true)
+
+func save_progress() -> void:
+	_ensure_math_skills_defaults()
+	var file := FileAccess.open(PROGRESS_PATH, FileAccess.WRITE)
+	if file == null:
+		return
+	var payload := {
+		"math_skills": math_skills,
+		"island_save": island_save,
+	}
+	file.store_string(JSON.stringify(payload, "\t"))
+	file.close()
+
+func record_math_attempt(skill_key: String, correct: bool) -> void:
+	_ensure_math_skills_defaults()
+	var k: String = skill_key if math_skills.has(skill_key) else "counting"
+	var entry: Dictionary = math_skills[k]
+	var attempts: int = int(entry.get("attempts", 0)) + 1
+	var right: int = int(entry.get("correct", 0)) + (1 if correct else 0)
+	var streak: int = (int(entry.get("streak", 0)) + 1) if correct else 0
+	var raw_acc: float = (float(right) / float(maxi(1, attempts))) * 100.0
+	var pct: int = 0
+	if attempts == 1:
+		pct = 85 if correct else 25
+	elif correct:
+		var conf: float = minf(100.0, 65.0 + float(streak) * 10.0)
+		pct = clampi(roundi(raw_acc * 0.72 + conf * 0.28), 0, 100)
+	else:
+		pct = clampi(roundi(raw_acc * 0.85), 10, 100)
+	math_skills[k] = {
+		"attempts": attempts,
+		"correct": right,
+		"streak": streak,
+		"mastery_pct": pct,
+	}
+	save_progress()
+
+func get_skill_mastery_pct(skill_key: String) -> int:
+	_ensure_math_skills_defaults()
+	var entry: Dictionary = math_skills.get(skill_key, {})
+	return clampi(int(entry.get("mastery_pct", 0)), 0, 100)
+
+func get_recommended_education_level() -> String:
+	_ensure_math_skills_defaults()
+	var b_sum: int = get_skill_mastery_pct("bonds-to-10") + get_skill_mastery_pct("add-sub") + get_skill_mastery_pct("patterns")
+	var b_att: int = int(math_skills["bonds-to-10"].get("attempts", 0)) + int(math_skills["add-sub"].get("attempts", 0))
+	if b_att >= 3 and float(b_sum) / 3.0 >= 78.0:
+		return "master-6-8"
+	var e_sum: int = get_skill_mastery_pct("counting") + get_skill_mastery_pct("subitizing")
+	var e_att: int = int(math_skills["counting"].get("attempts", 0)) + int(math_skills["subitizing"].get("attempts", 0))
+	if e_att >= 2 and float(e_sum) / 2.0 < 55.0:
+		return "explorer-2-4"
+	return "builder-4-6"
+
+func get_weakest_skill(edu_level: String) -> String:
+	_ensure_math_skills_defaults()
+	var order: Array[String] = ["bonds-to-10", "add-sub", "patterns", "subitizing"]
+	if edu_level == "explorer-2-4":
+		order = ["counting", "subitizing", "patterns", "add-sub"]
+	elif edu_level == "master-6-8":
+		order = ["multiplication-arrays", "division-fair-share", "place-value", "bonds-to-10"]
+	var best_key: String = ""
+	var best_score: int = 9999
+	for k in order:
+		var entry: Dictionary = math_skills.get(k, {})
+		var attempts: int = int(entry.get("attempts", 0))
+		if attempts == 0:
+			continue
+		var pct: int = int(entry.get("mastery_pct", 0))
+		var streak: int = int(entry.get("streak", 0))
+		var score: int = pct + (18 if streak >= 2 else 0)
+		if pct < 82 and score < best_score:
+			best_score = score
+			best_key = k
+	return best_key
+
+func save_island_progress(state: Dictionary) -> void:
+	island_save = state.duplicate(true)
+	save_progress()
+
+func load_island_progress() -> Dictionary:
+	return island_save.duplicate(true)
+
+func reset_island_progress() -> void:
+	island_save.clear()
+	math_skills.clear()
+	_ensure_math_skills_defaults()
+	save_progress()
+
+func get_progress_summary() -> Dictionary:
+	_ensure_math_skills_defaults()
+	var total_solved: int = 0
+	var total_attempts: int = 0
+	for k in MATH_SKILL_ORDER:
+		var entry: Dictionary = math_skills[k]
+		total_solved += int(entry.get("correct", 0))
+		total_attempts += int(entry.get("attempts", 0))
+	return {
+		"skills": math_skills.duplicate(true),
+		"total_solved": total_solved,
+		"total_attempts": total_attempts,
+		"recommended_level": get_recommended_education_level(),
+		"island_save": island_save.duplicate(true),
+	}
 
 func _make_spec(
 	id: int,

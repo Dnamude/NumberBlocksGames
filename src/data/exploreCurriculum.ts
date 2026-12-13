@@ -4,6 +4,8 @@ import {
   ExploreNpcSpec,
   ExplorePuzzle,
   ExploreVisualModel,
+  ExploreWeightPadSpec,
+  MathSkillKey,
   NumberblockId,
 } from '../types/game';
 
@@ -219,6 +221,172 @@ export const EXPLORE_RAMPS: ExploreRampSpec[] = [
   },
 ];
 
+export const EXPLORE_WEIGHT_PADS: ExploreWeightPadSpec[] = [
+  {
+    id: 'pad-square',
+    title: 'Square Courtyard Pad',
+    rule: 'square',
+    validNumbers: [4, 9, 16],
+    districtId: 'npc-four',
+    biomeName: 'Square Square',
+    worldX: 26,
+    worldZ: 28,
+    radius: 4.0,
+    accentHex: '#43A047',
+    rewardXp: 45,
+    rewardStars: 3,
+    hintPrompt: "Stand here as a Square Number (4, 9, or 16) to build Four's Stone Bridge!",
+    unlockMessage: 'Square Bridge Built! Cross Sparkle Brook!',
+  },
+  {
+    id: 'pad-rainbow',
+    title: 'Rainbow Overlook Pad',
+    rule: 'exact',
+    targetNumber: 7,
+    validNumbers: [7],
+    districtId: 'npc-seven',
+    biomeName: 'Rainbow Overlook',
+    worldX: -38,
+    worldZ: -50,
+    radius: 4.0,
+    accentHex: '#EC407A',
+    rewardXp: 50,
+    rewardStars: 3,
+    hintPrompt: 'Bring all 7 Rainbow colors (Number 7) to ignite the Rainbow Sky Bridge!',
+    unlockMessage: 'Rainbow Sky Bridge Ignited!',
+  },
+  {
+    id: 'pad-rocket',
+    title: 'Ten Launch Pad',
+    rule: 'exact',
+    targetNumber: 10,
+    validNumbers: [10],
+    districtId: 'npc-ten',
+    biomeName: 'Rocket Ridge',
+    worldX: 36,
+    worldZ: -54,
+    radius: 4.0,
+    accentHex: '#E53935',
+    rewardXp: 55,
+    rewardStars: 4,
+    hintPrompt: 'Fuel the countdown! Stand here as Number 10 to launch the Rocket!',
+    unlockMessage: '10-9-8... LIFTOFF!',
+  },
+  {
+    id: 'pad-rectangle',
+    title: 'Super Rectangle Pad',
+    rule: 'exact',
+    targetNumber: 12,
+    validNumbers: [12],
+    districtId: 'npc-twelve',
+    biomeName: 'Rectangle Gardens',
+    worldX: 0,
+    worldZ: -60,
+    radius: 4.0,
+    accentHex: '#FB8C00',
+    rewardXp: 60,
+    rewardStars: 4,
+    hintPrompt: 'Stand here as Super Rectangle 12 (2×6 or 3×4) to bloom Rectangle Conservatory!',
+    unlockMessage: 'Rectangle Conservatory Bloomed!',
+  },
+];
+
+export function doesNumberSatisfyPad(
+  num: NumberblockId,
+  pad: ExploreWeightPadSpec
+): boolean {
+  if (pad.validNumbers.includes(num)) {
+    return true;
+  }
+  switch (pad.rule) {
+    case 'exact':
+      return pad.targetNumber !== undefined && num === pad.targetNumber;
+    case 'square':
+      return num === 4 || num === 9 || num === 16;
+    case 'multiple-of-3':
+      return num >= 3 && num % 3 === 0;
+    default:
+      return false;
+  }
+}
+
+const COMPOSITE_LAYOUTS: Partial<
+  Record<NumberblockId, Array<{ cols: number; rows: number }>>
+> = {
+  4: [
+    { cols: 2, rows: 2 },
+    { cols: 1, rows: 4 },
+    { cols: 4, rows: 1 },
+  ],
+  6: [
+    { cols: 2, rows: 3 },
+    { cols: 3, rows: 2 },
+    { cols: 1, rows: 6 },
+  ],
+  8: [
+    { cols: 2, rows: 4 },
+    { cols: 4, rows: 2 },
+    { cols: 1, rows: 8 },
+  ],
+  9: [
+    { cols: 3, rows: 3 },
+    { cols: 1, rows: 9 },
+    { cols: 9, rows: 1 },
+  ],
+  10: [
+    { cols: 2, rows: 5 },
+    { cols: 5, rows: 2 },
+    { cols: 1, rows: 10 },
+  ],
+  12: [
+    { cols: 3, rows: 4 },
+    { cols: 4, rows: 3 },
+    { cols: 2, rows: 6 },
+    { cols: 6, rows: 2 },
+  ],
+  14: [
+    { cols: 2, rows: 7 },
+    { cols: 7, rows: 2 },
+  ],
+  15: [
+    { cols: 3, rows: 5 },
+    { cols: 5, rows: 3 },
+  ],
+  16: [
+    { cols: 4, rows: 4 },
+    { cols: 2, rows: 8 },
+    { cols: 8, rows: 2 },
+  ],
+  18: [
+    { cols: 3, rows: 6 },
+    { cols: 6, rows: 3 },
+    { cols: 2, rows: 9 },
+    { cols: 9, rows: 2 },
+  ],
+  20: [
+    { cols: 4, rows: 5 },
+    { cols: 5, rows: 4 },
+    { cols: 2, rows: 10 },
+    { cols: 10, rows: 2 },
+  ],
+};
+
+export function getCompositeLayoutsForNumber(
+  id: NumberblockId
+): Array<{ cols: number; rows: number }> {
+  const n = Math.round(id);
+  if (!Number.isFinite(n) || n <= 1) {
+    return [];
+  }
+  const preset = COMPOSITE_LAYOUTS[n as NumberblockId];
+  if (preset) {
+    return preset
+      .filter((l) => l.cols >= 1 && l.rows >= 1 && l.cols * l.rows === n)
+      .map((l) => ({ cols: l.cols, rows: l.rows }));
+  }
+  return [{ cols: 1, rows: n }];
+}
+
 export function getBiomeNameForPos(x: number, z: number): string {
   if (Math.hypot(x - EXPLORE_FOUNTAIN_POS.x, z - EXPLORE_FOUNTAIN_POS.z) <= 13) {
     return 'Number Fountain Plaza';
@@ -336,6 +504,69 @@ interface PuzzleTemplate {
   candidates: number[];
   choiceCount?: 3 | 4;
   skillTag: string;
+  skillKey?: MathSkillKey;
+}
+
+function resolveSkillKey(tpl: PuzzleTemplate): MathSkillKey {
+  if (tpl.skillKey) {
+    return tpl.skillKey;
+  }
+  const tag = tpl.skillTag.toLowerCase();
+  switch (tpl.visual.kind) {
+    case 'counting':
+      return 'counting';
+    case 'subitize-dice':
+      return 'subitizing';
+    case 'ten-frame':
+      return tag.includes('count') ? 'counting' : 'bonds-to-10';
+    case 'number-bond':
+      return 'bonds-to-10';
+    case 'equation-blocks':
+      return tag.includes('bond') ? 'bonds-to-10' : 'add-sub';
+    case 'pattern':
+      return 'patterns';
+    case 'array-grid':
+      return 'multiplication-arrays';
+    case 'fair-share':
+      return 'division-fair-share';
+    case 'place-value':
+      return 'place-value';
+  }
+}
+
+function resolveInteractiveMeta(tpl: PuzzleTemplate): {
+  interactiveMode: 'tap-fill' | 'fair-share-deal' | 'array-reshape' | 'choice';
+  manipulativeTarget?: number;
+} {
+  const { visual, correctChoice } = tpl;
+  if (
+    visual.kind === 'ten-frame' ||
+    visual.kind === 'number-bond' ||
+    visual.kind === 'counting'
+  ) {
+    const total = visual.totalNum ?? visual.targetNum ?? correctChoice;
+    if (total <= 12) {
+      return {
+        interactiveMode: 'tap-fill',
+        manipulativeTarget: correctChoice,
+      };
+    }
+  }
+  if (visual.kind === 'fair-share') {
+    return {
+      interactiveMode: 'fair-share-deal',
+      manipulativeTarget: correctChoice,
+    };
+  }
+  if (visual.kind === 'array-grid') {
+    return {
+      interactiveMode: 'array-reshape',
+      manipulativeTarget: correctChoice,
+    };
+  }
+  return {
+    interactiveMode: 'choice',
+  };
 }
 
 const NPC_PUZZLES: Record<
@@ -1455,6 +1686,8 @@ export function generateNpcPuzzle(
   const safeVariant =
     ((Math.round(variantIndex) % pool.length) + pool.length) % pool.length;
   const tpl = pool[safeVariant];
+  const skillKey = resolveSkillKey(tpl);
+  const interactive = resolveInteractiveMeta(tpl);
 
   return {
     id: `${npcId}-${level}-${safeVariant}`,
@@ -1478,7 +1711,29 @@ export function generateNpcPuzzle(
     correctChoice: tpl.correctChoice,
     educationLevel: level,
     skillTag: tpl.skillTag,
+    skillKey,
+    interactiveMode: interactive.interactiveMode,
+    ...(interactive.manipulativeTarget !== undefined
+      ? { manipulativeTarget: interactive.manipulativeTarget }
+      : {}),
   };
+}
+
+export function pickAdaptiveNpcPuzzle(
+  npcId: ExploreNpcId,
+  level: EducationLevel,
+  variantIndex = 0,
+  weakestSkill?: MathSkillKey | null
+): ExplorePuzzle {
+  const primary = generateNpcPuzzle(npcId, level, variantIndex);
+  if (!weakestSkill || primary.skillKey === weakestSkill) {
+    return primary;
+  }
+  const alternate = generateNpcPuzzle(npcId, level, variantIndex + 1);
+  if (alternate.skillKey === weakestSkill) {
+    return alternate;
+  }
+  return primary;
 }
 
 export function generateChestPuzzle(
@@ -1495,6 +1750,8 @@ export function generateChestPuzzle(
 
   const pool = CHEST_PUZZLES[level];
   const tpl = pool[safeIdx % pool.length];
+  const skillKey = resolveSkillKey(tpl);
+  const interactive = resolveInteractiveMeta(tpl);
 
   return {
     id: `${chestSpot.id}-${level}`,
@@ -1518,5 +1775,10 @@ export function generateChestPuzzle(
     correctChoice: tpl.correctChoice,
     educationLevel: level,
     skillTag: tpl.skillTag,
+    skillKey,
+    interactiveMode: interactive.interactiveMode,
+    ...(interactive.manipulativeTarget !== undefined
+      ? { manipulativeTarget: interactive.manipulativeTarget }
+      : {}),
   };
 }

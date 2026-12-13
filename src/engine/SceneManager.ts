@@ -152,6 +152,8 @@ export class SceneManager {
     this.isSoftwareGpu = detectSoftwareRenderer(gl) || probedSoftware;
     setSoftwareGpuDetected(this.isSoftwareGpu);
     this.desktopQuality = this.isSoftwareGpu ? 'balanced' : initialQuality;
+    // Skip synchronous gl.getProgramInfoLog/getShaderInfoLog/getProgramParameter pipeline stalls in production
+    this.renderer.debug.checkShaderErrors = false;
 
     this.renderer.setPixelRatio(this.getEffectivePixelRatio());
     this.renderer.setSize(width, height, false);
@@ -1730,7 +1732,8 @@ export class SceneManager {
 
     let targetFov: number;
     if (dialogueTargetPos) {
-      // Over-the-shoulder two-shot framing BOTH the player and the talking NPC
+      // Over-the-shoulder two-shot framing BOTH the player, NPC & floating 3D blocks
+      // cleanly in the UPPER HALF (~55%) of the viewport above the lower-third RPG dialogue dock!
       const toNpcX = dialogueTargetPos.x - targetPos.x;
       const toNpcZ = dialogueTargetPos.z - targetPos.z;
       const len = Math.hypot(toNpcX, toNpcZ);
@@ -1739,20 +1742,21 @@ export class SceneManager {
       const rightX = -dirZ;
       const rightZ = dirX;
 
-      const backDist = 6.4 + portraitFactor * 2.5;
-      const sideOffset = 2.35 + portraitFactor * 0.45;
+      const backDist = 7.4 + portraitFactor * 2.8;
+      const sideOffset = 2.85 + portraitFactor * 0.55;
       this.desiredCamPos.set(
         targetPos.x - dirX * backDist + rightX * sideOffset,
-        Math.max(targetPos.y, dialogueTargetPos.y) + 2.55 + portraitFactor * 0.65,
+        Math.max(targetPos.y, dialogueTargetPos.y) + 2.75 + portraitFactor * 0.7,
         targetPos.z - dirZ * backDist + rightZ * sideOffset
       );
 
+      // Pitch camera slightly down toward ground foreground so characters + floating blocks rise into upper 55%
       this.desiredLookAt.set(
-        THREE.MathUtils.lerp(targetPos.x, dialogueTargetPos.x, 0.56),
-        (targetPos.y + dialogueTargetPos.y) * 0.5 + 1.48,
-        THREE.MathUtils.lerp(targetPos.z, dialogueTargetPos.z, 0.56)
+        THREE.MathUtils.lerp(targetPos.x, dialogueTargetPos.x, 0.54),
+        (targetPos.y + dialogueTargetPos.y) * 0.5 + 0.25,
+        THREE.MathUtils.lerp(targetPos.z, dialogueTargetPos.z, 0.54)
       );
-      targetFov = 50 + portraitFactor * 12;
+      targetFov = 55 + portraitFactor * 12;
     } else {
       const baseDist = onFoot ? 7.5 : 10.5 + clampedSpeed * 1.4;
       const baseHeight = onFoot ? 3.6 : 4.8 + clampedSpeed * 0.35;
@@ -1941,6 +1945,54 @@ export class SceneManager {
     }
   }
 
+  public setTitleIslandOrbitCamera(dt: number, time: number): void {
+    if (this.disposed) return;
+
+    const safeDt = Math.min(Math.max(dt, 0.0001), 0.1);
+    const portraitFactor = this.getPortraitFactor();
+
+    // Scenic ~66m radius orbit at ~24m height sweeping smoothly across Numberland Island's
+    // Fountain (0,0), Morph Pad (0,30), Spawn Meadow (0,56), and Rainbow Overlook (-56,-74)
+    const angle = 0.42 + time * 0.11;
+    const radius = 66 + portraitFactor * 14 + Math.sin(time * 0.25) * 3.0;
+    const height = 24 + portraitFactor * 5.0 + Math.sin(time * 0.32) * 1.4;
+
+    this.desiredCamPos.set(
+      Math.sin(angle) * radius,
+      height,
+      12 + Math.cos(angle) * radius
+    );
+    this.desiredLookAt.set(
+      Math.sin(angle * 0.5) * -4.0,
+      2.4,
+      10 + Math.cos(angle) * -4.0
+    );
+
+    const posAlpha = 1 - Math.exp(-safeDt * 4.5);
+    const lookAlpha = 1 - Math.exp(-safeDt * 5.5);
+
+    if (!this.cameraInitialized) {
+      this.camera.position.copy(this.desiredCamPos);
+      this.currentLookAt.copy(this.desiredLookAt);
+      this.currentCamUp.copy(this.worldUp);
+      this.cameraInitialized = true;
+    } else {
+      this.camera.position.lerp(this.desiredCamPos, posAlpha);
+      this.currentLookAt.lerp(this.desiredLookAt, lookAlpha);
+      this.currentCamUp.copy(this.worldUp);
+    }
+
+    this.camera.up.copy(this.currentCamUp);
+    this.camera.lookAt(this.currentLookAt);
+
+    const targetFov = 52 + portraitFactor * 8;
+    const fovAlpha = 1 - Math.exp(-safeDt * 6.0);
+    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, fovAlpha);
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
   public setBloomBoost(active: boolean): void {
     this.targetBloomStrength = active ? 0.42 : 0.22;
   }
@@ -2091,7 +2143,11 @@ export class SceneManager {
         for (const m of mats) {
           if (m && typeof m.dispose === 'function' && !AssetLibrary.isSharedAsset(m)) {
             const anyMat = m as unknown as { map?: THREE.Texture | null };
-            if (anyMat.map && !AssetLibrary.isSharedAsset(anyMat.map)) {
+            if (
+              anyMat.map &&
+              !AssetLibrary.isSharedAsset(anyMat.map) &&
+              !anyMat.map.userData?.sharedCached
+            ) {
               anyMat.map.dispose();
             }
             m.dispose();

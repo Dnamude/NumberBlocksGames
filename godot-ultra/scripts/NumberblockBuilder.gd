@@ -35,6 +35,7 @@ var _base_block_size: float = 0.42
 var _body_root: Node3D
 var _face_root: Node3D
 var _accessory_root: Node3D
+var _back_root: Node3D
 var _left_arm: Node3D
 var _right_arm: Node3D
 var _left_leg: Node3D
@@ -59,6 +60,9 @@ var _phase: float = 0.0
 var _blink_timer: float = 2.1
 var _blink_duration: float = 0.0
 var _steer_look: float = 0.0
+var _look_yaw: float = 0.0
+var _smoothed_look_yaw: float = 0.0
+var _face_base_pos: Vector3 = Vector3.ZERO
 var _highlighted_idx: int = -1
 var _base_numberling_y: float = 1.2
 var _pixar_shader: Shader = null
@@ -160,6 +164,10 @@ func set_anim_state(state: String) -> void:
 	_update_brow_pose(_steer_look)
 
 
+func set_look_yaw(rel_yaw: float) -> void:
+	_look_yaw = clampf(rel_yaw, -0.85, 0.85)
+
+
 func _update_brow_pose(steer_norm: float) -> void:
 	for b in _brows:
 		var node: MeshInstance3D = b.get("node") as MeshInstance3D
@@ -220,6 +228,7 @@ func get_block_count() -> int:
 func update_anim(dt: float, speed_norm: float = 0.0, steer_norm: float = 0.0) -> void:
 	_phase += dt * (2.6 + speed_norm * 7.5)
 	_steer_look = lerpf(_steer_look, clampf(steer_norm, -1.0, 1.0), clampf(dt * 9.0, 0.0, 1.0))
+	_smoothed_look_yaw = lerpf(_smoothed_look_yaw, _look_yaw, clampf(dt * 8.5, 0.0, 1.0))
 
 	# Blinking logic
 	_blink_timer -= dt
@@ -245,12 +254,18 @@ func update_anim(dt: float, speed_norm: float = 0.0, steer_norm: float = 0.0) ->
 
 	_update_brow_pose(_steer_look)
 
-	# Eye steer tracking
+	# Eye steer & nearby look-at tracking
+	var pupil_look: float = clampf(_steer_look + _smoothed_look_yaw * 1.15, -1.25, 1.25)
 	for entry in _pupils:
 		var p_node: MeshInstance3D = entry.get("node") as MeshInstance3D
 		if is_instance_valid(p_node):
 			var base_x: float = float(entry.get("base_x", 0.0))
-			p_node.position.x = base_x + _steer_look * block_size * 0.042
+			p_node.position.x = base_x + pupil_look * block_size * 0.044
+
+	if is_instance_valid(_face_root):
+		var look_damp: float = clampf(dt * 8.5, 0.0, 1.0)
+		_face_root.rotation.y = lerpf(_face_root.rotation.y, _smoothed_look_yaw * 0.16, look_damp)
+		_face_root.position.x = lerpf(_face_root.position.x, _face_base_pos.x + _smoothed_look_yaw * block_size * 0.045, look_damp)
 
 	# Body & limb animation
 	if is_instance_valid(_body_root):
@@ -421,6 +436,7 @@ func _clear_children() -> void:
 	_body_root = null
 	_face_root = null
 	_accessory_root = null
+	_back_root = null
 	_left_arm = null
 	_right_arm = null
 	_left_leg = null
@@ -429,6 +445,7 @@ func _clear_children() -> void:
 	_mouth_smile = null
 	_mouth_open = null
 	_mouth_grin = null
+	_face_base_pos = Vector3.ZERO
 
 
 func _rebuild() -> void:
@@ -449,18 +466,21 @@ func _rebuild() -> void:
 	var max_x: float = 0.0
 	var min_y: float = 0.0
 	var max_y: float = 0.0
+	var min_z: float = 0.0
 	var max_z: float = 0.0
 	if not blocks.is_empty():
 		min_x = float(blocks[0].x)
 		max_x = float(blocks[0].x)
 		min_y = float(blocks[0].y)
 		max_y = float(blocks[0].y)
+		min_z = float(blocks[0].z)
 		max_z = float(blocks[0].z)
 		for b in blocks:
 			min_x = minf(min_x, float(b.x))
 			max_x = maxf(max_x, float(b.x))
 			min_y = minf(min_y, float(b.y))
 			max_y = maxf(max_y, float(b.y))
+			min_z = minf(min_z, float(b.z))
 			max_z = maxf(max_z, float(b.z))
 
 	var center_offset_x: float = (min_x + max_x) * 0.5
@@ -539,7 +559,8 @@ func _rebuild() -> void:
 
 	_face_root = Node3D.new()
 	_face_root.name = "FaceRoot"
-	_face_root.position = Vector3(face_x, face_y, face_z)
+	_face_base_pos = Vector3(face_x, face_y, face_z)
+	_face_root.position = _face_base_pos
 	_body_root.add_child(_face_root)
 	_build_face(numberblock_id, top_span_cols, primary_color)
 
@@ -555,6 +576,17 @@ func _rebuild() -> void:
 		face_y,
 		face_z,
 		(max_z + 0.495) * block_size,
+		primary_color,
+		accent_color
+	)
+
+	_back_root = Node3D.new()
+	_back_root.name = "BackRoot"
+	_body_root.add_child(_back_root)
+	_build_back_details(
+		numberblock_id,
+		span_cols,
+		(min_z - 0.492) * block_size,
 		primary_color,
 		accent_color
 	)
@@ -990,6 +1022,199 @@ func _build_accessory(
 		_:
 			if id == 1 and accent_color.a > 0.0:
 				pass
+
+
+func _build_back_details(
+	id: int,
+	overall_cols: int,
+	back_z: float,
+	primary_color: Color,
+	accent_color: Color
+) -> void:
+	if not is_instance_valid(_back_root):
+		return
+	var s: float = block_size
+	var top_y: float = total_height
+	var plate_y: float = clampf(top_y * 0.56, s * 0.50, maxf(s * 0.50, top_y - s * 0.45))
+	var plate_z: float = back_z - s * 0.025
+
+	match id:
+		3:
+			# Red circus scarf collar + 2 trailing scarf ribbons + glossy buttons
+			var red_mat := _make_glossy_mat(Color("#E53935"), 0.20, 0.72)
+			var gold_mat := _make_glossy_mat(Color("#FFD54F"), 0.16, 0.85, 0.25)
+			var scarf_y: float = maxf(s * 0.90, top_y - s * 0.42)
+			var scarf := _make_box_mesh(Vector3(s * 1.06, s * 0.20, s * 1.06), red_mat)
+			scarf.position = Vector3(0.0, scarf_y, 0.0)
+			_back_root.add_child(scarf)
+			for side in [-1.0, 1.0]:
+				var tail := _make_box_mesh(Vector3(s * 0.20, s * 0.58, s * 0.06), red_mat)
+				tail.position = Vector3(side * s * 0.22, scarf_y - s * 0.34, back_z - s * 0.03)
+				tail.rotation.z = -side * 0.24
+				_back_root.add_child(tail)
+			for bi in range(2):
+				var btn := _make_sphere_mesh(s * 0.095, gold_mat if bi == 0 else red_mat)
+				btn.scale = Vector3(1.0, 1.0, 0.45)
+				btn.position = Vector3(0.0, s * (0.42 + float(bi) * 0.46), back_z - s * 0.035)
+				_back_root.add_child(btn)
+			plate_y = scarf_y - s * 0.18
+			plate_z = back_z - s * 0.065
+
+		4:
+			# Sturdy square green backpack + shoulder straps + golden buckle
+			var pack_mat := _make_glossy_mat(Color("#2E7D32"), 0.26, 0.55)
+			var flap_mat := _make_glossy_mat(Color("#1B5E20"), 0.24, 0.65)
+			var buckle_mat := _make_glossy_mat(Color("#FDD835"), 0.16, 0.85, 0.2)
+			var pack_w: float = maxf(s * 1.32, float(overall_cols) * s * 0.72)
+			var pack_h: float = minf(s * 1.24, top_y * 0.68)
+			var pack_d: float = s * 0.38
+			var pack_y: float = top_y * 0.48
+			var pack := _make_box_mesh(Vector3(pack_w, pack_h, pack_d), pack_mat)
+			pack.position = Vector3(0.0, pack_y, back_z - pack_d * 0.48)
+			_back_root.add_child(pack)
+			var flap := _make_box_mesh(Vector3(pack_w * 1.04, pack_h * 0.34, pack_d * 1.06), flap_mat)
+			flap.position = Vector3(0.0, pack_y + pack_h * 0.34, back_z - pack_d * 0.50)
+			_back_root.add_child(flap)
+			var buckle := _make_box_mesh(Vector3(s * 0.26, s * 0.18, s * 0.08), buckle_mat)
+			buckle.position = Vector3(0.0, pack_y + pack_h * 0.18, back_z - pack_d - s * 0.02)
+			_back_root.add_child(buckle)
+			for side in [-1.0, 1.0]:
+				var strap := _make_box_mesh(Vector3(s * 0.16, pack_h * 0.96, s * 1.06), flap_mat)
+				strap.position = Vector3(side * (pack_w * 0.38), pack_y + s * 0.04, -s * 0.04)
+				_back_root.add_child(strap)
+			plate_y = pack_y - pack_h * 0.14
+			plate_z = back_z - pack_d - s * 0.025
+
+		5:
+			# Sky-blue star capelet + golden star emblem
+			var cape_mat := _make_glossy_mat(Color("#0288D1"), 0.24, 0.60)
+			var trim_mat := _make_glossy_mat(Color("#81D4FA"), 0.20, 0.70)
+			var star_mat := _make_glossy_mat(Color("#FFD54F"), 0.15, 0.88, 0.32)
+			var cape_piv := Node3D.new()
+			cape_piv.position = Vector3(0.0, top_y * 0.86, back_z - s * 0.04)
+			cape_piv.rotation.x = 0.14
+			_back_root.add_child(cape_piv)
+			var cape_body := _make_box_mesh(Vector3(s * 1.18, minf(s * 2.2, top_y * 0.62), s * 0.06), cape_mat)
+			cape_body.position = Vector3(0.0, -minf(s * 1.1, top_y * 0.31), -s * 0.02)
+			cape_piv.add_child(cape_body)
+			var collar := _make_box_mesh(Vector3(s * 1.26, s * 0.18, s * 0.10), trim_mat)
+			cape_piv.add_child(collar)
+			var star_em := _make_star_node(s * 0.24, s * 0.05, star_mat)
+			star_em.position = Vector3(0.0, -minf(s * 0.95, top_y * 0.28), -s * 0.06)
+			cape_piv.add_child(star_em)
+			plate_y = top_y * 0.42
+			plate_z = back_z - s * 0.14
+
+		7:
+			# Vertical 7-color rainbow stripe cascading down -Z
+			var seg_h: float = (top_y * 0.86) / 7.0
+			for ri in range(7):
+				var r_mat := _make_glossy_mat(RAINBOW_COLORS[ri], 0.18, 0.72)
+				var bar := _make_box_mesh(Vector3(s * 0.46, seg_h * 0.90, s * 0.06), r_mat)
+				bar.position = Vector3(0.0, s * 0.35 + (float(ri) + 0.5) * seg_h, back_z - s * 0.03)
+				_back_root.add_child(bar)
+			plate_y = top_y * 0.62
+			plate_z = back_z - s * 0.075
+
+		10:
+			# Twin red/white rocket thrusters on -Z
+			var white_mat := _make_glossy_mat(Color("#FFFFFF"), 0.18, 0.82)
+			var red_mat := _make_glossy_mat(Color("#E53935"), 0.18, 0.80)
+			var nozzle_mat := _make_glossy_mat(Color("#37474F"), 0.35, 0.45)
+			var glow_mat := _make_glossy_mat(Color("#FFAB00"), 0.14, 0.60, 1.3)
+			var pod_y: float = top_y * 0.36
+			var pod_z: float = back_z - s * 0.22
+			for side in [-1.0, 1.0]:
+				var px: float = side * s * 0.44
+				var cyl_m := CylinderMesh.new()
+				cyl_m.top_radius = s * 0.21
+				cyl_m.bottom_radius = s * 0.23
+				cyl_m.height = s * 0.92
+				var barrel := MeshInstance3D.new()
+				barrel.mesh = cyl_m
+				barrel.material_override = white_mat
+				barrel.position = Vector3(px, pod_y, pod_z)
+				_back_root.add_child(barrel)
+
+				var cone_m := CylinderMesh.new()
+				cone_m.top_radius = 0.02
+				cone_m.bottom_radius = s * 0.22
+				cone_m.height = s * 0.40
+				var cone := MeshInstance3D.new()
+				cone.mesh = cone_m
+				cone.material_override = red_mat
+				cone.position = Vector3(px, pod_y + s * 0.66, pod_z)
+				_back_root.add_child(cone)
+
+				var noz_m := CylinderMesh.new()
+				noz_m.top_radius = s * 0.16
+				noz_m.bottom_radius = s * 0.25
+				noz_m.height = s * 0.22
+				var noz := MeshInstance3D.new()
+				noz.mesh = noz_m
+				noz.material_override = nozzle_mat
+				noz.position = Vector3(px, pod_y - s * 0.56, pod_z)
+				_back_root.add_child(noz)
+
+				var flame := _make_sphere_mesh(s * 0.14, glow_mat)
+				flame.scale = Vector3(1.0, 1.4, 1.0)
+				flame.position = Vector3(px, pod_y - s * 0.70, pod_z)
+				_back_root.add_child(flame)
+			plate_y = top_y * 0.78
+			plate_z = back_z - s * 0.03
+
+		12:
+			# Golden Array Emblem plaque matching active or 3x4 rectangle factors
+			var gold_mat := _make_glossy_mat(Color("#FACC15"), 0.16, 0.88, 0.28)
+			var orange_mat := _make_glossy_mat(Color("#FB8C00"), 0.18, 0.78)
+			var cols_e: int = array_cols if array_cols > 0 else 3
+			var rows_e: int = array_rows if array_rows > 0 else 4
+			var em_y: float = top_y * 0.46
+			var em_z: float = back_z - s * 0.045
+			var tile_step: float = s * 0.22
+			var frame_w: float = float(cols_e) * tile_step + s * 0.18
+			var frame_h: float = float(rows_e) * tile_step + s * 0.18
+			var bezel := _make_box_mesh(Vector3(frame_w, frame_h, s * 0.05), gold_mat)
+			bezel.position = Vector3(0.0, em_y, em_z)
+			_back_root.add_child(bezel)
+			for r in range(rows_e):
+				for c in range(cols_e):
+					var gx: float = (float(c) - float(cols_e - 1) * 0.5) * tile_step
+					var gy: float = (float(r) - float(rows_e - 1) * 0.5) * tile_step
+					var pip := _make_box_mesh(Vector3(tile_step * 0.76, tile_step * 0.76, s * 0.04), orange_mat)
+					pip.position = Vector3(gx, em_y + gy, em_z - s * 0.032)
+					_back_root.add_child(pip)
+			plate_y = top_y * 0.80
+			plate_z = back_z - s * 0.035
+
+	# Rear Numberling Decal Plate on -Z (for all 1..20)
+	var plate_bg_col: Color = Color("#FFFFFF") if primary_color.get_luminance() < 0.78 else Color("#1E293B")
+	var plate_rim_col: Color = Color("#E53935") if id in [10, 11] else (accent_color if accent_color.a > 0.2 else primary_color.darkened(0.25))
+	var plate_mat := _make_glossy_mat(plate_bg_col, 0.18, 0.75)
+	var rim_mat := _make_glossy_mat(plate_rim_col, 0.20, 0.70)
+
+	var plate_rim := _make_box_mesh(Vector3(s * 0.66, s * 0.54, s * 0.035), rim_mat)
+	plate_rim.position = Vector3(0.0, plate_y, plate_z)
+	_back_root.add_child(plate_rim)
+
+	var plate_face := _make_box_mesh(Vector3(s * 0.56, s * 0.44, s * 0.04), plate_mat)
+	plate_face.position = Vector3(0.0, plate_y, plate_z - s * 0.012)
+	_back_root.add_child(plate_face)
+
+	var rear_lbl := Label3D.new()
+	rear_lbl.name = "RearNumberling"
+	rear_lbl.text = str(id)
+	rear_lbl.font_size = roundi(clampf(s * 135.0, 42.0, 68.0))
+	rear_lbl.outline_size = 8
+	rear_lbl.outline_modulate = Color("#0F172A")
+	var txt_col: Color = Color("#FFFFFF") if plate_bg_col.get_luminance() < 0.4 else (Color("#E53935") if id in [10, 11] else primary_color.darkened(0.18))
+	if txt_col.get_luminance() > 0.72 and plate_bg_col.get_luminance() > 0.72:
+		txt_col = Color("#1E293B")
+	rear_lbl.modulate = txt_col
+	rear_lbl.pixel_size = 0.0036
+	rear_lbl.rotation.y = PI
+	rear_lbl.position = Vector3(0.0, plate_y, plate_z - s * 0.038)
+	_back_root.add_child(rear_lbl)
 
 
 func _build_arms(id: int, cols: int, primary_color: Color) -> void:

@@ -50,6 +50,71 @@ const CHEST_SPECS: Array[Dictionary] = [
 	{"id": "chest-6", "title": "Sunrise Beach Chest", "pos": Vector3(74.0, 0.0, 10.0)},
 ]
 
+const WEIGHT_PAD_SPECS: Array[Dictionary] = [
+	{
+		"id": "pad-square",
+		"title": "Square Garden Pad",
+		"pos": Vector3(26.0, 0.0, 28.0),
+		"valid_numbers": [4, 9, 16],
+		"district_id": "npc-four",
+		"color": "#43A047",
+		"hint_prompt": "Square Pad: Step on as 4, 9, or 16!",
+		"unlock_msg": "Square Stone Bridge raised across Sparkle Brook!",
+		"reward_xp": 65,
+		"reward_stars": 5,
+	},
+	{
+		"id": "pad-rainbow",
+		"title": "Rainbow Overlook Pad",
+		"pos": Vector3(-38.0, 0.0, -50.0),
+		"valid_numbers": [7],
+		"district_id": "npc-seven",
+		"color": "#AB47BC",
+		"hint_prompt": "Rainbow Pad: Step on as Lucky Seven (7)!",
+		"unlock_msg": "Rainbow Arch Bridge unlocked over Sparkle Brook!",
+		"reward_xp": 65,
+		"reward_stars": 5,
+	},
+	{
+		"id": "pad-rocket",
+		"title": "Rocket Launch Pad",
+		"pos": Vector3(36.0, 0.0, -54.0),
+		"valid_numbers": [10],
+		"district_id": "npc-ten",
+		"color": "#E53935",
+		"hint_prompt": "Rocket Pad: Step on as Ten (10) for blast-off!",
+		"unlock_msg": "Ten's Rocket boosters ignited!",
+		"reward_xp": 75,
+		"reward_stars": 5,
+	},
+	{
+		"id": "pad-rectangle",
+		"title": "Super Rectangle Pad",
+		"pos": Vector3(0.0, 0.0, -60.0),
+		"valid_numbers": [12],
+		"district_id": "npc-twelve",
+		"color": "#FB8C00",
+		"hint_prompt": "Rectangle Pad: Step on as Super Rectangle Twelve (12)!",
+		"unlock_msg": "Twelve's Conservatory bloomed with glowing array flowers!",
+		"reward_xp": 80,
+		"reward_stars": 6,
+	},
+]
+
+const BROOK_WAYPOINTS: Array[Vector2] = [
+	Vector2(-34.0, -76.0),
+	Vector2(-28.0, -64.0),
+	Vector2(-22.0, -49.0),
+	Vector2(-11.0, -35.0),
+	Vector2(0.0, -25.0),
+	Vector2(14.0, -14.0),
+	Vector2(26.0, 0.0),
+	Vector2(38.0, 14.0),
+	Vector2(49.0, 23.0),
+	Vector2(68.0, 26.0),
+	Vector2(98.0, 28.0),
+]
+
 var npcs: Array[Dictionary] = []
 var chests: Array[Dictionary] = []
 var blobs: Array[Dictionary] = []
@@ -66,6 +131,34 @@ var _beacon_emerald_mat: StandardMaterial3D = null
 var _chest_gold_halo_mat: StandardMaterial3D = null
 var _chest_emerald_halo_mat: StandardMaterial3D = null
 
+var _brook_pts: PackedVector2Array = PackedVector2Array()
+var _bridges: Array[Dictionary] = []
+var _bounce_pads: Array[Dictionary] = []
+var _weight_pads: Array[Dictionary] = []
+var _butterflies: Array[Dictionary] = []
+var _cloud_shadows: Array[Dictionary] = []
+var _transformed_districts: Dictionary = {}
+var _district_anim_timers: Dictionary = {}
+
+# District transform visual refs
+var _three_banners_root: Node3D = null
+var _three_rings: Array[Node3D] = []
+var _four_bridge_root: Node3D = null
+var _five_spotlights_root: Node3D = null
+var _seven_bridge_root: Node3D = null
+var _ten_rocket_vessel: Node3D = null
+var _ten_flames_root: Node3D = null
+var _ten_launch_ring: MeshInstance3D = null
+var _twelve_blooms_root: Node3D = null
+var _twelve_blooms: Array[Node3D] = []
+var _dice_sculpture_die: MeshInstance3D = null
+
+# Floating 3D dialogue blocks
+var _dialogue_blocks_root: Node3D = null
+var _dialogue_block_items: Array[Node3D] = []
+var _dialogue_highlight_idx: int = -1
+var _dialogue_center: Vector3 = Vector3.ZERO
+
 
 func build_island() -> void:
 	clear_world()
@@ -74,15 +167,22 @@ func build_island() -> void:
 	add_child(_world_root)
 
 	_init_shared_materials()
+	_init_brook_curve()
 	_define_ramps()
+	_define_bridges()
 	_build_island_terrain()
 	_build_ocean_water()
+	_build_sparkle_brook()
+	_build_waterfall_cliff()
 	_build_cobblestone_roads()
+	_build_bridges()
 	_build_stunt_ramps()
 	_build_golden_fountain()
 	_build_morph_pad()
 	_build_landmarks()
+	_build_weight_pads()
 	_build_trees()
+	_build_living_details()
 	_build_npcs()
 	_build_chests()
 	_build_golden_blobs()
@@ -95,9 +195,31 @@ func clear_world() -> void:
 	blobs.clear()
 	buddies.clear()
 	ramps.clear()
+	_bridges.clear()
+	_bounce_pads.clear()
+	_weight_pads.clear()
+	_butterflies.clear()
+	_cloud_shadows.clear()
+	_transformed_districts.clear()
+	_district_anim_timers.clear()
+	_three_rings.clear()
+	_twelve_blooms.clear()
+	_dialogue_block_items.clear()
 	_morph_rings.clear()
+	_brook_pts = PackedVector2Array()
 	_fountain_crystal = null
 	_morph_star = null
+	_three_banners_root = null
+	_four_bridge_root = null
+	_five_spotlights_root = null
+	_seven_bridge_root = null
+	_ten_rocket_vessel = null
+	_ten_flames_root = null
+	_ten_launch_ring = null
+	_twelve_blooms_root = null
+	_dice_sculpture_die = null
+	_dialogue_blocks_root = null
+	_dialogue_highlight_idx = -1
 	_pbr_cache.clear()
 	if is_instance_valid(_world_root):
 		remove_child(_world_root)
@@ -161,6 +283,109 @@ func _define_ramps() -> void:
 		})
 
 
+func _init_brook_curve() -> void:
+	var pts := PackedVector2Array()
+	var n_wp: int = BROOK_WAYPOINTS.size()
+	for i in range(n_wp - 1):
+		var p0: Vector2 = BROOK_WAYPOINTS[maxi(0, i - 1)]
+		var p1: Vector2 = BROOK_WAYPOINTS[i]
+		var p2: Vector2 = BROOK_WAYPOINTS[i + 1]
+		var p3: Vector2 = BROOK_WAYPOINTS[mini(n_wp - 1, i + 2)]
+		var sub: int = 5
+		for s in range(sub):
+			var t: float = float(s) / float(sub)
+			var t2: float = t * t
+			var t3: float = t2 * t
+			var pt: Vector2 = 0.5 * (
+				(2.0 * p1)
+				+ (-p0 + p2) * t
+				+ (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+				+ (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3
+			)
+			pts.append(pt)
+	pts.append(BROOK_WAYPOINTS[n_wp - 1])
+	_brook_pts = pts
+
+
+func _brook_sample(x: float, z: float) -> Dictionary:
+	if _brook_pts.size() < 2:
+		return {"dist": 999.0, "t": 0.0}
+	var p := Vector2(x, z)
+	var best_d2: float = 999999.0
+	var best_t: float = 0.0
+	var segs: int = _brook_pts.size() - 1
+	for i in range(segs):
+		var a: Vector2 = _brook_pts[i]
+		var b: Vector2 = _brook_pts[i + 1]
+		var ab: Vector2 = b - a
+		var len2: float = ab.length_squared()
+		var u: float = clampf((p - a).dot(ab) / maxf(0.0001, len2), 0.0, 1.0)
+		var proj: Vector2 = a + ab * u
+		var d2: float = p.distance_squared_to(proj)
+		if d2 < best_d2:
+			best_d2 = d2
+			best_t = (float(i) + u) / float(segs)
+	return {"dist": sqrt(best_d2), "t": best_t}
+
+
+func _define_bridges() -> void:
+	_bridges.clear()
+	# 1. Wooden Arched Footbridge #1 on North Crosspath (0, -25)
+	_bridges.append({
+		"id": "wood-north",
+		"kind": "wood",
+		"center": Vector3(0.0, 0.0, -25.0),
+		"fwd": Vector3(0.0, 0.0, 1.0),
+		"right": Vector3(1.0, 0.0, 0.0),
+		"half_w": 2.9,
+		"half_len": 4.6,
+		"arch_h": 0.85,
+		"enabled": true,
+	})
+	# 2. Wooden Arched Footbridge #2 on East Crosspath (26, 0)
+	_bridges.append({
+		"id": "wood-east",
+		"kind": "wood",
+		"center": Vector3(26.0, 0.0, 0.0),
+		"fwd": Vector3(1.0, 0.0, 0.0),
+		"right": Vector3(0.0, 0.0, -1.0),
+		"half_w": 2.9,
+		"half_len": 4.6,
+		"arch_h": 0.85,
+		"enabled": true,
+	})
+	# 3. Four's Transformable Square Stone Bridge across Sparkle Brook (49, 23)
+	var f_ang: float = atan2(23.0, 49.0)
+	var f_fwd := Vector3(-sin(f_ang), 0.0, cos(f_ang)).normalized()
+	var f_right := Vector3(cos(f_ang), 0.0, sin(f_ang)).normalized()
+	_bridges.append({
+		"id": "stone-four",
+		"kind": "stone-four",
+		"center": Vector3(49.0, 0.0, 23.0),
+		"fwd": f_fwd,
+		"right": f_right,
+		"half_w": 3.8,
+		"half_len": 5.2,
+		"arch_h": 0.92,
+		"enabled": false,
+	})
+	# 4. Seven's Transformable Driveable Rainbow Bridge across Sparkle Brook (-22, -49)
+	var s_ang: float = atan2(-49.0, -22.0)
+	var s_fwd := Vector3(-sin(s_ang), 0.0, cos(s_ang)).normalized()
+	var s_right := Vector3(cos(s_ang), 0.0, sin(s_ang)).normalized()
+	_bridges.append({
+		"id": "rainbow-seven",
+		"kind": "rainbow-seven",
+		"center": Vector3(-22.0, 0.0, -49.0),
+		"fwd": s_fwd,
+		"right": s_right,
+		"half_w": 3.9,
+		"half_len": 5.5,
+		"arch_h": 1.25,
+		"enabled": false,
+	})
+
+
 func _sample_terrain_base_height(x: float, z: float) -> float:
 	var r: float = sqrt(x * x + z * z)
 	# Beach & ocean slope outside 86m
@@ -168,7 +393,7 @@ func _sample_terrain_base_height(x: float, z: float) -> float:
 		var beach_t: float = clampf((r - 86.0) / 18.0, 0.0, 1.0)
 		return lerpf(0.0, -1.75, beach_t * beach_t * (3.0 - 2.0 * beach_t))
 
-	# Compute flatness factor so central plaza, crosspaths, ring road, NPCs, chests, & ramps sit cleanly at y=0
+	# Compute flatness factor so central plaza, crosspaths, ring road, NPCs, chests, weight pads, & ramps sit cleanly at y=0
 	var flat_dist: float = 0.0
 	if r < 38.0:
 		flat_dist = 0.0
@@ -186,17 +411,29 @@ func _sample_terrain_base_height(x: float, z: float) -> float:
 	if absf(z) < 9.0 and absf(x) <= 66.0:
 		flat_dist = minf(flat_dist, clampf((absf(z) - 5.0) / 4.0, 0.0, 1.0))
 
-	# Flatten around NPCs, Chests, Ramps, and Spawn
+	# Keep Arrival Meadow, Morph Pad, NPCs, Chests, Weight Pads, and Ramps level (~0.0)
+	var arr_d: float = Vector2(x - 1.6, z - 56.0).length()
+	if arr_d < 10.0:
+		flat_dist = minf(flat_dist, clampf((arr_d - 6.0) / 4.0, 0.0, 1.0))
+	var morph_d: float = Vector2(x - MORPH_PAD_POS.x, z - MORPH_PAD_POS.z).length()
+	if morph_d < 10.0:
+		flat_dist = minf(flat_dist, clampf((morph_d - 6.0) / 4.0, 0.0, 1.0))
+
 	for spec in NPC_SPECS:
 		var p: Vector3 = spec["pos"] as Vector3
 		var dn: float = Vector2(x - p.x, z - p.z).length()
-		if dn < 11.5:
-			flat_dist = minf(flat_dist, clampf((dn - 6.5) / 5.0, 0.0, 1.0))
+		if dn < 12.5:
+			flat_dist = minf(flat_dist, clampf((dn - 7.5) / 5.0, 0.0, 1.0))
 	for cspec in CHEST_SPECS:
 		var cp: Vector3 = cspec["pos"] as Vector3
 		var dc: float = Vector2(x - cp.x, z - cp.z).length()
-		if dc < 7.5:
-			flat_dist = minf(flat_dist, clampf((dc - 4.0) / 3.5, 0.0, 1.0))
+		if dc < 8.0:
+			flat_dist = minf(flat_dist, clampf((dc - 4.5) / 3.5, 0.0, 1.0))
+	for pspec in WEIGHT_PAD_SPECS:
+		var wp: Vector3 = pspec["pos"] as Vector3
+		var dw: float = Vector2(x - wp.x, z - wp.z).length()
+		if dw < 8.5:
+			flat_dist = minf(flat_dist, clampf((dw - 5.0) / 3.5, 0.0, 1.0))
 	for rcfg in ramps:
 		var rc: Vector3 = rcfg["center"] as Vector3
 		var dr: float = Vector2(x - rc.x, z - rc.z).length()
@@ -204,13 +441,31 @@ func _sample_terrain_base_height(x: float, z: float) -> float:
 			flat_dist = minf(flat_dist, clampf((dr - 6.0) / 4.5, 0.0, 1.0))
 
 	# Taper hills down smoothly before beach
-	var outer_taper: float = 1.0 - smoothstep(74.0, 86.0, r)
+	var outer_taper: float = 1.0 - smoothstep(76.0, 86.5, r)
+	var outer_boost: float = smoothstep(58.0, 74.0, r)
 	var hill_raw: float = (
 		sin(x * 0.062) * cos(z * 0.058) * 1.45
-		+ cos((x + z) * 0.044) * 0.95
-		+ 1.05
-	)
-	return maxf(0.0, hill_raw) * flat_dist * outer_taper
+		+ cos((x + z) * 0.044) * 1.05
+		+ 1.15
+	) * (0.75 + 0.85 * outer_boost)
+
+	# NE Rocket Ridge bluff & NW Rainbow Overlook + Waterfall Cliff bluff
+	var ne_d: float = Vector2(x - 71.0, z + 67.0).length()
+	var ne_bluff: float = (1.0 - smoothstep(6.0, 21.0, ne_d)) * 7.2
+	var nw_d: float = Vector2(x + 70.0, z + 68.0).length()
+	var nw_bluff: float = (1.0 - smoothstep(6.0, 20.0, nw_d)) * 6.8
+	var wf_d: float = Vector2(x + 34.0, z + 84.5).length()
+	var wf_bluff: float = (1.0 - smoothstep(3.5, 13.0, wf_d)) * 8.6
+
+	var h: float = maxf(0.0, hill_raw + ne_bluff + nw_bluff + wf_bluff) * flat_dist * outer_taper
+
+	# Carve Winding Sparkle Brook channel (keeping bridge approaches flush)
+	var bs: Dictionary = _brook_sample(x, z)
+	var bd: float = float(bs["dist"])
+	if bd < 3.6 and r <= 87.0:
+		var bank_t: float = 1.0 - smoothstep(1.6, 3.6, bd)
+		h = lerpf(h, -0.44, bank_t)
+	return h
 
 
 func sample_ground_height(x: float, z: float) -> float:
@@ -231,6 +486,24 @@ func sample_ground_height(x: float, z: float) -> float:
 			var ramp_y: float = u * u * rh
 			if ramp_y > h:
 				h = ramp_y
+	for bcfg in _bridges:
+		if not bool(bcfg.get("enabled", false)):
+			continue
+		var center_b: Vector3 = bcfg["center"] as Vector3
+		var fwd_b: Vector3 = bcfg["fwd"] as Vector3
+		var right_b: Vector3 = bcfg["right"] as Vector3
+		var hw_b: float = float(bcfg["half_w"])
+		var hl_b: float = float(bcfg["half_len"])
+		var ah_b: float = float(bcfg["arch_h"])
+		var rel_bx: float = x - center_b.x
+		var rel_bz: float = z - center_b.z
+		var lbx: float = rel_bx * right_b.x + rel_bz * right_b.z
+		var lbz: float = rel_bx * fwd_b.x + rel_bz * fwd_b.z
+		if absf(lbx) <= hw_b and absf(lbz) <= hl_b:
+			var ub: float = clampf(absf(lbz) / maxf(0.1, hl_b), 0.0, 1.0)
+			var arch_y: float = (1.0 - ub * ub) * ah_b + 0.08
+			if arch_y > h:
+				h = arch_y
 	return h
 
 
@@ -316,7 +589,7 @@ func _get_pbr_tex(surface: String, kind: String) -> Texture2D:
 
 
 func _build_island_terrain() -> void:
-	var grid_n: int = 88
+	var grid_n: int = 116
 	var step: float = (ISLAND_HALF * 2.0) / float(grid_n)
 	var heights := PackedFloat32Array()
 	heights.resize((grid_n + 1) * (grid_n + 1))
@@ -373,8 +646,9 @@ func _build_island_terrain() -> void:
 
 func _terrain_biome_color(x: float, z: float, h: float) -> Color:
 	var r: float = sqrt(x * x + z * z)
-	# Beach sand past 85m
+	# Beach sand past 85m & sandy riverbed along Sparkle Brook
 	var sand_col := Color("#F6D57E")
+	var pebble_col := Color("#C9B99B")
 	var grass_col := Color("#5CC759")
 	if x < -15.0 and z > -25.0:
 		grass_col = grass_col.lerp(Color("#4CC2A8"), 0.28) # Starlight teal meadow
@@ -383,8 +657,17 @@ func _terrain_biome_color(x: float, z: float, h: float) -> Color:
 	elif x < -12.0 and z < -28.0:
 		grass_col = grass_col.lerp(Color("#69D164"), 0.35) # Rainbow emerald highlands
 
-	if h > 1.2:
+	if h > 3.2:
+		var rock_t: float = clampf((h - 3.2) / 4.0, 0.0, 0.55)
+		grass_col = grass_col.lerp(Color("#94A3B8"), rock_t)
+	elif h > 1.2:
 		grass_col = grass_col.lightened(clampf((h - 1.2) * 0.08, 0.0, 0.22))
+
+	var bs: Dictionary = _brook_sample(x, z)
+	var bd: float = float(bs["dist"])
+	if bd < 3.4 and r <= 86.0:
+		var bed_t: float = 1.0 - smoothstep(1.6, 3.4, bd)
+		grass_col = grass_col.lerp(pebble_col, bed_t * 0.85)
 
 	var beach_t: float = smoothstep(83.5, 89.5, r)
 	return grass_col.lerp(sand_col, beach_t)
@@ -528,6 +811,200 @@ void fragment() {
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_world_root.add_child(mi)
 
+	# Coastal shoreline foam ring
+	var foam_m := TorusMesh.new()
+	foam_m.inner_radius = 93.4
+	foam_m.outer_radius = 96.2
+	foam_m.rings = 72
+	foam_m.ring_segments = 8
+	var foam_mat := StandardMaterial3D.new()
+	foam_mat.albedo_color = Color(0.95, 0.99, 1.0, 0.56)
+	foam_mat.emission_enabled = true
+	foam_mat.emission = Color("#E0F7FA")
+	foam_mat.emission_energy_multiplier = 0.55
+	foam_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	foam_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var foam_mi := MeshInstance3D.new()
+	foam_mi.name = "ShorelineFoamRing"
+	foam_mi.mesh = foam_m
+	foam_mi.material_override = foam_mat
+	foam_mi.scale = Vector3(1.0, 0.14, 1.0)
+	foam_mi.position = Vector3(0.0, WATER_Y + 0.08, 0.0)
+	foam_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_world_root.add_child(foam_mi)
+
+
+func _build_sparkle_brook() -> void:
+	if _brook_pts.size() < 2:
+		return
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var half_w: float = 2.18
+	var total_len: float = 0.0
+	var prev_l := Vector3.ZERO
+	var prev_r := Vector3.ZERO
+	var prev_u: float = 0.0
+	for i in range(_brook_pts.size()):
+		var p: Vector2 = _brook_pts[i]
+		var tangent := Vector2(1.0, 0.0)
+		if i == 0:
+			tangent = (_brook_pts[1] - p).normalized()
+		elif i == _brook_pts.size() - 1:
+			tangent = (p - _brook_pts[i - 1]).normalized()
+		else:
+			tangent = (_brook_pts[i + 1] - _brook_pts[i - 1]).normalized()
+		if i > 0:
+			total_len += p.distance_to(_brook_pts[i - 1])
+		var perp := Vector2(-tangent.y, tangent.x) * half_w
+		var cur_l := Vector3(p.x - perp.x, -0.15, p.y - perp.y)
+		var cur_r := Vector3(p.x + perp.x, -0.15, p.y + perp.y)
+		var cur_u: float = total_len * 0.25
+		if i > 0:
+			st.set_uv(Vector2(0.0, prev_u)); st.add_vertex(prev_l)
+			st.set_uv(Vector2(1.0, prev_u)); st.add_vertex(prev_r)
+			st.set_uv(Vector2(1.0, cur_u)); st.add_vertex(cur_r)
+
+			st.set_uv(Vector2(0.0, prev_u)); st.add_vertex(prev_l)
+			st.set_uv(Vector2(1.0, cur_u)); st.add_vertex(cur_r)
+			st.set_uv(Vector2(0.0, cur_u)); st.add_vertex(cur_l)
+		prev_l = cur_l
+		prev_r = cur_r
+		prev_u = cur_u
+	st.generate_normals()
+
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode blend_mix, depth_draw_opaque, cull_disabled, specular_schlick_ggx;
+
+varying vec3 wpos;
+
+void vertex() {
+	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+
+void fragment() {
+	float flow = UV.y - TIME * 1.15;
+	float rip1 = sin(UV.x * 16.0 + flow * 9.0) * 0.5 + 0.5;
+	float rip2 = cos(UV.x * 9.0 - flow * 13.0) * 0.5 + 0.5;
+	float sparkle = smoothstep(0.84, 0.99, rip1 * rip2 * 1.15);
+	float bank = smoothstep(0.36, 0.50, abs(UV.x - 0.5));
+	vec3 water_col = mix(vec3(0.08, 0.72, 0.92), vec3(0.34, 0.88, 0.98), rip1 * 0.45);
+	water_col = mix(water_col, vec3(0.92, 0.99, 1.0), clamp(sparkle * 0.85 + bank * 0.55, 0.0, 1.0));
+	ALBEDO = water_col;
+	ALPHA = 0.86;
+	ROUGHNESS = 0.08;
+	SPECULAR = 0.92;
+	EMISSION = vec3(0.18, 0.78, 0.96) * (0.24 + sparkle * 0.65);
+}
+"""
+	var mat := ShaderMaterial.new()
+	mat.shader = sh
+
+	var brook_mi := MeshInstance3D.new()
+	brook_mi.name = "SparkleBrook"
+	brook_mi.mesh = st.commit()
+	brook_mi.material_override = mat
+	brook_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_world_root.add_child(brook_mi)
+
+
+func _build_waterfall_cliff() -> void:
+	var wf_root := Node3D.new()
+	wf_root.name = "WaterfallCliff"
+	wf_root.position = Vector3(-34.0, 0.0, -82.5)
+	_world_root.add_child(wf_root)
+
+	var rock_mat := StandardMaterial3D.new()
+	rock_mat.albedo_color = Color("#7C8B9E")
+	rock_mat.roughness = 0.85
+	var r_alb: Texture2D = _get_pbr_tex("rock", "albedo")
+	var r_nrm: Texture2D = _get_pbr_tex("rock", "normal")
+	if r_alb != null:
+		rock_mat.albedo_texture = r_alb
+	if r_nrm != null:
+		rock_mat.normal_enabled = true
+		rock_mat.normal_texture = r_nrm
+	rock_mat.uv1_triplanar = true
+	rock_mat.uv1_world_triplanar = true
+
+	var rock_specs: Array[Dictionary] = [
+		{"pos": Vector3(-3.8, 3.6, -0.8), "sz": Vector3(5.2, 8.2, 4.6)},
+		{"pos": Vector3(3.8, 3.8, -0.8), "sz": Vector3(5.0, 8.6, 4.6)},
+		{"pos": Vector3(0.0, 4.2, -2.4), "sz": Vector3(7.6, 9.2, 4.2)},
+		{"pos": Vector3(-5.8, 2.0, 1.4), "sz": Vector3(3.6, 4.4, 3.6)},
+		{"pos": Vector3(5.8, 2.1, 1.4), "sz": Vector3(3.6, 4.6, 3.6)},
+	]
+	for rs in rock_specs:
+		var blk := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = rs["sz"] as Vector3
+		blk.mesh = bm
+		blk.material_override = rock_mat
+		blk.position = rs["pos"] as Vector3
+		blk.rotation.y = 0.14
+		wf_root.add_child(blk)
+
+	# Animated waterfall curtain
+	var wf_sh := Shader.new()
+	wf_sh.code = """
+shader_type spatial;
+render_mode blend_mix, cull_disabled, unshaded;
+
+void fragment() {
+	float v_scroll = UV.y * 3.0 - TIME * 2.6;
+	float streak = sin(UV.x * 26.0 + sin(v_scroll * 2.0) * 1.4) * 0.5 + 0.5;
+	float foam = smoothstep(0.70, 1.0, UV.y) + smoothstep(0.65, 0.98, streak) * 0.55;
+	vec3 col = mix(vec3(0.20, 0.78, 0.98), vec3(0.95, 0.99, 1.0), clamp(foam, 0.0, 1.0));
+	ALBEDO = col;
+	ALPHA = 0.88;
+}
+"""
+	var wf_mat := ShaderMaterial.new()
+	wf_mat.shader = wf_sh
+
+	var wf_plane := PlaneMesh.new()
+	wf_plane.size = Vector2(4.2, 8.4)
+	var wf_mi := MeshInstance3D.new()
+	wf_mi.mesh = wf_plane
+	wf_mi.material_override = wf_mat
+	wf_mi.position = Vector3(0.0, 4.1, 1.45)
+	wf_mi.rotation.x = PI * 0.5 - 0.14
+	wf_root.add_child(wf_mi)
+
+	# Plunge pool & mist foam ring
+	var pool_mat := StandardMaterial3D.new()
+	pool_mat.albedo_color = Color(0.24, 0.82, 0.98, 0.86)
+	pool_mat.emission_enabled = true
+	pool_mat.emission = Color("#38BDF8")
+	pool_mat.emission_energy_multiplier = 0.65
+	pool_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	var pool_mi := MeshInstance3D.new()
+	var pool_m := CylinderMesh.new()
+	pool_m.top_radius = 4.6
+	pool_m.bottom_radius = 4.9
+	pool_m.height = 0.14
+	pool_mi.mesh = pool_m
+	pool_mi.material_override = pool_mat
+	pool_mi.position = Vector3(0.0, -0.14, 6.2)
+	wf_root.add_child(pool_mi)
+
+	var mist_mat := StandardMaterial3D.new()
+	mist_mat.albedo_color = Color(0.95, 0.99, 1.0, 0.62)
+	mist_mat.emission_enabled = true
+	mist_mat.emission = Color("#E0F2FE")
+	mist_mat.emission_energy_multiplier = 0.75
+	mist_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	for mi_i in range(5):
+		var puff := MeshInstance3D.new()
+		var sm := SphereMesh.new()
+		sm.radius = 0.95 + float(mi_i % 2) * 0.35
+		sm.height = sm.radius * 1.15
+		puff.mesh = sm
+		puff.material_override = mist_mat
+		puff.position = Vector3((float(mi_i) - 2.0) * 1.1, 0.25, 2.5 + float(mi_i % 2) * 0.55)
+		wf_root.add_child(puff)
+
 
 func _make_cobble_material(tint: Color = Color("#D8D0C2")) -> StandardMaterial3D:
 	var mat := StandardMaterial3D.new()
@@ -633,6 +1110,99 @@ func _add_path_strip(a: Vector3, b: Vector3, width: float, mat: Material) -> voi
 	mi.rotation.y = atan2(delta.x, delta.z)
 	mi.gi_mode = GeometryInstance3D.GI_MODE_STATIC
 	_world_root.add_child(mi)
+
+
+func _build_bridges() -> void:
+	var wood_mat := StandardMaterial3D.new()
+	wood_mat.albedo_color = Color("#B87A3D")
+	wood_mat.roughness = 0.68
+	var w_alb: Texture2D = _get_pbr_tex("wood", "albedo")
+	if w_alb != null:
+		wood_mat.albedo_texture = w_alb
+
+	var rail_mat := StandardMaterial3D.new()
+	rail_mat.albedo_color = Color("#7C4D25")
+	rail_mat.roughness = 0.72
+
+	var stone_mat := _make_cobble_material(Color("#CBD5E1"))
+	var green_trim_mat := StandardMaterial3D.new()
+	green_trim_mat.albedo_color = Color("#43A047")
+	green_trim_mat.roughness = 0.35
+
+	for bcfg in _bridges:
+		var bid: String = str(bcfg["id"])
+		var bkind: String = str(bcfg["kind"])
+		var center: Vector3 = bcfg["center"] as Vector3
+		var fwd: Vector3 = bcfg["fwd"] as Vector3
+		var hw: float = float(bcfg["half_w"])
+		var hl: float = float(bcfg["half_len"])
+		var ah: float = float(bcfg["arch_h"])
+
+		var root := Node3D.new()
+		root.name = "Bridge_%s" % bid
+		root.position = center
+		root.rotation.y = atan2(fwd.x, fwd.z)
+		_world_root.add_child(root)
+
+		if bkind == "stone-four":
+			_four_bridge_root = root
+			root.visible = false
+		elif bkind == "rainbow-seven":
+			_seven_bridge_root = root
+			root.visible = false
+
+		var segs: int = 10
+		for si in range(segs):
+			var u0: float = lerpf(-1.0, 1.0, float(si) / float(segs))
+			var u1: float = lerpf(-1.0, 1.0, float(si + 1) / float(segs))
+			var uc: float = (u0 + u1) * 0.5
+			var zc: float = uc * hl
+			var yc: float = (1.0 - uc * uc) * ah + 0.02
+			var seg_len: float = (hl * 2.0) / float(segs) + 0.08
+			var slope_ang: float = -atan2(-2.0 * uc * ah, hl)
+
+			var plank := MeshInstance3D.new()
+			var pm := BoxMesh.new()
+			pm.size = Vector3(hw * 2.0, 0.24, seg_len)
+			plank.mesh = pm
+			if bkind == "rainbow-seven":
+				var r_col: Color = RAINBOW_COLORS[si % RAINBOW_COLORS.size()]
+				var rm := StandardMaterial3D.new()
+				rm.albedo_color = r_col
+				rm.emission_enabled = true
+				rm.emission = r_col
+				rm.emission_energy_multiplier = 0.35
+				rm.roughness = 0.25
+				plank.material_override = rm
+			elif bkind == "stone-four":
+				plank.material_override = stone_mat
+			else:
+				plank.material_override = wood_mat
+			plank.position = Vector3(0.0, yc, zc)
+			plank.rotation.x = slope_ang
+			root.add_child(plank)
+
+		# Side posts & railings
+		for side_s in [-1.0, 1.0]:
+			var sx: float = side_s * (hw - 0.14)
+			for pi in range(5):
+				var pu: float = lerpf(-0.92, 0.92, float(pi) / 4.0)
+				var py: float = (1.0 - pu * pu) * ah
+				var post := MeshInstance3D.new()
+				var pbm := BoxMesh.new()
+				pbm.size = Vector3(0.28, 0.95, 0.28)
+				post.mesh = pbm
+				post.material_override = green_trim_mat if bkind == "stone-four" else rail_mat
+				post.position = Vector3(sx, py + 0.45, pu * hl)
+				root.add_child(post)
+
+			var rail := MeshInstance3D.new()
+			var rbm := BoxMesh.new()
+			rbm.size = Vector3(0.18, 0.16, hl * 1.92)
+			rail.mesh = rbm
+			rail.material_override = green_trim_mat if bkind == "stone-four" else rail_mat
+			rail.position = Vector3(sx, ah * 0.76 + 0.72, 0.0)
+			root.add_child(rail)
 
 
 func _build_stunt_ramps() -> void:
@@ -904,7 +1474,7 @@ func _build_morph_pad() -> void:
 
 
 func _build_landmarks() -> void:
-	# 1. Rainbow Overlook Arch near Seven (-52, -62)
+	# 1. Seven's Rainbow Spire & Overlook Arch near (-52, -62)
 	var arch_pos := Vector3(-52.0, 0.0, -68.5)
 	var arch_root := Node3D.new()
 	arch_root.name = "RainbowOverlookArch"
@@ -946,53 +1516,107 @@ func _build_landmarks() -> void:
 			cube.rotation.z = a - PI * 0.5
 			arch_root.add_child(cube)
 
-	# 2. Dice Plaza Die Sculpture near Six (66, -24)
+	# Rainbow Spire crystal tower beside Rainbow Overlook
+	var spire_root := Node3D.new()
+	spire_root.name = "SevenRainbowSpire"
+	spire_root.position = Vector3(-60.0, sample_ground_height(-60.0, -68.0), -68.0)
+	_world_root.add_child(spire_root)
+	for ti in range(7):
+		var sp_col: Color = RAINBOW_COLORS[ti]
+		var sp_mat := StandardMaterial3D.new()
+		sp_mat.albedo_color = sp_col
+		sp_mat.emission_enabled = true
+		sp_mat.emission = sp_col
+		sp_mat.emission_energy_multiplier = 0.55
+		sp_mat.roughness = 0.16
+		var tier := MeshInstance3D.new()
+		var tm := CylinderMesh.new()
+		var tr_rad: float = 1.65 - float(ti) * 0.18
+		tm.top_radius = tr_rad * 0.88
+		tm.bottom_radius = tr_rad
+		tm.height = 0.92
+		tm.radial_segments = 6
+		tier.mesh = tm
+		tier.material_override = sp_mat
+		tier.position.y = 0.46 + float(ti) * 0.88
+		spire_root.add_child(tier)
+
+	# 2. Six's Dice Pavilion & Giant Die near (66, -24)
 	var dice_root := Node3D.new()
-	dice_root.name = "DicePlazaSculpture"
+	dice_root.name = "DicePlazaPavilion"
 	dice_root.position = Vector3(72.0, 0.0, -28.0)
 	_world_root.add_child(dice_root)
 
 	var plinth := MeshInstance3D.new()
 	var pl_m := CylinderMesh.new()
-	pl_m.top_radius = 2.6
-	pl_m.bottom_radius = 3.0
-	pl_m.height = 0.9
+	pl_m.top_radius = 4.2
+	pl_m.bottom_radius = 4.6
+	pl_m.height = 0.65
+	pl_m.radial_segments = 8
 	plinth.mesh = pl_m
-	plinth.material_override = _make_cobble_material(Color("#E2E8F0"))
-	plinth.position.y = 0.45
+	plinth.material_override = _make_cobble_material(Color("#EDE9FE"))
+	plinth.position.y = 0.32
 	dice_root.add_child(plinth)
+
+	var pav_col_mat := StandardMaterial3D.new()
+	pav_col_mat.albedo_color = Color("#FFFFFF")
+	pav_col_mat.roughness = 0.32
+	var pav_roof_mat := StandardMaterial3D.new()
+	pav_roof_mat.albedo_color = Color("#7E57C2")
+	pav_roof_mat.roughness = 0.28
+	for pi in range(6):
+		var pa: float = float(pi) * TAU / 6.0
+		var col_p := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.top_radius = 0.22
+		cm.bottom_radius = 0.26
+		cm.height = 4.8
+		col_p.mesh = cm
+		col_p.material_override = pav_col_mat
+		col_p.position = Vector3(cos(pa) * 3.7, 2.7, sin(pa) * 3.7)
+		dice_root.add_child(col_p)
+	var pav_dome := MeshInstance3D.new()
+	var pdm := CylinderMesh.new()
+	pdm.top_radius = 0.4
+	pdm.bottom_radius = 4.6
+	pdm.height = 1.9
+	pdm.radial_segments = 6
+	pav_dome.mesh = pdm
+	pav_dome.material_override = pav_roof_mat
+	pav_dome.position.y = 5.95
+	dice_root.add_child(pav_dome)
 
 	var die_mat := StandardMaterial3D.new()
 	die_mat.albedo_color = Color("#7E57C2")
 	die_mat.clearcoat_enabled = true
 	die_mat.clearcoat = 0.85
 	die_mat.roughness = 0.18
-	var die := MeshInstance3D.new()
+	_dice_sculpture_die = MeshInstance3D.new()
 	var dm := BoxMesh.new()
-	dm.size = Vector3(2.8, 2.8, 2.8)
-	die.mesh = dm
-	die.material_override = die_mat
-	die.position.y = 2.45
-	die.rotation = Vector3(0.28, 0.62, 0.22)
-	dice_root.add_child(die)
+	dm.size = Vector3(2.3, 2.3, 2.3)
+	_dice_sculpture_die.mesh = dm
+	_dice_sculpture_die.material_override = die_mat
+	_dice_sculpture_die.position.y = 2.35
+	_dice_sculpture_die.rotation = Vector3(0.28, 0.62, 0.22)
+	dice_root.add_child(_dice_sculpture_die)
 
 	var pip_mat := StandardMaterial3D.new()
 	pip_mat.albedo_color = Color("#FFFFFF")
 	pip_mat.emission_enabled = true
 	pip_mat.emission = Color("#FFFFFF")
 	pip_mat.emission_energy_multiplier = 0.5
-	for px in [-0.65, 0.65]:
-		for py in [-0.75, 0.0, 0.75]:
+	for px in [-0.54, 0.54]:
+		for py in [-0.62, 0.0, 0.62]:
 			var pip := MeshInstance3D.new()
 			var pm := SphereMesh.new()
-			pm.radius = 0.22
-			pm.height = 0.44
+			pm.radius = 0.19
+			pm.height = 0.38
 			pip.mesh = pm
 			pip.material_override = pip_mat
-			pip.position = Vector3(px, py, 1.38)
-			die.add_child(pip)
+			pip.position = Vector3(px, py, 1.14)
+			_dice_sculpture_die.add_child(pip)
 
-	# 3. Starlight Stage near Five (-64, -10)
+	# 3. Five's Starlight Concert Stage + 3 Luminous Musical Bounce Pads near (-64, -10)
 	var stage_root := Node3D.new()
 	stage_root.name = "StarlightStage"
 	stage_root.position = Vector3(-70.0, 0.0, -10.0)
@@ -1047,7 +1671,88 @@ func _build_landmarks() -> void:
 	beam.position = Vector3(0.0, 5.7, -3.0)
 	stage_root.add_child(beam)
 
-	# 4. Rocket Launchpad near Ten (46, -68)
+	_five_spotlights_root = Node3D.new()
+	_five_spotlights_root.name = "FiveSpotlights"
+	_five_spotlights_root.visible = false
+	stage_root.add_child(_five_spotlights_root)
+	var spot_mat := StandardMaterial3D.new()
+	spot_mat.albedo_color = Color(0.98, 0.85, 0.25, 0.32)
+	spot_mat.emission_enabled = true
+	spot_mat.emission = Color("#FACC15")
+	spot_mat.emission_energy_multiplier = 1.6
+	spot_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	spot_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	for sp_x in [-3.4, 0.0, 3.4]:
+		var cone_m := CylinderMesh.new()
+		cone_m.top_radius = 0.25
+		cone_m.bottom_radius = 2.1
+		cone_m.height = 5.4
+		var cone := MeshInstance3D.new()
+		cone.mesh = cone_m
+		cone.material_override = spot_mat
+		cone.position = Vector3(sp_x, 3.1, -1.0)
+		cone.rotation.x = -0.35
+		_five_spotlights_root.add_child(cone)
+
+	# 3 Luminous Musical Bounce Pads in front of Starlight Stage
+	var pad_coords: Array[Vector3] = [
+		Vector3(-57.5, 0.0, -15.5),
+		Vector3(-55.0, 0.0, -10.0),
+		Vector3(-57.5, 0.0, -4.5),
+	]
+	var pad_cols: Array[Color] = [Color("#29B6F6"), Color("#FACC15"), Color("#EC407A")]
+	for bi in range(pad_coords.size()):
+		var bp: Vector3 = pad_coords[bi]
+		var bcol: Color = pad_cols[bi]
+		var bp_root := Node3D.new()
+		bp_root.position = Vector3(bp.x, sample_ground_height(bp.x, bp.z), bp.z)
+		_world_root.add_child(bp_root)
+
+		var base_m := CylinderMesh.new()
+		base_m.top_radius = 1.75
+		base_m.bottom_radius = 2.05
+		base_m.height = 0.24
+		var base_mi := MeshInstance3D.new()
+		base_mi.mesh = base_m
+		base_mi.material_override = _make_cobble_material(Color("#1E293B"))
+		base_mi.position.y = 0.12
+		bp_root.add_child(base_mi)
+
+		var glow_mat := StandardMaterial3D.new()
+		glow_mat.albedo_color = bcol
+		glow_mat.emission_enabled = true
+		glow_mat.emission = bcol
+		glow_mat.emission_energy_multiplier = 1.7
+		glow_mat.roughness = 0.18
+		var disc_m := CylinderMesh.new()
+		disc_m.top_radius = 1.45
+		disc_m.bottom_radius = 1.45
+		disc_m.height = 0.14
+		var disc_mi := MeshInstance3D.new()
+		disc_mi.mesh = disc_m
+		disc_mi.material_override = glow_mat
+		disc_mi.position.y = 0.24
+		bp_root.add_child(disc_mi)
+
+		var ring_m := TorusMesh.new()
+		ring_m.inner_radius = 1.50
+		ring_m.outer_radius = 1.72
+		var ring_mi := MeshInstance3D.new()
+		ring_mi.mesh = ring_m
+		ring_mi.material_override = glow_mat
+		ring_mi.position.y = 0.30
+		bp_root.add_child(ring_mi)
+
+		_bounce_pads.append({
+			"pos": bp_root.position,
+			"radius": 2.15,
+			"root": bp_root,
+			"ring": ring_mi,
+			"mat": glow_mat,
+			"phase": float(bi) * 1.4,
+		})
+
+	# 4. Ten's Rocket Launchpad & 3D Rocket near (46, -68)
 	var rkt_root := Node3D.new()
 	rkt_root.name = "RocketLaunchpad"
 	rkt_root.position = Vector3(53.0, 0.0, -73.0)
@@ -1073,6 +1778,10 @@ func _build_landmarks() -> void:
 	red_mat.clearcoat_enabled = true
 	red_mat.clearcoat = 0.85
 
+	_ten_rocket_vessel = Node3D.new()
+	_ten_rocket_vessel.name = "RocketVessel"
+	rkt_root.add_child(_ten_rocket_vessel)
+
 	var body := MeshInstance3D.new()
 	var rbm := CylinderMesh.new()
 	rbm.top_radius = 1.05
@@ -1081,7 +1790,7 @@ func _build_landmarks() -> void:
 	body.mesh = rbm
 	body.material_override = white_mat
 	body.position.y = 2.8
-	rkt_root.add_child(body)
+	_ten_rocket_vessel.add_child(body)
 
 	var nose := MeshInstance3D.new()
 	var nm := CylinderMesh.new()
@@ -1091,7 +1800,7 @@ func _build_landmarks() -> void:
 	nose.mesh = nm
 	nose.material_override = red_mat
 	nose.position.y = 6.2
-	rkt_root.add_child(nose)
+	_ten_rocket_vessel.add_child(nose)
 
 	for fi in range(3):
 		var fang: float = float(fi) * TAU / 3.0
@@ -1102,7 +1811,501 @@ func _build_landmarks() -> void:
 		fin.material_override = red_mat
 		fin.position = Vector3(sin(fang) * 1.25, 1.3, cos(fang) * 1.25)
 		fin.rotation.y = fang
-		rkt_root.add_child(fin)
+		_ten_rocket_vessel.add_child(fin)
+
+	_ten_flames_root = Node3D.new()
+	_ten_flames_root.visible = false
+	_ten_rocket_vessel.add_child(_ten_flames_root)
+	var flame_mat := StandardMaterial3D.new()
+	flame_mat.albedo_color = Color("#FF9800")
+	flame_mat.emission_enabled = true
+	flame_mat.emission = Color("#FACC15")
+	flame_mat.emission_energy_multiplier = 3.0
+	var fl_cone_m := CylinderMesh.new()
+	fl_cone_m.top_radius = 0.92
+	fl_cone_m.bottom_radius = 0.06
+	fl_cone_m.height = 2.6
+	var fl_cone := MeshInstance3D.new()
+	fl_cone.mesh = fl_cone_m
+	fl_cone.material_override = flame_mat
+	fl_cone.position.y = -0.8
+	_ten_flames_root.add_child(fl_cone)
+
+	_ten_launch_ring = MeshInstance3D.new()
+	var lrm := TorusMesh.new()
+	lrm.inner_radius = 3.0
+	lrm.outer_radius = 3.6
+	var lrm_mat := StandardMaterial3D.new()
+	lrm_mat.albedo_color = Color("#FACC15")
+	lrm_mat.emission_enabled = true
+	lrm_mat.emission = Color("#FF9800")
+	lrm_mat.emission_energy_multiplier = 2.4
+	_ten_launch_ring.mesh = lrm
+	_ten_launch_ring.material_override = lrm_mat
+	_ten_launch_ring.position.y = 0.45
+	_ten_launch_ring.visible = false
+	rkt_root.add_child(_ten_launch_ring)
+
+	# 5. Three's Big Top Tent near (-46, 52)
+	var tent_root := Node3D.new()
+	tent_root.name = "ThreeBigTopTent"
+	tent_root.position = Vector3(-55.0, 0.0, 58.0)
+	_world_root.add_child(tent_root)
+
+	var tent_base := MeshInstance3D.new()
+	var tbm := CylinderMesh.new()
+	tbm.top_radius = 4.4
+	tbm.bottom_radius = 4.8
+	tbm.height = 2.6
+	tbm.radial_segments = 12
+	tent_base.mesh = tbm
+	tent_base.material_override = white_mat
+	tent_base.position.y = 1.3
+	tent_root.add_child(tent_base)
+
+	var yel_mat := StandardMaterial3D.new()
+	yel_mat.albedo_color = Color("#FDD835")
+	yel_mat.roughness = 0.35
+	var tent_roof := MeshInstance3D.new()
+	var trm := CylinderMesh.new()
+	trm.top_radius = 0.15
+	trm.bottom_radius = 5.3
+	trm.height = 3.4
+	trm.radial_segments = 12
+	tent_roof.mesh = trm
+	tent_roof.material_override = red_mat
+	tent_roof.position.y = 4.3
+	tent_root.add_child(tent_roof)
+
+	for si in range(6):
+		var sang: float = float(si) * TAU / 6.0
+		var stripe := MeshInstance3D.new()
+		var sm := BoxMesh.new()
+		sm.size = Vector3(0.65, 3.3, 0.25)
+		stripe.mesh = sm
+		stripe.material_override = yel_mat
+		stripe.position = Vector3(sin(sang) * 2.55, 4.2, cos(sang) * 2.55)
+		stripe.rotation.y = sang
+		stripe.rotation.x = -0.68
+		tent_root.add_child(stripe)
+
+	_three_banners_root = Node3D.new()
+	_three_banners_root.name = "ThreeBanners"
+	_three_banners_root.visible = false
+	tent_root.add_child(_three_banners_root)
+	var ring_gold_mat := StandardMaterial3D.new()
+	ring_gold_mat.albedo_color = Color("#FACC15")
+	ring_gold_mat.emission_enabled = true
+	ring_gold_mat.emission = Color("#F59E0B")
+	ring_gold_mat.emission_energy_multiplier = 1.6
+	for ri in range(3):
+		var jr := MeshInstance3D.new()
+		var jrm := TorusMesh.new()
+		jrm.inner_radius = 0.48
+		jrm.outer_radius = 0.62
+		jr.mesh = jrm
+		jr.material_override = ring_gold_mat
+		jr.position = Vector3(cos(float(ri) * TAU / 3.0) * 3.8, 6.4, sin(float(ri) * TAU / 3.0) * 3.8)
+		_three_banners_root.add_child(jr)
+		_three_rings.append(jr)
+
+	# 6. Four's Square Fort near (56, 36)
+	var fort_root := Node3D.new()
+	fort_root.name = "FourSquareFort"
+	fort_root.position = Vector3(64.0, 0.0, 42.0)
+	_world_root.add_child(fort_root)
+	var green_fort_mat := StandardMaterial3D.new()
+	green_fort_mat.albedo_color = Color("#43A047")
+	green_fort_mat.roughness = 0.42
+	var ivory_mat := _make_cobble_material(Color("#F1F5F9"))
+	var fort_base := MeshInstance3D.new()
+	var fbm := BoxMesh.new()
+	fbm.size = Vector3(6.8, 3.2, 6.8)
+	fort_base.mesh = fbm
+	fort_base.material_override = ivory_mat
+	fort_base.position.y = 1.6
+	fort_root.add_child(fort_base)
+	for cx in [-3.1, 3.1]:
+		for cz in [-3.1, 3.1]:
+			var tower := MeshInstance3D.new()
+			var twm := BoxMesh.new()
+			twm.size = Vector3(1.5, 4.8, 1.5)
+			tower.mesh = twm
+			tower.material_override = green_fort_mat
+			tower.position = Vector3(cx, 2.4, cz)
+			fort_root.add_child(tower)
+
+	# 7. Twelve's Rectangle Conservatory near (0, -76)
+	var cons_root := Node3D.new()
+	cons_root.name = "TwelveConservatory"
+	cons_root.position = Vector3(0.0, 0.0, -84.0)
+	_world_root.add_child(cons_root)
+	var orange_mat := StandardMaterial3D.new()
+	orange_mat.albedo_color = Color("#FB8C00")
+	orange_mat.roughness = 0.30
+	var glass_mat := StandardMaterial3D.new()
+	glass_mat.albedo_color = Color(0.75, 0.94, 1.0, 0.45)
+	glass_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	glass_mat.roughness = 0.10
+	for px in [-4.5, -1.5, 1.5, 4.5]:
+		var col_c := MeshInstance3D.new()
+		var ccm := BoxMesh.new()
+		ccm.size = Vector3(0.72, 4.6, 0.72)
+		col_c.mesh = ccm
+		col_c.material_override = orange_mat if absf(px) > 2.0 else white_mat
+		col_c.position = Vector3(px, 2.3, 0.0)
+		cons_root.add_child(col_c)
+	var roof_c := MeshInstance3D.new()
+	var rcm := BoxMesh.new()
+	rcm.size = Vector3(10.6, 0.55, 4.2)
+	roof_c.mesh = rcm
+	roof_c.material_override = orange_mat
+	roof_c.position = Vector3(0.0, 4.85, 0.0)
+	cons_root.add_child(roof_c)
+	var glass_panel := MeshInstance3D.new()
+	var gpm := BoxMesh.new()
+	gpm.size = Vector3(9.4, 3.8, 3.4)
+	glass_panel.mesh = gpm
+	glass_panel.material_override = glass_mat
+	glass_panel.position = Vector3(0.0, 2.5, 0.0)
+	cons_root.add_child(glass_panel)
+
+	_twelve_blooms_root = Node3D.new()
+	_twelve_blooms_root.name = "TwelveArrayBlooms"
+	_twelve_blooms_root.visible = false
+	cons_root.add_child(_twelve_blooms_root)
+	var bloom_mat := StandardMaterial3D.new()
+	bloom_mat.albedo_color = Color("#FACC15")
+	bloom_mat.emission_enabled = true
+	bloom_mat.emission = Color("#FB8C00")
+	bloom_mat.emission_energy_multiplier = 2.0
+	for bi in range(6):
+		var bx: float = lerpf(-5.2, 5.2, float(bi) / 5.0)
+		var bl := Node3D.new()
+		bl.position = Vector3(bx, 0.4, 2.8)
+		_twelve_blooms_root.add_child(bl)
+		var stem := MeshInstance3D.new()
+		var stm := CylinderMesh.new()
+		stm.top_radius = 0.08
+		stm.bottom_radius = 0.10
+		stm.height = 1.4
+		stem.mesh = stm
+		stem.material_override = green_fort_mat
+		stem.position.y = 0.7
+		bl.add_child(stem)
+		var flower := MeshInstance3D.new()
+		var flm := SphereMesh.new()
+		flm.radius = 0.52
+		flm.height = 0.52
+		flower.mesh = flm
+		flower.material_override = bloom_mat
+		flower.position.y = 1.55
+		bl.add_child(flower)
+		_twelve_blooms.append(bl)
+
+
+func _build_weight_pads() -> void:
+	_weight_pads.clear()
+	for pspec in WEIGHT_PAD_SPECS:
+		var pid: String = str(pspec["id"])
+		var pos: Vector3 = pspec["pos"] as Vector3
+		var col: Color = Color(str(pspec["color"]))
+		var gy: float = sample_ground_height(pos.x, pos.z)
+		var world_p := Vector3(pos.x, gy, pos.z)
+
+		var root := Node3D.new()
+		root.name = "WeightPad_%s" % pid
+		root.position = world_p
+		_world_root.add_child(root)
+
+		var socket_m := CylinderMesh.new()
+		socket_m.top_radius = 3.2
+		socket_m.bottom_radius = 3.55
+		socket_m.height = 0.16
+		var socket := MeshInstance3D.new()
+		socket.mesh = socket_m
+		socket.material_override = _make_cobble_material(Color("#1E293B"))
+		socket.position.y = 0.05
+		root.add_child(socket)
+
+		var ring_mat := StandardMaterial3D.new()
+		ring_mat.albedo_color = col
+		ring_mat.emission_enabled = true
+		ring_mat.emission = col
+		ring_mat.emission_energy_multiplier = 1.4
+		ring_mat.roughness = 0.22
+		var ring_m := TorusMesh.new()
+		ring_m.inner_radius = 2.45
+		ring_m.outer_radius = 2.95
+		var ring_mi := MeshInstance3D.new()
+		ring_mi.mesh = ring_m
+		ring_mi.material_override = ring_mat
+		ring_mi.position.y = 0.14
+		root.add_child(ring_mi)
+
+		var valid_arr: Array = pspec["valid_numbers"] as Array
+		var num_strs: Array[String] = []
+		for vn in valid_arr:
+			num_strs.append(str(vn))
+		var lbl := Label3D.new()
+		lbl.text = "%s\n[%s]" % [str(pspec["title"]), "/".join(num_strs)]
+		lbl.font_size = 44
+		lbl.outline_size = 10
+		lbl.outline_modulate = Color("#0F172A")
+		lbl.modulate = col.lightened(0.35)
+		lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		lbl.pixel_size = 0.0072
+		lbl.position.y = 2.1
+		root.add_child(lbl)
+
+		var crystal := MeshInstance3D.new()
+		var cm := BoxMesh.new()
+		cm.size = Vector3(0.65, 0.65, 0.65)
+		crystal.mesh = cm
+		crystal.material_override = ring_mat
+		crystal.position.y = 1.15
+		crystal.rotation = Vector3(0.6, 0.7, 0.5)
+		crystal.visible = false
+		root.add_child(crystal)
+
+		_weight_pads.append({
+			"id": pid,
+			"title": str(pspec["title"]),
+			"pos": world_p,
+			"valid_numbers": valid_arr,
+			"district_id": str(pspec["district_id"]),
+			"color": col,
+			"hint_prompt": str(pspec["hint_prompt"]),
+			"unlock_msg": str(pspec["unlock_msg"]),
+			"reward_xp": int(pspec["reward_xp"]),
+			"reward_stars": int(pspec["reward_stars"]),
+			"root": root,
+			"ring": ring_mi,
+			"mat": ring_mat,
+			"crystal": crystal,
+			"activated": false,
+		})
+
+
+func set_pad_activated(pad_id: String, active: bool) -> void:
+	for wp in _weight_pads:
+		if str(wp["id"]) == pad_id:
+			wp["activated"] = active
+			var mat: StandardMaterial3D = wp.get("mat") as StandardMaterial3D
+			var base_col: Color = wp.get("color", Color("#10B981")) as Color
+			if is_instance_valid(mat):
+				var target_col: Color = Color("#10B981") if active else base_col
+				mat.albedo_color = target_col
+				mat.emission = target_col
+				mat.emission_energy_multiplier = 2.6 if active else 1.4
+			var cr: MeshInstance3D = wp.get("crystal") as MeshInstance3D
+			if is_instance_valid(cr):
+				cr.visible = active
+			break
+
+
+func check_bounce_pad_at(x: float, z: float) -> float:
+	var boost_active: bool = bool(_transformed_districts.get("npc-five", false))
+	for bp in _bounce_pads:
+		var pos: Vector3 = bp["pos"] as Vector3
+		var rad: float = float(bp["radius"])
+		if Vector2(x - pos.x, z - pos.z).length() <= rad:
+			return 14.8 if boost_active else 10.8
+	return 0.0
+
+
+func apply_district_transform(district_id: String, animate: bool) -> void:
+	if _transformed_districts.has(district_id):
+		if not animate:
+			return
+	_transformed_districts[district_id] = true
+	if animate:
+		_district_anim_timers[district_id] = 1.6
+
+	match district_id:
+		"npc-four":
+			for bcfg in _bridges:
+				if str(bcfg["id"]) == "stone-four":
+					bcfg["enabled"] = true
+			if is_instance_valid(_four_bridge_root):
+				_four_bridge_root.visible = true
+				if animate:
+					_four_bridge_root.scale = Vector3(1.0, 0.05, 1.0)
+				else:
+					_four_bridge_root.scale = Vector3.ONE
+
+		"npc-seven":
+			for bcfg in _bridges:
+				if str(bcfg["id"]) == "rainbow-seven":
+					bcfg["enabled"] = true
+			if is_instance_valid(_seven_bridge_root):
+				_seven_bridge_root.visible = true
+				if animate:
+					_seven_bridge_root.scale = Vector3(1.0, 0.05, 1.0)
+				else:
+					_seven_bridge_root.scale = Vector3.ONE
+
+		"npc-ten":
+			if is_instance_valid(_ten_flames_root):
+				_ten_flames_root.visible = true
+			if is_instance_valid(_ten_launch_ring):
+				_ten_launch_ring.visible = true
+			if is_instance_valid(_ten_rocket_vessel) and not animate:
+				_ten_rocket_vessel.position.y = 2.8
+
+		"npc-five":
+			if is_instance_valid(_five_spotlights_root):
+				_five_spotlights_root.visible = true
+			for bp in _bounce_pads:
+				var mat: StandardMaterial3D = bp.get("mat") as StandardMaterial3D
+				if is_instance_valid(mat):
+					mat.emission_energy_multiplier = 2.8
+
+		"npc-three":
+			if is_instance_valid(_three_banners_root):
+				_three_banners_root.visible = true
+
+		"npc-twelve":
+			if is_instance_valid(_twelve_blooms_root):
+				_twelve_blooms_root.visible = true
+
+
+func _build_living_details() -> void:
+	# 1. MultiMesh swaying grass tufts (210 blades)
+	var tuft_mesh := BoxMesh.new()
+	tuft_mesh.size = Vector3(0.14, 0.42, 0.06)
+	var grass_sh := Shader.new()
+	grass_sh.code = """
+shader_type spatial;
+render_mode cull_disabled;
+
+void vertex() {
+	vec3 wp = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	float h_factor = clamp((VERTEX.y + 0.21) / 0.42, 0.0, 1.0);
+	VERTEX.x += sin(TIME * 2.4 + wp.x * 0.45 + wp.z * 0.35) * 0.14 * h_factor;
+}
+
+void fragment() {
+	ALBEDO = vec3(0.28, 0.74, 0.32);
+	ROUGHNESS = 0.72;
+}
+"""
+	var grass_mat := ShaderMaterial.new()
+	grass_mat.shader = grass_sh
+
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = tuft_mesh
+	var grass_pts: Array[Transform3D] = []
+	for gi in range(360):
+		if grass_pts.size() >= 210:
+			break
+		var ang: float = float(gi) * 2.39996 + 0.41
+		var rad: float = 17.5 + fmod(float(gi) * 13.7, 66.0)
+		var gx: float = cos(ang) * rad
+		var gz: float = sin(ang) * rad
+		if not _is_spot_clear_for_prop(gx, gz, 2.2):
+			continue
+		if float(_brook_sample(gx, gz)["dist"]) < 4.2:
+			continue
+		var gy: float = sample_ground_height(gx, gz)
+		if gy < 0.0:
+			continue
+		var sc_y: float = 0.8 + fmod(float(gi) * 0.29, 0.7)
+		var b := Basis(Vector3.UP, fmod(float(gi) * 1.1, TAU)).scaled(Vector3(1.0, sc_y, 1.0))
+		grass_pts.append(Transform3D(b, Vector3(gx, gy + 0.18 * sc_y, gz)))
+	mm.instance_count = grass_pts.size()
+	for i in range(grass_pts.size()):
+		mm.set_instance_transform(i, grass_pts[i])
+
+	var mmi := MultiMeshInstance3D.new()
+	mmi.name = "SwayingGrassTufts"
+	mmi.multimesh = mm
+	mmi.material_override = grass_mat
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_world_root.add_child(mmi)
+
+	# 2. 12 Fluttering Butterflies
+	var bf_colors: Array[Color] = [Color("#FACC15"), Color("#38BDF8"), Color("#EC407A"), Color("#FB8C00"), Color("#AB47BC")]
+	var wing_m := BoxMesh.new()
+	wing_m.size = Vector3(0.24, 0.03, 0.18)
+	for bi in range(12):
+		var b_ang: float = float(bi) * TAU / 12.0
+		var b_rad: float = 20.0 + float(bi % 4) * 12.0
+		var b_anc := Vector2(cos(b_ang) * b_rad, sin(b_ang) * b_rad)
+		var b_col: Color = bf_colors[bi % bf_colors.size()]
+		var b_mat := StandardMaterial3D.new()
+		b_mat.albedo_color = b_col
+		b_mat.emission_enabled = true
+		b_mat.emission = b_col
+		b_mat.emission_energy_multiplier = 0.65
+		var b_root := Node3D.new()
+		b_root.name = "Butterfly_%d" % bi
+		_world_root.add_child(b_root)
+		var l_wing := MeshInstance3D.new()
+		l_wing.mesh = wing_m
+		l_wing.material_override = b_mat
+		l_wing.position.x = -0.12
+		b_root.add_child(l_wing)
+		var r_wing := MeshInstance3D.new()
+		r_wing.mesh = wing_m
+		r_wing.material_override = b_mat
+		r_wing.position.x = 0.12
+		b_root.add_child(r_wing)
+		_butterflies.append({
+			"root": b_root,
+			"l_wing": l_wing,
+			"r_wing": r_wing,
+			"anchor": b_anc,
+			"phase": float(bi) * 0.85,
+		})
+
+	# 3. Drifting Cloud Shadows across the island
+	var sh_mat := StandardMaterial3D.new()
+	sh_mat.albedo_color = Color(0.06, 0.16, 0.30, 0.14)
+	sh_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	sh_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var sh_m := CylinderMesh.new()
+	sh_m.top_radius = 7.5
+	sh_m.bottom_radius = 7.5
+	sh_m.height = 0.04
+	for ci in range(7):
+		var csh := MeshInstance3D.new()
+		csh.name = "CloudShadow_%d" % ci
+		csh.mesh = sh_m
+		csh.material_override = sh_mat
+		csh.scale = Vector3(1.25, 1.0, 0.85)
+		csh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_world_root.add_child(csh)
+		_cloud_shadows.append({
+			"node": csh,
+			"base_z": -62.0 + float(ci) * 20.0,
+			"speed": 2.6 + float(ci % 3) * 0.6,
+			"phase": float(ci) * 27.0,
+		})
+
+	# 4. Soft Puddles & Flower Decals near Sparkle Brook & Meadow
+	var puddle_mat := StandardMaterial3D.new()
+	puddle_mat.albedo_color = Color(0.18, 0.68, 0.88, 0.56)
+	puddle_mat.roughness = 0.04
+	puddle_mat.metallic = 0.25
+	puddle_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	var puddle_spots: Array[Vector2] = [
+		Vector2(-24.0, -70.0), Vector2(-6.0, -29.0), Vector2(21.0, -6.0),
+		Vector2(44.0, 17.0), Vector2(58.0, 29.0),
+	]
+	for ps in puddle_spots:
+		var pd := MeshInstance3D.new()
+		var pm := CylinderMesh.new()
+		pm.top_radius = 1.65
+		pm.bottom_radius = 1.85
+		pm.height = 0.03
+		pd.mesh = pm
+		pd.material_override = puddle_mat
+		pd.position = Vector3(ps.x, sample_ground_height(ps.x, ps.y) + 0.025, ps.y)
+		pd.scale = Vector3(1.3, 1.0, 0.85)
+		pd.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_world_root.add_child(pd)
 
 
 func _build_trees() -> void:
@@ -1400,6 +2603,7 @@ func _build_golden_blobs() -> void:
 
 		blobs.append({
 			"id": i,
+			"blob_id": "blob-%d" % i,
 			"node": node,
 			"base_pos": base_p,
 			"collected": false,
@@ -1417,6 +2621,14 @@ func collect_blob(idx: int) -> void:
 		bn.visible = false
 
 
+func mark_blob_collected_by_id(blob_id: String) -> void:
+	for i in range(blobs.size()):
+		var b: Dictionary = blobs[i]
+		if str(b.get("blob_id", "")) == blob_id or str(b.get("id", -1)) == blob_id:
+			collect_blob(i)
+			return
+
+
 func _build_wandering_ones() -> void:
 	var anchors: Array[Vector2] = [
 		Vector2(-16.0, 22.0),
@@ -1426,21 +2638,190 @@ func _build_wandering_ones() -> void:
 		Vector2(-14.0, 54.0),
 		Vector2(16.0, 46.0),
 	]
+	var buddy_nums: Array[int] = [1, 2, 1, 3, 1, 2]
 	for i in range(anchors.size()):
 		var anc: Vector2 = anchors[i]
-		var nb := NumberblockBuilder.new(1, 0.42)
-		nb.name = "FriendlyOne_%d" % i
-		var gy: float = sample_ground_height(anc.x, anc.y)
-		nb.position = Vector3(anc.x, gy, anc.y)
-		nb.set_anim_state("walk")
-		_world_root.add_child(nb)
-		buddies.append({
-			"node": nb,
-			"anchor": anc,
-			"radius": 4.2 + float(i % 3) * 1.1,
-			"speed": 0.45 + float(i % 2) * 0.14,
-			"phase": float(i) * 1.05,
-		})
+		var num_id: int = buddy_nums[i % buddy_nums.size()]
+		_create_buddy_entry(num_id, anc, Vector3.ZERO, false, 0.0, i)
+
+
+func _create_buddy_entry(num_id: int, anc: Vector2, vel: Vector3, is_split: bool, cooldown: float, idx_seed: int) -> void:
+	var cid: int = clampi(num_id, 1, 3)
+	var nb := NumberblockBuilder.new(cid, 0.42)
+	nb.name = "CombineBuddy_%d_%d" % [cid, idx_seed]
+	var gy: float = sample_ground_height(anc.x, anc.y)
+	nb.position = Vector3(anc.x, gy, anc.y)
+	nb.set_anim_state("hop" if is_split else "walk")
+	_world_root.add_child(nb)
+
+	var pip := Label3D.new()
+	pip.text = "+%d" % cid
+	pip.font_size = 48
+	pip.outline_size = 10
+	pip.outline_modulate = Color("#0F172A")
+	pip.modulate = Color("#FDE047")
+	pip.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	pip.pixel_size = 0.0068
+	pip.position = Vector3(0.0, nb.total_height + 0.72, 0.0)
+	nb.add_child(pip)
+
+	buddies.append({
+		"number_id": cid,
+		"node": nb,
+		"label": pip,
+		"anchor": anc,
+		"radius": 3.2 if is_split else (4.2 + float(idx_seed % 3) * 1.1),
+		"speed": 0.45 + float(idx_seed % 2) * 0.14,
+		"phase": float(idx_seed) * 1.05,
+		"cooldown": cooldown,
+		"vel": vel,
+		"is_split": is_split,
+	})
+
+
+func spawn_split_buddy(num_id: int, pos: Vector3, launch_dir: Vector3) -> void:
+	if not is_instance_valid(_world_root):
+		return
+	var dir_xz := Vector3(launch_dir.x, 0.0, launch_dir.z)
+	if dir_xz.length_squared() < 0.01:
+		dir_xz = Vector3(1.0, 0.0, 0.0)
+	else:
+		dir_xz = dir_xz.normalized()
+	var vel := Vector3(dir_xz.x * 5.2, 6.2, dir_xz.z * 5.2)
+	_create_buddy_entry(clampi(num_id, 1, 3), Vector2(pos.x, pos.z), vel, true, 1.15, buddies.size() + 10)
+	var last_b: Dictionary = buddies[buddies.size() - 1]
+	var bn: NumberblockBuilder = last_b["node"] as NumberblockBuilder
+	if is_instance_valid(bn):
+		bn.position = pos + Vector3(0.0, 0.35, 0.0)
+
+
+func consume_buddy(idx: int) -> Dictionary:
+	if idx < 0 or idx >= buddies.size():
+		return {}
+	var b: Dictionary = buddies[idx]
+	if float(b.get("cooldown", 0.0)) > 0.0:
+		return {}
+	var num_id: int = int(b.get("number_id", 1))
+	var bn: Node3D = b.get("node") as Node3D
+	var bpos: Vector3 = bn.position if is_instance_valid(bn) else Vector3.ZERO
+	if is_instance_valid(bn):
+		bn.queue_free()
+	buddies.remove_at(idx)
+	return {"number_id": num_id, "pos": bpos}
+
+
+# ---------------------------------------------------------------------------
+# Floating 3D Dialogue Blocks
+# ---------------------------------------------------------------------------
+
+func show_dialogue_blocks(center_pos: Vector3, puzzle: Dictionary) -> void:
+	clear_dialogue_blocks()
+	if not is_instance_valid(_world_root):
+		return
+	_dialogue_center = center_pos
+	_dialogue_blocks_root = Node3D.new()
+	_dialogue_blocks_root.name = "DialogueBlocksRoot"
+	_dialogue_blocks_root.position = center_pos + Vector3(0.0, 1.95, 0.0)
+	_world_root.add_child(_dialogue_blocks_root)
+
+	var vkind: String = str(puzzle.get("visual_kind", "combine"))
+	var lnum: int = int(puzzle.get("left_num", 4))
+	var rnum: int = int(puzzle.get("right_num", 1))
+	var tot: int = int(puzzle.get("total_num", 5))
+	var rows_v: int = maxi(1, int(puzzle.get("rows", 2)))
+	var cols_v: int = maxi(1, int(puzzle.get("cols", 2)))
+
+	var items: Array[Dictionary] = []
+	match vkind:
+		"array-grid":
+			var c_cnt: int = mini(cols_v, 6)
+			var r_cnt: int = mini(rows_v, 5)
+			for ry in range(r_cnt):
+				for cx in range(c_cnt):
+					var px: float = (float(cx) - float(c_cnt - 1) * 0.5) * 0.34
+					var py: float = (float(ry) - float(r_cnt - 1) * 0.5) * 0.34
+					items.append({"pos": Vector3(px, py, 0.0), "col": Color("#FB8C00"), "sz": 0.28})
+		"ten-frame":
+			var frame_col: Color = Color("#29B6F6")
+			for i in range(10):
+				var cx: int = i % 5
+				var cy: int = 1 - (i / 5)
+				var px: float = (float(cx) - 2.0) * 0.36
+				var py: float = (float(cy) - 0.5) * 0.36
+				var filled: bool = i < lnum
+				items.append({"pos": Vector3(px, py, 0.0), "col": frame_col if filled else Color("#E2E8F0"), "sz": 0.28})
+		"fair-share":
+			var grps: int = clampi(rnum, 2, 5)
+			var per_g: int = clampi(int(puzzle.get("correct_choice", 2)), 1, 5)
+			for g in range(grps):
+				var gx: float = (float(g) - float(grps - 1) * 0.5) * 0.62
+				for k in range(per_g):
+					items.append({"pos": Vector3(gx, float(k) * 0.28 - 0.35, 0.0), "col": Color("#7E57C2"), "sz": 0.24})
+		_:
+			var show_l: int = clampi(lnum, 1, 10)
+			for i in range(show_l):
+				var cx: float = -0.85 + float(i % 2) * 0.28 if show_l > 5 else -0.65
+				var cy: float = float(i / 2 if show_l > 5 else i) * 0.28 - 0.35
+				items.append({"pos": Vector3(cx, cy, 0.0), "col": Color("#43A047"), "sz": 0.24})
+			var show_r: int = clampi(rnum, 0, 10)
+			for j in range(show_r):
+				var rx: float = 0.65 + float(j % 2) * 0.28 if show_r > 5 else 0.65
+				var ry: float = float(j / 2 if show_r > 5 else j) * 0.28 - 0.35
+				items.append({"pos": Vector3(rx, ry, 0.0), "col": Color("#FACC15"), "sz": 0.24})
+
+	for idx in range(items.size()):
+		var it: Dictionary = items[idx]
+		var sz: float = float(it["sz"])
+		var col: Color = it["col"] as Color
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = col
+		mat.emission_enabled = true
+		mat.emission = col
+		mat.emission_energy_multiplier = 0.45
+		mat.roughness = 0.22
+		mat.clearcoat_enabled = true
+		mat.clearcoat = 0.7
+		var cube := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(sz, sz, sz)
+		cube.mesh = bm
+		cube.material_override = mat
+		cube.position = it["pos"] as Vector3
+		cube.set_meta("base_pos", cube.position)
+		cube.set_meta("base_col", col)
+		cube.set_meta("mat", mat)
+		_dialogue_blocks_root.add_child(cube)
+		_dialogue_block_items.append(cube)
+
+
+func clear_dialogue_blocks() -> void:
+	_dialogue_block_items.clear()
+	_dialogue_highlight_idx = -1
+	if is_instance_valid(_dialogue_blocks_root):
+		_dialogue_blocks_root.queue_free()
+		_dialogue_blocks_root = null
+
+
+func highlight_dialogue_block(step_idx: int) -> void:
+	_dialogue_highlight_idx = step_idx
+	for i in range(_dialogue_block_items.size()):
+		var item: Node3D = _dialogue_block_items[i]
+		if not is_instance_valid(item):
+			continue
+		var mat: StandardMaterial3D = item.get_meta("mat") as StandardMaterial3D
+		var base_col: Color = item.get_meta("base_col") as Color
+		if i == step_idx:
+			item.scale = Vector3.ONE * 1.32
+			if is_instance_valid(mat):
+				mat.albedo_color = Color("#FEF08A")
+				mat.emission = Color("#FACC15")
+				mat.emission_energy_multiplier = 2.2
+		else:
+			item.scale = Vector3.ONE
+			if is_instance_valid(mat):
+				mat.albedo_color = base_col
+				mat.emission = base_col
+				mat.emission_energy_multiplier = 0.45
 
 
 # ---------------------------------------------------------------------------
@@ -1468,6 +2849,96 @@ func update_world(
 		_morph_star.rotation.y = elapsed * 1.6
 		_morph_star.position.y = 2.35 + sin(elapsed * 2.4) * 0.18
 
+	# Rotating Dice Sculpture & Musical Bounce Pads
+	if is_instance_valid(_dice_sculpture_die):
+		_dice_sculpture_die.rotation.y = elapsed * 0.85
+	for bp in _bounce_pads:
+		var ring: MeshInstance3D = bp.get("ring") as MeshInstance3D
+		var ph: float = float(bp.get("phase", 0.0))
+		if is_instance_valid(ring):
+			ring.position.y = 0.30 + sin(elapsed * 3.5 + ph) * 0.06
+
+	# Weight Pads gentle crystal spin
+	for wp in _weight_pads:
+		var cr: MeshInstance3D = wp.get("crystal") as MeshInstance3D
+		if is_instance_valid(cr) and cr.visible:
+			cr.rotation.y = elapsed * 2.1
+			cr.position.y = 1.2 + sin(elapsed * 2.8) * 0.14
+
+	# District transform animations
+	for did in _district_anim_timers.keys().duplicate():
+		var t_rem: float = float(_district_anim_timers[did]) - dt
+		if t_rem <= 0.0:
+			_district_anim_timers.erase(did)
+		else:
+			_district_anim_timers[did] = t_rem
+		var prog: float = 1.0 - clampf(t_rem / 1.6, 0.0, 1.0)
+		if did == "npc-four" and is_instance_valid(_four_bridge_root):
+			_four_bridge_root.scale.y = lerpf(0.05, 1.0, prog)
+		elif did == "npc-seven" and is_instance_valid(_seven_bridge_root):
+			_seven_bridge_root.scale.y = lerpf(0.05, 1.0, prog)
+		elif did == "npc-ten" and is_instance_valid(_ten_rocket_vessel):
+			_ten_rocket_vessel.position.y = sin(prog * PI) * 4.2 + prog * 2.4
+			if is_instance_valid(_ten_launch_ring):
+				var sc_r: float = 1.0 + prog * 1.2
+				_ten_launch_ring.scale = Vector3(sc_r, 1.0, sc_r)
+
+	if bool(_transformed_districts.get("npc-ten", false)) and not _district_anim_timers.has("npc-ten"):
+		if is_instance_valid(_ten_rocket_vessel):
+			_ten_rocket_vessel.position.y = 2.4 + sin(elapsed * 2.2) * 0.35
+	if bool(_transformed_districts.get("npc-three", false)):
+		for ri in range(_three_rings.size()):
+			var jr: Node3D = _three_rings[ri]
+			if is_instance_valid(jr):
+				var ang: float = elapsed * 1.8 + float(ri) * TAU / 3.0
+				jr.position = Vector3(cos(ang) * 4.2, 6.2 + sin(elapsed * 3.0 + float(ri)) * 0.55, sin(ang) * 4.2)
+				jr.rotation.y = elapsed * 2.5
+	if bool(_transformed_districts.get("npc-twelve", false)):
+		for bi in range(_twelve_blooms.size()):
+			var bl: Node3D = _twelve_blooms[bi]
+			if is_instance_valid(bl):
+				var sc_b: float = 1.0 + sin(elapsed * 2.6 + float(bi) * 0.7) * 0.08
+				bl.scale = Vector3.ONE * sc_b
+
+	# Butterflies & Drifting Cloud Shadows
+	for bf in _butterflies:
+		var br: Node3D = bf["root"] as Node3D
+		if not is_instance_valid(br):
+			continue
+		var anc: Vector2 = bf["anchor"] as Vector2
+		var ph: float = float(bf["phase"])
+		var bx: float = anc.x + sin(elapsed * 0.8 + ph) * 3.2
+		var bz: float = anc.y + cos(elapsed * 0.65 + ph) * 3.2
+		var by: float = sample_ground_height(bx, bz) + 1.35 + sin(elapsed * 3.1 + ph) * 0.38
+		br.position = Vector3(bx, by, bz)
+		br.rotation.y = elapsed * 0.8 + ph
+		var flap: float = sin(elapsed * 16.0 + ph) * 0.65
+		var lw: MeshInstance3D = bf["l_wing"] as MeshInstance3D
+		var rw: MeshInstance3D = bf["r_wing"] as MeshInstance3D
+		if is_instance_valid(lw):
+			lw.rotation.z = flap
+		if is_instance_valid(rw):
+			rw.rotation.z = -flap
+
+	for cs in _cloud_shadows:
+		var cnode: MeshInstance3D = cs["node"] as MeshInstance3D
+		if not is_instance_valid(cnode):
+			continue
+		var cx: float = fmod(elapsed * float(cs["speed"]) + float(cs["phase"]) + 90.0, 180.0) - 90.0
+		var cz: float = float(cs["base_z"]) + sin(elapsed * 0.18 + float(cs["phase"])) * 6.0
+		cnode.position = Vector3(cx, sample_ground_height(cx, cz) + 0.06, cz)
+
+	# Floating 3D Dialogue Blocks
+	if is_instance_valid(_dialogue_blocks_root):
+		_dialogue_blocks_root.position.y = _dialogue_center.y + 1.95 + sin(elapsed * 2.4) * 0.10
+		_dialogue_blocks_root.rotation.y = sin(elapsed * 0.9) * 0.25
+		for i in range(_dialogue_block_items.size()):
+			var item: Node3D = _dialogue_block_items[i]
+			if is_instance_valid(item):
+				var bp: Vector3 = item.get_meta("base_pos") as Vector3
+				var extra_y: float = 0.14 if i == _dialogue_highlight_idx else 0.0
+				item.position = bp + Vector3(0.0, sin(elapsed * 3.2 + float(i) * 0.5) * 0.04 + extra_y, 0.0)
+
 	# 8 NPCs: look-at player when close, friendly wave, beacon spin + color update
 	for entry in npcs:
 		var nid: String = str(entry["id"])
@@ -1491,6 +2962,11 @@ func update_world(
 			elif is_befriended:
 				mode = "happy"
 			nb.set_anim_state(mode)
+			if dist < 12.0 and is_instance_valid(root):
+				var to_p: float = atan2(player_pos.x - np.x, player_pos.z - np.z)
+				nb.set_look_yaw(angle_difference(root.rotation.y, to_p))
+			else:
+				nb.set_look_yaw(0.0)
 			nb.update_anim(dt, 0.45 if mode == "wave" else 0.0, 0.0)
 
 		if is_instance_valid(beacon):
@@ -1531,11 +3007,30 @@ func update_world(
 			bn.rotation.y = elapsed * 2.4 + ph
 			bn.position.y = bp.y + sin(elapsed * 3.0 + ph) * 0.16
 
-	# 6 Friendly wandering Numberblock 1 buddies
+	# Combine Buddies (+1/+2/+3) & launched Split Buddies
 	for f_entry in buddies:
 		var fn: NumberblockBuilder = f_entry["node"] as NumberblockBuilder
 		if not is_instance_valid(fn):
 			continue
+		var cd: float = float(f_entry.get("cooldown", 0.0))
+		if cd > 0.0:
+			f_entry["cooldown"] = maxf(0.0, cd - dt)
+		if bool(f_entry.get("is_split", false)):
+			var vel: Vector3 = f_entry["vel"] as Vector3
+			vel.y -= 18.0 * dt
+			fn.position += vel * dt
+			var gy_s: float = sample_ground_height(fn.position.x, fn.position.z)
+			if fn.position.y <= gy_s:
+				fn.position.y = gy_s
+				f_entry["is_split"] = false
+				f_entry["anchor"] = Vector2(fn.position.x, fn.position.z)
+				f_entry["vel"] = Vector3.ZERO
+			else:
+				f_entry["vel"] = vel
+			fn.set_anim_state("hop")
+			fn.update_anim(dt, 0.85, 0.0)
+			continue
+
 		var anc: Vector2 = f_entry["anchor"] as Vector2
 		var rad: float = float(f_entry["radius"])
 		var spd: float = float(f_entry["speed"])
@@ -1547,6 +3042,7 @@ func update_world(
 		if dist_p < 5.8:
 			fn.set_anim_state("wave")
 			fn.rotation.y = lerp_angle(fn.rotation.y, atan2(player_pos.x - nx, player_pos.z - nz), clampf(dt * 8.0, 0.0, 1.0))
+			fn.set_look_yaw(0.0)
 			fn.update_anim(dt, 0.25, 0.0)
 		else:
 			fn.set_anim_state("walk")
@@ -1554,6 +3050,7 @@ func update_world(
 			var vx: float = -sin(ang) * rad * spd
 			var vz: float = cos(ang) * rad * spd
 			fn.rotation.y = lerp_angle(fn.rotation.y, atan2(vx, vz), clampf(dt * 8.0, 0.0, 1.0))
+			fn.set_look_yaw(0.0)
 			fn.update_anim(dt, 0.65, 0.0)
 
 
@@ -1578,9 +3075,19 @@ func get_minimap_snapshot(befriended: Dictionary, opened_chests: Dictionary) -> 
 			"pos": Vector2(cp.x, cp.z),
 			"done": bool(opened_chests.get(cid, false)),
 		})
+	var pad_markers: Array[Dictionary] = []
+	for wp in _weight_pads:
+		var wpos: Vector3 = wp["pos"] as Vector3
+		pad_markers.append({
+			"id": str(wp["id"]),
+			"pos": Vector2(wpos.x, wpos.z),
+			"color": wp["color"] as Color,
+			"done": bool(wp.get("activated", false)),
+		})
 	return {
 		"npcs": npc_markers,
 		"chests": chest_markers,
+		"pads": pad_markers,
 		"fountain": Vector2(FOUNTAIN_POS.x, FOUNTAIN_POS.z),
 		"morph_pad": Vector2(MORPH_PAD_POS.x, MORPH_PAD_POS.z),
 	}
@@ -1616,6 +3123,9 @@ func _make_puzzle(
 	skill_tag: String,
 	pattern_seq: Array[int] = []
 ) -> Dictionary:
+	var s_key: String = _infer_skill_key(vis_kind, skill_tag)
+	var i_mode: String = _infer_interactive_mode(vis_kind)
+	var m_target: int = _infer_manipulative_target(vis_kind, correct, tot_num)
 	return {
 		"id": p_id,
 		"title": title,
@@ -1640,8 +3150,65 @@ func _make_puzzle(
 		"correct_choice": correct,
 		"education_level": edu_lvl,
 		"skill_tag": skill_tag,
+		"skill_key": s_key,
+		"interactive_mode": i_mode,
+		"manipulative_target": m_target,
 		"pattern_seq": pattern_seq,
 	}
+
+
+func _infer_skill_key(vis_kind: String, skill_tag: String) -> String:
+	var low: String = skill_tag.to_lower()
+	if vis_kind == "dice-dots" or low.contains("subitiz"):
+		return "subitizing"
+	if vis_kind == "ten-frame" or vis_kind == "number-bond" or low.contains("bond") or low.contains("ten-frame") or low.contains("making 10"):
+		return "bonds-to-10"
+	if vis_kind == "sequence" or low.contains("pattern") or low.contains("skip") or low.contains("sequence"):
+		return "patterns"
+	if vis_kind == "array-grid" or low.contains("array") or low.contains("multiplic") or low.contains("factor"):
+		return "multiplication-arrays"
+	if vis_kind == "fair-share" or low.contains("division") or low.contains("share") or low.contains("halv"):
+		return "division-fair-share"
+	if vis_kind == "place-value" or low.contains("place"):
+		return "place-value"
+	if vis_kind in ["combine", "take-away"] or low.contains("add") or low.contains("subtract"):
+		return "add-sub"
+	return "counting"
+
+
+func _infer_interactive_mode(vis_kind: String) -> String:
+	match vis_kind:
+		"ten-frame", "number-bond":
+			return "tap-fill"
+		"fair-share":
+			return "fair-share-deal"
+		"array-grid":
+			return "array-reshape"
+		_:
+			return "choice"
+
+
+func _infer_manipulative_target(vis_kind: String, correct: int, tot_num: int) -> int:
+	if vis_kind == "array-grid":
+		return maxi(1, tot_num)
+	return maxi(1, correct)
+
+
+func pick_adaptive_npc_puzzle(npc_id: String, edu_level: String, weakest_skill: String) -> Dictionary:
+	var base_p: Dictionary = get_npc_puzzle(npc_id, edu_level)
+	if weakest_skill.is_empty() or str(base_p.get("skill_key", "")) == weakest_skill:
+		return base_p
+	for spec in NPC_SPECS:
+		var cand_id: String = str(spec["id"])
+		var cand_p: Dictionary = get_npc_puzzle(cand_id, edu_level)
+		if str(cand_p.get("skill_key", "")) == weakest_skill:
+			var adapted: Dictionary = cand_p.duplicate(true)
+			adapted["npc_id"] = npc_id
+			adapted["speaker_number"] = int(base_p.get("speaker_number", 4))
+			adapted["speaker_name"] = str(base_p.get("speaker_name", "Friend"))
+			adapted["greeting"] = "Let's practice %s together!" % str(cand_p.get("skill_tag", "math"))
+			return adapted
+	return base_p
 
 
 func get_npc_puzzle(npc_id: String, edu_level: String) -> Dictionary:

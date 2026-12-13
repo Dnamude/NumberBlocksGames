@@ -422,6 +422,117 @@ function createWalkSvg(className?: string): SVGSVGElement {
   return svg;
 }
 
+function createSplitSvg(className?: string): SVGSVGElement {
+  const svg = svgEl('svg', {
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    'aria-hidden': 'true',
+    ...(className ? { class: className } : {}),
+  });
+  svg.append(
+    svgEl('rect', {
+      x: '3',
+      y: '6.5',
+      width: '7',
+      height: '11',
+      rx: '2',
+      fill: '#FFB300',
+      stroke: 'currentColor',
+      'stroke-width': '1.8',
+    }),
+    svgEl('rect', {
+      x: '14',
+      y: '6.5',
+      width: '7',
+      height: '11',
+      rx: '2',
+      fill: '#29B6F6',
+      stroke: 'currentColor',
+      'stroke-width': '1.8',
+    }),
+    svgEl('path', {
+      d: 'M12 3.5v17',
+      stroke: '#E53935',
+      'stroke-width': '2',
+      'stroke-linecap': 'round',
+      'stroke-dasharray': '2.5 2.5',
+    })
+  );
+  return svg;
+}
+
+function createReshapeSvg(className?: string): SVGSVGElement {
+  const svg = svgEl('svg', {
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    'aria-hidden': 'true',
+    ...(className ? { class: className } : {}),
+  });
+  svg.append(
+    svgEl('rect', { x: '3.5', y: '4', width: '7', height: '7', rx: '1.8', fill: '#AB47BC', stroke: 'currentColor', 'stroke-width': '1.6' }),
+    svgEl('rect', { x: '13.5', y: '4', width: '7', height: '7', rx: '1.8', fill: '#FB8C00', stroke: 'currentColor', 'stroke-width': '1.6' }),
+    svgEl('rect', { x: '3.5', y: '13', width: '7', height: '7', rx: '1.8', fill: '#43A047', stroke: 'currentColor', 'stroke-width': '1.6' }),
+    svgEl('rect', { x: '13.5', y: '13', width: '7', height: '7', rx: '1.8', fill: '#29B6F6', stroke: 'currentColor', 'stroke-width': '1.6' })
+  );
+  return svg;
+}
+
+function createSpeakerSvg(className?: string): SVGSVGElement {
+  const svg = svgEl('svg', {
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    'aria-hidden': 'true',
+    ...(className ? { class: className } : {}),
+  });
+  svg.append(
+    svgEl('path', {
+      d: 'M4.5 9.5h4l5-4v13l-5-4h-4v-5Z',
+      fill: 'currentColor',
+      stroke: 'currentColor',
+      'stroke-width': '1.6',
+      'stroke-linejoin': 'round',
+    }),
+    svgEl('path', {
+      d: 'M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12',
+      stroke: 'currentColor',
+      'stroke-width': '2.1',
+      'stroke-linecap': 'round',
+    })
+  );
+  return svg;
+}
+
+function getFactorLayoutsForNumber(
+  n: number,
+  preferCols?: number,
+  preferRows?: number
+): Array<{ cols: number; rows: number }> {
+  const target = Math.max(1, Math.min(20, Math.round(n)));
+  const nonTrivial: Array<{ cols: number; rows: number }> = [];
+  const all: Array<{ cols: number; rows: number }> = [];
+
+  for (let cols = 1; cols <= target; cols += 1) {
+    if (target % cols !== 0) continue;
+    const rows = target / cols;
+    all.push({ cols, rows });
+    if (cols >= 2 && rows >= 2) {
+      nonTrivial.push({ cols, rows });
+    }
+  }
+
+  const chosen = nonTrivial.length >= 2 ? nonTrivial : all;
+  if (
+    preferCols &&
+    preferRows &&
+    preferCols * preferRows === target &&
+    !chosen.some((l) => l.cols === preferCols && l.rows === preferRows)
+  ) {
+    chosen.push({ cols: preferCols, rows: preferRows });
+    chosen.sort((a, b) => a.cols - b.cols);
+  }
+  return chosen;
+}
+
 function createPromptActionSvg(kind: ExplorePromptAction['kind']): SVGSVGElement {
   switch (kind) {
     case 'hop-in':
@@ -431,6 +542,10 @@ function createPromptActionSvg(kind: ExplorePromptAction['kind']): SVGSVGElement
       return createChestSvg('nb-explore-prompt-svg');
     case 'morph-pad':
       return createGaragePickSvg();
+    case 'weight-pad':
+      return createReshapeSvg('nb-explore-prompt-svg');
+    case 'combine-buddy':
+      return createSplitSvg('nb-explore-prompt-svg');
     case 'talk-npc':
     case 'fountain':
     case 'ramp':
@@ -462,6 +577,8 @@ export class ExploreUI {
   private statQuestsEl!: HTMLElement;
   private statChestsEl!: HTMLElement;
   private statBlobsEl!: HTMLElement;
+  private statPadsEl!: HTMLElement;
+  private statDistrictsEl!: HTMLElement;
   private biomeTextEl!: HTMLElement;
 
   // Top-Right Minimap, Edu Level Toggle & Utility Buttons
@@ -471,12 +588,14 @@ export class ExploreUI {
   private minimapCtx: CanvasRenderingContext2D | null = null;
   private minimapSizePx = 124;
 
-  // Floating Quest Reward Toast
+  // Floating Quest Reward Toast & Weight Pad Feedback
   private toastEl!: HTMLElement;
   private toastTitleEl!: HTMLElement;
   private toastSubtitleEl!: HTMLElement;
   private toastRewardsEl!: HTMLElement;
   private lastToastId = '';
+  private padFeedbackEl!: HTMLElement;
+  private lastPadFeedback = '';
 
   // Bottom Proximity Action Pill, Quick Dock & Virtual Thumbstick
   private promptBtn!: HTMLButtonElement;
@@ -489,6 +608,9 @@ export class ExploreUI {
   private vehicleActionEl!: HTMLElement;
   private summonBtn!: HTMLButtonElement;
   private summonDistEl!: HTMLElement;
+  private splitBtn!: HTMLButtonElement;
+  private reshapeBtn!: HTMLButtonElement;
+  private reshapeStateEl!: HTMLElement;
   private kbdHintEl!: HTMLElement;
 
   // Touch Thumbstick & Hop Button
@@ -498,7 +620,7 @@ export class ExploreUI {
   private stickPointerId: number | null = null;
   private readonly hopPointers = new Set<number>();
 
-  // Interactive Math RPG Dialogue & Puzzle Modal
+  // Interactive Math RPG Lower-Third Dialogue & Puzzle Dock
   private puzzleBackdrop!: HTMLElement;
   private puzzleCard!: HTMLElement;
   private puzzleSpeakerBadge!: HTMLElement;
@@ -507,10 +629,13 @@ export class ExploreUI {
   private puzzleSpeakerNameEl!: HTMLElement;
   private puzzleSpeakerRoleEl!: HTMLElement;
   private puzzleSkillTagEl!: HTMLElement;
+  private puzzleSpeakBtn!: HTMLButtonElement;
   private puzzleEduButtons = new Map<EducationLevel, HTMLButtonElement>();
   private puzzleGreetingEl!: HTMLElement;
   private puzzlePromptEl!: HTMLElement;
   private puzzleVisualStageEl!: HTMLElement;
+  private puzzleCountAlongBtn!: HTMLButtonElement;
+  private puzzleCountAlongPill!: HTMLElement;
   private puzzleFeedbackEl!: HTMLElement;
   private puzzleCelebBannerEl!: HTMLElement;
   private puzzleCelebTextEl!: HTMLElement;
@@ -518,6 +643,9 @@ export class ExploreUI {
   private puzzleChoicesEl!: HTMLElement;
   private puzzleChoiceBtns: HTMLButtonElement[] = [];
   private puzzleKeepExploringBtn!: HTMLButtonElement;
+  private currentSpeakerId: NumberblockId = 4;
+  private wrongChoicesForPuzzle = new Set<number>();
+  private manipulativeControls: HTMLButtonElement[] = [];
   private renderedPuzzleSignature = '';
   private renderedPuzzleSolved: boolean | null = null;
   private renderedPuzzleFeedback: string | null = null;
@@ -527,6 +655,8 @@ export class ExploreUI {
   private morphCurrentBadgeEl!: HTMLElement;
   private morphGridEl!: HTMLElement;
   private morphTileButtons = new Map<NumberblockId, HTMLButtonElement>();
+  private morphLayoutsSectionEl!: HTMLElement;
+  private morphLayoutsRowEl!: HTMLElement;
 
   // Pause Quick Overlay
   private pauseBackdrop!: HTMLElement;
@@ -603,11 +733,27 @@ export class ExploreUI {
     this.statBlobsEl = el('span', undefined, '0/24');
     blobChip.append(blobDot, this.statBlobsEl);
 
+    const padsChip = el('span', 'nb-explore-stat-chip is-pads');
+    this.statPadsEl = el('span', undefined, 'Pads 0/4');
+    padsChip.appendChild(this.statPadsEl);
+
+    const districtsChip = el('span', 'nb-explore-stat-chip is-districts');
+    this.statDistrictsEl = el('span', undefined, 'Districts 0/6');
+    districtsChip.appendChild(this.statDistrictsEl);
+
     const biomePill = el('span', 'nb-explore-biome-pill');
     this.biomeTextEl = el('span', undefined, 'Arrival Meadow');
     biomePill.append(createPinSvg('nb-explore-stat-svg'), this.biomeTextEl);
 
-    statsRow.append(starChip, questChip, chestChip, blobChip, biomePill);
+    statsRow.append(
+      starChip,
+      questChip,
+      chestChip,
+      blobChip,
+      padsChip,
+      districtsChip,
+      biomePill
+    );
     profileCard.append(profileHead, statsRow);
 
     // Right: Utility Icons + Live Edu Toggle + Minimap Radar
@@ -714,6 +860,12 @@ export class ExploreUI {
     // -----------------------------------------------------------------------
     const bottomArea = el('div', 'nb-explore-bottom');
 
+    // Weight Pad Feedback Warning Toast (above bottom action pill)
+    this.padFeedbackEl = el('div', 'nb-explore-pad-feedback', '');
+    this.padFeedbackEl.setAttribute('role', 'status');
+    this.padFeedbackEl.setAttribute('aria-live', 'polite');
+    this.padFeedbackEl.hidden = true;
+
     // Contextual Proximity Action Pill
     this.promptBtn = el('button', 'nb-explore-prompt-pill') as HTMLButtonElement;
     this.promptBtn.type = 'button';
@@ -767,7 +919,46 @@ export class ExploreUI {
       this.handlers.onExploreSummonKart?.();
     });
 
-    quickDock.append(this.vehicleBtn, this.summonBtn);
+    this.splitBtn = el('button', 'nb-explore-dock-btn is-split') as HTMLButtonElement;
+    this.splitBtn.type = 'button';
+    this.splitBtn.hidden = true;
+    const splitIcon = el('span', 'nb-explore-dock-icon');
+    splitIcon.appendChild(createSplitSvg('nb-explore-dock-svg'));
+    const splitTextCol = el('span', 'nb-explore-dock-text');
+    splitTextCol.append(
+      el('span', 'nb-explore-dock-action', 'Split'),
+      el('span', 'nb-explore-dock-state', 'Halve Block')
+    );
+    const splitKey = el('span', 'nb-explore-dock-key', 'X');
+    this.splitBtn.append(splitIcon, splitTextCol, splitKey);
+    this.listen(this.splitBtn, 'click', () => {
+      this.handlers.onExploreSplit?.();
+    });
+
+    this.reshapeBtn = el('button', 'nb-explore-dock-btn is-reshape') as HTMLButtonElement;
+    this.reshapeBtn.type = 'button';
+    this.reshapeBtn.hidden = true;
+    const reshapeIcon = el('span', 'nb-explore-dock-icon');
+    reshapeIcon.appendChild(createReshapeSvg('nb-explore-dock-svg'));
+    const reshapeTextCol = el('span', 'nb-explore-dock-text');
+    reshapeTextCol.appendChild(el('span', 'nb-explore-dock-action', 'Reshape'));
+    this.reshapeStateEl = el('span', 'nb-explore-dock-state', '3×4');
+    reshapeTextCol.appendChild(this.reshapeStateEl);
+    const reshapeKey = el('span', 'nb-explore-dock-key', 'V');
+    this.reshapeBtn.append(reshapeIcon, reshapeTextCol, reshapeKey);
+    this.listen(this.reshapeBtn, 'click', () => {
+      const layouts = this.lastHud?.availableLayouts ?? [];
+      if (layouts.length <= 1) return;
+      const curCols = this.lastHud?.activeLayoutCols;
+      const curRows = this.lastHud?.activeLayoutRows;
+      const curIdx = layouts.findIndex(
+        (l) => l.cols === curCols && l.rows === curRows
+      );
+      const next = layouts[(curIdx + 1) % layouts.length];
+      this.handlers.onExploreReshapeLayout?.(next.cols, next.rows);
+    });
+
+    quickDock.append(this.vehicleBtn, this.summonBtn, this.splitBtn, this.reshapeBtn);
 
     // Touch Hop Button (Bottom-Right)
     this.hopBtn = el('button', 'nb-explore-hop-btn', 'HOP!') as HTMLButtonElement;
@@ -780,15 +971,15 @@ export class ExploreUI {
     this.kbdHintEl = el(
       'div',
       'nb-explore-kbd-hint',
-      'WASD / Arrows Move • SPACE Hop • E Talk / Open • F Walk / Drive • C Summon Kart'
+      'WASD / Arrows Move • SPACE Hop • E Talk / Open • F Walk / Drive • C Summon • X Split • V Reshape'
     );
 
-    bottomArea.append(this.promptBtn, controlsRow, this.kbdHintEl);
+    bottomArea.append(this.padFeedbackEl, this.promptBtn, controlsRow, this.kbdHintEl);
 
     // -----------------------------------------------------------------------
-    // 4. Interactive Math RPG Dialogue & Puzzle Modal
+    // 4. Unblurred Lower-Third RPG Dialogue Dock
     // -----------------------------------------------------------------------
-    this.puzzleBackdrop = el('div', 'nb-explore-modal-backdrop');
+    this.puzzleBackdrop = el('div', 'nb-explore-dialogue-dock');
     this.puzzleBackdrop.setAttribute('role', 'dialog');
     this.puzzleBackdrop.setAttribute('aria-modal', 'true');
     this.puzzleBackdrop.setAttribute('aria-label', 'Numberland Math Quest');
@@ -797,10 +988,15 @@ export class ExploreUI {
 
     const modalHead = el('div', 'nb-explore-modal-head');
     const speakerWrap = el('div', 'nb-explore-speaker-wrap');
-    this.puzzleSpeakerBadge = el('div', 'nb-explore-speaker-badge');
+    this.puzzleSpeakerBadge = el('button', 'nb-explore-speaker-badge') as HTMLButtonElement;
+    (this.puzzleSpeakerBadge as HTMLButtonElement).type = 'button';
+    this.puzzleSpeakerBadge.setAttribute('aria-label', 'Hear Speaker Number');
     this.puzzleSpeakerTower = el('div', 'nb-mini-grid nb-explore-speaker-tower');
     this.puzzleSpeakerNum = el('span', 'nb-explore-speaker-num', '4');
     this.puzzleSpeakerBadge.append(this.puzzleSpeakerTower, this.puzzleSpeakerNum);
+    this.listen(this.puzzleSpeakerBadge, 'click', () => {
+      this.handlers.onExploreSpeakNumber?.(this.currentSpeakerId);
+    });
 
     const speakerInfo = el('div', 'nb-explore-speaker-info');
     const speakerNameRow = el('div', 'nb-explore-speaker-name-row');
@@ -812,6 +1008,22 @@ export class ExploreUI {
     speakerWrap.append(this.puzzleSpeakerBadge, speakerInfo);
 
     const modalHeadRight = el('div', 'nb-explore-modal-head-right');
+
+    this.puzzleSpeakBtn = el(
+      'button',
+      'nb-icon-btn nb-explore-speak-btn'
+    ) as HTMLButtonElement;
+    this.puzzleSpeakBtn.type = 'button';
+    this.puzzleSpeakBtn.setAttribute('aria-label', 'Read Question Aloud');
+    this.puzzleSpeakBtn.title = 'Read Question Aloud';
+    this.puzzleSpeakBtn.append(
+      createSpeakerSvg('nb-explore-speak-svg'),
+      el('span', 'nb-explore-speak-label', '🔊')
+    );
+    this.listen(this.puzzleSpeakBtn, 'click', () => {
+      this.handlers.onExploreSpeakPrompt?.();
+    });
+
     const modalEduGroup = el('div', 'nb-explore-modal-edu');
     modalEduGroup.setAttribute('role', 'group');
     modalEduGroup.setAttribute('aria-label', 'Puzzle Difficulty');
@@ -834,12 +1046,26 @@ export class ExploreUI {
       this.handlers.onExploreClosePuzzle?.();
     });
 
-    modalHeadRight.append(modalEduGroup, closePuzzleBtn);
+    modalHeadRight.append(this.puzzleSpeakBtn, modalEduGroup, closePuzzleBtn);
     modalHead.append(speakerWrap, modalHeadRight);
 
     this.puzzleGreetingEl = el('div', 'nb-explore-greeting', '');
     this.puzzlePromptEl = el('h2', 'nb-explore-prompt-q', '');
     this.puzzleVisualStageEl = el('div', 'nb-explore-visual-stage');
+
+    const scaffoldRow = el('div', 'nb-explore-scaffold-row');
+    this.puzzleCountAlongBtn = el(
+      'button',
+      'nb-btn nb-btn--sun nb-explore-count-along-btn',
+      'Count With Me! 🔊'
+    ) as HTMLButtonElement;
+    this.puzzleCountAlongBtn.type = 'button';
+    this.listen(this.puzzleCountAlongBtn, 'click', () => {
+      this.handlers.onExploreTriggerCountAlong?.();
+    });
+    this.puzzleCountAlongPill = el('span', 'nb-explore-count-along-pill', '');
+    this.puzzleCountAlongPill.hidden = true;
+    scaffoldRow.append(this.puzzleCountAlongBtn, this.puzzleCountAlongPill);
 
     this.puzzleFeedbackEl = el('div', 'nb-explore-puzzle-feedback');
     this.puzzleFeedbackEl.hidden = true;
@@ -870,6 +1096,7 @@ export class ExploreUI {
       this.puzzleGreetingEl,
       this.puzzlePromptEl,
       this.puzzleVisualStageEl,
+      scaffoldRow,
       this.puzzleFeedbackEl,
       this.puzzleCelebBannerEl,
       this.puzzleChoicesEl
@@ -927,7 +1154,15 @@ export class ExploreUI {
       this.morphGridEl.appendChild(tile);
     }
 
-    morphCard.append(morphHead, this.morphGridEl);
+    this.morphLayoutsSectionEl = el('div', 'nb-explore-morph-layouts');
+    this.morphLayoutsSectionEl.hidden = true;
+    this.morphLayoutsSectionEl.appendChild(
+      el('div', 'nb-explore-morph-layouts-title', 'Super Rectangle Shapes')
+    );
+    this.morphLayoutsRowEl = el('div', 'nb-explore-morph-layouts-row');
+    this.morphLayoutsSectionEl.appendChild(this.morphLayoutsRowEl);
+
+    morphCard.append(morphHead, this.morphGridEl, this.morphLayoutsSectionEl);
     this.morphBackdrop.appendChild(morphCard);
 
     // -----------------------------------------------------------------------
@@ -1238,6 +1473,8 @@ export class ExploreUI {
     this.statQuestsEl.textContent = `${exploreHud.questsCompleted}/${exploreHud.questsTotal}`;
     this.statChestsEl.textContent = `${exploreHud.chestsOpened}/${exploreHud.chestsTotal}`;
     this.statBlobsEl.textContent = `${exploreHud.blobsCollected}/${exploreHud.blobsTotal}`;
+    this.statPadsEl.textContent = `Pads ${exploreHud.padsActivated ?? 0}/${exploreHud.padsTotal ?? 4}`;
+    this.statDistrictsEl.textContent = `Districts ${exploreHud.transformedDistrictIds?.length ?? 0}/6`;
     this.biomeTextEl.textContent = exploreHud.biomeName;
 
     // 2. Sync Live Education Level Toggle Pills (Top-Right & In-Modal)
@@ -1256,8 +1493,25 @@ export class ExploreUI {
     this.syncMinimapCanvasResolution();
     this.drawIslandMinimap(exploreHud);
 
-    // 4. Floating Quest Toast Banner
+    // 4. Floating Quest Toast Banner & Weight Pad Feedback
     this.updateToast(exploreHud.recentToast);
+
+    const padFeedback = exploreHud.padFeedback?.trim() ?? '';
+    if (padFeedback) {
+      this.padFeedbackEl.textContent = padFeedback;
+      this.padFeedbackEl.hidden = false;
+      if (padFeedback !== this.lastPadFeedback) {
+        this.lastPadFeedback = padFeedback;
+        this.padFeedbackEl.classList.remove('is-pop');
+        void this.padFeedbackEl.offsetWidth;
+        this.padFeedbackEl.classList.add('is-pop');
+      }
+      this.padFeedbackEl.classList.add('is-visible');
+    } else {
+      this.lastPadFeedback = '';
+      this.padFeedbackEl.hidden = true;
+      this.padFeedbackEl.classList.remove('is-visible');
+    }
 
     // 5. Contextual Proximity Action Pill & Bottom Quick Dock
     if (exploreHud.activePrompt && !exploreHud.activePuzzle && !exploreHud.morphPadOpen) {
@@ -1297,8 +1551,18 @@ export class ExploreUI {
       this.summonDistEl.textContent = dist <= 2 ? 'Right here!' : `${dist}m away`;
     }
 
-    // 6. Dialogue & Puzzle Modal
+    this.splitBtn.hidden = !Boolean(exploreHud.canSplit);
+    const layouts = exploreHud.availableLayouts ?? [];
+    this.reshapeBtn.hidden = layouts.length <= 1;
+    if (layouts.length > 1) {
+      const cols = exploreHud.activeLayoutCols ?? layouts[0].cols;
+      const rows = exploreHud.activeLayoutRows ?? layouts[0].rows;
+      this.reshapeStateEl.textContent = `${cols}×${rows}`;
+    }
+
+    // 6. Dialogue & Puzzle Dock
     this.updatePuzzleModal(exploreHud);
+    this.container.classList.toggle('has-dialogue-open', this.puzzleOpen);
 
     // 7. Magic Morph Pad Modal
     this.updateMorphModal(exploreHud);
@@ -1347,6 +1611,8 @@ export class ExploreUI {
         this.renderedPuzzleSignature = '';
         this.renderedPuzzleSolved = null;
         this.renderedPuzzleFeedback = null;
+        this.wrongChoicesForPuzzle.clear();
+        this.manipulativeControls = [];
       }
       return;
     }
@@ -1357,13 +1623,32 @@ export class ExploreUI {
       this.puzzleBackdrop.classList.add('is-open');
     }
 
-    const sig = `${puzzle.id}|${puzzle.educationLevel}|${puzzle.prompt}|${puzzle.choices.join(',')}`;
+    const sig = `${puzzle.id}|${puzzle.educationLevel}|${puzzle.prompt}|${puzzle.choices.join(',')}|${puzzle.interactiveMode ?? ''}`;
     if (sig !== this.renderedPuzzleSignature) {
       this.renderedPuzzleSignature = sig;
       this.renderedPuzzleSolved = null;
       this.renderedPuzzleFeedback = null;
+      this.wrongChoicesForPuzzle.clear();
+      this.manipulativeControls = [];
       this.renderPuzzleContent(puzzle);
     }
+
+    // Update Count-Along Scaffolding Button & Visual Sequential Highlights
+    const countActive = Boolean(hud.countAlongActive && !hud.puzzleSolved);
+    const countStep = Math.max(0, Math.round(hud.countAlongStep ?? 0));
+    const countTotal = Math.max(0, Math.round(hud.countAlongTotal ?? 0));
+    this.puzzleCountAlongBtn.hidden = Boolean(hud.puzzleSolved);
+    this.puzzleCountAlongBtn.classList.toggle('is-active', countActive);
+    this.puzzleCountAlongBtn.textContent =
+      countActive && countTotal > 0
+        ? `Counting ${countStep}/${countTotal}... 🔊`
+        : 'Count With Me! 🔊';
+    this.puzzleCountAlongPill.hidden = !countActive;
+    if (countActive && countTotal > 0) {
+      this.puzzleCountAlongPill.textContent = `${countStep} of ${countTotal}`;
+    }
+
+    this.syncCountAlongVisualHighlights(puzzle, countActive, countStep, countTotal);
 
     // Update attempt feedback / celebration banner
     if (hud.puzzleSolved) {
@@ -1393,13 +1678,23 @@ export class ExploreUI {
           const btn = this.puzzleChoiceBtns[i];
           const val = puzzle.choices[i];
           btn.disabled = true;
+          btn.classList.remove('is-hint-dim');
           btn.classList.toggle('is-correct', val === puzzle.correctChoice);
           btn.classList.toggle('is-dimmed', val !== puzzle.correctChoice);
+        }
+        for (const ctrl of this.manipulativeControls) {
+          ctrl.disabled = true;
         }
       }
     } else {
       this.renderedPuzzleSolved = false;
       this.puzzleCelebBannerEl.hidden = true;
+
+      for (let i = 0; i < this.puzzleChoiceBtns.length; i += 1) {
+        const btn = this.puzzleChoiceBtns[i];
+        const val = puzzle.choices[i];
+        btn.classList.toggle('is-hint-dim', this.wrongChoicesForPuzzle.has(val));
+      }
 
       const feedbackMsg =
         hud.puzzleFeedback ??
@@ -1419,8 +1714,67 @@ export class ExploreUI {
     }
   }
 
+  private syncCountAlongVisualHighlights(
+    puzzle: ExplorePuzzle,
+    active: boolean,
+    step: number,
+    total: number
+  ): void {
+    const allStepNodes = Array.from(
+      this.puzzleVisualStageEl.querySelectorAll<HTMLElement>('[data-count-step]')
+    );
+    const missingNodes = Array.from(
+      this.puzzleVisualStageEl.querySelectorAll<HTMLElement>('[data-count-missing-step]')
+    );
+    const remainNodes = Array.from(
+      this.puzzleVisualStageEl.querySelectorAll<HTMLElement>('[data-count-remain-step]')
+    );
+
+    let attr: 'countStep' | 'countMissingStep' | 'countRemainStep' = 'countStep';
+    let targetNodes = allStepNodes;
+
+    if (
+      puzzle.visual.kind === 'ten-frame' &&
+      (puzzle.visual.leftNum ?? 0) > 0 &&
+      missingNodes.length > 0 &&
+      total > 0 &&
+      total === missingNodes.length
+    ) {
+      attr = 'countMissingStep';
+      targetNodes = missingNodes;
+    } else if (
+      puzzle.visual.kind === 'equation-blocks' &&
+      remainNodes.length > 0 &&
+      total > 0 &&
+      total === remainNodes.length
+    ) {
+      attr = 'countRemainStep';
+      targetNodes = remainNodes;
+    }
+
+    for (const node of allStepNodes) {
+      node.classList.remove('is-count-active', 'is-count-passed');
+    }
+    for (const node of missingNodes) {
+      node.classList.remove('is-count-active', 'is-count-passed');
+    }
+    for (const node of remainNodes) {
+      node.classList.remove('is-count-active', 'is-count-passed');
+    }
+
+    if (!active || step <= 0) return;
+
+    for (const node of targetNodes) {
+      const n = Number(node.dataset[attr] ?? 0);
+      if (n <= 0) continue;
+      node.classList.toggle('is-count-active', n === step);
+      node.classList.toggle('is-count-passed', n < step);
+    }
+  }
+
   private renderPuzzleContent(puzzle: ExplorePuzzle): void {
     const speakerId = clampNbId(puzzle.speakerNumber);
+    this.currentSpeakerId = speakerId;
     const speakerSpec = getNbSpecSafe(speakerId);
     renderMiniBlockTower(this.puzzleSpeakerTower, speakerId, 6);
     this.puzzleSpeakerNum.textContent = String(speakerId);
@@ -1459,6 +1813,10 @@ export class ExploreUI {
 
       this.listen(btn, 'click', () => {
         if (this.lastHud?.puzzleSolved) return;
+        if (choice !== puzzle.correctChoice) {
+          this.wrongChoicesForPuzzle.add(choice);
+          btn.classList.add('is-hint-dim');
+        }
         this.handlers.onExploreAnswerPuzzle?.(choice);
       });
       this.puzzleChoiceBtns.push(btn);
@@ -1471,7 +1829,22 @@ export class ExploreUI {
     puzzle: ExplorePuzzle
   ): void {
     this.puzzleVisualStageEl.replaceChildren();
+    this.manipulativeControls = [];
     this.puzzleVisualStageEl.dataset.kind = visual.kind;
+    this.puzzleVisualStageEl.dataset.interactiveMode =
+      puzzle.interactiveMode ?? 'choice';
+
+    // Interactive Manipulatives (Wave 4)
+    if (puzzle.interactiveMode === 'tap-fill') {
+      const handled = this.renderTapFillManipulative(visual, puzzle);
+      if (handled) return;
+    } else if (puzzle.interactiveMode === 'fair-share-deal') {
+      this.renderFairShareManipulative(visual, puzzle);
+      return;
+    } else if (puzzle.interactiveMode === 'array-reshape') {
+      this.renderArrayReshapeManipulative(visual, puzzle);
+      return;
+    }
 
     switch (visual.kind) {
       case 'counting': {
@@ -1490,12 +1863,13 @@ export class ExploreUI {
         );
         const wrap = el('div', 'nb-vis-counting');
         const grid = el('div', count > 10 ? 'nb-vis-cubes-grid is-wide' : 'nb-vis-cubes-grid');
-        grid.style.gridTemplateColumns = `repeat(${Math.min(count > 10 ? 5 : 5, count)}, auto)`;
+        grid.style.gridTemplateColumns = `repeat(${Math.min(5, count)}, auto)`;
 
-        const tapNote = el('div', 'nb-vis-caption', 'Tap each cube to count!');
+        const tapNote = el('div', 'nb-vis-caption', 'Tap each cube to count & hear it!');
         for (let i = 0; i < count; i += 1) {
           const cube = el('button', 'nb-vis-cube is-tappable') as HTMLButtonElement;
           cube.type = 'button';
+          cube.dataset.countStep = String(i + 1);
           cube.setAttribute('aria-label', `Cube ${i + 1}`);
           const fill = getBlockFillColor(count, i);
           cube.style.backgroundColor = fill;
@@ -1509,6 +1883,7 @@ export class ExploreUI {
           cube.style.animationDelay = `${i * 35}ms`;
           cube.addEventListener('click', () => {
             cube.classList.toggle('is-counted');
+            this.handlers.onExploreSpeakNumber?.(i + 1);
           });
           grid.appendChild(cube);
         }
@@ -1544,8 +1919,11 @@ export class ExploreUI {
               ? [count]
               : [6, Math.max(1, Math.min(6, count - 6))];
 
+        let pipCounter = 0;
         for (const dieVal of diceValues) {
-          const die = el('div', 'nb-vis-die');
+          const die = el('button', 'nb-vis-die is-clickable') as HTMLButtonElement;
+          die.type = 'button';
+          die.setAttribute('aria-label', `Dice showing ${dieVal}`);
           const spec = getNbSpecSafe(dieVal);
           const pipColor =
             spec.primaryColor.toLowerCase() === '#ffffff'
@@ -1553,15 +1931,21 @@ export class ExploreUI {
               : spec.primaryColor;
           const active = new Set(diceMaps[dieVal] ?? []);
           for (let i = 0; i < 9; i += 1) {
+            const isOn = active.has(i);
             const cell = el(
               'span',
-              active.has(i) ? 'nb-vis-pip is-on' : 'nb-vis-pip is-off'
+              isOn ? 'nb-vis-pip is-on' : 'nb-vis-pip is-off'
             );
-            if (active.has(i)) {
+            if (isOn) {
+              pipCounter += 1;
+              cell.dataset.countStep = String(pipCounter);
               cell.style.backgroundColor = pipColor;
             }
             die.appendChild(cell);
           }
+          die.addEventListener('click', () => {
+            this.handlers.onExploreSpeakNumber?.(dieVal);
+          });
           wrap.appendChild(die);
         }
         this.puzzleVisualStageEl.appendChild(wrap);
@@ -1605,19 +1989,35 @@ export class ExploreUI {
           const tray = el('div', trayClass);
           for (let i = 0; i < cellsPerFrame; i += 1) {
             const idx = f * cellsPerFrame + i;
-            const cell = el('span', 'nb-vis-tf-cell');
             if (idx < filled) {
-              cell.classList.add('is-filled');
+              const cell = el('button', 'nb-vis-tf-cell is-filled is-clickable') as HTMLButtonElement;
+              cell.type = 'button';
+              cell.dataset.countStep = String(idx + 1);
+              cell.setAttribute('aria-label', `Block ${idx + 1}`);
               cell.style.backgroundColor = isRainbowId(filled)
                 ? getBlockFillColor(filled, idx)
                 : primaryColor;
+              cell.addEventListener('click', () => {
+                this.handlers.onExploreSpeakNumber?.(idx + 1);
+              });
+              tray.appendChild(cell);
             } else if (idx < filled + added) {
-              cell.classList.add('is-added');
+              const cell = el('button', 'nb-vis-tf-cell is-added is-clickable') as HTMLButtonElement;
+              cell.type = 'button';
+              cell.dataset.countStep = String(idx + 1);
+              cell.dataset.countMissingStep = String(idx - filled + 1);
+              cell.setAttribute('aria-label', `Added block ${idx - filled + 1}`);
               cell.style.backgroundColor = addedColor;
+              cell.addEventListener('click', () => {
+                this.handlers.onExploreSpeakNumber?.(idx + 1);
+              });
+              tray.appendChild(cell);
             } else {
-              cell.classList.add('is-empty');
+              const cell = el('span', 'nb-vis-tf-cell is-empty');
+              cell.dataset.countStep = String(idx + 1);
+              cell.dataset.countMissingStep = String(idx - filled + 1);
+              tray.appendChild(cell);
             }
-            tray.appendChild(cell);
           }
           pair.appendChild(tray);
         }
@@ -1626,62 +2026,7 @@ export class ExploreUI {
       }
 
       case 'number-bond': {
-        const parts = visual.parts ?? [];
-        const hasTotal = visual.totalNum !== undefined && visual.totalNum > 0;
-        const leftVal = visual.leftNum ?? parts[0];
-        const rightVal = visual.rightNum ?? parts[1];
-        const totalLabel = hasTotal ? String(visual.totalNum) : '?';
-        const leftLabel = leftVal !== undefined ? String(leftVal) : '?';
-        const rightLabel = rightVal !== undefined ? String(rightVal) : '?';
-
-        const bond = el('div', 'nb-vis-bond');
-        const svgLines = svgEl('svg', {
-          viewBox: '0 0 220 68',
-          class: 'nb-vis-bond-lines',
-          'aria-hidden': 'true',
-        });
-        svgLines.append(
-          svgEl('line', {
-            x1: '110',
-            y1: '10',
-            x2: '52',
-            y2: '60',
-            stroke: '#90B4E8',
-            'stroke-width': '5',
-            'stroke-linecap': 'round',
-          }),
-          svgEl('line', {
-            x1: '110',
-            y1: '10',
-            x2: '168',
-            y2: '60',
-            stroke: '#90B4E8',
-            'stroke-width': '5',
-            'stroke-linecap': 'round',
-          })
-        );
-
-        const makeBondNode = (label: string, val?: number): HTMLElement => {
-          const node = el(
-            'div',
-            label === '?' ? 'nb-vis-bond-node is-mystery' : 'nb-vis-bond-node',
-            label
-          );
-          if (label !== '?' && val !== undefined) {
-            applyNbBadgeStyle(node, clampNbId(val));
-          }
-          return node;
-        };
-
-        const topNode = makeBondNode(totalLabel, visual.totalNum);
-        topNode.classList.add('is-whole');
-        const bottomRow = el('div', 'nb-vis-bond-parts');
-        bottomRow.append(
-          makeBondNode(leftLabel, leftVal),
-          el('span', 'nb-vis-bond-plus', '+'),
-          makeBondNode(rightLabel, rightVal)
-        );
-        bond.append(topNode, svgLines, bottomRow);
+        const bond = this.createNumberBondTree(visual);
         this.puzzleVisualStageEl.appendChild(bond);
         break;
       }
@@ -1704,29 +2049,42 @@ export class ExploreUI {
                 : '+';
 
         const eqWrap = el('div', 'nb-vis-eq-wrap');
-        const makeGroup = (val: number, faded = false): HTMLElement => {
-          const box = el('div', faded ? 'nb-vis-eq-group is-faded' : 'nb-vis-eq-group');
+        let stepCounter = 0;
+        const remainTarget = op === '−' ? Math.max(0, left - right) : 0;
+
+        const makeGroup = (val: number, faded = false, isLeft = false): HTMLElement => {
+          const box = el('button', faded ? 'nb-vis-eq-group is-faded is-clickable' : 'nb-vis-eq-group is-clickable') as HTMLButtonElement;
+          box.type = 'button';
+          box.setAttribute('aria-label', `Number ${val}`);
           const chip = el('span', 'nb-vis-eq-chip', String(val));
           applyNbBadgeStyle(chip, clampNbId(val));
           const cubes = el('div', 'nb-vis-eq-cubes');
           const shown = Math.min(10, val);
           for (let i = 0; i < shown; i += 1) {
             const c = el('span', faded ? 'nb-vis-mini-cube is-ghost' : 'nb-vis-mini-cube');
-            const fill = getBlockFillColor(val, i);
             if (!faded) {
+              stepCounter += 1;
+              c.dataset.countStep = String(stepCounter);
+              if (isLeft && op === '−' && i < remainTarget) {
+                c.dataset.countRemainStep = String(i + 1);
+              }
+              const fill = getBlockFillColor(val, i);
               c.style.backgroundColor = fill;
               if (fill.toLowerCase() === '#ffffff') c.style.borderColor = '#E53935';
             }
             cubes.appendChild(c);
           }
           box.append(chip, cubes);
+          box.addEventListener('click', () => {
+            this.handlers.onExploreSpeakNumber?.(val);
+          });
           return box;
         };
 
         eqWrap.append(
-          makeGroup(left),
+          makeGroup(left, false, true),
           el('span', 'nb-vis-eq-op', op),
-          makeGroup(right, op === '−'),
+          makeGroup(right, op === '−', false),
           el('span', 'nb-vis-eq-op', '='),
           el('span', 'nb-vis-eq-qmark', '?')
         );
@@ -1742,10 +2100,18 @@ export class ExploreUI {
             row.appendChild(el('span', 'nb-vis-pattern-arrow', '→'));
           }
           if (item === null) {
-            row.appendChild(el('span', 'nb-vis-stone is-mystery', '?'));
+            const mystery = el('span', 'nb-vis-stone is-mystery', '?');
+            mystery.dataset.countStep = String(idx + 1);
+            row.appendChild(mystery);
           } else {
-            const stone = el('span', 'nb-vis-stone', String(item));
+            const stone = el('button', 'nb-vis-stone is-clickable', String(item)) as HTMLButtonElement;
+            stone.type = 'button';
+            stone.dataset.countStep = String(idx + 1);
+            stone.setAttribute('aria-label', `Number ${item}`);
             applyNbBadgeStyle(stone, clampNbId(item));
+            stone.addEventListener('click', () => {
+              this.handlers.onExploreSpeakNumber?.(item);
+            });
             row.appendChild(stone);
           }
         });
@@ -1759,17 +2125,28 @@ export class ExploreUI {
         const total = clampNbId(rows * cols);
 
         const wrap = el('div', 'nb-vis-array-wrap');
-        const dims = el('div', 'nb-vis-array-dims', `${rows} rows × ${cols} across`);
+        const dims = el('button', 'nb-vis-array-dims is-clickable', `${rows} rows × ${cols} across`) as HTMLButtonElement;
+        dims.type = 'button';
+        dims.addEventListener('click', () => {
+          this.handlers.onExploreSpeakNumber?.(rows * cols);
+        });
         const grid = el('div', 'nb-vis-array-grid');
         grid.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
         for (let r = 0; r < rows; r += 1) {
           for (let c = 0; c < cols; c += 1) {
-            const cell = el('span', 'nb-vis-array-cell');
-            const fill = getBlockFillColor(total, r * cols + c);
+            const cellIdx = r * cols + c;
+            const cell = el('button', 'nb-vis-array-cell is-clickable') as HTMLButtonElement;
+            cell.type = 'button';
+            cell.dataset.countStep = String(cellIdx + 1);
+            cell.setAttribute('aria-label', `Block ${cellIdx + 1}`);
+            const fill = getBlockFillColor(total, cellIdx);
             cell.style.backgroundColor = fill;
             if (fill.toLowerCase() === '#ffffff') {
               cell.style.borderColor = '#E53935';
             }
+            cell.addEventListener('click', () => {
+              this.handlers.onExploreSpeakNumber?.(cellIdx + 1);
+            });
             grid.appendChild(cell);
           }
         }
@@ -1787,17 +2164,24 @@ export class ExploreUI {
         const head = el('div', 'nb-vis-caption', `${total} blocks shared into ${groups} equal baskets`);
         const baskets = el('div', 'nb-vis-share-baskets');
         for (let g = 0; g < groups; g += 1) {
-          const basket = el('div', 'nb-vis-share-basket');
+          const basket = el('button', 'nb-vis-share-basket is-clickable') as HTMLButtonElement;
+          basket.type = 'button';
+          basket.setAttribute('aria-label', `Team ${g + 1} with ${perGroup} blocks`);
           const basketLabel = el('span', 'nb-vis-basket-tag', `Team ${g + 1}`);
           const cubes = el('div', 'nb-vis-basket-cubes');
           for (let b = 0; b < perGroup; b += 1) {
+            const stepIdx = g * perGroup + b;
             const cube = el('span', 'nb-vis-mini-cube');
-            const fill = getBlockFillColor(total, g * perGroup + b);
+            cube.dataset.countStep = String(stepIdx + 1);
+            const fill = getBlockFillColor(total, stepIdx);
             cube.style.backgroundColor = fill;
             if (fill.toLowerCase() === '#ffffff') cube.style.borderColor = '#E53935';
             cubes.appendChild(cube);
           }
           basket.append(basketLabel, cubes);
+          basket.addEventListener('click', () => {
+            this.handlers.onExploreSpeakNumber?.(perGroup);
+          });
           baskets.appendChild(basket);
         }
         wrap.append(head, baskets);
@@ -1815,23 +2199,34 @@ export class ExploreUI {
 
         const mat = el('div', 'nb-vis-pv-mat');
 
-        const tensCol = el('div', 'nb-vis-pv-col');
+        const tensCol = el('button', 'nb-vis-pv-col is-clickable') as HTMLButtonElement;
+        tensCol.type = 'button';
+        tensCol.setAttribute('aria-label', `${tens * 10} in Tens`);
         tensCol.appendChild(el('div', 'nb-vis-pv-heading', 'Tens'));
         const rodsRow = el('div', 'nb-vis-pv-items');
+        let pvStep = 0;
         if (tens === 0) {
           rodsRow.appendChild(el('span', 'nb-vis-pv-none', '0'));
         } else {
           for (let t = 0; t < tens; t += 1) {
             const rod = el('div', 'nb-vis-ten-rod');
             for (let i = 0; i < 10; i += 1) {
-              rod.appendChild(el('span', 'nb-vis-rod-cube'));
+              pvStep += 1;
+              const rc = el('span', 'nb-vis-rod-cube');
+              rc.dataset.countStep = String(pvStep);
+              rod.appendChild(rc);
             }
             rodsRow.appendChild(rod);
           }
         }
         tensCol.appendChild(rodsRow);
+        tensCol.addEventListener('click', () => {
+          this.handlers.onExploreSpeakNumber?.(tens > 0 ? tens * 10 : 1);
+        });
 
-        const onesCol = el('div', 'nb-vis-pv-col');
+        const onesCol = el('button', 'nb-vis-pv-col is-clickable') as HTMLButtonElement;
+        onesCol.type = 'button';
+        onesCol.setAttribute('aria-label', `${ones} Ones`);
         onesCol.appendChild(el('div', 'nb-vis-pv-heading', 'Ones'));
         const onesRow = el('div', 'nb-vis-pv-ones-grid');
         if (ones === 0) {
@@ -1839,7 +2234,9 @@ export class ExploreUI {
         } else {
           const oneFill = getNbSpecSafe(ones).primaryColor;
           for (let o = 0; o < ones; o += 1) {
+            pvStep += 1;
             const cube = el('span', 'nb-vis-pv-one-cube');
+            cube.dataset.countStep = String(pvStep);
             cube.style.backgroundColor =
               isRainbowId(ones) ? getBlockFillColor(ones, o) : oneFill;
             if (cube.style.backgroundColor.toLowerCase() === 'rgb(255, 255, 255)') {
@@ -1849,12 +2246,623 @@ export class ExploreUI {
           }
         }
         onesCol.appendChild(onesRow);
+        onesCol.addEventListener('click', () => {
+          this.handlers.onExploreSpeakNumber?.(ones > 0 ? ones : 1);
+        });
 
         mat.append(tensCol, onesCol);
         this.puzzleVisualStageEl.appendChild(mat);
         break;
       }
     }
+  }
+
+  private createNumberBondTree(visual: ExploreVisualModel): HTMLElement {
+    const parts = visual.parts ?? [];
+    const hasTotal = visual.totalNum !== undefined && visual.totalNum > 0;
+    const leftVal = visual.leftNum ?? parts[0];
+    const rightVal = visual.rightNum ?? parts[1];
+    const totalLabel = hasTotal ? String(visual.totalNum) : '?';
+    const leftLabel = leftVal !== undefined ? String(leftVal) : '?';
+    const rightLabel = rightVal !== undefined ? String(rightVal) : '?';
+
+    const bond = el('div', 'nb-vis-bond');
+    const svgLines = svgEl('svg', {
+      viewBox: '0 0 220 68',
+      class: 'nb-vis-bond-lines',
+      'aria-hidden': 'true',
+    });
+    svgLines.append(
+      svgEl('line', {
+        x1: '110',
+        y1: '10',
+        x2: '52',
+        y2: '60',
+        stroke: '#90B4E8',
+        'stroke-width': '5',
+        'stroke-linecap': 'round',
+      }),
+      svgEl('line', {
+        x1: '110',
+        y1: '10',
+        x2: '168',
+        y2: '60',
+        stroke: '#90B4E8',
+        'stroke-width': '5',
+        'stroke-linecap': 'round',
+      })
+    );
+
+    const makeBondNode = (label: string, val?: number): HTMLElement => {
+      if (label !== '?' && val !== undefined) {
+        const node = el('button', 'nb-vis-bond-node is-clickable', label) as HTMLButtonElement;
+        node.type = 'button';
+        node.setAttribute('aria-label', `Number ${val}`);
+        applyNbBadgeStyle(node, clampNbId(val));
+        node.addEventListener('click', () => {
+          this.handlers.onExploreSpeakNumber?.(val);
+        });
+        return node;
+      }
+      return el('div', 'nb-vis-bond-node is-mystery', label);
+    };
+
+    const topNode = makeBondNode(totalLabel, visual.totalNum);
+    topNode.classList.add('is-whole');
+    const bottomRow = el('div', 'nb-vis-bond-parts');
+    bottomRow.append(
+      makeBondNode(leftLabel, leftVal),
+      el('span', 'nb-vis-bond-plus', '+'),
+      makeBondNode(rightLabel, rightVal)
+    );
+    bond.append(topNode, svgLines, bottomRow);
+    return bond;
+  }
+
+  private renderTapFillManipulative(
+    visual: ExploreVisualModel,
+    puzzle: ExplorePuzzle
+  ): boolean {
+    const isBond = visual.kind === 'number-bond';
+    const isTenFrame = visual.kind === 'ten-frame';
+    const isCounting = visual.kind === 'counting';
+
+    const rawCap = Math.max(
+      1,
+      Math.min(
+        20,
+        Math.round(
+          visual.targetNum ??
+            visual.totalNum ??
+            puzzle.correctChoice ??
+            10
+        )
+      )
+    );
+    const rawStart = Math.max(
+      0,
+      Math.round(visual.leftNum ?? (isBond ? visual.parts?.[0] ?? 0 : 0))
+    );
+
+    const isMissingAddend =
+      !isCounting &&
+      rawStart > 0 &&
+      rawCap > rawStart &&
+      puzzle.correctChoice === rawCap - rawStart;
+
+    const filledStart = isMissingAddend ? rawStart : 0;
+    const totalSlots = isMissingAddend
+      ? rawCap
+      : Math.max(
+          puzzle.correctChoice,
+          Math.min(20, rawCap <= 5 && puzzle.correctChoice <= 5 ? 5 : Math.max(10, rawCap))
+        );
+
+    const interactiveCount = totalSlots - filledStart;
+    if (interactiveCount <= 0) {
+      return false;
+    }
+
+    const wrap = el('div', 'nb-manip-wrap nb-manip-tap-fill');
+    if (isBond) {
+      wrap.appendChild(this.createNumberBondTree(visual));
+    } else if (!isMissingAddend) {
+      // Show the reference blocks to count above the interactive builder tray
+      const refCount = Math.max(
+        1,
+        Math.min(
+          20,
+          Math.round(visual.totalNum ?? visual.leftNum ?? puzzle.correctChoice)
+        )
+      );
+      const refRow = el('div', 'nb-manip-ref-row');
+      for (let i = 0; i < refCount; i += 1) {
+        const refCube = el('button', 'nb-manip-ref-cube is-clickable') as HTMLButtonElement;
+        refCube.type = 'button';
+        refCube.dataset.countStep = String(i + 1);
+        refCube.setAttribute('aria-label', `Reference block ${i + 1}`);
+        const fill = getBlockFillColor(refCount, i);
+        refCube.style.backgroundColor = fill;
+        if (fill.toLowerCase() === '#ffffff') {
+          refCube.style.borderColor = '#E53935';
+          refCube.style.color = '#E53935';
+        } else {
+          refCube.style.color = getReadableText(fill);
+        }
+        refCube.textContent = String(i + 1);
+        refCube.addEventListener('click', () => {
+          refCube.classList.toggle('is-counted');
+          this.handlers.onExploreSpeakNumber?.(i + 1);
+        });
+        refRow.appendChild(refCube);
+      }
+      wrap.appendChild(refRow);
+    }
+
+    const primarySpec = getNbSpecSafe(Math.max(1, filledStart));
+    const primaryColor =
+      primarySpec.primaryColor.toLowerCase() === '#ffffff'
+        ? '#E53935'
+        : primarySpec.primaryColor;
+
+    const addSpec = getNbSpecSafe(Math.max(1, puzzle.correctChoice));
+    const userCubeColor =
+      addSpec.primaryColor.toLowerCase() === '#ffffff'
+        ? '#FB8C00'
+        : addSpec.primaryColor;
+
+    const slotPlaced = new Array<boolean>(interactiveCount).fill(false);
+    const slotButtons: HTMLButtonElement[] = [];
+
+    const counterPill = el('span', 'nb-manip-counter', 'Added: 0');
+    const checkBtn = el(
+      'button',
+      'nb-btn nb-btn--green nb-manip-check-btn',
+      'Check Blocks!'
+    ) as HTMLButtonElement;
+    checkBtn.type = 'button';
+
+    const syncPlacedState = (): void => {
+      let running = 0;
+      for (let r = 0; r < slotButtons.length; r += 1) {
+        const btn = slotButtons[r];
+        const placed = slotPlaced[r];
+        btn.classList.toggle('is-placed', placed);
+        btn.classList.toggle('is-empty', !placed);
+        if (placed) {
+          running += 1;
+          btn.style.backgroundColor = userCubeColor;
+          btn.style.color = getReadableText(userCubeColor);
+          btn.textContent = String(running);
+        } else {
+          btn.style.backgroundColor = '';
+          btn.style.color = '';
+          btn.textContent = '+';
+        }
+      }
+      counterPill.textContent = `Added: ${running}`;
+      counterPill.classList.toggle('has-items', running > 0);
+    };
+
+    const useTenFrameTrays =
+      isTenFrame || totalSlots === 5 || totalSlots === 10 || totalSlots === 20;
+
+    if (useTenFrameTrays) {
+      const isFiveFrame = totalSlots <= 5;
+      const frames = totalSlots > 10 ? 2 : 1;
+      const cellsPerFrame = isFiveFrame ? 5 : 10;
+      const pair = el('div', frames > 1 ? 'nb-vis-tf-pair is-dual' : 'nb-vis-tf-pair');
+
+      for (let f = 0; f < frames; f += 1) {
+        const trayClass = isFiveFrame
+          ? 'nb-vis-tf-tray is-five nb-manip-tf-tray'
+          : frames > 1
+            ? 'nb-vis-tf-tray is-compact nb-manip-tf-tray'
+            : 'nb-vis-tf-tray nb-manip-tf-tray';
+        const tray = el('div', trayClass);
+
+        for (let i = 0; i < cellsPerFrame; i += 1) {
+          const idx = f * cellsPerFrame + i;
+          if (idx >= totalSlots) break;
+
+          if (idx < filledStart) {
+            const lockedBtn = el(
+              'button',
+              'nb-vis-tf-cell is-filled nb-manip-static-cell'
+            ) as HTMLButtonElement;
+            lockedBtn.type = 'button';
+            lockedBtn.dataset.countStep = String(idx + 1);
+            lockedBtn.setAttribute('aria-label', `Block ${idx + 1}`);
+            lockedBtn.style.backgroundColor = isRainbowId(filledStart)
+              ? getBlockFillColor(filledStart, idx)
+              : primaryColor;
+            lockedBtn.addEventListener('click', () => {
+              this.handlers.onExploreSpeakNumber?.(idx + 1);
+            });
+            tray.appendChild(lockedBtn);
+          } else {
+            const relIdx = idx - filledStart;
+            const slotBtn = el(
+              'button',
+              'nb-vis-tf-cell is-empty nb-manip-slot'
+            ) as HTMLButtonElement;
+            slotBtn.type = 'button';
+            slotBtn.textContent = '+';
+            slotBtn.dataset.countStep = String(idx + 1);
+            slotBtn.dataset.countMissingStep = String(relIdx + 1);
+            slotBtn.setAttribute('aria-label', `Slot ${idx + 1}`);
+            slotBtn.addEventListener('click', () => {
+              if (this.lastHud?.puzzleSolved) return;
+              slotPlaced[relIdx] = !slotPlaced[relIdx];
+              syncPlacedState();
+              if (slotPlaced[relIdx]) {
+                const countNow = slotPlaced.filter(Boolean).length;
+                this.handlers.onExploreSpeakNumber?.(countNow);
+              }
+            });
+            slotButtons.push(slotBtn);
+            this.manipulativeControls.push(slotBtn);
+            tray.appendChild(slotBtn);
+          }
+        }
+        pair.appendChild(tray);
+      }
+      wrap.appendChild(pair);
+    } else {
+      const grid = el('div', 'nb-manip-slots-grid');
+      const cols = Math.min(5, totalSlots);
+      grid.style.gridTemplateColumns = `repeat(${cols}, auto)`;
+
+      for (let idx = 0; idx < totalSlots; idx += 1) {
+        if (idx < filledStart) {
+          const lockedBtn = el(
+            'button',
+            'nb-manip-static-cell nb-manip-slot-cube'
+          ) as HTMLButtonElement;
+          lockedBtn.type = 'button';
+          lockedBtn.dataset.countStep = String(idx + 1);
+          lockedBtn.setAttribute('aria-label', `Block ${idx + 1}`);
+          lockedBtn.style.backgroundColor = isRainbowId(filledStart)
+            ? getBlockFillColor(filledStart, idx)
+            : primaryColor;
+          lockedBtn.textContent = String(idx + 1);
+          lockedBtn.style.color = getReadableText(lockedBtn.style.backgroundColor);
+          lockedBtn.addEventListener('click', () => {
+            this.handlers.onExploreSpeakNumber?.(idx + 1);
+          });
+          grid.appendChild(lockedBtn);
+        } else {
+          const relIdx = idx - filledStart;
+          const slotBtn = el(
+            'button',
+            'nb-manip-slot nb-manip-slot-cube is-empty'
+          ) as HTMLButtonElement;
+          slotBtn.type = 'button';
+          slotBtn.textContent = '+';
+          slotBtn.dataset.countStep = String(idx + 1);
+          slotBtn.dataset.countMissingStep = String(relIdx + 1);
+          slotBtn.setAttribute('aria-label', `Slot ${idx + 1}`);
+          slotBtn.addEventListener('click', () => {
+            if (this.lastHud?.puzzleSolved) return;
+            slotPlaced[relIdx] = !slotPlaced[relIdx];
+            syncPlacedState();
+            if (slotPlaced[relIdx]) {
+              const countNow = slotPlaced.filter(Boolean).length;
+              this.handlers.onExploreSpeakNumber?.(countNow);
+            }
+          });
+          slotButtons.push(slotBtn);
+          this.manipulativeControls.push(slotBtn);
+          grid.appendChild(slotBtn);
+        }
+      }
+      wrap.appendChild(grid);
+    }
+
+    checkBtn.addEventListener('click', () => {
+      if (this.lastHud?.puzzleSolved) return;
+      const userAddedCount = slotPlaced.filter(Boolean).length;
+      if (userAddedCount === puzzle.correctChoice) {
+        this.handlers.onExploreAnswerPuzzle?.(puzzle.correctChoice);
+      } else {
+        this.handlers.onExploreAnswerPuzzle?.(userAddedCount);
+      }
+    });
+    this.manipulativeControls.push(checkBtn);
+
+    const toolbar = el('div', 'nb-manip-toolbar');
+    toolbar.append(counterPill, checkBtn);
+    wrap.appendChild(toolbar);
+
+    this.puzzleVisualStageEl.appendChild(wrap);
+    return true;
+  }
+
+  private renderFairShareManipulative(
+    visual: ExploreVisualModel,
+    puzzle: ExplorePuzzle
+  ): void {
+    const basketCount = Math.max(
+      2,
+      Math.min(6, Math.round(visual.rows ?? visual.rightNum ?? visual.cols ?? 2))
+    );
+    const totalPool = Math.max(
+      basketCount,
+      Math.min(
+        24,
+        Math.round(
+          visual.totalNum ??
+            puzzle.manipulativeTarget ??
+            basketCount * Math.max(1, puzzle.correctChoice)
+        )
+      )
+    );
+
+    const basketCounts = new Array<number>(basketCount).fill(0);
+
+    const wrap = el('div', 'nb-manip-wrap nb-manip-share');
+    const poolHead = el('div', 'nb-manip-pool-head');
+    const poolCounter = el('span', 'nb-manip-counter', `Pool: ${totalPool} left`);
+    const poolCubes = el('div', 'nb-manip-pool-cubes');
+    poolHead.append(poolCounter, poolCubes);
+
+    const basketsRow = el('div', 'nb-manip-baskets-row');
+    const basketBtns: HTMLButtonElement[] = [];
+    const basketCubesEls: HTMLElement[] = [];
+    const basketCountBadges: HTMLElement[] = [];
+
+    const syncShareUi = (): void => {
+      const dealt = basketCounts.reduce((acc, v) => acc + v, 0);
+      const remaining = Math.max(0, totalPool - dealt);
+
+      poolCounter.textContent = `Pool: ${remaining} left`;
+      poolCounter.classList.toggle('has-items', remaining === 0);
+
+      poolCubes.replaceChildren();
+      for (let i = 0; i < remaining; i += 1) {
+        const c = el('span', 'nb-vis-mini-cube nb-manip-pool-cube');
+        c.dataset.countStep = String(dealt + i + 1);
+        const fill = getBlockFillColor(Math.min(20, totalPool), i);
+        c.style.backgroundColor = fill;
+        if (fill.toLowerCase() === '#ffffff') c.style.borderColor = '#E53935';
+        poolCubes.appendChild(c);
+      }
+
+      let stepIdx = 0;
+      for (let g = 0; g < basketCount; g += 1) {
+        const count = basketCounts[g];
+        basketCountBadges[g].textContent = String(count);
+        basketBtns[g].classList.toggle('has-cubes', count > 0);
+        const cubesHost = basketCubesEls[g];
+        cubesHost.replaceChildren();
+        for (let b = 0; b < count; b += 1) {
+          stepIdx += 1;
+          const cube = el('span', 'nb-vis-mini-cube nb-manip-dealt-cube');
+          cube.dataset.countStep = String(stepIdx);
+          const fill = getBlockFillColor(Math.min(20, totalPool), stepIdx - 1);
+          cube.style.backgroundColor = fill;
+          if (fill.toLowerCase() === '#ffffff') cube.style.borderColor = '#E53935';
+          cubesHost.appendChild(cube);
+        }
+      }
+
+      if (
+        this.lastHud?.activePuzzle &&
+        this.lastHud.countAlongActive &&
+        !this.lastHud.puzzleSolved
+      ) {
+        this.syncCountAlongVisualHighlights(
+          this.lastHud.activePuzzle,
+          true,
+          Math.max(0, Math.round(this.lastHud.countAlongStep ?? 0)),
+          Math.max(0, Math.round(this.lastHud.countAlongTotal ?? 0))
+        );
+      }
+    };
+
+    for (let g = 0; g < basketCount; g += 1) {
+      const basketBtn = el('button', 'nb-manip-basket') as HTMLButtonElement;
+      basketBtn.type = 'button';
+      basketBtn.setAttribute('aria-label', `Deal to Team ${g + 1}`);
+
+      const head = el('div', 'nb-manip-basket-head');
+      const tag = el('span', 'nb-vis-basket-tag', `Team ${g + 1}`);
+      const countBadge = el('span', 'nb-manip-basket-count', '0');
+      head.append(tag, countBadge);
+
+      const cubesHost = el('div', 'nb-vis-basket-cubes');
+      basketBtn.append(head, cubesHost);
+
+      basketBtn.addEventListener('click', () => {
+        if (this.lastHud?.puzzleSolved) return;
+        const dealt = basketCounts.reduce((acc, v) => acc + v, 0);
+        if (dealt < totalPool) {
+          basketCounts[g] += 1;
+          syncShareUi();
+          this.handlers.onExploreSpeakNumber?.(basketCounts[g]);
+        } else if (basketCounts[g] > 0) {
+          basketCounts[g] -= 1;
+          syncShareUi();
+        }
+      });
+
+      basketBtns.push(basketBtn);
+      basketCubesEls.push(cubesHost);
+      basketCountBadges.push(countBadge);
+      this.manipulativeControls.push(basketBtn);
+      basketsRow.appendChild(basketBtn);
+    }
+
+    const dealBtn = el(
+      'button',
+      'nb-btn nb-btn--sun nb-manip-deal-btn',
+      'Deal Evenly'
+    ) as HTMLButtonElement;
+    dealBtn.type = 'button';
+    dealBtn.addEventListener('click', () => {
+      if (this.lastHud?.puzzleSolved) return;
+      const base = Math.floor(totalPool / basketCount);
+      const rem = totalPool % basketCount;
+      for (let g = 0; g < basketCount; g += 1) {
+        basketCounts[g] = base + (g < rem ? 1 : 0);
+      }
+      syncShareUi();
+      if (base > 0) {
+        this.handlers.onExploreSpeakNumber?.(base);
+      }
+    });
+
+    const resetBtn = el(
+      'button',
+      'nb-btn nb-btn--white nb-manip-reset-btn',
+      'Reset'
+    ) as HTMLButtonElement;
+    resetBtn.type = 'button';
+    resetBtn.addEventListener('click', () => {
+      if (this.lastHud?.puzzleSolved) return;
+      basketCounts.fill(0);
+      syncShareUi();
+    });
+
+    const checkBtn = el(
+      'button',
+      'nb-btn nb-btn--green nb-manip-check-btn',
+      'Check Baskets!'
+    ) as HTMLButtonElement;
+    checkBtn.type = 'button';
+    checkBtn.addEventListener('click', () => {
+      if (this.lastHud?.puzzleSolved) return;
+      const dealt = basketCounts.reduce((acc, v) => acc + v, 0);
+      const remaining = totalPool - dealt;
+      const first = basketCounts[0];
+      const allEqual = first > 0 && basketCounts.every((c) => c === first);
+      if (remaining === 0 && allEqual) {
+        this.handlers.onExploreAnswerPuzzle?.(first);
+      } else {
+        const wrongSubmit = first !== puzzle.correctChoice ? first : 0;
+        this.handlers.onExploreAnswerPuzzle?.(wrongSubmit);
+      }
+    });
+
+    this.manipulativeControls.push(dealBtn, resetBtn, checkBtn);
+
+    const toolbar = el('div', 'nb-manip-toolbar');
+    toolbar.append(dealBtn, resetBtn, checkBtn);
+
+    wrap.append(poolHead, basketsRow, toolbar);
+    syncShareUi();
+    this.puzzleVisualStageEl.appendChild(wrap);
+  }
+
+  private renderArrayReshapeManipulative(
+    visual: ExploreVisualModel,
+    puzzle: ExplorePuzzle
+  ): void {
+    const total = Math.max(
+      1,
+      Math.min(
+        20,
+        Math.round(
+          visual.totalNum ??
+            puzzle.manipulativeTarget ??
+            (visual.rows ?? 3) * (visual.cols ?? 4)
+        )
+      )
+    );
+    let activeRows = Math.max(1, Math.min(20, Math.round(visual.rows ?? visual.leftNum ?? 3)));
+    let activeCols = Math.max(
+      1,
+      Math.min(
+        20,
+        Math.round(visual.cols ?? visual.rightNum ?? Math.max(1, Math.round(total / activeRows)))
+      )
+    );
+    if (activeRows * activeCols !== total) {
+      activeRows = Math.max(1, Math.floor(Math.sqrt(total)));
+      while (total % activeRows !== 0 && activeRows > 1) activeRows -= 1;
+      activeCols = Math.max(1, Math.round(total / activeRows));
+    }
+
+    const layouts = getFactorLayoutsForNumber(total, activeCols, activeRows);
+
+    const wrap = el('div', 'nb-vis-array-wrap nb-manip-array-wrap');
+    const dimsBtn = el('button', 'nb-vis-array-dims is-clickable') as HTMLButtonElement;
+    dimsBtn.type = 'button';
+    dimsBtn.addEventListener('click', () => {
+      this.handlers.onExploreSpeakNumber?.(total);
+    });
+
+    const grid = el('div', 'nb-vis-array-grid is-glow-array');
+    const factorsRow = el('div', 'nb-manip-factors-row');
+    const factorBtns: Array<{ cols: number; rows: number; btn: HTMLButtonElement }> = [];
+
+    const renderGrid = (): void => {
+      dimsBtn.textContent = `${activeRows} rows × ${activeCols} across = ${total}`;
+      grid.replaceChildren();
+      grid.style.gridTemplateColumns = `repeat(${activeCols}, 1fr)`;
+      const compact = activeRows > 6 || activeCols > 8;
+      grid.classList.toggle('is-compact', compact);
+
+      for (let r = 0; r < activeRows; r += 1) {
+        for (let c = 0; c < activeCols; c += 1) {
+          const cellIdx = r * activeCols + c;
+          const cell = el('button', 'nb-vis-array-cell is-clickable') as HTMLButtonElement;
+          cell.type = 'button';
+          cell.dataset.countStep = String(cellIdx + 1);
+          cell.setAttribute('aria-label', `Array block ${cellIdx + 1}`);
+          const fill = getBlockFillColor(clampNbId(total), cellIdx);
+          cell.style.backgroundColor = fill;
+          if (fill.toLowerCase() === '#ffffff') {
+            cell.style.borderColor = '#E53935';
+          }
+          cell.addEventListener('click', () => {
+            this.handlers.onExploreSpeakNumber?.(cellIdx + 1);
+          });
+          grid.appendChild(cell);
+        }
+      }
+
+      for (const item of factorBtns) {
+        const active = item.cols === activeCols && item.rows === activeRows;
+        item.btn.classList.toggle('is-active', active);
+        item.btn.setAttribute('aria-pressed', String(active));
+      }
+
+      if (
+        this.lastHud?.activePuzzle &&
+        this.lastHud.countAlongActive &&
+        !this.lastHud.puzzleSolved
+      ) {
+        this.syncCountAlongVisualHighlights(
+          this.lastHud.activePuzzle,
+          true,
+          Math.max(0, Math.round(this.lastHud.countAlongStep ?? 0)),
+          Math.max(0, Math.round(this.lastHud.countAlongTotal ?? 0))
+        );
+      }
+    };
+
+    for (const layout of layouts) {
+      const fBtn = el(
+        'button',
+        'nb-btn nb-btn--white nb-manip-factor-btn',
+        `${layout.cols}×${layout.rows}`
+      ) as HTMLButtonElement;
+      fBtn.type = 'button';
+      fBtn.setAttribute('aria-label', `Reshape to ${layout.cols} by ${layout.rows}`);
+      fBtn.addEventListener('click', () => {
+        activeCols = layout.cols;
+        activeRows = layout.rows;
+        renderGrid();
+        this.handlers.onExploreReshapeLayout?.(layout.cols, layout.rows);
+      });
+      factorBtns.push({ cols: layout.cols, rows: layout.rows, btn: fBtn });
+      factorsRow.appendChild(fBtn);
+    }
+
+    renderGrid();
+    wrap.append(dimsBtn, grid, factorsRow);
+    this.puzzleVisualStageEl.appendChild(wrap);
   }
 
   private updateMorphModal(hud: ExploreHudState): void {
@@ -1873,6 +2881,30 @@ export class ExploreUI {
 
     for (const [id, tile] of this.morphTileButtons.entries()) {
       tile.classList.toggle('is-active', id === hud.playerNumberId);
+    }
+
+    const layouts = hud.availableLayouts ?? [];
+    if (layouts.length > 1) {
+      this.morphLayoutsSectionEl.hidden = false;
+      this.morphLayoutsRowEl.replaceChildren();
+      for (const layout of layouts) {
+        const isCurrent =
+          layout.cols === hud.activeLayoutCols &&
+          layout.rows === hud.activeLayoutRows;
+        const btn = el(
+          'button',
+          `nb-btn nb-btn--white nb-explore-morph-layout-btn ${isCurrent ? 'is-active' : ''}`,
+          `${layout.cols}×${layout.rows}`
+        ) as HTMLButtonElement;
+        btn.type = 'button';
+        btn.setAttribute('aria-pressed', String(isCurrent));
+        btn.addEventListener('click', () => {
+          this.handlers.onExploreReshapeLayout?.(layout.cols, layout.rows);
+        });
+        this.morphLayoutsRowEl.appendChild(btn);
+      }
+    } else {
+      this.morphLayoutsSectionEl.hidden = true;
     }
   }
 
@@ -2010,6 +3042,13 @@ export class ExploreUI {
         ctx.lineWidth = 1.4;
         ctx.fillRect(-3.6, -3.6, 7.2, 7.2);
         ctx.strokeRect(-3.6, -3.6, 7.2, 7.2);
+      } else if (m.kind === 'pad') {
+        ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = m.completed ? '#00E5FF' : '#FFCA28';
+        ctx.strokeStyle = m.completed ? '#ffffff' : '#1b2a4a';
+        ctx.lineWidth = 1.5;
+        ctx.fillRect(-3.8, -3.8, 7.6, 7.6);
+        ctx.strokeRect(-3.8, -3.8, 7.6, 7.6);
       } else if (m.kind === 'chest') {
         ctx.fillStyle = m.completed ? 'rgba(200, 210, 224, 0.55)' : '#FFB300';
         ctx.strokeStyle = '#ffffff';
@@ -2048,10 +3087,11 @@ export class ExploreUI {
       blob: 1,
       fountain: 2,
       chest: 3,
-      morph: 4,
-      npc: 5,
-      kart: 6,
-      player: 7,
+      pad: 4,
+      morph: 5,
+      npc: 6,
+      kart: 7,
+      player: 8,
     };
     const sorted = hud.markers
       .filter((m) => m.kind !== 'player')
@@ -2114,6 +3154,8 @@ export class ExploreUI {
     this.puzzleEduButtons.clear();
     this.morphTileButtons.clear();
     this.puzzleChoiceBtns = [];
+    this.manipulativeControls = [];
+    this.wrongChoicesForPuzzle.clear();
     this.container?.remove();
   }
 

@@ -131,6 +131,30 @@ export const STICKER_CATALOG: StickerSpec[] = [
     color: '#AB47BC',
     accentColor: '#6A1B9A',
   },
+  {
+    id: 'pad-master',
+    title: 'Weight Pad Master',
+    subtitle: 'Unlocked a Numberland Weight Pad with the exact right Numberblock!',
+    badgeText: '⚖️',
+    color: '#26C6DA',
+    accentColor: '#00838F',
+  },
+  {
+    id: 'super-shaper',
+    title: 'Super Rectangle Shaper',
+    subtitle: 'Reshaped a composite Numberblock into a new array!',
+    badgeText: '🔲',
+    color: '#FF7043',
+    accentColor: '#D84315',
+  },
+  {
+    id: 'world-builder',
+    title: 'Numberland World Builder',
+    subtitle: 'Transformed 3 Numberland districts in 3D!',
+    badgeText: '🏗️',
+    color: '#66BB6A',
+    accentColor: '#2E7D32',
+  },
 ];
 
 export const STICKER_MAP: Record<StickerId, StickerSpec> = STICKER_CATALOG.reduce(

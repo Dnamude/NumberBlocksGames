@@ -179,7 +179,10 @@ export type StickerId =
   | 'rebuild-hero'
   | 'perfect-dodger'
   | 'numberland-explorer'
-  | 'quest-hero';
+  | 'quest-hero'
+  | 'pad-master'
+  | 'super-shaper'
+  | 'world-builder';
 
 export interface StickerSpec {
   id: StickerId;
@@ -394,6 +397,65 @@ export interface ExploreVisualModel {
   highlightNum?: number;
 }
 
+export type MathSkillKey =
+  | 'counting'
+  | 'subitizing'
+  | 'bonds-to-10'
+  | 'add-sub'
+  | 'patterns'
+  | 'multiplication-arrays'
+  | 'division-fair-share'
+  | 'place-value';
+
+export interface SkillMasteryEntry {
+  attempts: number;
+  correct: number;
+  streak: number;
+  lastPracticedAt: number;
+  masteryPct: number;
+}
+
+export interface ExploreSaveData {
+  xp: number;
+  explorerLevel: number;
+  stars: number;
+  befriendedNpcs: ExploreNpcId[];
+  completedQuestIds: string[];
+  openedChestIds: string[];
+  activatedPadIds: string[];
+  transformedDistrictIds: string[];
+  collectedBlobIds: string[];
+  lastNumberId: NumberblockId;
+}
+
+export interface MathProgressSummary {
+  skills: Record<MathSkillKey, SkillMasteryEntry>;
+  totalSolved: number;
+  totalAttempts: number;
+  recommendedLevel: EducationLevel;
+  islandSave: ExploreSaveData | null;
+}
+
+export type ExplorePadRule = 'exact' | 'square' | 'multiple-of-3';
+
+export interface ExploreWeightPadSpec {
+  id: string;
+  title: string;
+  rule: ExplorePadRule;
+  targetNumber?: NumberblockId;
+  validNumbers: NumberblockId[];
+  districtId: string;
+  biomeName: string;
+  worldX: number;
+  worldZ: number;
+  radius: number;
+  accentHex: string;
+  rewardXp: number;
+  rewardStars: number;
+  hintPrompt: string;
+  unlockMessage: string;
+}
+
 export interface ExplorePuzzle {
   id: string;
   title: string;
@@ -412,6 +474,9 @@ export interface ExplorePuzzle {
   correctChoice: number;
   educationLevel: EducationLevel;
   skillTag: string;
+  skillKey?: MathSkillKey;
+  interactiveMode?: 'tap-fill' | 'fair-share-deal' | 'array-reshape' | 'choice';
+  manipulativeTarget?: number;
 }
 
 export interface ExploreNpcSpec {
@@ -428,7 +493,7 @@ export interface ExploreNpcSpec {
 
 export interface ExploreMinimapMarker {
   id: string;
-  kind: 'player' | 'kart' | 'npc' | 'chest' | 'morph' | 'blob' | 'fountain';
+  kind: 'player' | 'kart' | 'npc' | 'chest' | 'morph' | 'blob' | 'fountain' | 'pad';
   x: number;
   z: number;
   numberId?: NumberblockId;
@@ -438,7 +503,16 @@ export interface ExploreMinimapMarker {
 }
 
 export interface ExplorePromptAction {
-  kind: 'hop-in' | 'hop-out' | 'talk-npc' | 'open-chest' | 'morph-pad' | 'fountain' | 'ramp';
+  kind:
+    | 'hop-in'
+    | 'hop-out'
+    | 'talk-npc'
+    | 'open-chest'
+    | 'morph-pad'
+    | 'fountain'
+    | 'ramp'
+    | 'combine-buddy'
+    | 'weight-pad';
   targetId?: string;
   label: string;
   keyHint: string;
@@ -489,4 +563,16 @@ export interface ExploreHudState {
   morphPadOpen: boolean;
   markers: ExploreMinimapMarker[];
   recentToast: ExploreQuestToast | null;
+  activeLayoutCols?: number;
+  activeLayoutRows?: number;
+  availableLayouts?: Array<{ cols: number; rows: number }>;
+  canSplit?: boolean;
+  activatedPadIds: string[];
+  transformedDistrictIds: string[];
+  padsActivated: number;
+  padsTotal: number;
+  padFeedback?: string | null;
+  countAlongActive?: boolean;
+  countAlongStep?: number;
+  countAlongTotal?: number;
 }

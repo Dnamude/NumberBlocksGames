@@ -1,4 +1,10 @@
 import { FamilyVoiceStore } from '../audio/FamilyVoiceStore';
+import { getEducationLevelLabel } from '../data/exploreCurriculum';
+import {
+  MATH_SKILL_META,
+  MATH_SKILL_ORDER,
+  mathProgressStore,
+} from '../data/mathProgressStore';
 import {
   ALL_NUMBERBLOCK_IDS,
   COURSE_LAYOUT_SPECS,
@@ -26,6 +32,8 @@ import {
   HudState,
   InputState,
   MathEventPayload,
+  MathProgressSummary,
+  MathSkillKey,
   NumberblockId,
   ParentSettings,
   PitStopQuestion,
@@ -67,9 +75,16 @@ export interface UIHandlers {
   onExploreCloseMorphPad?: () => void;
   onExploreSetEducationLevel?: (level: EducationLevel) => void;
   onExploreOpenGarage?: () => void;
+  onExploreSplit?: () => void;
+  onExploreReshapeLayout?: (cols: number, rows: number) => void;
+  onExploreSpeakPrompt?: () => void;
+  onExploreSpeakNumber?: (num: number) => void;
+  onExploreTriggerCountAlong?: () => void;
+  onResetIslandProgress?: () => void;
+  onGetProgressSummary?: () => MathProgressSummary;
 }
 
-export type SettingsTabId = 'race' | 'math' | 'world' | 'sound' | 'controls';
+export type SettingsTabId = 'race' | 'math' | 'world' | 'sound' | 'controls' | 'progress';
 
 const TITLE_MODE_ORDER: GameMode[] = [
   'count-cruise',
@@ -966,6 +981,29 @@ export class UIManager {
   private segCount5!: HTMLButtonElement;
   private segCount10!: HTMLButtonElement;
   private segCount20!: HTMLButtonElement;
+
+  // Progress Tab elements
+  private progressSummarySolvedEl!: HTMLElement;
+  private progressSummaryStarsEl!: HTMLElement;
+  private progressSummaryQuestsEl!: HTMLElement;
+  private progressSummaryPadsEl!: HTMLElement;
+  private progressRecValueEl!: HTMLElement;
+  private progressRecApplyBtn!: HTMLButtonElement;
+  private progressRecommendedLevel: EducationLevel = 'builder-4-6';
+  private progressSkillRows = new Map<
+    MathSkillKey,
+    {
+      pctEl: HTMLElement;
+      fillEl: HTMLElement;
+      metaEl: HTMLElement;
+      streakEl: HTMLElement;
+    }
+  >();
+  private progressResetBtn!: HTMLButtonElement;
+  private progressResetConfirmWrap!: HTMLElement;
+  private progressResetYesBtn!: HTMLButtonElement;
+  private progressResetCancelBtn!: HTMLButtonElement;
+  private progressResetStatusEl!: HTMLElement;
 
   // Family Voice Studio state & elements
   private readonly voiceStore = new FamilyVoiceStore();
@@ -2193,13 +2231,17 @@ export class UIManager {
       panel.classList.toggle('is-active', active);
       panel.hidden = !active;
     }
+    if (tab === 'progress') {
+      this.setProgressResetConfirmOpen(false);
+      this.refreshProgressPanel();
+    }
     if (this.settingsBodyEl) {
       this.settingsBodyEl.scrollTop = 0;
     }
   }
 
   public cycleSettingsTab(delta: 1 | -1): void {
-    const order: SettingsTabId[] = ['race', 'math', 'world', 'sound', 'controls'];
+    const order: SettingsTabId[] = ['race', 'math', 'world', 'sound', 'controls', 'progress'];
     const idx = Math.max(0, order.indexOf(this.activeSettingsTab));
     const next = order[(idx + delta + order.length) % order.length];
     this.setSettingsTab(next);
@@ -2228,7 +2270,7 @@ export class UIManager {
     head.append(title, closeBtn);
     drawer.appendChild(head);
 
-    // Sticky 5-tab category selector
+    // Sticky 6-tab category selector
     const tabBar = el('div', 'nb-settings-tabs');
     tabBar.setAttribute('role', 'tablist');
     tabBar.setAttribute('aria-label', 'Settings Categories');
@@ -2239,6 +2281,7 @@ export class UIManager {
       { id: 'world', label: 'World' },
       { id: 'sound', label: 'Sound' },
       { id: 'controls', label: 'Controls' },
+      { id: 'progress', label: 'Progress' },
     ];
 
     this.settingsBodyEl = el('div', 'nb-settings-body');
@@ -2266,6 +2309,7 @@ export class UIManager {
     const worldPanel = this.settingsPanels.get('world')!;
     const soundPanel = this.settingsPanels.get('sound')!;
     const controlsPanel = this.settingsPanels.get('controls')!;
+    const progressPanel = this.settingsPanels.get('progress')!;
 
     // -----------------------------------------------------------------------
     // TAB 1: RACE & DRIVING
@@ -2769,8 +2813,169 @@ export class UIManager {
       controlsPanel.appendChild(downloadRow);
     }
 
+    // -----------------------------------------------------------------------
+    // TAB 6: MATH & ISLAND PROGRESS
+    // -----------------------------------------------------------------------
+    const summaryGrid = el('div', 'nb-progress-summary-grid');
+    const makeSummaryStat = (
+      label: string,
+      modifier: string,
+      initialVal: string
+    ): HTMLElement => {
+      const card = el('div', `nb-progress-stat-card ${modifier}`);
+      const valEl = el('div', 'nb-progress-stat-val', initialVal);
+      const lblEl = el('div', 'nb-progress-stat-lbl', label);
+      card.append(valEl, lblEl);
+      summaryGrid.appendChild(card);
+      return valEl;
+    };
+
+    this.progressSummarySolvedEl = makeSummaryStat('Total Solved', 'is-solved', '0');
+    this.progressSummaryStarsEl = makeSummaryStat('Island Stars', 'is-stars', '0');
+    this.progressSummaryQuestsEl = makeSummaryStat('Quests Done', 'is-quests', '0');
+    this.progressSummaryPadsEl = makeSummaryStat('Weight Pads Unlocked', 'is-pads', '0 / 4');
+    progressPanel.appendChild(summaryGrid);
+
+    // Recommended Education Level Card + Quick Apply
+    const recCard = el('div', 'nb-setting-row nb-progress-rec-card');
+    const recLabels = el('div', 'nb-setting-label-wrap');
+    const recTitle = el('span', 'nb-setting-label', 'Recommended Level');
+    this.progressRecValueEl = el(
+      'span',
+      'nb-setting-hint nb-progress-rec-val',
+      'Builder (Ages 4–6)'
+    );
+    recLabels.append(recTitle, this.progressRecValueEl);
+
+    this.progressRecApplyBtn = el(
+      'button',
+      'nb-btn nb-btn--sun nb-progress-apply-btn',
+      'Apply Level'
+    ) as HTMLButtonElement;
+    this.progressRecApplyBtn.type = 'button';
+    this.listen(this.progressRecApplyBtn, 'click', () => {
+      const targetLevel = this.progressRecommendedLevel;
+      this.patchSetting({ educationLevel: targetLevel });
+      if (this.selectedMode === 'explore') {
+        this.handlers.onExploreSetEducationLevel?.(targetLevel);
+      }
+      this.refreshProgressPanel();
+    });
+    recCard.append(recLabels, this.progressRecApplyBtn);
+    progressPanel.appendChild(recCard);
+
+    // 8 Math Skill Mastery Bars
+    const skillsSection = el('div', 'nb-progress-skills-section');
+    skillsSection.appendChild(
+      el('div', 'nb-progress-section-title', 'Skill Mastery Tracker')
+    );
+    const skillsList = el('div', 'nb-progress-skills-list');
+
+    for (const skillKey of MATH_SKILL_ORDER) {
+      const meta = MATH_SKILL_META[skillKey];
+      const card = el('div', 'nb-progress-skill-card');
+      card.dataset.skill = skillKey;
+
+      const topLine = el('div', 'nb-progress-skill-head');
+      const nameWrap = el('div', 'nb-progress-skill-title-wrap');
+      const nameEl = el('span', 'nb-progress-skill-name', meta.label);
+      const agePill = el('span', 'nb-progress-age-pill', meta.ageBand);
+      nameWrap.append(nameEl, agePill);
+
+      const pctEl = el('span', 'nb-progress-pct-pill', '0%');
+      topLine.append(nameWrap, pctEl);
+
+      const track = el('div', 'nb-progress-bar-track');
+      const fillEl = el('div', 'nb-progress-bar-fill');
+      fillEl.style.width = '0%';
+      fillEl.style.backgroundColor = meta.color;
+      track.appendChild(fillEl);
+
+      const footLine = el('div', 'nb-progress-skill-foot');
+      const metaEl = el('span', 'nb-progress-attempts', '0 / 0 correct');
+      const streakEl = el('span', 'nb-progress-streak', 'Streak 0');
+      footLine.append(metaEl, streakEl);
+
+      card.append(topLine, track, footLine);
+      skillsList.appendChild(card);
+      this.progressSkillRows.set(skillKey, { pctEl, fillEl, metaEl, streakEl });
+    }
+    skillsSection.appendChild(skillsList);
+    progressPanel.appendChild(skillsSection);
+
+    // Reset Island Progress Card with inline 2-step confirmation
+    const resetCard = el('div', 'nb-setting-row nb-setting-row--stacked nb-progress-reset-card');
+    const resetHead = el('div', 'nb-setting-label-wrap');
+    resetHead.append(
+      el('span', 'nb-setting-label', 'Reset Island Progress'),
+      el(
+        'span',
+        'nb-setting-hint',
+        'Clears saved Island stars, quests, weight pads & skill mastery bars'
+      )
+    );
+
+    this.progressResetBtn = el(
+      'button',
+      'nb-btn nb-btn--orange nb-progress-reset-btn',
+      'Reset Island Progress'
+    ) as HTMLButtonElement;
+    this.progressResetBtn.type = 'button';
+    this.listen(this.progressResetBtn, 'click', () => {
+      this.progressResetStatusEl.hidden = true;
+      this.setProgressResetConfirmOpen(true);
+    });
+
+    this.progressResetConfirmWrap = el('div', 'nb-progress-reset-confirm');
+    this.progressResetConfirmWrap.hidden = true;
+    const confirmText = el('span', 'nb-progress-reset-warn', 'Clear all saved Island & skill progress?');
+    const confirmBtns = el('div', 'nb-progress-reset-actions');
+
+    this.progressResetYesBtn = el(
+      'button',
+      'nb-btn nb-btn--orange nb-progress-reset-yes',
+      'Confirm Reset'
+    ) as HTMLButtonElement;
+    this.progressResetYesBtn.type = 'button';
+    this.listen(this.progressResetYesBtn, 'click', () => {
+      if (this.handlers.onResetIslandProgress) {
+        this.handlers.onResetIslandProgress();
+      } else {
+        mathProgressStore.resetIslandSave();
+      }
+      this.setProgressResetConfirmOpen(false);
+      this.progressResetStatusEl.textContent = 'Island & skill progress reset!';
+      this.progressResetStatusEl.hidden = false;
+      this.refreshProgressPanel();
+    });
+
+    this.progressResetCancelBtn = el(
+      'button',
+      'nb-btn nb-btn--white nb-progress-reset-cancel',
+      'Cancel'
+    ) as HTMLButtonElement;
+    this.progressResetCancelBtn.type = 'button';
+    this.listen(this.progressResetCancelBtn, 'click', () => {
+      this.setProgressResetConfirmOpen(false);
+    });
+
+    confirmBtns.append(this.progressResetYesBtn, this.progressResetCancelBtn);
+    this.progressResetConfirmWrap.append(confirmText, confirmBtns);
+
+    this.progressResetStatusEl = el('div', 'nb-progress-reset-status', '');
+    this.progressResetStatusEl.hidden = true;
+
+    resetCard.append(
+      resetHead,
+      this.progressResetBtn,
+      this.progressResetConfirmWrap,
+      this.progressResetStatusEl
+    );
+    progressPanel.appendChild(resetCard);
+
     this.setSettingsTab(this.activeSettingsTab);
     this.refreshSoundStatusUi();
+    this.refreshProgressPanel();
 
     this.settingsBackdrop.appendChild(drawer);
     return this.settingsBackdrop;
@@ -3122,12 +3327,15 @@ export class UIManager {
 
   public openSettingsDrawer(): void {
     this.settingsBackdrop.classList.add('is-open');
+    this.setProgressResetConfirmOpen(false);
+    this.refreshProgressPanel();
     void this.refreshFamilyVoices();
   }
 
   public closeSettingsDrawer(): void {
     const wasOpen = this.settingsBackdrop.classList.contains('is-open');
     this.settingsBackdrop.classList.remove('is-open');
+    this.setProgressResetConfirmOpen(false);
     if (this.activeRecording) {
       void this.stopActiveRecording(false);
     }
@@ -3136,6 +3344,51 @@ export class UIManager {
       (this.currentScreen === 'playing' || this.currentScreen === 'countdown')
     ) {
       this.handlers.onPauseToggle();
+    }
+  }
+
+  private setProgressResetConfirmOpen(open: boolean): void {
+    if (!this.progressResetBtn || !this.progressResetConfirmWrap) return;
+    this.progressResetBtn.hidden = open;
+    this.progressResetConfirmWrap.hidden = !open;
+  }
+
+  public refreshProgressPanel(): void {
+    if (!this.progressSummarySolvedEl) return;
+    const summary =
+      this.handlers.onGetProgressSummary?.() ?? mathProgressStore.getSummary();
+
+    this.progressSummarySolvedEl.textContent = String(summary.totalSolved);
+    this.progressSummaryStarsEl.textContent = String(summary.islandSave?.stars ?? 0);
+    this.progressSummaryQuestsEl.textContent = String(
+      summary.islandSave?.completedQuestIds.length ?? 0
+    );
+    const padsCount = summary.islandSave?.activatedPadIds.length ?? 0;
+    this.progressSummaryPadsEl.textContent = `${padsCount} / 4`;
+
+    this.progressRecommendedLevel = summary.recommendedLevel;
+    const recMeta = getEducationLevelLabel(summary.recommendedLevel);
+    this.progressRecValueEl.textContent = `${recMeta.full} — ${recMeta.subtitle}`;
+
+    const alreadyApplied = this.settings.educationLevel === summary.recommendedLevel;
+    this.progressRecApplyBtn.disabled = alreadyApplied;
+    this.progressRecApplyBtn.textContent = alreadyApplied ? 'Active ✓' : 'Apply Level';
+
+    for (const skillKey of MATH_SKILL_ORDER) {
+      const row = this.progressSkillRows.get(skillKey);
+      if (!row) continue;
+      const entry = summary.skills[skillKey];
+      const pct = Math.max(0, Math.min(100, Math.round(entry?.masteryPct ?? 0)));
+      const attempts = entry?.attempts ?? 0;
+      const correct = entry?.correct ?? 0;
+      const streak = entry?.streak ?? 0;
+
+      row.pctEl.textContent = `${pct}%`;
+      row.fillEl.style.width = `${pct}%`;
+      row.metaEl.textContent =
+        attempts === 0 ? 'Not practiced yet' : `${correct} / ${attempts} correct`;
+      row.streakEl.textContent = `Streak ${streak}`;
+      row.streakEl.classList.toggle('is-hot', streak >= 2);
     }
   }
 
@@ -4731,6 +4984,10 @@ export class UIManager {
         IS_DESKTOP_EDITION && !settings.showTouchControlsOnDesktop
       );
     }
+
+    if (this.activeSettingsTab === 'progress' && this.isSettingsOpen()) {
+      this.refreshProgressPanel();
+    }
   }
 
   private syncEducationButtons(activeEdu: EducationLevel): void {
@@ -4867,6 +5124,9 @@ export class UIManager {
     this.titleThemeButtons.clear();
     this.segQualityButtons.clear();
     this.segEduButtons.clear();
+    this.settingsTabButtons.clear();
+    this.settingsPanels.clear();
+    this.progressSkillRows.clear();
     this.recordedBlobs.clear();
     this.root.replaceChildren();
   }
