@@ -1379,6 +1379,7 @@ export class GameSimulation {
     if (prevTheme !== settings.atmosphereTheme) {
       this.sceneManager.setAtmosphereTheme(settings.atmosphereTheme);
       this.ultraWorld?.setTheme(settings.atmosphereTheme);
+      this.exploreWorld?.setAtmosphereTheme(settings.atmosphereTheme);
       this.applyNightLightsToAllKarts();
     }
 
@@ -6836,6 +6837,7 @@ export class GameSimulation {
       this.exploreWorld.setRoamingBuddyCount(this.settings.exploreRoamingCount);
       this.exploreWorld.setBuddyCollisionMode(this.settings.exploreBuddyCollision);
     }
+    this.exploreWorld.setAtmosphereTheme(this.settings.atmosphereTheme);
     this.exploreWorldIsTitlePreview = true;
 
     this.exploreBefriendedNpcs.clear();
@@ -7028,6 +7030,7 @@ export class GameSimulation {
       this.exploreWorld!.setRoamingBuddyCount(this.settings.exploreRoamingCount);
       this.exploreWorld!.setBuddyCollisionMode(this.settings.exploreBuddyCollision);
     }
+    this.exploreWorld!.setAtmosphereTheme(this.settings.atmosphereTheme);
 
     this.exploreXp = 0;
     this.exploreLevel = 1;

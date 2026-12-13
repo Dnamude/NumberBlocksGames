@@ -104,7 +104,7 @@ export class SceneManager {
   private currentWeather: WeatherSetting = 'clear';
   private desktopQuality: DesktopQualityTier = 'ultra';
   private isSoftwareGpu = false;
-  private readonly raceFog = new THREE.Fog('#88D4FF', 260, 820);
+  private readonly raceFog = new THREE.Fog('#88D4FF', 280, 860);
 
   private shakeIntensity = 0;
   private shakeDuration = 0;
@@ -160,7 +160,7 @@ export class SceneManager {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     // AgX preserves vivid Pixar toy-plastic chroma on bright yellow/red/blue Numberblocks without ACES hue shift!
     this.renderer.toneMapping = THREE.AgXToneMapping;
-    this.renderer.toneMappingExposure = 1.02;
+    this.renderer.toneMappingExposure = 1.00;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = this.isSoftwareGpu
       ? THREE.BasicShadowMap
@@ -178,15 +178,15 @@ export class SceneManager {
     // Procedural HDR Sunlit Numberland Studio Environment Map for rich clearcoat & chrome reflections
     this.envRT = this.createStudioEnvironmentMap();
     this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity = 0.52;
+    this.scene.environmentIntensity = 0.50;
 
     // Rich Pixar sunlit Numberland lighting with crisp shadow contrast
-    this.hemiLight = new THREE.HemisphereLight('#7AD2FF', '#2E7D32', 0.62);
+    this.hemiLight = new THREE.HemisphereLight('#7AD2FF', '#2E7D32', 0.56);
     this.scene.add(this.hemiLight);
 
     const shadowRes = this.getShadowMapSize(this.desktopQuality);
     const shadowHalf = IS_DESKTOP_EDITION ? 44 : 34;
-    this.sunLight = new THREE.DirectionalLight('#FFF3CC', 2.25);
+    this.sunLight = new THREE.DirectionalLight('#FFF3CC', 2.20);
     this.sunLight.position.copy(this.sunOffset);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.width = shadowRes;
@@ -391,6 +391,12 @@ export class SceneManager {
     this.applyAtmosphereVisuals();
   }
 
+  private getThemeExposure(theme: AtmosphereTheme): number {
+    if (theme === 'sunset') return 0.98;
+    if (theme === 'starlight') return 1.02;
+    return 1.00;
+  }
+
   private applyAtmosphereVisuals(): void {
     const theme = this.currentTheme;
     const biome = this.currentBiome;
@@ -404,194 +410,243 @@ export class SceneManager {
 
     if (theme === 'sunset') {
       this.sunOffset.set(74, 28, 62);
-      this.sunLight.color.set('#FFAE6D');
-      this.sunLight.intensity = hasHdri ? 2.3 : 2.45;
-      this.hemiLight.color.set('#FFB085');
-      this.hemiLight.groundColor.set('#3E5E36');
-      this.hemiLight.intensity = hasHdri ? 0.44 : 0.56;
-      this.fillLight.color.set('#A580FF');
-      this.fillLight.intensity = 0.44;
-      this.scene.environmentIntensity = hasHdri ? 0.5 : 0.46;
-      this.renderer.toneMappingExposure = 1.00;
-      this.raceFog.color.set('#FFAD78');
-      this.raceFog.near = 230;
-      this.raceFog.far = 760;
+      this.sunLight.color.set('#FFA05C');
+      this.sunLight.intensity = 2.15;
+      this.hemiLight.color.set('#F59A84');
+      this.hemiLight.groundColor.set('#3A4E36');
+      this.hemiLight.intensity = hasHdri ? 0.40 : 0.48;
+      this.fillLight.color.set('#8E7CE6');
+      this.fillLight.intensity = 0.40;
+      this.scene.environmentIntensity = 0.44;
+      this.renderer.toneMappingExposure = 0.98;
+      this.raceFog.color.set('#E88A66');
+      this.raceFog.near = 260;
+      this.raceFog.far = 820;
       this.sunFlareSprite.visible = true;
-      (this.sunFlareSprite.material as THREE.SpriteMaterial).opacity = 0.72;
+      (this.sunFlareSprite.material as THREE.SpriteMaterial).opacity = 0.58;
       this.rainbowGroup.visible = true;
 
       if (u) {
-        u.topColor.value.set('#283593');
-        u.midColor.value.set('#E65100');
-        u.horizonColor.value.set('#FFCC80');
-        u.groundColor.value.set('#4E6E3A');
-        u.sunColor.value.set('#FFE082');
-        u.cloudColor.value.set('#FFD8B8');
+        u.topColor.value.set('#1E1B5E');
+        u.midColor.value.set('#B8426B');
+        u.horizonColor.value.set('#FF9A52');
+        u.groundColor.value.set('#4A6238');
+        u.sunColor.value.set('#FFCF86');
+        u.cloudColor.value.set('#FFD0B4');
         u.sunDir.value.copy(this.sunOffset).normalize();
         if (u.uStarlightMix) u.uStarlightMix.value = 0.0;
+        if (u.uSunsetMix) u.uSunsetMix.value = 1.0;
       }
     } else if (theme === 'starlight') {
       this.sunOffset.set(-45, 58, 52);
-      this.sunLight.color.set('#B3D8FF');
-      this.sunLight.intensity = hasHdri ? 1.2 : 1.15;
-      this.hemiLight.color.set('#4A5FC1');
-      this.hemiLight.groundColor.set('#192B45');
-      this.hemiLight.intensity = hasHdri ? 0.4 : 0.52;
-      this.fillLight.color.set('#B388FF');
-      this.fillLight.intensity = 0.45;
-      this.scene.environmentIntensity = hasHdri ? 0.58 : 0.34;
-      this.renderer.toneMappingExposure = 1.05;
-      this.raceFog.color.set('#141E3C');
-      this.raceFog.near = 240;
-      this.raceFog.far = 780;
+      this.sunLight.color.set('#A8CEFF');
+      this.sunLight.intensity = 1.05;
+      this.hemiLight.color.set('#3E54B5');
+      this.hemiLight.groundColor.set('#142340');
+      this.hemiLight.intensity = hasHdri ? 0.34 : 0.42;
+      this.fillLight.color.set('#6675F0');
+      this.fillLight.intensity = 0.36;
+      this.scene.environmentIntensity = hasHdri ? 0.40 : 0.32;
+      this.renderer.toneMappingExposure = 1.02;
+      this.raceFog.color.set('#101B3C');
+      this.raceFog.near = 265;
+      this.raceFog.far = 840;
       this.sunFlareSprite.visible = false;
       this.rainbowGroup.visible = true;
 
       if (u) {
-        u.topColor.value.set('#05091A');
-        u.midColor.value.set('#101B42');
-        u.horizonColor.value.set('#263268');
-        u.groundColor.value.set('#132238');
-        u.sunColor.value.set('#B3E5FC');
-        u.cloudColor.value.set('#5C6BC0');
+        u.topColor.value.set('#050B1F');
+        u.midColor.value.set('#0E1F4D');
+        u.horizonColor.value.set('#1F3973');
+        u.groundColor.value.set('#101D38');
+        u.sunColor.value.set('#C6E2FF');
+        u.cloudColor.value.set('#4A5F9E');
+        u.auroraColorA.value.set('#1DE9B6');
+        u.auroraColorB.value.set('#B94DFF');
         u.sunDir.value.copy(this.sunOffset).normalize();
         if (u.uStarlightMix) u.uStarlightMix.value = 1.0;
+        if (u.uSunsetMix) u.uSunsetMix.value = 0.0;
       }
     } else {
       // Sunny Morning (default canonical Mount Numberland)
       this.sunOffset.set(48, 72, 34);
       this.sunLight.color.set('#FFF3CC');
-      this.sunLight.intensity = hasHdri ? 2.15 : 2.25;
+      this.sunLight.intensity = hasHdri ? 2.10 : 2.20;
       this.hemiLight.color.set('#7AD2FF');
       this.hemiLight.groundColor.set('#2E7D32');
-      this.hemiLight.intensity = hasHdri ? 0.5 : 0.62;
+      this.hemiLight.intensity = hasHdri ? 0.46 : 0.56;
       this.fillLight.color.set('#FFD180');
       this.fillLight.intensity = 0.38;
-      this.scene.environmentIntensity = hasHdri ? 0.46 : 0.52;
-      this.renderer.toneMappingExposure = 1.02;
+      this.scene.environmentIntensity = hasHdri ? 0.46 : 0.50;
+      this.renderer.toneMappingExposure = 1.00;
       this.raceFog.color.set('#88D4FF');
-      this.raceFog.near = 260;
-      this.raceFog.far = 820;
+      this.raceFog.near = 280;
+      this.raceFog.far = 860;
       this.sunFlareSprite.visible = true;
-      (this.sunFlareSprite.material as THREE.SpriteMaterial).opacity = 0.55;
+      (this.sunFlareSprite.material as THREE.SpriteMaterial).opacity = 0.50;
       this.rainbowGroup.visible = true;
 
       if (u) {
-        u.topColor.value.set('#0277BD');
-        u.midColor.value.set('#29B6F6');
-        u.horizonColor.value.set('#9BE2FF');
+        u.topColor.value.set('#0E6ED6');
+        u.midColor.value.set('#34B8F7');
+        u.horizonColor.value.set('#BCEBFF');
         u.groundColor.value.set('#47B34B');
         u.sunColor.value.set('#FFF6D0');
         u.cloudColor.value.set('#FFFFFF');
         u.sunDir.value.copy(this.sunOffset).normalize();
         if (u.uStarlightMix) u.uStarlightMix.value = 0.0;
+        if (u.uSunsetMix) u.uSunsetMix.value = 0.0;
       }
     }
 
-    // Apply Course Biome palette & mountain/cloud-bank rings
-    if (biome === 'grand-prix') {
-      // Switchback GP: Warm terracotta Red-Rock Canyon palette + golden desert haze
-      if (this.mountainRings[0]) {
-        this.recolorMountainRing(this.mountainRings[0], '#9C4A28', '#C46A41', '#E89B63', false);
+    // Harmonize 3D puffy cloud meshes with active Time-of-Day atmosphere
+    if (this.cloudPuffMesh) {
+      const cloudMat = this.cloudPuffMesh.material as THREE.MeshStandardMaterial;
+      if (theme === 'sunset') {
+        cloudMat.color.set('#FFE2CC');
+        cloudMat.emissive.set('#C96858');
+        cloudMat.emissiveIntensity = 0.08;
+      } else if (theme === 'starlight') {
+        cloudMat.color.set('#5268A6');
+        cloudMat.emissive.set('#1E2D5E');
+        cloudMat.emissiveIntensity = 0.10;
+      } else {
+        cloudMat.color.set('#FFFFFF');
+        cloudMat.emissive.set('#D8F3FF');
+        cloudMat.emissiveIntensity = 0.05;
       }
-      if (this.mountainRings[1]) {
-        this.recolorMountainRing(this.mountainRings[1], '#C46A41', '#E89B63', '#FDE68A', false);
-      }
+    }
 
-      if (theme === 'morning') {
+    // Apply Course Biome palette & theme-calibrated mountain/cloud-bank rings
+    if (biome === 'grand-prix') {
+      // Switchback GP: Red-Rock Canyon ridges calibrated per Time-of-Day
+      if (theme === 'sunset') {
+        if (this.mountainRings[0]) {
+          this.recolorMountainRing(this.mountainRings[0], '#5C2A3E', '#A64638', '#F09458', false);
+        }
+        if (this.mountainRings[1]) {
+          this.recolorMountainRing(this.mountainRings[1], '#6E324A', '#C25644', '#FFB670', false);
+        }
+        this.raceFog.color.lerp(new THREE.Color('#E89262'), 0.35);
+        this.hemiLight.groundColor.set('#7A3D28');
+        if (u) {
+          u.horizonColor.value.lerp(new THREE.Color('#FFB26E'), 0.30);
+          u.groundColor.value.set('#8F4429');
+        }
+      } else if (theme === 'starlight') {
+        if (this.mountainRings[0]) {
+          this.recolorMountainRing(this.mountainRings[0], '#1E1736', '#382852', '#6E5C8C', false);
+        }
+        if (this.mountainRings[1]) {
+          this.recolorMountainRing(this.mountainRings[1], '#281E45', '#4A3466', '#8673A8', false);
+        }
+        this.raceFog.color.lerp(new THREE.Color('#2A1E44'), 0.35);
+        this.hemiLight.groundColor.set('#3A2322');
+      } else {
+        if (this.mountainRings[0]) {
+          this.recolorMountainRing(this.mountainRings[0], '#9C4A28', '#C46A41', '#E89B63', false);
+        }
+        if (this.mountainRings[1]) {
+          this.recolorMountainRing(this.mountainRings[1], '#C46A41', '#E89B63', '#FDE68A', false);
+        }
         this.raceFog.color.set('#F5CA8C');
-        this.raceFog.near = 235;
-        this.raceFog.far = 780;
+        this.raceFog.near = 250;
+        this.raceFog.far = 820;
         this.hemiLight.groundColor.set('#A85B32');
         this.sunLight.color.set('#FFE9B8');
         if (u) {
           u.horizonColor.value.set('#FFE4A8');
           u.groundColor.value.set('#C97A4B');
-          u.midColor.value.set('#56BEEF');
+          u.midColor.value.set('#4EB8F0');
         }
-      } else if (theme === 'sunset') {
-        this.raceFog.color.lerp(new THREE.Color('#FFBE76'), 0.45);
-        this.hemiLight.groundColor.set('#8F4526');
-        if (u) {
-          u.horizonColor.value.lerp(new THREE.Color('#FFD180'), 0.45);
-          u.groundColor.value.set('#A8522E');
-        }
-      } else {
-        this.raceFog.color.lerp(new THREE.Color('#3D274D'), 0.35);
-        this.hemiLight.groundColor.set('#4A2820');
       }
     } else if (biome === 'coaster') {
-      // Sky Coaster: Billowing sunlit cloud-bank horizon rings + brightened sky horizon tint
-      if (this.mountainRings[0]) {
-        this.recolorMountainRing(
-          this.mountainRings[0],
-          theme === 'starlight' ? '#586FA8' : '#CFE9FF',
-          theme === 'starlight' ? '#7E95CC' : '#E3F4FF',
-          theme === 'starlight' ? '#B9CCF2' : '#FFFFFF',
-          true
-        );
-      }
-      if (this.mountainRings[1]) {
-        this.recolorMountainRing(
-          this.mountainRings[1],
-          theme === 'starlight' ? '#7289C2' : '#E3F4FF',
-          theme === 'starlight' ? '#95ACDE' : '#F2F9FF',
-          theme === 'starlight' ? '#D6E4FF' : '#FFFFFF',
-          true
-        );
-      }
-
-      if (theme === 'morning') {
-        this.raceFog.color.set('#CBEBFF');
-        this.raceFog.near = 280;
-        this.raceFog.far = 860;
-        this.hemiLight.groundColor.set('#A3D8FF');
-        if (u) {
-          u.midColor.value.set('#5BC8FF');
-          u.horizonColor.value.set('#E6F7FF');
-          u.groundColor.value.set('#BDE5FF');
+      // Sky Coaster: Billowing cloud-bank horizon rings calibrated per Time-of-Day
+      if (theme === 'sunset') {
+        if (this.mountainRings[0]) {
+          this.recolorMountainRing(this.mountainRings[0], '#7A426E', '#C96A76', '#FFB58A', true);
         }
-      } else if (theme === 'sunset') {
-        this.raceFog.color.set('#FFD5B8');
-        this.hemiLight.groundColor.set('#E8A69E');
+        if (this.mountainRings[1]) {
+          this.recolorMountainRing(this.mountainRings[1], '#984F78', '#DF8482', '#FFD0A8', true);
+        }
+        this.raceFog.color.set('#E89A82');
+        this.hemiLight.groundColor.set('#BA6F74');
         if (u) {
-          u.horizonColor.value.set('#FFE5CC');
-          u.groundColor.value.set('#F8C8DC');
+          u.horizonColor.value.set('#FFB480');
+          u.groundColor.value.set('#B86D7C');
+        }
+      } else if (theme === 'starlight') {
+        if (this.mountainRings[0]) {
+          this.recolorMountainRing(this.mountainRings[0], '#243466', '#3F5696', '#8CA4D9', true);
+        }
+        if (this.mountainRings[1]) {
+          this.recolorMountainRing(this.mountainRings[1], '#30447E', '#526BB0', '#AAC0EB', true);
+        }
+        this.raceFog.color.set('#1C2D5E');
+        this.hemiLight.groundColor.set('#223469');
+        if (u) {
+          u.horizonColor.value.set('#2F4787');
+          u.groundColor.value.set('#1A2959');
         }
       } else {
-        this.raceFog.color.set('#263870');
-        this.hemiLight.groundColor.set('#2A3D78');
+        if (this.mountainRings[0]) {
+          this.recolorMountainRing(this.mountainRings[0], '#CFE9FF', '#E3F4FF', '#FFFFFF', true);
+        }
+        if (this.mountainRings[1]) {
+          this.recolorMountainRing(this.mountainRings[1], '#E3F4FF', '#F2F9FF', '#FFFFFF', true);
+        }
+        this.raceFog.color.set('#CBEBFF');
+        this.raceFog.near = 285;
+        this.raceFog.far = 880;
+        this.hemiLight.groundColor.set('#96D2FF');
         if (u) {
-          u.horizonColor.value.set('#3A4F91');
-          u.groundColor.value.set('#223266');
+          u.midColor.value.set('#4EC2FA');
+          u.horizonColor.value.set('#DCF4FF');
+          u.groundColor.value.set('#B4E0FF');
         }
       }
     } else {
-      // Classic: Mount Numberland lush emerald foothills & alpine snow peaks
-      if (this.mountainRings[0]) {
-        this.recolorMountainRing(this.mountainRings[0], '#469B56', '#58A89A', '#F4FAFF', false);
-      }
-      if (this.mountainRings[1]) {
-        this.recolorMountainRing(this.mountainRings[1], '#5A9FB8', '#7AB8D4', '#FFFFFF', false);
+      // Classic: Mount Numberland silhouettes — alpine emerald/snow (Morning), warm violet-terracotta (Sunset), deep sapphire silhouettes (Starlight)
+      if (theme === 'sunset') {
+        if (this.mountainRings[0]) {
+          this.recolorMountainRing(this.mountainRings[0], '#4C3058', '#8E4A5E', '#F2A47E', false);
+        }
+        if (this.mountainRings[1]) {
+          this.recolorMountainRing(this.mountainRings[1], '#5A3668', '#A85468', '#FFB884', false);
+        }
+      } else if (theme === 'starlight') {
+        if (this.mountainRings[0]) {
+          this.recolorMountainRing(this.mountainRings[0], '#0F1C3A', '#1C2F5C', '#6D89BF', false);
+        }
+        if (this.mountainRings[1]) {
+          this.recolorMountainRing(this.mountainRings[1], '#15254A', '#243B70', '#8CA8DB', false);
+        }
+      } else {
+        if (this.mountainRings[0]) {
+          this.recolorMountainRing(this.mountainRings[0], '#469B56', '#58A89A', '#F4FAFF', false);
+        }
+        if (this.mountainRings[1]) {
+          this.recolorMountainRing(this.mountainRings[1], '#5A9FB8', '#7AB8D4', '#FFFFFF', false);
+        }
       }
     }
 
     // Apply Sunshower crisp sunlit sky-glint adjustment
     if (isSunshower) {
-      this.sunLight.intensity += 0.16;
-      this.scene.environmentIntensity += 0.10;
-      this.raceFog.near = Math.max(195, this.raceFog.near - 25);
+      this.sunLight.intensity += 0.14;
+      this.scene.environmentIntensity += 0.08;
+      this.raceFog.near = Math.max(210, this.raceFog.near - 25);
       this.rainbowGroup.visible = true;
       if (this.sunFlareSprite.visible) {
         const flareMat = this.sunFlareSprite.material as THREE.SpriteMaterial;
-        flareMat.opacity = Math.min(0.88, flareMat.opacity + 0.16);
+        flareMat.opacity = Math.min(0.82, flareMat.opacity + 0.14);
       }
       if (u) {
-        u.sunColor.value.lerp(new THREE.Color('#FFFFFF'), 0.35);
+        u.sunColor.value.lerp(new THREE.Color('#FFFFFF'), 0.30);
         if (theme === 'morning') {
-          u.horizonColor.value.lerp(new THREE.Color('#E8F8FF'), 0.28);
+          u.horizonColor.value.lerp(new THREE.Color('#E8F8FF'), 0.24);
         } else if (theme === 'sunset') {
-          u.horizonColor.value.lerp(new THREE.Color('#FFE8CC'), 0.22);
+          u.horizonColor.value.lerp(new THREE.Color('#FFDBB8'), 0.18);
         }
       }
     }
@@ -606,7 +661,7 @@ export class SceneManager {
 
     if (this.desktopQuality === 'balanced' || this.isSoftwareGpu) {
       this.renderer.toneMapping = THREE.AgXToneMapping;
-      this.renderer.toneMappingExposure = 1.02;
+      this.renderer.toneMappingExposure = this.getThemeExposure(this.currentTheme);
       return;
     }
 
@@ -658,7 +713,7 @@ export class SceneManager {
       this.bloomEffect = bloomEffect;
     } catch {
       this.renderer.toneMapping = THREE.AgXToneMapping;
-      this.renderer.toneMappingExposure = 1.02;
+      this.renderer.toneMappingExposure = this.getThemeExposure(this.currentTheme);
       this.composer = null;
       this.bloomEffect = null;
     }
@@ -809,17 +864,18 @@ export class SceneManager {
       depthWrite: false,
       fog: false,
       uniforms: {
-        topColor: { value: new THREE.Color('#0277BD') },
-        midColor: { value: new THREE.Color('#29B6F6') },
-        horizonColor: { value: new THREE.Color('#9BE2FF') },
+        topColor: { value: new THREE.Color('#0E6ED6') },
+        midColor: { value: new THREE.Color('#34B8F7') },
+        horizonColor: { value: new THREE.Color('#BCEBFF') },
         groundColor: { value: new THREE.Color('#47B34B') },
         sunColor: { value: new THREE.Color('#FFF6D0') },
         cloudColor: { value: new THREE.Color('#FFFFFF') },
-        auroraColorA: { value: new THREE.Color('#00E5FF') },
-        auroraColorB: { value: new THREE.Color('#E040FB') },
+        auroraColorA: { value: new THREE.Color('#1DE9B6') },
+        auroraColorB: { value: new THREE.Color('#B94DFF') },
         sunDir: { value: sunDir },
         uTime: { value: 0 },
         uStarlightMix: { value: 0 },
+        uSunsetMix: { value: 0 },
       },
       vertexShader: `
         varying vec3 vLocalPos;
@@ -840,12 +896,19 @@ export class SceneManager {
         uniform vec3 sunDir;
         uniform float uTime;
         uniform float uStarlightMix;
+        uniform float uSunsetMix;
         varying vec3 vLocalPos;
 
         float hash21(vec2 p) {
           p = fract(p * vec2(123.34, 456.21));
           p += dot(p, p + 45.32);
           return fract(p.x * p.y);
+        }
+
+        vec2 hash22(vec2 p) {
+          vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+          p3 += dot(p3, p3.yzx + 33.33);
+          return fract((p3.xx + p3.yz) * p3.zy);
         }
 
         float valueNoise(vec2 p) {
@@ -859,15 +922,41 @@ export class SceneManager {
           return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
         }
 
+        // 4-octave rotated FBM on hardware GPUs (2 octaves on software WebGL to keep SwiftShader crisp & fast)
         float fbm(vec2 p) {
           float v = 0.0;
-          float amp = 0.52;
-          for (int i = 0; i < 3; i++) {
+          float amp = ${this.isSoftwareGpu ? '0.68' : '0.52'};
+          mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+          for (int i = 0; i < ${this.isSoftwareGpu ? 2 : 4}; i++) {
             v += amp * valueNoise(p);
-            p *= 2.05;
+            p = rot * p * 2.04 + vec2(13.7, 9.2);
             amp *= 0.5;
           }
           return v;
+        }
+
+        // Crisp anti-aliased circular star sampler (conformal stereographic UV)
+        vec3 sampleStarLayer(vec2 uv, float scale, float densityThresh, float radiusScale, float time) {
+          vec2 p = uv * scale;
+          vec2 id = floor(p);
+          vec2 gv = fract(p) - 0.5;
+          float pick = hash21(id + 17.31);
+          if (pick < densityThresh) {
+            return vec3(0.0);
+          }
+          vec2 rnd = hash22(id + 3.17);
+          // Clamp cell offset so outer halo stays cleanly inside [-0.5, 0.5]
+          vec2 offset = (rnd - 0.5) * 0.56;
+          float dist = length(gv - offset);
+          float normPick = (pick - densityThresh) / max(1.0 - densityThresh, 0.001);
+          float r = mix(0.045, 0.095, normPick) * radiusScale;
+          float core = 1.0 - smoothstep(0.0, r, dist);
+          core = core * core;
+          float halo = (1.0 - smoothstep(0.0, r * 1.9, dist)) * 0.28;
+          float twinkle = 0.64 + 0.36 * sin(time * (1.8 + rnd.x * 3.2) + rnd.y * 42.0);
+          // Linear-space cool blue / crisp white / warm champagne star tints
+          vec3 tint = mix(vec3(0.58, 0.78, 1.0), vec3(1.0, 0.84, 0.56), rnd.y);
+          return tint * (core + halo) * twinkle * (0.52 + 0.48 * normPick);
         }
 
         void main() {
@@ -880,38 +969,142 @@ export class SceneManager {
             col = mix(horizonColor, midColor, t1);
             col = mix(col, topColor, t2);
 
-            // Soft directional Mie sunlit atmospheric scatter (day/sunset)
-            float sunDot = max(dot(dir, normalize(sunDir)), 0.0);
-            float mie = (pow(sunDot, 10.0) * 0.28 + pow(sunDot, 64.0) * 0.24) * (1.0 - uStarlightMix * 0.72);
-            col = mix(col, sunColor, clamp(mie, 0.0, 0.44));
+            vec3 sDir = normalize(sunDir);
+            float sunDot = max(dot(dir, sDir), 0.0);
+            float dayFactor = 1.0 - uStarlightMix;
 
-            // Drifting painted Pixar cloud wisps high in the sky
-            if (h > 0.05) {
-              vec2 skyUv = dir.xz / (h + 0.35) * 1.45 + vec2(uTime * 0.008, uTime * 0.004);
-              float n = fbm(skyUv);
-              float wisp = smoothstep(0.54, 0.78, n) * smoothstep(0.05, 0.22, h) * (1.0 - smoothstep(0.62, 0.92, h));
-              col = mix(col, cloudColor, wisp * mix(0.46, 0.16, uStarlightMix));
-            }
+            // Directional Mie atmospheric scatter + crisp sun disc scatter in Sunset
+            float broadMie = pow(sunDot, mix(10.0, 6.0, uSunsetMix)) * mix(0.22, 0.34, uSunsetMix);
+            float tightMie = pow(sunDot, mix(64.0, 36.0, uSunsetMix)) * mix(0.22, 0.36, uSunsetMix);
+            float sunDisc = smoothstep(0.9982, 0.9992, sunDot) * mix(0.28, 0.62, uSunsetMix);
+            float mie = (broadMie + tightMie + sunDisc) * dayFactor;
+            col = mix(col, sunColor, clamp(mie, 0.0, mix(0.45, 0.72, uSunsetMix)));
 
-            // Starlight Rainbow Grand Prix: twinkling starfield + undulating Aurora Borealis curtains!
-            if (uStarlightMix > 0.01 && h > 0.04) {
-              vec2 starGrid = floor((dir.xz / (h + 0.28)) * 58.0);
-              float starRand = hash21(starGrid);
-              if (starRand > 0.986) {
-                float twinkle = 0.55 + 0.45 * sin(uTime * (2.5 + starRand * 4.0) + starRand * 40.0);
-                float starVis = smoothstep(0.06, 0.28, h) * twinkle * uStarlightMix;
-                col += vec3(0.95, 0.97, 1.0) * starVis * 0.85;
+            // Starlight cosmos: Milky Way nebula, circular 2-scale stars, Full Moon & dual Aurora curtains
+            if (uStarlightMix > 0.01 && h > 0.02) {
+              // Conformal stereographic projection preserves true circular star discs across entire dome
+              vec2 starUv = dir.xz / (1.0 + h);
+
+              // Luminous Full Moon aligned with sunDir (crater mottling + silver atmospheric halo)
+              vec3 refUp = abs(sDir.y) > 0.98 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+              vec3 moonRight = normalize(cross(refUp, sDir));
+              vec3 moonUp = cross(sDir, moonRight);
+              vec2 moonPlane = vec2(dot(dir, moonRight), dot(dir, moonUp));
+              float moonAngle = length(moonPlane);
+              float moonRadius = 0.056;
+              float moonFront = step(0.0, dot(dir, sDir));
+              float moonDisc = (1.0 - smoothstep(moonRadius * 0.90, moonRadius, moonAngle)) * moonFront;
+
+              // Diagonal Milky Way stardust nebula band sweeping across the velvet sapphire zenith
+              vec2 mwUv = mat2(0.81, -0.59, 0.59, 0.81) * starUv;
+              float mwAxis = (mwUv.y - sin(mwUv.x * 2.6) * 0.10 - 0.06) * 4.2;
+              float mwBand = exp(-(mwAxis * mwAxis));
+              float mwCloud = fbm(mwUv * 3.6 + vec2(1.4, -0.8));
+              float mwRift = smoothstep(0.46, 0.72, fbm(mwUv * 7.0 + vec2(-2.1, 3.3)));
+              float mwMask = mwBand * smoothstep(0.28, 0.76, mwCloud) * (1.0 - mwRift * 0.42);
+              float cosmicVis = smoothstep(0.04, 0.24, h) * (1.0 - moonDisc);
+              vec3 mwCol = mix(vec3(0.040, 0.072, 0.275), vec3(0.155, 0.235, 0.555), smoothstep(0.45, 0.80, mwCloud));
+              col += mwCol * (mwMask * 0.45 * cosmicVis * uStarlightMix);
+
+              // Dual-scale crisp anti-aliased circular stars with warm/blue tints & smooth twinkle
+              vec3 stars = sampleStarLayer(starUv, 40.0, 0.915, 1.0, uTime);
+              stars += sampleStarLayer(starUv + vec2(11.3, 5.7), 86.0, 0.895, 0.95, uTime * 1.15) * 0.72;
+              col += stars * (cosmicVis * 0.88 * uStarlightMix);
+
+              // Silver moonlight atmospheric halo + cratered Full Moon disc
+              float moonHalo = (pow(sunDot, 14.0) * 0.10 + pow(sunDot, 72.0) * 0.24) * uStarlightMix;
+              col += vec3(0.32, 0.48, 0.82) * moonHalo * smoothstep(0.02, 0.14, h);
+              if (moonDisc > 0.001) {
+                vec2 moonUv = moonPlane / moonRadius;
+                float rNorm = clamp(moonAngle / moonRadius, 0.0, 1.0);
+                float limb = 0.84 + 0.16 * sqrt(max(0.0, 1.0 - rNorm * rNorm));
+                float maria = fbm(moonUv * 2.4 + vec2(3.1, 1.7));
+                float craters = valueNoise(moonUv * 7.5 + vec2(-1.4, 4.2));
+                float mottle = mix(0.74, 1.0, smoothstep(0.32, 0.72, maria)) * mix(0.90, 1.0, craters);
+                vec3 moonSurfCol = mix(vec3(0.42, 0.52, 0.66), vec3(0.91, 0.90, 0.83), mottle) * limb;
+                col = mix(col, moonSurfCol, moonDisc * uStarlightMix);
               }
 
-              // Undulating Aurora curtains sweeping across the mid-upper horizon
-              float wave = sin(dir.x * 4.5 + uTime * 0.45) * 0.12 + cos(dir.z * 3.2 - uTime * 0.32) * 0.09;
-              float band = exp(-pow((h - (0.32 + wave)) * 5.2, 2.0));
-              float ribbon = 0.55 + 0.45 * sin(dir.x * 11.0 - dir.z * 6.0 + uTime * 0.9);
-              vec3 auroraCol = mix(auroraColorA, auroraColorB, 0.5 + 0.5 * sin(dir.x * 3.0 + uTime * 0.35));
-              col += auroraCol * (band * ribbon * 0.55 * uStarlightMix);
+              // Dual undulating Aurora Borealis curtains with seamless vertical ray striations
+              float auroraFade = smoothstep(0.05, 0.18, h) * (1.0 - smoothstep(0.76, 0.94, h));
+              if (auroraFade > 0.001) {
+                float az = atan(dir.z, dir.x);
+                vec2 horizDir = dir.xz / max(length(dir.xz), 0.0001);
+
+                // Curtain 1: lower-mid emerald-cyan rising to electric-violet
+                float waveA = sin(dir.x * 4.2 + uTime * 0.36) * 0.11 + cos(dir.z * 3.1 - uTime * 0.28) * 0.08;
+                float yA = h - (0.26 + waveA);
+                float curtainA = smoothstep(-0.04, 0.03, yA) * exp(-max(yA, 0.0) * 7.2);
+                float raysA = 0.50 + 0.50 * sin(az * 22.0 + uTime * 0.82 + sin(az * 6.0 - uTime * 0.36) * 1.8);
+                raysA *= 0.62 + 0.38 * valueNoise(horizDir * 6.5 + vec2(uTime * 0.16, -uTime * 0.10));
+                vec3 colA = mix(auroraColorA, auroraColorB, clamp(yA * 4.5 + 0.18 * sin(az * 3.0 + uTime * 0.30), 0.0, 1.0));
+
+                // Curtain 2: upper-mid violet-emerald harmonic veil
+                float waveB = cos(dir.x * 3.4 - uTime * 0.30 + 1.3) * 0.12 + sin(dir.z * 4.6 + uTime * 0.24) * 0.07;
+                float yB = h - (0.38 + waveB);
+                float curtainB = smoothstep(-0.04, 0.035, yB) * exp(-max(yB, 0.0) * 6.5);
+                float raysB = 0.50 + 0.50 * sin(az * 30.0 - uTime * 0.68 + cos(az * 8.0 + uTime * 0.32) * 1.6);
+                raysB *= 0.62 + 0.38 * valueNoise(horizDir * 8.5 + vec2(-uTime * 0.14, uTime * 0.12) + 4.2);
+                vec3 colB = mix(auroraColorB, auroraColorA, clamp(0.42 - yB * 3.0 + 0.20 * cos(az * 2.0 - uTime * 0.25), 0.0, 1.0));
+
+                col += (colA * curtainA * raysA * 0.52 + colB * curtainB * raysB * 0.38) * (auroraFade * uStarlightMix);
+              }
+            }
+
+            // Volumetric-looking 4-octave Pixar cumulus deck with sun-stepped self-shadowing + wispy cirrus layer
+            if (h > 0.04) {
+              // Subtle high wispy cirrus layer
+              float cirrusFade = smoothstep(0.14, 0.36, h) * (1.0 - smoothstep(0.78, 0.98, h));
+              if (cirrusFade > 0.001) {
+                vec2 cirrusUv = (dir.xz / (h + 0.52)) * vec2(2.4, 0.92) + vec2(uTime * 0.0045, -uTime * 0.0020);
+                cirrusUv.x += valueNoise(cirrusUv * 1.6) * 0.52;
+                float cirrusN = fbm(cirrusUv * 1.3);
+                float cirrusMask = smoothstep(0.58, 0.84, cirrusN) * cirrusFade;
+                vec3 cirrusCol = mix(cloudColor, vec3(0.92, 0.42, 0.26), uSunsetMix * 0.48);
+                cirrusCol = mix(cirrusCol, vec3(0.055, 0.095, 0.25), uStarlightMix);
+                col = mix(col, cirrusCol, cirrusMask * mix(0.22, 0.08, uStarlightMix));
+              }
+
+              // Sculptural cumulus cloud deck with sun-stepped self-shadowing & Mie silver-lining rim
+              float cumulusFade = smoothstep(0.04, 0.19, h) * (1.0 - smoothstep(0.68, 0.94, h));
+              if (cumulusFade > 0.001) {
+                vec2 cloudUv = dir.xz / (h + 0.34) * 1.38 + vec2(uTime * 0.0075, uTime * 0.0035);
+                float nBase = fbm(cloudUv);
+                float cloudMask = smoothstep(0.48, 0.76, nBase);
+                if (cloudMask > 0.001) {
+                  float nTowardSun = fbm(cloudUv + sDir.xz * 0.18);
+                  float cloudDirectLit = clamp(0.54 + (nBase - nTowardSun) * 2.5, 0.0, 1.0);
+
+                  // Linear-space undersides: cool periwinkle (Morning), warm rose-plum to rose-gold (Sunset), deep sapphire (Starlight)
+                  vec3 dayShadowCol = vec3(0.20, 0.34, 0.57);
+                  vec3 sunsetShadowCol = mix(vec3(0.20, 0.045, 0.11), vec3(0.72, 0.18, 0.13), pow(sunDot, 1.5));
+                  vec3 nightShadowCol = vec3(0.007, 0.015, 0.054);
+                  vec3 cloudShadowCol = mix(dayShadowCol, sunsetShadowCol, uSunsetMix);
+                  cloudShadowCol = mix(cloudShadowCol, nightShadowCol, uStarlightMix);
+
+                  vec3 cloudLitCol = mix(cloudColor, vec3(0.96, 0.56, 0.36), uSunsetMix * 0.32);
+                  vec3 cumulusCol = mix(cloudShadowCol, cloudLitCol, smoothstep(0.08, 0.88, cloudDirectLit));
+
+                  // Warm golden/coral Mie silver-lining rim around sunlit cloud edges
+                  float edgeBand = smoothstep(0.47, 0.58, nBase) * (1.0 - smoothstep(0.62, 0.82, nBase));
+                  float mieRim = (pow(sunDot, 3.0) * 0.55 + pow(sunDot, 10.0) * 0.65) * (0.35 + 0.65 * cloudDirectLit);
+                  vec3 rimTint = mix(vec3(0.96, 0.89, 0.55), vec3(0.96, 0.43, 0.135), uSunsetMix);
+                  rimTint = mix(rimTint, vec3(0.46, 0.63, 0.93), uStarlightMix);
+                  cumulusCol = mix(cumulusCol, rimTint, clamp(edgeBand * mieRim * 1.15, 0.0, 0.72));
+
+                  float cumulusAlpha = cloudMask * cumulusFade * mix(0.66, 0.18, uStarlightMix);
+                  col = mix(col, cumulusCol, cumulusAlpha);
+                }
+              }
             }
           } else {
-            col = mix(horizonColor, groundColor, smoothstep(0.0, -0.32, h));
+            col = mix(horizonColor, groundColor, smoothstep(0.0, 0.32, -h));
+          }
+
+          // Strictly cap lit sky/cloud luminance <= 0.96 (cleanly below 1.28 HDR bloom threshold)
+          float peak = max(max(col.r, max(col.g, col.b)), dot(col, vec3(0.2126, 0.7152, 0.0722)));
+          if (peak > 0.96) {
+            col *= 0.96 / peak;
           }
           gl_FragColor = vec4(col, 1.0);
         }
@@ -1107,8 +1300,16 @@ export class SceneManager {
     }
     if (isCloudBank) {
       entry.material.roughness = 0.96;
-      entry.material.emissive.set(this.currentTheme === 'starlight' ? '#3B5294' : '#BFE4FF');
-      entry.material.emissiveIntensity = this.currentTheme === 'starlight' ? 0.14 : 0.24;
+      if (this.currentTheme === 'starlight') {
+        entry.material.emissive.set('#283C78');
+        entry.material.emissiveIntensity = 0.14;
+      } else if (this.currentTheme === 'sunset') {
+        entry.material.emissive.set('#C86A5C');
+        entry.material.emissiveIntensity = 0.18;
+      } else {
+        entry.material.emissive.set('#BFE4FF');
+        entry.material.emissiveIntensity = 0.22;
+      }
     } else {
       entry.material.roughness = 0.88;
       entry.material.emissive.set('#000000');
@@ -1491,10 +1692,10 @@ export class SceneManager {
         : 0;
       const baseShaft =
         this.currentTheme === 'sunset'
-          ? 0.34
+          ? 0.28
           : this.currentTheme === 'starlight'
             ? 0.0
-            : 0.20;
+            : 0.18;
       const shaftColor = this.currentTheme === 'sunset' ? '#FFAE63' : '#FFE8AD';
       this.ultraPipeline.setSunScreen(uvX, uvY, baseShaft * offscreenFade, shaftColor);
     } else if (this.bloomEffect) {

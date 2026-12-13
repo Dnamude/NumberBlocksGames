@@ -18,6 +18,8 @@ uniform float is_canyon = 0.0;
 uniform float is_alpine = 0.0;
 uniform float snow_height = 24.0;
 uniform float wetness = 0.0;
+uniform float enable_cloud_shadows = 1.0;
+uniform float water_level = -999.0;
 uniform vec3 ground_tint : source_color = vec3(0.76, 1.05, 0.72);
 uniform vec3 canyon_sand_tint : source_color = vec3(1.18, 0.68, 0.42);
 uniform vec3 canyon_strata_tint : source_color = vec3(0.86, 0.40, 0.24);
@@ -66,15 +68,26 @@ void fragment() {
 	vec3 w_blend = n_abs / max(n_abs.x + n_abs.y + n_abs.z, 0.001);
 
 	vec2 xz_grass = world_pos.xz * grass_scale;
+	vec2 xz_grass_macro = (mat2(vec2(0.8, -0.6), vec2(0.6, 0.8)) * xz_grass) * 0.27;
 	vec2 xz_stone = world_pos.xz * stone_scale;
 
 	float macro = value_noise(world_pos.xz * 0.018);
 	float micro = value_noise(world_pos.xz * 0.095);
+	float macro_blend = smoothstep(0.20, 0.80, macro);
 
-	vec3 g_col = texture(grass_albedo, xz_grass).rgb * ground_tint;
+	// Dual-octave rotated grass sampling eliminates visible repetition at mid/far distance
+	vec3 g_alb_near = texture(grass_albedo, xz_grass).rgb;
+	vec3 g_alb_macro = texture(grass_albedo, xz_grass_macro).rgb;
+	vec3 g_col = mix(g_alb_near, g_alb_macro, 0.36 + macro_blend * 0.28) * ground_tint;
 	g_col *= mix(0.86, 1.14, macro * 0.7 + micro * 0.3);
-	vec3 g_norm = texture(grass_normal, xz_grass).xyz;
-	float g_rough = clamp(texture(grass_rough, xz_grass).r * 0.92, 0.55, 0.96);
+
+	vec3 g_nrm_near = texture(grass_normal, xz_grass).xyz;
+	vec3 g_nrm_macro = texture(grass_normal, xz_grass_macro).xyz;
+	vec3 g_norm = normalize(mix(g_nrm_near, g_nrm_macro, 0.34 + macro_blend * 0.22));
+
+	float g_rgh_near = texture(grass_rough, xz_grass).r;
+	float g_rgh_macro = texture(grass_rough, xz_grass_macro).r;
+	float g_rough = clamp(mix(g_rgh_near, g_rgh_macro, 0.42) * 0.92, 0.55, 0.96);
 
 	vec3 r_col = g_col;
 	vec3 r_norm = g_norm;
@@ -119,14 +132,37 @@ void fragment() {
 		surf_rough = mix(surf_rough, 0.42, snow_mask);
 	}
 
+	// Optional darkened glossy wet shoreline sand band (active when water_level > -900, e.g. Explore -0.65 -> [-0.65, 0.14])
+	float shore_wet = 0.0;
+	if (water_level > -900.0) {
+		float h_above = world_pos.y - water_level;
+		float swash_jitter = (micro - 0.5) * 0.08;
+		float wet_lin = 1.0 - smoothstep(0.0, 0.79, h_above + swash_jitter);
+		shore_wet = pow(clamp(wet_lin, 0.0, 1.0), 1.5);
+		float sand_tint_mask = shore_wet * (1.0 - cliff_mask * 0.65);
+		vec3 wet_sand_albedo = mix(vec3(0.76, 0.64, 0.45), vec3(0.46, 0.37, 0.25), shore_wet) * mix(0.92, 1.06, micro);
+		surf_col = mix(surf_col, wet_sand_albedo, sand_tint_mask * 0.78);
+		surf_col *= mix(1.0, 0.62, shore_wet);
+		surf_rough = mix(surf_rough, 0.18, shore_wet * 0.86);
+	}
+
 	// Wet weather darkening & subtle damp specular
 	surf_col *= mix(1.0, 0.80, wetness * 0.50);
 	surf_rough = mix(surf_rough, 0.26, wetness * 0.60);
 
+	// Smooth drifting overhead cloud shadows
+	if (enable_cloud_shadows > 0.5) {
+		vec2 cloud_uv = world_pos.xz * 0.0055 + vec2(TIME * 0.012, TIME * 0.005);
+		float c1 = value_noise(cloud_uv);
+		float c2 = value_noise(cloud_uv * 2.15 - vec2(TIME * 0.007, -TIME * 0.004));
+		float cloud_light = 1.0 - smoothstep(0.48, 0.78, c1 * 0.65 + c2 * 0.35);
+		surf_col *= mix(0.86, 1.0, cloud_light);
+	}
+
 	ALBEDO = surf_col;
 	ROUGHNESS = clamp(surf_rough, 0.18, 0.96);
 	METALLIC = 0.02;
-	SPECULAR = 0.45 + wetness * 0.25;
+	SPECULAR = clamp(0.45 + wetness * 0.25 + shore_wet * 0.32, 0.0, 1.0);
 	NORMAL_MAP = surf_norm;
 	NORMAL_MAP_DEPTH = 0.65;
 }

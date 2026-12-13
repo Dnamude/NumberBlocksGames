@@ -181,6 +181,7 @@ var _explore_asked_questions: Dictionary = {}
 var _explore_opened_realm_chests: Dictionary = {}
 var _explore_activated_realm_pads: Dictionary = {}
 var _explore_talked_realm_hosts: Dictionary = {}
+var _explore_current_realm_id: String = ""
 var _explore_world_map_open: bool = false
 var _prev_tab_pressed: bool = false
 
@@ -303,7 +304,7 @@ func _build_scene_hierarchy() -> void:
 	_cam1 = Camera3D.new()
 	_cam1.name = "Camera1"
 	_cam1.fov = 56.0
-	_cam1.far = 900.0
+	_cam1.far = 1150.0
 	_cam1.current = true
 	_world_root.add_child(_cam1)
 
@@ -358,7 +359,7 @@ func _build_scene_hierarchy() -> void:
 	_cam2 = Camera3D.new()
 	_cam2.name = "Camera2"
 	_cam2.fov = 58.0
-	_cam2.far = 750.0
+	_cam2.far = 1000.0
 	_cam2.current = false
 	_vp2.add_child(_cam2)
 
@@ -401,7 +402,7 @@ func _create_pcam(
 	var res := Camera3DResource.new()
 	res.fov = 56.0
 	res.near = 0.08
-	res.far = 900.0
+	res.far = 1150.0
 	pcam.set_camera_3d_resource(res)
 	var tw := PhantomCameraTween.new()
 	tw.duration = dur
@@ -507,6 +508,20 @@ func _apply_viewport_quality(quality: String, split: bool) -> void:
 	_vp2.render_target_update_mode = SubViewport.UPDATE_ALWAYS if split else SubViewport.UPDATE_DISABLED
 
 
+func _sync_explore_world_atmosphere(atmo: String, weather: String) -> void:
+	if not is_instance_valid(_explore_world):
+		return
+	if _explore_world.has_method("set_atmosphere"):
+		var sun_dir: Vector3 = Vector3(0.5, 0.7, 0.5)
+		if is_instance_valid(_env_director) and _env_director.has_method("get_sun_direction"):
+			var sd_v: Variant = _env_director.call("get_sun_direction")
+			if sd_v is Vector3:
+				sun_dir = sd_v as Vector3
+		_explore_world.call("set_atmosphere", atmo, sun_dir)
+	if _explore_world.has_method("set_weather"):
+		_explore_world.call("set_weather", weather)
+
+
 func _apply_environment_settings() -> void:
 	var s: Dictionary = _gd_settings()
 	var atmo: String = str(s.get("atmosphere_theme", "morning"))
@@ -526,6 +541,7 @@ func _apply_environment_settings() -> void:
 		if is_instance_valid(_explore_world):
 			_explore_world.set_roaming_buddy_count(int(s.get("explore_roaming_count", 12)))
 			_explore_world.set_buddy_collision_mode(str(s.get("explore_buddy_collision", "combine")))
+			_sync_explore_world_atmosphere(atmo, weather)
 		_sync_explore_split_screen(split_setting)
 		return
 	_env_director.setup(atmo, course, weather, quality, split)
@@ -536,6 +552,9 @@ func _apply_environment_settings() -> void:
 		return
 
 	_track_gen.set_weather(weather)
+	if is_instance_valid(_track_gen) and _track_gen.has_method("set_atmosphere"):
+		_track_gen.set_atmosphere(atmo)
+	_sync_explore_world_atmosphere(atmo, weather)
 	var night_on: bool = atmo in ["sunset", "starlight"]
 	for v in _all_vehicles:
 		if is_instance_valid(v):
@@ -614,6 +633,7 @@ func _rebuild_title_showcase(s: Dictionary) -> void:
 		_explore_world.name = "TitleIslandDiorama"
 		_world_root.add_child(_explore_world)
 		_explore_world.build_island()
+		_sync_explore_world_atmosphere(str(s.get("atmosphere_theme", "morning")), str(s.get("weather", "clear")))
 
 		var k_pos := Vector3(
 			ExploreWorldScript.KART_SPAWN_POS.x,
@@ -2728,6 +2748,7 @@ func _clear_explore_entities() -> void:
 	_explore_active_npc_pos = Vector3.ZERO
 	_explore_active_puzzle_solved = false
 	_explore_pad_feedback = ""
+	_explore_current_realm_id = ""
 	if is_instance_valid(_explore_world):
 		_explore_world.clear_dialogue_blocks()
 		_explore_world.clear_world()
@@ -2772,6 +2793,7 @@ func _start_explore() -> void:
 	_explore_world.build_island()
 	_explore_world.set_roaming_buddy_count(int(s.get("explore_roaming_count", 12)))
 	_explore_world.set_buddy_collision_mode(str(s.get("explore_buddy_collision", "combine")))
+	_sync_explore_world_atmosphere(atmo, weather)
 
 	_explore_player_id = clampi(_selected_racer, 1, 20)
 	_explore_on_foot = true
@@ -2798,6 +2820,7 @@ func _start_explore() -> void:
 	_explore_unlocked_realms.clear()
 	_explore_completed_shrines.clear()
 	_explore_asked_questions.clear()
+	_explore_current_realm_id = ""
 	_explore_world_map_open = false
 	_hud.set_explore_world_map_open(false)
 
@@ -3200,6 +3223,7 @@ func _update_explore(dt: float) -> void:
 	_check_explore_buddy_combine()
 	_check_explore_weight_pads()
 	_update_explore_proximity(p_pos)
+	_update_explore_realm_arrival(p_pos)
 	_push_explore_hud()
 
 
@@ -4738,6 +4762,33 @@ func _update_explore_p2_camera(dt: float) -> void:
 		_cam2.look_at(_cam2_look_smooth, Vector3.UP)
 
 
+func _update_explore_realm_arrival(p_pos: Vector3) -> void:
+	if not is_instance_valid(_explore_world) or not is_instance_valid(_hud):
+		return
+	var matched_rm: Dictionary = {}
+	var in_any_hysteresis: bool = false
+	for rm in _explore_world.realms:
+		var cx: float = float(rm.get("center_x", 0.0))
+		var cz: float = float(rm.get("center_z", 0.0))
+		var rad: float = float(rm.get("island_radius", 48.0))
+		var d: float = Vector2(p_pos.x - cx, p_pos.z - cz).length()
+		if d <= rad + 1.5:
+			matched_rm = rm
+			in_any_hysteresis = true
+			break
+		if str(rm.get("id", "")) == _explore_current_realm_id and d <= rad + 5.0:
+			in_any_hysteresis = true
+	if not matched_rm.is_empty():
+		var rid: String = str(matched_rm.get("id", ""))
+		if rid != _explore_current_realm_id:
+			_explore_current_realm_id = rid
+			var rname: String = str(matched_rm.get("name", ""))
+			var acol: Color = Color(str(matched_rm.get("accent_hex", "#F59E0B")))
+			_hud.show_realm_arrival_banner(rname, acol)
+	elif not in_any_hysteresis:
+		_explore_current_realm_id = ""
+
+
 func _push_explore_hud() -> void:
 	if not is_instance_valid(_explore_world):
 		return
@@ -4782,12 +4833,12 @@ func _push_explore_hud() -> void:
 		"stars": _explore_stars,
 		"quests_done": _explore_befriended.size(),
 		"quests_total": _explore_world.npcs.size(),
-		"chests_done": _explore_opened_chests.size(),
-		"chests_total": _explore_world.chests.size(),
+		"chests_done": combined_chests.size(),
+		"chests_total": _explore_world.chests.size() + _explore_world.realm_chests.size(),
 		"blobs_done": _explore_blobs,
 		"blobs_total": _explore_world.blobs.size(),
-		"pads_done": _explore_activated_pads.size(),
-		"pads_total": ExploreWorldScript.WEIGHT_PAD_SPECS.size(),
+		"pads_done": combined_pads.size(),
+		"pads_total": ExploreWorldScript.WEIGHT_PAD_SPECS.size() + _explore_world.realm_weight_pads.size(),
 		"biome": _explore_world.get_biome_name(p_pos.x, p_pos.z),
 		"kart_dist": Vector2(p_pos.x - _explore_kart_pos.x, p_pos.z - _explore_kart_pos.z).length(),
 		"speed_kmh": absf(_explore_kart_speed) * 3.6,
@@ -5091,6 +5142,8 @@ func _on_explore_teleport(target_id: String) -> bool:
 	_explore_pad_feedback = ""
 	_audio.play_sfx("ability")
 	_hud.show_explore_toast("Teleported to %s!" % str(target.get("label", "Destination")), str(target.get("subtitle", "")), Color("#38BDF8"))
-	_update_explore_proximity(_get_explore_focus_pos())
+	var arrived_p: Vector3 = _get_explore_focus_pos()
+	_update_explore_proximity(arrived_p)
+	_update_explore_realm_arrival(arrived_p)
 	_push_explore_hud()
 	return true

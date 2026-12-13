@@ -40,6 +40,8 @@ var _anim_balloons: Array[Dictionary] = []
 var _anim_grandstands: Array[Dictionary] = []
 var _anim_waterfalls: Array[Dictionary] = []
 var _terrain_shader_mat: ShaderMaterial = null
+var _coaster_cloud_mat: StandardMaterial3D = null
+var _current_atmosphere: String = "morning"
 
 const BLOB_COLORS := [
 	"#FF5252", "#FF9800", "#FFEB3B", "#4CAF50",
@@ -112,6 +114,7 @@ func clear_track() -> void:
 	_anim_grandstands.clear()
 	_anim_waterfalls.clear()
 	_terrain_shader_mat = null
+	_coaster_cloud_mat = null
 	_finish_trophy = null
 	_cones_multimesh = null
 	_collision_body = null
@@ -167,9 +170,14 @@ func build_track(mode: String, max_count_target: int, length_m: float, options: 
 
 	var default_weather: String = str(gd.get("settings").get("weather", "clear")) if gd != null else "clear"
 	var weather_str: String = str(_options.get("weather", default_weather))
+	var default_atmo: String = str(gd.get("settings").get("atmosphere_theme", "morning")) if gd != null else "morning"
+	var atmo_str: String = str(_options.get("atmosphere_theme", _options.get("atmosphereTheme", default_atmo)))
+	set_atmosphere(atmo_str)
 	set_weather(weather_str)
 
 func _get_game_data() -> Node:
+	if not is_inside_tree():
+		return null
 	var tree := get_tree()
 	if tree == null or tree.root == null:
 		return null
@@ -393,6 +401,28 @@ func _exit_tree() -> void:
 	_chevron_tex = null
 
 
+func set_atmosphere(theme: String) -> void:
+	_current_atmosphere = theme
+	var cloud_shad_on: float = 0.0 if theme == "starlight" else 1.0
+	if is_instance_valid(_terrain_shader_mat):
+		_terrain_shader_mat.set_shader_parameter("enable_cloud_shadows", cloud_shad_on)
+		_terrain_shader_mat.set_shader_parameter("water_level", -999.0)
+	if is_instance_valid(_coaster_cloud_mat):
+		match theme:
+			"sunset":
+				_coaster_cloud_mat.albedo_color = Color("#FFCAA3")
+				_coaster_cloud_mat.emission = Color("#FF9B7A")
+				_coaster_cloud_mat.emission_energy_multiplier = 0.22
+			"starlight":
+				_coaster_cloud_mat.albedo_color = Color("#3D518A")
+				_coaster_cloud_mat.emission = Color("#24376E")
+				_coaster_cloud_mat.emission_energy_multiplier = 0.16
+			_:
+				_coaster_cloud_mat.albedo_color = Color("#FFFDF8")
+				_coaster_cloud_mat.emission = Color("#EAF6FF")
+				_coaster_cloud_mat.emission_energy_multiplier = 0.14
+
+
 func set_weather(weather: String) -> void:
 	var is_wet: bool = (weather == "sunshower" or weather == "rain")
 	var wet_val: float = 0.88 if is_wet else 0.0
@@ -400,12 +430,20 @@ func set_weather(weather: String) -> void:
 		_road_shader_mat.set_shader_parameter("wetness", wet_val)
 	if is_instance_valid(_terrain_shader_mat):
 		_terrain_shader_mat.set_shader_parameter("wetness", wet_val)
+	var gd := _get_game_data()
+	if gd != null:
+		var s_v: Variant = gd.get("settings")
+		if s_v is Dictionary:
+			set_atmosphere(str((s_v as Dictionary).get("atmosphere_theme", _current_atmosphere)))
 
 
 func _get_terrain_shader_material(is_canyon: bool, is_alpine: bool) -> Material:
+	var cloud_shad_on: float = 0.0 if _current_atmosphere == "starlight" else 1.0
 	if is_instance_valid(_terrain_shader_mat):
 		_terrain_shader_mat.set_shader_parameter("is_canyon", 1.0 if is_canyon else 0.0)
 		_terrain_shader_mat.set_shader_parameter("is_alpine", 1.0 if is_alpine else 0.0)
+		_terrain_shader_mat.set_shader_parameter("enable_cloud_shadows", cloud_shad_on)
+		_terrain_shader_mat.set_shader_parameter("water_level", -999.0)
 		return _terrain_shader_mat
 
 	var sh_path := "res://shaders/terrain_multisplat_pbr.gdshader"
@@ -431,6 +469,8 @@ func _get_terrain_shader_material(is_canyon: bool, is_alpine: bool) -> Material:
 			smat.set_shader_parameter("is_canyon", 1.0 if is_canyon else 0.0)
 			smat.set_shader_parameter("is_alpine", 1.0 if is_alpine else 0.0)
 			smat.set_shader_parameter("snow_height", 24.0)
+			smat.set_shader_parameter("enable_cloud_shadows", cloud_shad_on)
+			smat.set_shader_parameter("water_level", -999.0)
 			var w_str: String = str(_options.get("weather", "clear"))
 			smat.set_shader_parameter("wetness", 0.88 if (w_str == "sunshower" or w_str == "rain") else 0.0)
 			_terrain_shader_mat = smat
@@ -1162,6 +1202,7 @@ func _build_valley_terrain(samples: Array[Dictionary], step: float, is_canyon: b
 		mesh_inst.name = "ValleyTerrain_%s" % ("R" if side_sign == 1 else "L")
 		mesh_inst.mesh = st.commit()
 		mesh_inst.material_override = terr_mat
+		mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mesh_inst.gi_mode = GeometryInstance3D.GI_MODE_STATIC
 		_track_root.add_child(mesh_inst)
 
@@ -1300,8 +1341,43 @@ func _build_alpine_mountains() -> void:
 			peak.material_override = peak_mat
 			peak.position = pos
 			peak.rotation.y = seed_v
-			peak.gi_mode = GeometryInstance3D.GI_MODE_STATIC
+			peak.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			peak.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 			mountain_group.add_child(peak)
+
+	# Far-horizon sculpted Blender alpine peaks framing the finish vista & start backdrop (zero shadow/GI overhead)
+	var end_smp: Dictionary = sample_at(track_length + 10.0)
+	var start_smp: Dictionary = sample_at(-10.0)
+	var vista_anchors: Array[Dictionary] = [
+		{"pos": end_smp["position"] + end_smp["tangent"] * 220.0 - end_smp["right"] * 120.0, "sc": Vector3(1.8, 1.6, 1.8), "yaw": 0.4},
+		{"pos": end_smp["position"] + end_smp["tangent"] * 265.0 + end_smp["right"] * 10.0, "sc": Vector3(2.2, 2.0, 2.2), "yaw": 1.7},
+		{"pos": end_smp["position"] + end_smp["tangent"] * 230.0 + end_smp["right"] * 145.0, "sc": Vector3(1.7, 1.5, 1.7), "yaw": 2.9},
+		{"pos": start_smp["position"] - start_smp["tangent"] * 210.0 - start_smp["right"] * 130.0, "sc": Vector3(1.7, 1.4, 1.7), "yaw": 0.9},
+		{"pos": start_smp["position"] - start_smp["tangent"] * 240.0 + start_smp["right"] * 120.0, "sc": Vector3(1.9, 1.6, 1.9), "yaw": 2.2},
+	]
+	for vi in range(vista_anchors.size()):
+		var va: Dictionary = vista_anchors[vi]
+		var hm: Node3D = _instantiate_glb_model("horizon_mountain")
+		if hm == null:
+			continue
+		hm.name = "HorizonAlpineVista_%d" % vi
+		var vpos: Vector3 = va["pos"] as Vector3
+		vpos.y -= 8.0
+		hm.position = vpos
+		hm.rotation.y = float(va["yaw"])
+		hm.scale = va["sc"] as Vector3
+		_disable_distant_shadows_recursive(hm)
+		mountain_group.add_child(hm)
+
+
+func _disable_distant_shadows_recursive(node: Node) -> void:
+	if node is GeometryInstance3D:
+		var gi := node as GeometryInstance3D
+		gi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		gi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	for child in node.get_children():
+		_disable_distant_shadows_recursive(child)
+
 
 func _build_canyon_walls_and_mesas(samples: Array[Dictionary]) -> void:
 	var mesa_mat: Material = _get_terrain_shader_material(true, false)
@@ -1334,7 +1410,8 @@ func _build_canyon_walls_and_mesas(samples: Array[Dictionary]) -> void:
 		mesa.material_override = mesa_mat
 		mesa.position = pos - Vector3(0.0, 2.5, 0.0)
 		mesa.rotation.y = float(i) * 0.7
-		mesa.gi_mode = GeometryInstance3D.GI_MODE_STATIC
+		mesa.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mesa.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 		canyon_group.add_child(mesa)
 
 	# Instanced barrier_curb.glb apex walls along sharp GP curves
@@ -1482,13 +1559,13 @@ func _build_coaster_viaduct_and_clouds(samples: Array[Dictionary]) -> void:
 		mmi_r.material_override = beam_mat
 		viaduct_group.add_child(mmi_r)
 
-	# Billowing Floating Cloud Islands below & beside the Sky Coaster!
-	var cloud_mat := StandardMaterial3D.new()
-	cloud_mat.albedo_color = Color("#FFFFFF")
-	cloud_mat.emission_enabled = true
-	cloud_mat.emission = Color("#E0F7FA")
-	cloud_mat.emission_energy_multiplier = 0.28
-	cloud_mat.roughness = 0.92
+	# Billowing Floating Cloud Islands below & beside the Sky Coaster (atmosphere-synced, zero washout!)
+	_coaster_cloud_mat = StandardMaterial3D.new()
+	_coaster_cloud_mat.albedo_color = Color("#FFFDF8")
+	_coaster_cloud_mat.emission_enabled = true
+	_coaster_cloud_mat.emission = Color("#EAF6FF")
+	_coaster_cloud_mat.emission_energy_multiplier = 0.14
+	_coaster_cloud_mat.roughness = 0.94
 
 	var puff_mesh := SphereMesh.new()
 	puff_mesh.radius = 1.0
@@ -1507,19 +1584,29 @@ func _build_coaster_viaduct_and_clouds(samples: Array[Dictionary]) -> void:
 
 		var island := Node3D.new()
 		island.position = pos
-		var puffs := [
-			[Vector3(0, 0, 0), Vector3(11, 5.5, 9)],
-			[Vector3(-7, -0.6, 2), Vector3(7.5, 4.2, 6.5)],
-			[Vector3(7.5, -0.4, -1.5), Vector3(8.0, 4.4, 7.0)],
-			[Vector3(1.5, 2.2, 1.0), Vector3(6.5, 4.0, 5.5)],
-		]
-		for pf in puffs:
-			var m := MeshInstance3D.new()
-			m.mesh = puff_mesh
-			m.material_override = cloud_mat
-			m.position = pf[0]
-			m.scale = pf[1]
-			island.add_child(m)
+		var glb_cloud: Node3D = _instantiate_glb_model("pixar_cloud", {"Mat_Cloud": _coaster_cloud_mat})
+		if glb_cloud != null:
+			var sc_c: float = 0.95 + float((i * 13) % 8) * 0.14
+			glb_cloud.scale = Vector3(sc_c, sc_c * 0.85, sc_c)
+			glb_cloud.rotation.y = float(i) * 0.9
+			_disable_distant_shadows_recursive(glb_cloud)
+			island.add_child(glb_cloud)
+		else:
+			var puffs := [
+				[Vector3(0, 0, 0), Vector3(11, 5.5, 9)],
+				[Vector3(-7, -0.6, 2), Vector3(7.5, 4.2, 6.5)],
+				[Vector3(7.5, -0.4, -1.5), Vector3(8.0, 4.4, 7.0)],
+				[Vector3(1.5, 2.2, 1.0), Vector3(6.5, 4.0, 5.5)],
+			]
+			for pf in puffs:
+				var m := MeshInstance3D.new()
+				m.mesh = puff_mesh
+				m.material_override = _coaster_cloud_mat
+				m.position = pf[0]
+				m.scale = pf[1]
+				m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				m.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+				island.add_child(m)
 		viaduct_group.add_child(island)
 		_cloud_islands.append({"node": island, "base_y": pos.y, "phase": float(i) * 0.75})
 

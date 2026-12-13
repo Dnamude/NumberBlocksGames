@@ -195,16 +195,25 @@ class ExploreMinimapWidget:
 		var scale_f: float = map_r / _get_extent()
 		return center + world_xz * scale_f
 
+	func _draw_cardinal_str(pos: Vector2, txt: String, fsz: int, col: Color) -> void:
+		var font: Font = ThemeDB.fallback_font
+		if font == null:
+			return
+		var tsz: Vector2 = font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz)
+		draw_string(font, Vector2(pos.x - tsz.x * 0.5, pos.y + tsz.y * 0.34), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, col)
+
 	func _draw() -> void:
 		var center: Vector2 = size * 0.5
 		var map_r: float = maxf(24.0, minf(size.x, size.y) * 0.46)
 		var extent: float = _get_extent()
 		var scale_f: float = map_r / extent
 
-		# Ocean backdrop
-		draw_circle(center, map_r, Color("#0F2847"))
+		# Deep & mid-ocean backdrop
+		draw_circle(center, map_r, Color("#0C2344"))
+		draw_circle(center, map_r * 0.84, Color(0.06, 0.21, 0.39, 0.65))
+		draw_arc(center, map_r, 0.0, TAU, 64, Color(0.58, 0.84, 0.99, 0.48), 1.6, true)
 
-		# Unlocked Bridges & Satellite Realms
+		# Unlocked Bridges & Satellite Realms (with coastal turquoise depth halo rings)
 		for rm in realm_markers:
 			if not bool(rm.get("unlocked", false)):
 				continue
@@ -217,10 +226,15 @@ class ExploreMinimapWidget:
 			draw_line(b0, b1, rcol, 2.5, true)
 			var rp: Vector2 = _to_map(rm.get("pos", Vector2.ZERO) as Vector2)
 			var sr: float = float(rm.get("radius", 48.0)) * scale_f
+			draw_circle(rp, sr + 5.2, Color(0.05, 0.71, 0.78, 0.24))
+			draw_circle(rp, sr + 3.0, Color(0.18, 0.85, 0.86, 0.44))
 			draw_circle(rp, sr + 1.5, Color("#FDE68A"))
 			draw_circle(rp, sr, rm.get("ground_color", Color("#66BB6A")) as Color)
 
-		# Hub Golden beach ring & lush grass
+		# Hub Coastal Turquoise Depth Halo Rings + Golden beach ring & lush grass
+		draw_circle(center, 108.0 * scale_f, Color(0.05, 0.71, 0.78, 0.24))
+		draw_circle(center, 101.0 * scale_f, Color(0.18, 0.85, 0.86, 0.44))
+		draw_arc(center, 95.8 * scale_f, 0.0, TAU, 48, Color(0.84, 0.98, 1.0, 0.52), 1.2, true)
 		draw_circle(center, 94.0 * scale_f, Color("#FDE68A"))
 		draw_circle(center, 86.0 * scale_f, Color("#4ADE80"))
 		# Sparkle Brook stream
@@ -349,6 +363,20 @@ class ExploreMinimapWidget:
 		draw_colored_polygon(tri_out, Color("#0F172A"))
 		draw_colored_polygon(tri_in, player_color)
 
+		# Crisp N/E/S/W Compass Ticks & Cardinal Markers on Minimap Perimeter
+		for ti in range(8):
+			var ta: float = (TAU * float(ti)) / 8.0 - PI * 0.5
+			var tdir := Vector2(cos(ta), sin(ta))
+			var is_cardinal: bool = (ti % 2 == 0)
+			var tick_len: float = 5.5 if is_cardinal else 3.0
+			var tick_col: Color = Color("#FACC15") if ti == 0 else (Color("#BAE6FD") if is_cardinal else Color(0.58, 0.84, 0.99, 0.48))
+			draw_line(center + tdir * (map_r - tick_len), center + tdir * map_r, tick_col, 1.8 if is_cardinal else 1.1, true)
+		var lbl_r: float = map_r - 10.5
+		_draw_cardinal_str(center + Vector2(0.0, -lbl_r), "N", 9, Color("#FACC15"))
+		_draw_cardinal_str(center + Vector2(lbl_r, 0.0), "E", 8, Color("#BAE6FD"))
+		_draw_cardinal_str(center + Vector2(0.0, lbl_r), "S", 8, Color("#BAE6FD"))
+		_draw_cardinal_str(center + Vector2(-lbl_r, 0.0), "W", 8, Color("#BAE6FD"))
+
 
 class ExploreWorldMapCanvas:
 	extends Control
@@ -431,11 +459,28 @@ class ExploreWorldMapCanvas:
 		var scale_f: float = _get_scale_f()
 
 		draw_rect(Rect2(Vector2.ZERO, size), Color("#0C2344"))
-		draw_arc(center, WORLD_ORBIT_R * scale_f, 0.0, TAU, 72, Color(0.73, 0.90, 0.99, 0.2), 1.5, true)
-		_draw_centered_str(Vector2(center.x, 12.0), "N", 12, Color("#93C5FD"))
-		_draw_centered_str(Vector2(center.x, size.y - 12.0), "S", 12, Color("#93C5FD"))
-		_draw_centered_str(Vector2(14.0, center.y), "W", 12, Color("#93C5FD"))
-		_draw_centered_str(Vector2(size.x - 14.0, center.y), "E", 12, Color("#93C5FD"))
+		var orbit_px: float = WORLD_ORBIT_R * scale_f
+		draw_circle(center, orbit_px + 34.0, Color(0.05, 0.20, 0.38, 0.42))
+		draw_arc(center, orbit_px, 0.0, TAU, 72, Color(0.56, 0.87, 0.99, 0.26), 1.6, true)
+
+		# Crisp N/E/S/W Compass Ticks along Orbit Ring & Canvas Border
+		for ti in range(16):
+			var ta: float = (TAU * float(ti)) / 16.0 - PI * 0.5
+			var tdir := Vector2(cos(ta), sin(ta))
+			var is_card: bool = (ti % 4 == 0)
+			var is_inter: bool = (ti % 2 == 0)
+			var t_len: float = 8.0 if is_card else (5.0 if is_inter else 3.0)
+			var t_col: Color = Color("#FACC15") if ti == 0 else (Color("#BAE6FD") if is_card else Color(0.58, 0.84, 0.99, 0.36))
+			draw_line(center + tdir * (orbit_px - t_len * 0.5), center + tdir * (orbit_px + t_len * 0.5), t_col, 2.0 if is_card else 1.2, true)
+		# Border cardinal ticks + gold North accent
+		draw_line(Vector2(center.x, 2.0), Vector2(center.x, 7.0), Color("#FACC15"), 2.0, true)
+		draw_line(Vector2(center.x, size.y - 7.0), Vector2(center.x, size.y - 2.0), Color("#93C5FD"), 1.6, true)
+		draw_line(Vector2(2.0, center.y), Vector2(7.0, center.y), Color("#93C5FD"), 1.6, true)
+		draw_line(Vector2(size.x - 7.0, center.y), Vector2(size.x - 2.0, center.y), Color("#93C5FD"), 1.6, true)
+		_draw_centered_str(Vector2(center.x, 14.0), "N", 12, Color("#FACC15"))
+		_draw_centered_str(Vector2(center.x, size.y - 20.0), "S", 11, Color("#93C5FD"))
+		_draw_centered_str(Vector2(15.0, center.y), "W", 11, Color("#93C5FD"))
+		_draw_centered_str(Vector2(size.x - 15.0, center.y), "E", 11, Color("#93C5FD"))
 
 		# Bridges
 		for rm in realm_markers:
@@ -450,14 +495,17 @@ class ExploreWorldMapCanvas:
 			else:
 				draw_dashed_line(b0, b1, Color(0.58, 0.64, 0.72, 0.45), 3.0, 6.0)
 
-		# Hub Island
+		# Hub Island (with Coastal Turquoise Depth Halo Rings)
 		var hub_r: float = 96.0 * scale_f
+		draw_circle(center, hub_r + 12.0, Color(0.05, 0.71, 0.78, 0.24))
+		draw_circle(center, hub_r + 7.5, Color(0.18, 0.85, 0.86, 0.44))
+		draw_arc(center, hub_r + 5.2, 0.0, TAU, 48, Color(0.84, 0.98, 1.0, 0.54), 1.4, true)
 		draw_circle(center, hub_r + 4.0, Color("#FDE68A"))
 		draw_circle(center, hub_r, Color("#4ADE80"))
 		draw_arc(center, hub_r, 0.0, TAU, 48, Color.WHITE, 2.0, true)
 		draw_arc(center, 54.0 * scale_f, 0.0, TAU, 48, Color(0.95, 0.97, 0.99, 0.7), 4.5, true)
 
-		# Satellite Islands
+		# Satellite Islands (with Coastal Turquoise Depth Halo Rings on unlocked realms)
 		for rm in realm_markers:
 			var rid: String = str(rm.get("id", ""))
 			var unl: bool = bool(rm.get("unlocked", false))
@@ -465,6 +513,9 @@ class ExploreWorldMapCanvas:
 			var sr: float = float(rm.get("radius", 48.0)) * scale_f
 			var is_sel: bool = (rid == selected_id)
 			if unl:
+				draw_circle(rp, sr + 8.5, Color(0.05, 0.71, 0.78, 0.24))
+				draw_circle(rp, sr + 5.2, Color(0.18, 0.85, 0.86, 0.44))
+				draw_arc(rp, sr + 3.6, 0.0, TAU, 36, Color(0.84, 0.98, 1.0, 0.48), 1.1, true)
 				draw_circle(rp, sr + 3.0, Color("#F59E0B") if is_sel else Color("#FDE68A"))
 				draw_circle(rp, sr, rm.get("ground_color", Color("#66BB6A")) as Color)
 				draw_arc(rp, sr, 0.0, TAU, 36, Color("#F59E0B") if is_sel else Color.WHITE, 3.0 if is_sel else 2.0, true)
@@ -594,9 +645,12 @@ var _exp_hud_minimized: bool = false
 var _exp_puz_min_btn: Button
 var _exp_puz_mid_hb: HBoxContainer
 var _exp_puz_ch_hb: HBoxContainer
+var _exp_puz_pad: MarginContainer
+var _exp_puz_visual_panel: PanelContainer
 var _exp_puz_minimized: bool = false
 
 var _exp_morph_card: PanelContainer
+var _exp_morph_pad: MarginContainer
 var _exp_morph_min_btn: Button
 var _exp_morph_sub_lbl: Label
 var _exp_morph_grid: GridContainer
@@ -651,6 +705,14 @@ var _exp_toast_panel: PanelContainer
 var _exp_toast_title_lbl: Label
 var _exp_toast_sub_lbl: Label
 var _exp_toast_timer: float = 0.0
+var _exp_realm_banner_center: CenterContainer
+var _exp_realm_banner_panel: PanelContainer
+var _exp_realm_banner_eyebrow: Label
+var _exp_realm_banner_title: Label
+var _exp_realm_banner_timer: float = 0.0
+var _exp_realm_banner_dur: float = 2.4
+var _exp_chests_total: int = 14
+var _exp_pads_total: int = 12
 
 var _explore_puzzle_modal: Control
 var _exp_puz_card: PanelContainer
@@ -791,8 +853,16 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_init_fonts_and_theme()
 	_build_ui()
+	var vp: Viewport = get_viewport()
+	if vp != null and not vp.size_changed.is_connected(_on_viewport_size_changed):
+		vp.size_changed.connect(_on_viewport_size_changed)
 	sync_from_settings()
 	show_screen("title")
+
+
+func _on_viewport_size_changed() -> void:
+	_sync_explore_puzzle_card_rect()
+	call_deferred("_sync_explore_puzzle_card_rect")
 
 
 func _process(dt: float) -> void:
@@ -813,6 +883,26 @@ func _process(dt: float) -> void:
 		_exp_toast_timer -= dt
 		if _exp_toast_timer <= 0.0 and is_instance_valid(_exp_toast_panel):
 			_exp_toast_panel.visible = false
+	if _exp_realm_banner_timer > 0.0:
+		_exp_realm_banner_timer -= dt
+		if is_instance_valid(_exp_realm_banner_panel):
+			if _exp_realm_banner_timer <= 0.0:
+				_exp_realm_banner_panel.visible = false
+				_exp_realm_banner_panel.modulate.a = 1.0
+				_exp_realm_banner_panel.scale = Vector2.ONE
+			else:
+				var elapsed: float = _exp_realm_banner_dur - _exp_realm_banner_timer
+				var alpha: float = 1.0
+				if elapsed < 0.24:
+					alpha = clampf(elapsed / 0.24, 0.0, 1.0)
+					var pop_sc: float = 1.0 + sin(alpha * PI) * 0.06
+					_exp_realm_banner_panel.pivot_offset = _exp_realm_banner_panel.size * 0.5
+					_exp_realm_banner_panel.scale = Vector2.ONE * pop_sc
+				else:
+					_exp_realm_banner_panel.scale = Vector2.ONE
+					if _exp_realm_banner_timer < 0.50:
+						alpha = clampf(_exp_realm_banner_timer / 0.50, 0.0, 1.0)
+				_exp_realm_banner_panel.modulate.a = alpha
 
 
 func _init_fonts_and_theme() -> void:
@@ -907,6 +997,9 @@ func show_screen(screen_name: String) -> void:
 		_explore_morph_modal.visible = false
 	if is_instance_valid(_explore_world_map_modal):
 		_explore_world_map_modal.visible = false
+	if screen_name != "explore" and is_instance_valid(_exp_realm_banner_panel):
+		_exp_realm_banner_panel.visible = false
+		_exp_realm_banner_timer = 0.0
 	if screen_name != "countdown":
 		_countdown_card.visible = false
 	if not (screen_name in ["playing", "explore", "countdown", "pitstop"]) and is_instance_valid(_drama_banner):
@@ -1442,11 +1535,21 @@ func sync_from_settings() -> void:
 	if is_instance_valid(_title_split_btn):
 		_title_split_btn.text = "2P Split" if split else "1P Solo"
 		if split:
-			_title_split_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#7C3AED"), Color("#FFFFFF"), 18, 2, 4))
+			_apply_toy_btn_states(_title_split_btn, Color("#7C3AED"), Color("#FFFFFF"), 18, 2, 4)
 			_title_split_btn.add_theme_color_override("font_color", Color("#FFFFFF"))
+			_title_split_btn.add_theme_color_override("font_hover_color", Color("#FFFFFF"))
 		else:
-			_title_split_btn.add_theme_stylebox_override("normal", _make_white_card_style(Color("#E2E8F0"), 18, 2, 4))
+			var normal_sb := _make_white_card_style(Color("#E2E8F0"), 18, 2, 5)
+			var hover_sb := _make_white_card_style(Color("#60A5FA"), 18, 2, 5)
+			hover_sb.bg_color = Color("#F8FBFF")
+			var pressed_sb := _make_white_card_style(Color("#94A3B8"), 18, 2, 2)
+			pressed_sb.bg_color = Color("#F1F5F9")
+			pressed_sb.content_margin_top = 3.0
+			_title_split_btn.add_theme_stylebox_override("normal", normal_sb)
+			_title_split_btn.add_theme_stylebox_override("hover", hover_sb)
+			_title_split_btn.add_theme_stylebox_override("pressed", pressed_sb)
 			_title_split_btn.add_theme_color_override("font_color", Color("#1E293B"))
+			_title_split_btn.add_theme_color_override("font_hover_color", Color("#0284C7"))
 
 	if is_instance_valid(_title_atmo_btn):
 		var atmo_lbl: String = "Morning" if atmo == "morning" else ("Sunset" if atmo == "sunset" else "Starlight")
@@ -1579,15 +1682,16 @@ func _build_title_screen() -> void:
 	# --- TOP-RIGHT: Compact White Utility Pills (1P/2P, Atmosphere, Settings Gear) ---
 	var tr_hb := HBoxContainer.new()
 	tr_hb.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	tr_hb.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	tr_hb.offset_right = -20
-	tr_hb.offset_left = -360
+	tr_hb.offset_left = -290
 	tr_hb.offset_top = 18
 	tr_hb.offset_bottom = 68
 	tr_hb.alignment = BoxContainer.ALIGNMENT_END
-	tr_hb.add_theme_constant_override("separation", 10)
+	tr_hb.add_theme_constant_override("separation", 8)
 	_title_screen.add_child(tr_hb)
 
-	_title_atmo_btn = _make_white_pill_button("Morning", 15, Vector2(104, 48))
+	_title_atmo_btn = _make_white_pill_button("Morning", 14, Vector2(92, 46))
 	_title_atmo_btn.pressed.connect(func() -> void:
 		var gd = get_node_or_null("/root/GameData")
 		if gd != null:
@@ -1600,7 +1704,7 @@ func _build_title_screen() -> void:
 	)
 	tr_hb.add_child(_title_atmo_btn)
 
-	_title_split_btn = _make_white_pill_button("1P Solo", 15, Vector2(102, 48))
+	_title_split_btn = _make_white_pill_button("1P Solo", 14, Vector2(90, 46))
 	_title_split_btn.pressed.connect(func() -> void:
 		var gd = get_node_or_null("/root/GameData")
 		if gd != null:
@@ -1611,17 +1715,17 @@ func _build_title_screen() -> void:
 	)
 	tr_hb.add_child(_title_split_btn)
 
-	var gear_btn := _make_white_pill_button("⚙", 24, Vector2(52, 48))
+	var gear_btn := _make_white_pill_button("⚙", 22, Vector2(48, 46))
 	gear_btn.pressed.connect(func() -> void: open_settings_drawer(true))
 	tr_hb.add_child(gear_btn)
 
 	# --- TOP-CENTER: Iconic Colorful NUMBERBLOCK Letter Tiles + RALLY! Pill + Subtitle ---
 	var logo_vb := VBoxContainer.new()
 	logo_vb.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	logo_vb.offset_left = -360
-	logo_vb.offset_right = 360
+	logo_vb.offset_left = -260
+	logo_vb.offset_right = 260
 	logo_vb.offset_top = 14
-	logo_vb.offset_bottom = 216
+	logo_vb.offset_bottom = 212
 	logo_vb.alignment = BoxContainer.ALIGNMENT_CENTER
 	logo_vb.add_theme_constant_override("separation", 6)
 	logo_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1629,7 +1733,7 @@ func _build_title_screen() -> void:
 
 	var letters_hb := HBoxContainer.new()
 	letters_hb.alignment = BoxContainer.ALIGNMENT_CENTER
-	letters_hb.add_theme_constant_override("separation", 5)
+	letters_hb.add_theme_constant_override("separation", 4)
 	letters_hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	logo_vb.add_child(letters_hb)
 
@@ -1643,15 +1747,15 @@ func _build_title_screen() -> void:
 		var ch: String = word.substr(i, 1)
 		var tc: Color = tile_cols[i % tile_cols.size()]
 		var tile := PanelContainer.new()
-		tile.custom_minimum_size = Vector2(46, 48)
-		tile.add_theme_stylebox_override("panel", _make_toy_tile_style(tc, Color("#FFFFFF"), 12, 3, 4))
+		tile.custom_minimum_size = Vector2(40, 44)
+		tile.add_theme_stylebox_override("panel", _make_toy_tile_style(tc, Color("#FFFFFF"), 11, 3, 4))
 		tile.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		var lbl := Label.new()
 		lbl.text = ch
 		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		lbl.add_theme_font_override("font", _font_display)
-		lbl.add_theme_font_size_override("font_size", 28)
+		lbl.add_theme_font_size_override("font_size", 25)
 		lbl.add_theme_color_override("font_color", Color("#1E293B") if tc.get_luminance() > 0.72 else Color("#FFFFFF"))
 		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		tile.add_child(lbl)
@@ -1726,19 +1830,19 @@ func _build_title_screen() -> void:
 	# Row 1: 5 Bright White Floating Mode Cards
 	var mode_hb := HBoxContainer.new()
 	mode_hb.alignment = BoxContainer.ALIGNMENT_CENTER
-	mode_hb.add_theme_constant_override("separation", 12)
+	mode_hb.add_theme_constant_override("separation", 8)
 	mode_hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bot_vb.add_child(mode_hb)
 
 	var modes := [
 		{
 			"id": "count-cruise", "title": "Count & Cruise", "age": "Ages 2–4",
-			"desc": "Drive through glowing\nnumbers 1 to 10!", "icon": "1·2·3",
+			"desc": "Drive through glowing numbers 1 to 10!", "icon": "1·2·3",
 			"icon_col": Color("#F59E0B"), "age_bg": Color("#E0F2FE"), "age_fg": Color("#0369A1"),
 		},
 		{
 			"id": "rally-math", "title": "Rally Math", "age": "Ages 4–6",
-			"desc": "Race all 10 cars with fun +\nand − magic!", "icon": "+/-",
+			"desc": "Race all 10 cars with fun + and − magic!", "icon": "+/-",
 			"icon_col": Color("#C026D3"), "age_bg": Color("#FCE7F3"), "age_fg": Color("#BE185D"),
 		},
 		{
@@ -1748,12 +1852,12 @@ func _build_title_screen() -> void:
 		},
 		{
 			"id": "rebuild-rally", "title": "Rebuild Rally", "age": "Ages 4–7",
-			"desc": "Dodge split-bumpers &\nrebuild your number!", "icon": "⊞",
+			"desc": "Dodge split-bumpers & rebuild your number!", "icon": "⊞",
 			"icon_col": Color("#16A34A"), "age_bg": Color("#DCFCE7"), "age_fg": Color("#15803D"),
 		},
 		{
 			"id": "explore", "title": "Explore Island", "age": "Ages 2–8",
-			"desc": "Hop out of your kart, walk\naround & learn math!", "icon": "1–20",
+			"desc": "Hop out of your kart, walk around & learn math!", "icon": "1–20",
 			"icon_col": Color("#0D9488"), "age_bg": Color("#CCFBF1"), "age_fg": Color("#0F766E"),
 		},
 	]
@@ -1761,7 +1865,7 @@ func _build_title_screen() -> void:
 		var card_info: Dictionary = _build_mode_card(m)
 		var panel: PanelContainer = card_info["panel"] as PanelContainer
 		panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		panel.custom_minimum_size = Vector2(204, 128)
+		panel.custom_minimum_size = Vector2(176, 128)
 		mode_hb.add_child(panel)
 		_mode_cards[str(m.id)] = card_info
 
@@ -1873,15 +1977,14 @@ func _build_title_screen() -> void:
 	play_btn.add_theme_font_size_override("font_size", 26)
 	play_btn.add_theme_color_override("font_color", Color("#FFFFFF"))
 	play_btn.add_theme_color_override("font_hover_color", Color("#FFFDE7"))
-	play_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#34C759"), Color("#FFFFFF"), 24, 3, 6))
-	play_btn.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#22C55E"), Color("#FFFFFF"), 24, 3, 6))
-	play_btn.add_theme_stylebox_override("pressed", _make_toy_tile_style(Color("#16A34A"), Color("#FFFFFF"), 24, 3, 3))
+	_apply_toy_btn_states(play_btn, Color("#34C759"), Color("#FFFFFF"), 24, 3, 6)
 	play_btn.pressed.connect(func() -> void: play_pressed.emit())
 	cta_hb.add_child(play_btn)
 
 
 func _build_mode_card(m: Dictionary) -> Dictionary:
 	var panel := PanelContainer.new()
+	panel.clip_contents = true
 	panel.add_theme_stylebox_override("panel", _make_white_card_style(Color("#E2E8F0"), 22, 2, 6))
 
 	var root_box := Control.new()
@@ -1891,11 +1994,11 @@ func _build_mode_card(m: Dictionary) -> Dictionary:
 
 	var hb := HBoxContainer.new()
 	hb.set_anchors_preset(Control.PRESET_FULL_RECT)
-	hb.offset_left = 14
-	hb.offset_right = -14
-	hb.offset_top = 12
-	hb.offset_bottom = -12
-	hb.add_theme_constant_override("separation", 12)
+	hb.offset_left = 10
+	hb.offset_right = -10
+	hb.offset_top = 10
+	hb.offset_bottom = -10
+	hb.add_theme_constant_override("separation", 8)
 	hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root_box.add_child(hb)
 
@@ -1905,8 +2008,8 @@ func _build_mode_card(m: Dictionary) -> Dictionary:
 	hb.add_child(icon_wrap)
 
 	var icon_tile := PanelContainer.new()
-	icon_tile.custom_minimum_size = Vector2(56, 56)
-	icon_tile.add_theme_stylebox_override("panel", _make_toy_tile_style(m.icon_col as Color, Color("#FFFFFF"), 16, 2, 4))
+	icon_tile.custom_minimum_size = Vector2(44, 44)
+	icon_tile.add_theme_stylebox_override("panel", _make_toy_tile_style(m.icon_col as Color, Color("#FFFFFF"), 14, 2, 4))
 	icon_tile.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	icon_wrap.add_child(icon_tile)
 
@@ -1915,7 +2018,7 @@ func _build_mode_card(m: Dictionary) -> Dictionary:
 	icon_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	icon_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	icon_lbl.add_theme_font_override("font", _font_display)
-	icon_lbl.add_theme_font_size_override("font_size", 18 if str(m.icon).length() > 3 else 22)
+	icon_lbl.add_theme_font_size_override("font_size", 15 if str(m.icon).length() > 3 else 18)
 	icon_lbl.add_theme_color_override("font_color", Color("#FFFFFF"))
 	icon_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	icon_tile.add_child(icon_lbl)
@@ -1924,14 +2027,17 @@ func _build_mode_card(m: Dictionary) -> Dictionary:
 	var tvb := VBoxContainer.new()
 	tvb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tvb.alignment = BoxContainer.ALIGNMENT_CENTER
-	tvb.add_theme_constant_override("separation", 4)
+	tvb.add_theme_constant_override("separation", 3)
 	tvb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hb.add_child(tvb)
 
 	var title_lbl := Label.new()
 	title_lbl.text = str(m.title)
+	title_lbl.clip_text = true
+	title_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title_lbl.add_theme_font_override("font", _font_display)
-	title_lbl.add_theme_font_size_override("font_size", 19)
+	title_lbl.add_theme_font_size_override("font_size", 16)
 	title_lbl.add_theme_color_override("font_color", Color("#0F172A"))
 	title_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tvb.add_child(title_lbl)
@@ -1946,17 +2052,19 @@ func _build_mode_card(m: Dictionary) -> Dictionary:
 	var age_lbl := Label.new()
 	age_lbl.text = str(m.age)
 	age_lbl.add_theme_font_override("font", _font_body_bold)
-	age_lbl.add_theme_font_size_override("font_size", 12)
+	age_lbl.add_theme_font_size_override("font_size", 11)
 	age_lbl.add_theme_color_override("font_color", m.age_fg as Color)
 	age_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	age_pill.add_child(_pad_hv(age_lbl, 8, 2))
+	age_pill.add_child(_pad_hv(age_lbl, 7, 2))
 	age_row.add_child(age_pill)
 
 	var desc_lbl := Label.new()
 	desc_lbl.text = str(m.desc)
 	desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	desc_lbl.custom_minimum_size = Vector2(88, 0)
+	desc_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	desc_lbl.add_theme_font_override("font", _font_body)
-	desc_lbl.add_theme_font_size_override("font_size", 13)
+	desc_lbl.add_theme_font_size_override("font_size", 11)
 	desc_lbl.add_theme_color_override("font_color", Color("#475569"))
 	desc_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tvb.add_child(desc_lbl)
@@ -2025,9 +2133,10 @@ func _build_garage_screen() -> void:
 	# Top-Center: White Glossy Racer Info Card (matches Web Garage!)
 	var info_card := PanelContainer.new()
 	info_card.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	info_card.offset_left = -300
-	info_card.offset_right = 240
+	info_card.offset_left = -340
+	info_card.offset_right = 150
 	info_card.offset_top = 16
+	info_card.clip_contents = true
 	info_card.add_theme_stylebox_override("panel", _make_white_card_style(Color("#E2E8F0"), 24, 2, 6))
 	_garage_screen.add_child(info_card)
 
@@ -2073,6 +2182,9 @@ func _build_garage_screen() -> void:
 	title_row.add_child(wheels_pill)
 
 	_garage_card_quote = Label.new()
+	_garage_card_quote.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_garage_card_quote.custom_minimum_size = Vector2(300, 0)
+	_garage_card_quote.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_garage_card_quote.add_theme_font_override("font", _font_body)
 	_garage_card_quote.add_theme_font_size_override("font_size", 14)
 	_garage_card_quote.add_theme_color_override("font_color", Color("#475569"))
@@ -2090,6 +2202,8 @@ func _build_garage_screen() -> void:
 
 	_garage_card_power_desc = Label.new()
 	_garage_card_power_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_garage_card_power_desc.custom_minimum_size = Vector2(300, 0)
+	_garage_card_power_desc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_garage_card_power_desc.add_theme_font_override("font", _font_body_bold)
 	_garage_card_power_desc.add_theme_font_size_override("font_size", 13)
 	_garage_card_power_desc.add_theme_color_override("font_color", Color("#1E293B"))
@@ -2098,6 +2212,7 @@ func _build_garage_screen() -> void:
 	# Top-Right: Interactive Tour Pills (Count Blocks!, Wheels!, Shape Shift!)
 	var tr_vb := VBoxContainer.new()
 	tr_vb.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	tr_vb.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	tr_vb.offset_right = -20
 	tr_vb.offset_left = -350
 	tr_vb.offset_top = 18
@@ -2116,8 +2231,7 @@ func _build_garage_screen() -> void:
 	cb_btn.add_theme_font_override("font", _font_display)
 	cb_btn.add_theme_font_size_override("font_size", 17)
 	cb_btn.add_theme_color_override("font_color", Color("#1E293B"))
-	cb_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#FACC15"), Color("#FFFFFF"), 18, 3, 5))
-	cb_btn.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#FDE047"), Color("#FFFFFF"), 18, 3, 5))
+	_apply_toy_btn_states(cb_btn, Color("#FACC15"), Color("#FFFFFF"), 18, 3, 5)
 	cb_btn.pressed.connect(func() -> void: garage_count_blocks_pressed.emit())
 	tour_hb.add_child(cb_btn)
 
@@ -2204,18 +2318,17 @@ func _build_garage_screen() -> void:
 	dock_outer.add_child(tray)
 
 	_garage_dock_row = HBoxContainer.new()
-	_garage_dock_row.add_theme_constant_override("separation", 8)
-	tray.add_child(_pad_hv(_garage_dock_row, 12, 10))
+	_garage_dock_row.add_theme_constant_override("separation", 6)
+	tray.add_child(_pad_hv(_garage_dock_row, 10, 10))
 
 	var race_b := Button.new()
 	race_b.text = "RACE!"
-	race_b.custom_minimum_size = Vector2(180, 92)
+	race_b.custom_minimum_size = Vector2(156, 88)
 	race_b.focus_mode = Control.FOCUS_NONE
 	race_b.add_theme_font_override("font", _font_display)
 	race_b.add_theme_font_size_override("font_size", 28)
 	race_b.add_theme_color_override("font_color", Color("#FFFFFF"))
-	race_b.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#34C759"), Color("#FFFFFF"), 24, 4, 6))
-	race_b.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#22C55E"), Color("#FFFFFF"), 24, 4, 6))
+	_apply_toy_btn_states(race_b, Color("#34C759"), Color("#FFFFFF"), 24, 4, 6)
 	race_b.pressed.connect(func() -> void: play_pressed.emit())
 	dock_outer.add_child(race_b)
 
@@ -2232,10 +2345,10 @@ func _rebuild_garage_dock_buttons() -> void:
 		var b := Button.new()
 		b.text = "%d\n%s" % [id_val, str(spec.get("name", str(id_val)))]
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		b.custom_minimum_size = Vector2(72, 72)
+		b.custom_minimum_size = Vector2(62, 70)
 		b.focus_mode = Control.FOCUS_NONE
 		b.add_theme_font_override("font", _font_display)
-		b.add_theme_font_size_override("font_size", 16)
+		b.add_theme_font_size_override("font_size", 15)
 		var rid: int = id_val
 		b.pressed.connect(func() -> void: garage_racer_selected.emit(rid))
 		_garage_dock_row.add_child(b)
@@ -2258,8 +2371,8 @@ func _refresh_garage_selection_styles() -> void:
 		var is_light: bool = sc.get_luminance() > 0.72
 		var border_col: Color = Color("#F59E0B") if is_sel else (Color("#E53935") if rid in [10, 11] else Color("#FFFFFF"))
 		var bw: int = 4 if is_sel else 2
-		btn.add_theme_stylebox_override("normal", _make_toy_tile_style(sc, border_col, 16, bw, 4))
-		btn.add_theme_stylebox_override("hover", _make_toy_tile_style(sc.lightened(0.08), Color("#F59E0B"), 16, 3, 4))
+		_apply_toy_btn_states(btn, sc, border_col, 16, bw, 4)
+		btn.add_theme_stylebox_override("hover", _make_toy_tile_style(sc.lightened(0.10), Color("#F59E0B"), 16, 3, 4))
 		btn.add_theme_color_override("font_color", Color("#1E293B") if is_light else Color("#FFFFFF"))
 		btn.add_theme_color_override("font_hover_color", Color("#1E293B") if is_light else Color("#FFFFFF"))
 
@@ -2374,8 +2487,8 @@ func _build_race_hud() -> void:
 	# Top-Center: White Progress Track Pill with Golden Place Pill (matches Web!)
 	var tc_vb := VBoxContainer.new()
 	tc_vb.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	tc_vb.offset_left = -250
-	tc_vb.offset_right = 250
+	tc_vb.offset_left = -185
+	tc_vb.offset_right = 185
 	tc_vb.offset_top = 16
 	tc_vb.add_theme_constant_override("separation", 6)
 	tc_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -2430,6 +2543,7 @@ func _build_race_hud() -> void:
 	# Top-Right: Crisp White Square Action Buttons (Photo, Home, Settings/Pause)
 	var tr_hb := HBoxContainer.new()
 	tr_hb.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	tr_hb.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	tr_hb.offset_right = -18
 	tr_hb.offset_left = -200
 	tr_hb.offset_top = 16
@@ -2466,8 +2580,8 @@ func _build_race_hud() -> void:
 	# Bottom-Center: Controls Hint Pill (matches Web & updates dynamically for Gamepad!)
 	var hint_panel := PanelContainer.new()
 	hint_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	hint_panel.offset_left = -240
-	hint_panel.offset_right = 240
+	hint_panel.offset_left = -215
+	hint_panel.offset_right = 215
 	hint_panel.offset_bottom = -16
 	hint_panel.offset_top = -48
 	hint_panel.add_theme_stylebox_override("panel", _make_pill_flat(Color(1, 1, 1, 0.88), 16))
@@ -2715,8 +2829,7 @@ func _build_settings_drawer() -> void:
 	test_snd_btn.add_theme_font_override("font", _font_display_med)
 	test_snd_btn.add_theme_font_size_override("font_size", 13)
 	test_snd_btn.add_theme_color_override("font_color", Color("#FFFFFF"))
-	test_snd_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#0EA5E9"), Color("#FFFFFF"), 14, 2, 4))
-	test_snd_btn.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#0284C7"), Color("#FFFFFF"), 14, 2, 4))
+	_apply_toy_btn_states(test_snd_btn, Color("#0EA5E9"), Color("#FFFFFF"), 14, 2, 4)
 	test_snd_btn.pressed.connect(func() -> void: test_sound_pressed.emit())
 	sound_row.add_child(test_snd_btn)
 	set_voice_clip_status(_settings_voice_count)
@@ -2744,6 +2857,8 @@ func _build_settings_drawer() -> void:
 	_settings_ctrl_live_lbl = Label.new()
 	_settings_ctrl_live_lbl.text = "Plug in Stadia via USB-C or pair via Bluetooth (Stadia + Y), then press any button!"
 	_settings_ctrl_live_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_settings_ctrl_live_lbl.custom_minimum_size = Vector2(280, 0)
+	_settings_ctrl_live_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings_ctrl_live_lbl.add_theme_font_override("font", _font_body_bold)
 	_settings_ctrl_live_lbl.add_theme_font_size_override("font_size", 12)
 	_settings_ctrl_live_lbl.add_theme_color_override("font_color", Color("#334155"))
@@ -2760,6 +2875,8 @@ func _build_settings_drawer() -> void:
 	)
 	_prog_summary_lbl = Label.new()
 	_prog_summary_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_prog_summary_lbl.custom_minimum_size = Vector2(280, 0)
+	_prog_summary_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_prog_summary_lbl.add_theme_font_override("font", _font_body_bold)
 	_prog_summary_lbl.add_theme_font_size_override("font_size", 13)
 	_prog_summary_lbl.add_theme_color_override("font_color", Color("#0F172A"))
@@ -2772,8 +2889,7 @@ func _build_settings_drawer() -> void:
 	_prog_rec_btn.add_theme_font_override("font", _font_display_med)
 	_prog_rec_btn.add_theme_font_size_override("font_size", 13)
 	_prog_rec_btn.add_theme_color_override("font_color", Color("#FFFFFF"))
-	_prog_rec_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#0284C7"), Color("#FFFFFF"), 14, 2, 3))
-	_prog_rec_btn.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#0EA5E9"), Color("#FFFFFF"), 14, 2, 3))
+	_apply_toy_btn_states(_prog_rec_btn, Color("#0284C7"), Color("#FFFFFF"), 14, 2, 3)
 	_prog_rec_btn.pressed.connect(func() -> void:
 		var gd = get_node_or_null("/root/GameData")
 		if gd != null:
@@ -2851,8 +2967,7 @@ func _build_settings_drawer() -> void:
 	_prog_reset_btn.add_theme_font_override("font", _font_display_med)
 	_prog_reset_btn.add_theme_font_size_override("font_size", 14)
 	_prog_reset_btn.add_theme_color_override("font_color", Color("#FFFFFF"))
-	_prog_reset_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#EF4444"), Color("#FFFFFF"), 14, 2, 4))
-	_prog_reset_btn.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#DC2626"), Color("#FFFFFF"), 14, 2, 4))
+	_apply_toy_btn_states(_prog_reset_btn, Color("#EF4444"), Color("#FFFFFF"), 14, 2, 4)
 	_prog_reset_btn.pressed.connect(func() -> void:
 		reset_island_progress_requested.emit()
 		_refresh_progress_tab()
@@ -2871,8 +2986,7 @@ func _build_settings_drawer() -> void:
 	done_b.add_theme_font_override("font", _font_display)
 	done_b.add_theme_font_size_override("font_size", 20)
 	done_b.add_theme_color_override("font_color", Color("#FFFFFF"))
-	done_b.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#34C759"), Color("#FFFFFF"), 18, 2, 5))
-	done_b.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#22C55E"), Color("#FFFFFF"), 18, 2, 5))
+	_apply_toy_btn_states(done_b, Color("#34C759"), Color("#FFFFFF"), 18, 2, 5)
 	done_b.pressed.connect(func() -> void: _close_settings_and_save())
 	outer_vb.add_child(done_b)
 	_settings_body_nodes.clear()
@@ -2922,18 +3036,28 @@ func _refresh_progress_tab() -> void:
 		befriended_n = (bef_raw as Dictionary).size()
 	elif bef_raw is Array:
 		befriended_n = (bef_raw as Array).size()
-	var chests_n: int = 0
-	var ch_raw: Variant = island.get("opened_chests", {})
-	if ch_raw is Dictionary:
-		chests_n = (ch_raw as Dictionary).size()
-	elif ch_raw is Array:
-		chests_n = (ch_raw as Array).size()
-	var pads_n: int = 0
-	var pd_raw: Variant = island.get("activated_pads", {})
-	if pd_raw is Dictionary:
-		pads_n = (pd_raw as Dictionary).size()
-	elif pd_raw is Array:
-		pads_n = (pd_raw as Array).size()
+	var chest_keys: Dictionary = {}
+	for ch_key in ["opened_chests", "opened_realm_chests"]:
+		var ch_raw: Variant = island.get(ch_key, {})
+		if ch_raw is Dictionary:
+			for k in (ch_raw as Dictionary).keys():
+				if bool((ch_raw as Dictionary)[k]):
+					chest_keys[str(k)] = true
+		elif ch_raw is Array:
+			for item in (ch_raw as Array):
+				chest_keys[str(item)] = true
+	var chests_n: int = chest_keys.size()
+	var pad_keys: Dictionary = {}
+	for pd_key in ["activated_pads", "activated_realm_pads"]:
+		var pd_raw: Variant = island.get(pd_key, {})
+		if pd_raw is Dictionary:
+			for k in (pd_raw as Dictionary).keys():
+				if bool((pd_raw as Dictionary)[k]):
+					pad_keys[str(k)] = true
+		elif pd_raw is Array:
+			for item in (pd_raw as Array):
+				pad_keys[str(item)] = true
+	var pads_n: int = pad_keys.size()
 	var dist_n: int = 0
 	var ds_raw: Variant = island.get("transformed_districts", {})
 	if ds_raw is Dictionary:
@@ -2943,9 +3067,11 @@ func _refresh_progress_tab() -> void:
 
 	var solved: int = int(summary.get("total_solved", 0))
 	var attempts: int = int(summary.get("total_attempts", 0))
+	var ch_tot: int = int(island.get("chests_total", _exp_chests_total))
+	var pd_tot: int = int(island.get("pads_total", _exp_pads_total))
 	if is_instance_valid(_prog_summary_lbl):
-		_prog_summary_lbl.text = "Lv.%d (%d XP) · ★ %d  |  Friends %d/8 · Chests %d/6 · Pads %d/4 · Districts %d/6\nMath Accuracy: %d / %d solved" % [
-			lvl, xp, stars, befriended_n, chests_n, pads_n, dist_n, solved, attempts
+		_prog_summary_lbl.text = "Lv.%d (%d XP) · ★ %d  |  Friends %d/8 · Chests %d/%d · Pads %d/%d · Districts %d/6\nMath Accuracy: %d / %d solved" % [
+			lvl, xp, stars, befriended_n, chests_n, ch_tot, pads_n, pd_tot, dist_n, solved, attempts
 		]
 
 	var rec: String = str(summary.get("recommended_level", "builder-4-6"))
@@ -3039,6 +3165,8 @@ func _add_setting_card_shell(parent: VBoxContainer, title: String, desc: String)
 		var d_lbl := Label.new()
 		d_lbl.text = desc
 		d_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		d_lbl.custom_minimum_size = Vector2(280, 0)
+		d_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		d_lbl.add_theme_font_override("font", _font_body)
 		d_lbl.add_theme_font_size_override("font_size", 12)
 		d_lbl.add_theme_color_override("font_color", Color("#64748B"))
@@ -3175,6 +3303,8 @@ func _add_setting_slider(parent: VBoxContainer, title: String, desc: String, key
 		var d_lbl := Label.new()
 		d_lbl.text = desc
 		d_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		d_lbl.custom_minimum_size = Vector2(280, 0)
+		d_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		d_lbl.add_theme_font_override("font", _font_body)
 		d_lbl.add_theme_font_size_override("font_size", 12)
 		d_lbl.add_theme_color_override("font_color", Color("#64748B"))
@@ -3287,6 +3417,8 @@ func _open_stickers_modal() -> void:
 		var d_lbl := Label.new()
 		d_lbl.text = str(item.get("desc", ""))
 		d_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		d_lbl.custom_minimum_size = Vector2(220, 0)
+		d_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		d_lbl.add_theme_font_override("font", _font_body)
 		d_lbl.add_theme_font_size_override("font_size", 12)
 		d_lbl.add_theme_color_override("font_color", Color("#475569") if got else Color("#94A3B8"))
@@ -3401,6 +3533,8 @@ func _build_podium_screen() -> void:
 	_podium_stickers_lbl = Label.new()
 	_podium_stickers_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_podium_stickers_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_podium_stickers_lbl.custom_minimum_size = Vector2(400, 0)
+	_podium_stickers_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_podium_stickers_lbl.add_theme_font_override("font", _font_display_med)
 	_podium_stickers_lbl.add_theme_font_size_override("font_size", 16)
 	_podium_stickers_lbl.add_theme_color_override("font_color", Color("#16A34A"))
@@ -3423,8 +3557,7 @@ func _build_podium_screen() -> void:
 	again_b.add_theme_font_override("font", _font_display)
 	again_b.add_theme_font_size_override("font_size", 22)
 	again_b.add_theme_color_override("font_color", Color("#FFFFFF"))
-	again_b.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#34C759"), Color("#FFFFFF"), 20, 3, 6))
-	again_b.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#22C55E"), Color("#FFFFFF"), 20, 3, 6))
+	_apply_toy_btn_states(again_b, Color("#34C759"), Color("#FFFFFF"), 20, 3, 6)
 	again_b.pressed.connect(func() -> void: race_again_pressed.emit())
 	hb.add_child(again_b)
 
@@ -3482,7 +3615,7 @@ func _build_pause_modal() -> void:
 	res_b.add_theme_font_override("font", _font_display)
 	res_b.add_theme_font_size_override("font_size", 20)
 	res_b.add_theme_color_override("font_color", Color("#FFFFFF"))
-	res_b.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#34C759"), Color("#FFFFFF"), 18, 2, 5))
+	_apply_toy_btn_states(res_b, Color("#34C759"), Color("#FFFFFF"), 18, 2, 5)
 	res_b.pressed.connect(func() -> void: pause_toggled.emit(false))
 	vb.add_child(res_b)
 
@@ -3497,7 +3630,7 @@ func _build_pause_modal() -> void:
 	quit_b.add_theme_font_override("font", _font_display)
 	quit_b.add_theme_font_size_override("font_size", 17)
 	quit_b.add_theme_color_override("font_color", Color("#FFFFFF"))
-	quit_b.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#EF4444"), Color("#FFFFFF"), 18, 2, 4))
+	_apply_toy_btn_states(quit_b, Color("#EF4444"), Color("#FFFFFF"), 18, 2, 4)
 	quit_b.pressed.connect(func() -> void: quit_to_title_pressed.emit())
 	vb.add_child(quit_b)
 
@@ -3557,7 +3690,7 @@ func _build_photo_bar() -> void:
 	snap_b.focus_mode = Control.FOCUS_NONE
 	snap_b.add_theme_font_override("font", _font_display)
 	snap_b.add_theme_color_override("font_color", Color("#FFFFFF"))
-	snap_b.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#0284C7"), Color("#FFFFFF"), 16, 2, 4))
+	_apply_toy_btn_states(snap_b, Color("#0284C7"), Color("#FFFFFF"), 16, 2, 4)
 	snap_b.pressed.connect(func() -> void: photo_capture_pressed.emit())
 	hb.add_child(snap_b)
 
@@ -3567,7 +3700,7 @@ func _build_photo_bar() -> void:
 	exit_b.focus_mode = Control.FOCUS_NONE
 	exit_b.add_theme_font_override("font", _font_display)
 	exit_b.add_theme_color_override("font_color", Color("#FFFFFF"))
-	exit_b.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#34C759"), Color("#FFFFFF"), 16, 2, 4))
+	_apply_toy_btn_states(exit_b, Color("#34C759"), Color("#FFFFFF"), 16, 2, 4)
 	exit_b.pressed.connect(func() -> void: photo_mode_toggled.emit(false))
 	hb.add_child(exit_b)
 
@@ -3663,6 +3796,22 @@ func _make_pill_flat(bg: Color, radius: int = 14) -> StyleBoxFlat:
 	return sb
 
 
+func _apply_toy_btn_states(btn: Button, bg: Color, rim: Color, radius: int = 16, border_w: int = 2, lip_px: int = 5) -> void:
+	var normal_sb := _make_toy_tile_style(bg, rim, radius, border_w, lip_px)
+	var hover_sb := _make_toy_tile_style(bg.lightened(0.11), rim.lightened(0.08), radius, border_w, lip_px)
+	hover_sb.shadow_size = 11
+	hover_sb.shadow_offset = Vector2(0, 4)
+	var pressed_lip: int = maxi(1, border_w)
+	var pressed_sb := _make_toy_tile_style(bg.darkened(0.08), rim, radius, border_w, pressed_lip)
+	pressed_sb.border_width_bottom = pressed_lip
+	pressed_sb.content_margin_top = float(maxi(0, lip_px - pressed_lip))
+	pressed_sb.shadow_size = 3
+	pressed_sb.shadow_offset = Vector2(0, 1)
+	btn.add_theme_stylebox_override("normal", normal_sb)
+	btn.add_theme_stylebox_override("hover", hover_sb)
+	btn.add_theme_stylebox_override("pressed", pressed_sb)
+
+
 func _make_white_pill_button(text_str: String, font_sz: int, min_sz: Vector2) -> Button:
 	var btn := Button.new()
 	btn.text = text_str
@@ -3672,9 +3821,20 @@ func _make_white_pill_button(text_str: String, font_sz: int, min_sz: Vector2) ->
 	btn.add_theme_font_size_override("font_size", font_sz)
 	btn.add_theme_color_override("font_color", Color("#0F172A"))
 	btn.add_theme_color_override("font_hover_color", Color("#0284C7"))
-	btn.add_theme_stylebox_override("normal", _make_white_card_style(Color("#E2E8F0"), 18, 2, 5))
-	btn.add_theme_stylebox_override("hover", _make_white_card_style(Color("#93C5FD"), 18, 2, 5))
-	btn.add_theme_stylebox_override("pressed", _make_white_card_style(Color("#CBD5E1"), 18, 2, 2))
+	var normal_sb := _make_white_card_style(Color("#E2E8F0"), 18, 2, 5)
+	var hover_sb := _make_white_card_style(Color("#60A5FA"), 18, 2, 5)
+	hover_sb.bg_color = Color("#F8FBFF")
+	hover_sb.shadow_size = 12
+	hover_sb.shadow_offset = Vector2(0, 5)
+	var pressed_sb := _make_white_card_style(Color("#94A3B8"), 18, 2, 2)
+	pressed_sb.bg_color = Color("#F1F5F9")
+	pressed_sb.border_width_bottom = 2
+	pressed_sb.content_margin_top = 3.0
+	pressed_sb.shadow_size = 4
+	pressed_sb.shadow_offset = Vector2(0, 1)
+	btn.add_theme_stylebox_override("normal", normal_sb)
+	btn.add_theme_stylebox_override("hover", hover_sb)
+	btn.add_theme_stylebox_override("pressed", pressed_sb)
 	return btn
 
 
@@ -3840,31 +4000,34 @@ func _build_explore_hud() -> void:
 	_exp_tl_vb.add_child(prof_card)
 
 	var prof_vb := VBoxContainer.new()
-	prof_vb.add_theme_constant_override("separation", 8)
-	prof_card.add_child(_pad_hv(prof_vb, 14, 10))
+	prof_vb.add_theme_constant_override("separation", 6)
+	prof_card.add_child(_pad_hv(prof_vb, 10, 8))
 
 	var head_hb := HBoxContainer.new()
-	head_hb.add_theme_constant_override("separation", 10)
+	head_hb.add_theme_constant_override("separation", 8)
 	prof_vb.add_child(head_hb)
 
 	_exp_badge_panel = PanelContainer.new()
-	_exp_badge_panel.custom_minimum_size = Vector2(46, 46)
+	_exp_badge_panel.custom_minimum_size = Vector2(44, 44)
 	_exp_badge_lbl = Label.new()
 	_exp_badge_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_exp_badge_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_exp_badge_lbl.add_theme_font_override("font", _font_display)
-	_exp_badge_lbl.add_theme_font_size_override("font_size", 24)
+	_exp_badge_lbl.add_theme_font_size_override("font_size", 23)
 	_exp_badge_panel.add_child(_exp_badge_lbl)
 	head_hb.add_child(_exp_badge_panel)
 
 	var name_vb := VBoxContainer.new()
+	name_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	name_vb.alignment = BoxContainer.ALIGNMENT_CENTER
 	head_hb.add_child(name_vb)
 
 	_exp_name_lbl = Label.new()
 	_exp_name_lbl.text = "4 FOUR"
+	_exp_name_lbl.clip_text = true
+	_exp_name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_exp_name_lbl.add_theme_font_override("font", _font_display)
-	_exp_name_lbl.add_theme_font_size_override("font_size", 19)
+	_exp_name_lbl.add_theme_font_size_override("font_size", 18)
 	_exp_name_lbl.add_theme_color_override("font_color", Color("#0F172A"))
 	name_vb.add_child(_exp_name_lbl)
 
@@ -3881,21 +4044,21 @@ func _build_explore_hud() -> void:
 	_exp_stars_lbl = Label.new()
 	_exp_stars_lbl.text = "★ 0"
 	_exp_stars_lbl.add_theme_font_override("font", _font_display)
-	_exp_stars_lbl.add_theme_font_size_override("font_size", 18)
+	_exp_stars_lbl.add_theme_font_size_override("font_size", 17)
 	_exp_stars_lbl.add_theme_color_override("font_color", Color("#B45309"))
-	star_pill.add_child(_pad_hv(_exp_stars_lbl, 10, 4))
+	star_pill.add_child(_pad_hv(_exp_stars_lbl, 8, 3))
 	head_hb.add_child(star_pill)
 
 	# Rank + Gradient XP Bar
 	var rank_row := HBoxContainer.new()
-	rank_row.add_theme_constant_override("separation", 8)
+	rank_row.add_theme_constant_override("separation", 6)
 	prof_vb.add_child(rank_row)
 
 	_exp_rank_lbl = Label.new()
 	_exp_rank_lbl.text = "Lv.1 Sprout Explorer"
 	_exp_rank_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_exp_rank_lbl.add_theme_font_override("font", _font_display_med)
-	_exp_rank_lbl.add_theme_font_size_override("font_size", 14)
+	_exp_rank_lbl.add_theme_font_size_override("font_size", 13)
 	_exp_rank_lbl.add_theme_color_override("font_color", Color("#047857"))
 	rank_row.add_child(_exp_rank_lbl)
 
@@ -3908,7 +4071,7 @@ func _build_explore_hud() -> void:
 
 	_exp_xp_bar = ProgressBar.new()
 	_exp_xp_bar.show_percentage = false
-	_exp_xp_bar.custom_minimum_size = Vector2(276, 12)
+	_exp_xp_bar.custom_minimum_size = Vector2(268, 12)
 	var xp_bg := StyleBoxFlat.new()
 	xp_bg.bg_color = Color("#E2E8F0")
 	xp_bg.set_corner_radius_all(6)
@@ -3919,15 +4082,18 @@ func _build_explore_hud() -> void:
 	_exp_xp_bar.add_theme_stylebox_override("fill", xp_fill)
 	prof_vb.add_child(_exp_xp_bar)
 
-	# Stats chips row
-	var stat_hb := HBoxContainer.new()
-	stat_hb.add_theme_constant_override("separation", 6)
-	prof_vb.add_child(stat_hb)
+	# Compact 2x2 Stats chips grid (keeps top-left card <= 320px wide across all resolutions)
+	var prog_hb := GridContainer.new()
+	prog_hb.columns = 2
+	prog_hb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	prog_hb.add_theme_constant_override("h_separation", 6)
+	prog_hb.add_theme_constant_override("v_separation", 4)
+	prof_vb.add_child(prog_hb)
 
-	_exp_quests_lbl = _make_explore_stat_chip(stat_hb, "Friends 0/8", Color("#E0F2FE"), Color("#0369A1"))
-	_exp_chests_lbl = _make_explore_stat_chip(stat_hb, "Chests 0/6", Color("#FEF3C7"), Color("#B45309"))
-	_exp_blobs_lbl = _make_explore_stat_chip(stat_hb, "Blobs 0/24", Color("#F3E8FF"), Color("#7E22CE"))
-	_exp_pads_lbl = _make_explore_stat_chip(stat_hb, "Pads 0/4", Color("#CFFAFE"), Color("#0E7490"))
+	_exp_quests_lbl = _make_explore_stat_chip(prog_hb, "Friends 0/8", Color("#E0F2FE"), Color("#0369A1"))
+	_exp_chests_lbl = _make_explore_stat_chip(prog_hb, "Chests 0/14", Color("#FEF3C7"), Color("#B45309"))
+	_exp_blobs_lbl = _make_explore_stat_chip(prog_hb, "Blobs 0/24", Color("#F3E8FF"), Color("#7E22CE"))
+	_exp_pads_lbl = _make_explore_stat_chip(prog_hb, "Pads 0/12", Color("#CFFAFE"), Color("#0E7490"))
 
 	# Biome Badge Pill + 2P Co-Op Status Pill
 	var biome_row := HBoxContainer.new()
@@ -3963,7 +4129,7 @@ func _build_explore_hud() -> void:
 	_exp_team_combine_btn.add_theme_font_override("font", _font_display_med)
 	_exp_team_combine_btn.add_theme_font_size_override("font_size", 12)
 	_exp_team_combine_btn.add_theme_color_override("font_color", Color("#FFFFFF"))
-	_exp_team_combine_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#7C3AED"), Color("#FFFFFF"), 12, 2, 2))
+	_apply_toy_btn_states(_exp_team_combine_btn, Color("#7C3AED"), Color("#FFFFFF"), 12, 2, 2)
 	_exp_team_combine_btn.pressed.connect(func() -> void: explore_team_combine_requested.emit())
 	p2_hb.add_child(_exp_team_combine_btn)
 	_exp_tl_vb.add_child(_exp_p2_pill)
@@ -3971,8 +4137,9 @@ func _build_explore_hud() -> void:
 	# --- TOP-RIGHT: Live Education Level Toggle + Home/Pause + Island Minimap ---
 	var tr_vb := VBoxContainer.new()
 	tr_vb.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	tr_vb.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	tr_vb.offset_right = -18
-	tr_vb.offset_left = -360
+	tr_vb.offset_left = -436
 	tr_vb.offset_top = 16
 	tr_vb.add_theme_constant_override("separation", 10)
 	tr_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -4048,16 +4215,17 @@ func _build_explore_hud() -> void:
 	mm_map_btn.add_theme_font_override("font", _font_body_bold)
 	mm_map_btn.add_theme_font_size_override("font_size", 12)
 	mm_map_btn.add_theme_color_override("font_color", Color("#FFFFFF"))
-	mm_map_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#0284C7"), Color("#FFFFFF"), 10, 2, 2))
+	_apply_toy_btn_states(mm_map_btn, Color("#0284C7"), Color("#FFFFFF"), 10, 2, 3)
 	mm_map_btn.pressed.connect(func() -> void: explore_world_map_toggled.emit(true))
 	mm_vb.add_child(mm_map_btn)
 
-	# --- TOP-CENTER: Quest Solved / Level-Up Toast Banner ---
+	# --- TOP-CENTER: Quest Solved / Level-Up Toast Banner (offset_top = 78 clears top bars at 1024px) ---
 	_exp_toast_center = CenterContainer.new()
 	_exp_toast_center.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_exp_toast_center.offset_left = -260
-	_exp_toast_center.offset_right = 260
-	_exp_toast_center.offset_top = 18
+	_exp_toast_center.offset_left = -240
+	_exp_toast_center.offset_right = 240
+	_exp_toast_center.offset_top = 78
+	_exp_toast_center.offset_bottom = 142
 	_exp_toast_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_explore_hud.add_child(_exp_toast_center)
 
@@ -4070,46 +4238,92 @@ func _build_explore_hud() -> void:
 	var tvb := VBoxContainer.new()
 	tvb.alignment = BoxContainer.ALIGNMENT_CENTER
 	tvb.add_theme_constant_override("separation", 2)
-	_exp_toast_panel.add_child(_pad_hv(tvb, 20, 10))
+	_exp_toast_panel.add_child(_pad_hv(tvb, 18, 8))
 
 	_exp_toast_title_lbl = Label.new()
 	_exp_toast_title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_exp_toast_title_lbl.add_theme_font_override("font", _font_display)
-	_exp_toast_title_lbl.add_theme_font_size_override("font_size", 20)
+	_exp_toast_title_lbl.add_theme_font_size_override("font_size", 19)
 	_exp_toast_title_lbl.add_theme_color_override("font_color", Color("#047857"))
 	tvb.add_child(_exp_toast_title_lbl)
 
 	_exp_toast_sub_lbl = Label.new()
 	_exp_toast_sub_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_exp_toast_sub_lbl.add_theme_font_override("font", _font_body_bold)
-	_exp_toast_sub_lbl.add_theme_font_size_override("font_size", 14)
+	_exp_toast_sub_lbl.add_theme_font_size_override("font_size", 13)
 	_exp_toast_sub_lbl.add_theme_color_override("font_color", Color("#334155"))
 	tvb.add_child(_exp_toast_sub_lbl)
 
-	# --- BOTTOM-CENTER: Weight Pad Pill + Proximity Prompt + Hop/Summon/Split/Reshape ---
+	# --- TOP-CENTER BELOW TOAST: Weight Pad Feedback Pill (offset_top = 148, zero overlap!) ---
+	_exp_pad_feedback_panel = PanelContainer.new()
+	_exp_pad_feedback_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_exp_pad_feedback_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_exp_pad_feedback_panel.offset_left = -220
+	_exp_pad_feedback_panel.offset_right = 220
+	_exp_pad_feedback_panel.offset_top = 148
+	_exp_pad_feedback_panel.offset_bottom = 186
+	_exp_pad_feedback_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_exp_pad_feedback_panel.add_theme_stylebox_override("panel", _make_white_card_style(Color("#06B6D4"), 16, 2, 4))
+	_exp_pad_feedback_panel.visible = false
+	_explore_hud.add_child(_exp_pad_feedback_panel)
+
+	_exp_pad_feedback_lbl = Label.new()
+	_exp_pad_feedback_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_exp_pad_feedback_lbl.add_theme_font_override("font", _font_display_med)
+	_exp_pad_feedback_lbl.add_theme_font_size_override("font_size", 14)
+	_exp_pad_feedback_lbl.add_theme_color_override("font_color", Color("#0E7490"))
+	_exp_pad_feedback_panel.add_child(_pad_hv(_exp_pad_feedback_lbl, 14, 5))
+
+	# --- TOP-CENTER BELOW TOAST: Non-Blocking Celebratory Realm Arrival Banner ---
+	_exp_realm_banner_center = CenterContainer.new()
+	_exp_realm_banner_center.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_exp_realm_banner_center.offset_left = -240
+	_exp_realm_banner_center.offset_right = 240
+	_exp_realm_banner_center.offset_top = 150
+	_exp_realm_banner_center.offset_bottom = 220
+	_exp_realm_banner_center.z_index = 4
+	_exp_realm_banner_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_explore_hud.add_child(_exp_realm_banner_center)
+
+	_exp_realm_banner_panel = PanelContainer.new()
+	_exp_realm_banner_panel.add_theme_stylebox_override("panel", _make_white_card_style(Color("#F59E0B"), 24, 3, 6))
+	_exp_realm_banner_panel.visible = false
+	_exp_realm_banner_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_exp_realm_banner_center.add_child(_exp_realm_banner_panel)
+
+	var rb_vb := VBoxContainer.new()
+	rb_vb.alignment = BoxContainer.ALIGNMENT_CENTER
+	rb_vb.add_theme_constant_override("separation", 1)
+	rb_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_exp_realm_banner_panel.add_child(_pad_hv(rb_vb, 22, 8))
+
+	_exp_realm_banner_eyebrow = Label.new()
+	_exp_realm_banner_eyebrow.text = "★ ENTERING REALM ★"
+	_exp_realm_banner_eyebrow.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_exp_realm_banner_eyebrow.add_theme_font_override("font", _font_display_med)
+	_exp_realm_banner_eyebrow.add_theme_font_size_override("font_size", 11)
+	_exp_realm_banner_eyebrow.add_theme_color_override("font_color", Color("#D97706"))
+	rb_vb.add_child(_exp_realm_banner_eyebrow)
+
+	_exp_realm_banner_title = Label.new()
+	_exp_realm_banner_title.text = "Realm Name"
+	_exp_realm_banner_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_exp_realm_banner_title.add_theme_font_override("font", _font_display)
+	_exp_realm_banner_title.add_theme_font_size_override("font_size", 21)
+	_exp_realm_banner_title.add_theme_color_override("font_color", Color("#0F172A"))
+	rb_vb.add_child(_exp_realm_banner_title)
+
+	# --- BOTTOM-CENTER: Proximity Prompt + Hop/Summon/Split/Reshape ---
 	_exp_bot_action_bar = VBoxContainer.new()
 	_exp_bot_action_bar.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	_exp_bot_action_bar.offset_left = -380
 	_exp_bot_action_bar.offset_right = 380
-	_exp_bot_action_bar.offset_top = -196
+	_exp_bot_action_bar.offset_top = -156
 	_exp_bot_action_bar.offset_bottom = -12
 	_exp_bot_action_bar.alignment = BoxContainer.ALIGNMENT_END
 	_exp_bot_action_bar.add_theme_constant_override("separation", 7)
 	_exp_bot_action_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_explore_hud.add_child(_exp_bot_action_bar)
-
-	var pad_fb_center := CenterContainer.new()
-	pad_fb_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_exp_bot_action_bar.add_child(pad_fb_center)
-	_exp_pad_feedback_panel = PanelContainer.new()
-	_exp_pad_feedback_panel.add_theme_stylebox_override("panel", _make_white_card_style(Color("#06B6D4"), 16, 2, 4))
-	_exp_pad_feedback_panel.visible = false
-	_exp_pad_feedback_lbl = Label.new()
-	_exp_pad_feedback_lbl.add_theme_font_override("font", _font_display_med)
-	_exp_pad_feedback_lbl.add_theme_font_size_override("font_size", 14)
-	_exp_pad_feedback_lbl.add_theme_color_override("font_color", Color("#0E7490"))
-	_exp_pad_feedback_panel.add_child(_pad_hv(_exp_pad_feedback_lbl, 14, 5))
-	pad_fb_center.add_child(_exp_pad_feedback_panel)
 
 	var prompt_center := CenterContainer.new()
 	prompt_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -4123,8 +4337,7 @@ func _build_explore_hud() -> void:
 	_exp_prompt_btn.add_theme_font_override("font", _font_display)
 	_exp_prompt_btn.add_theme_font_size_override("font_size", 18)
 	_exp_prompt_btn.add_theme_color_override("font_color", Color("#1E293B"))
-	_exp_prompt_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#FACC15"), Color("#FFFFFF"), 20, 3, 5))
-	_exp_prompt_btn.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#FDE047"), Color("#FFFFFF"), 20, 3, 5))
+	_apply_toy_btn_states(_exp_prompt_btn, Color("#FACC15"), Color("#FFFFFF"), 20, 3, 5)
 	_exp_prompt_btn.pressed.connect(func() -> void: explore_interact.emit())
 	prompt_center.add_child(_exp_prompt_btn)
 
@@ -4143,8 +4356,7 @@ func _build_explore_hud() -> void:
 	_exp_hop_btn.add_theme_font_override("font", _font_display_med)
 	_exp_hop_btn.add_theme_font_size_override("font_size", 14)
 	_exp_hop_btn.add_theme_color_override("font_color", Color("#FFFFFF"))
-	_exp_hop_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#0284C7"), Color("#FFFFFF"), 16, 2, 4))
-	_exp_hop_btn.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#0EA5E9"), Color("#FFFFFF"), 16, 2, 4))
+	_apply_toy_btn_states(_exp_hop_btn, Color("#0284C7"), Color("#FFFFFF"), 16, 2, 4)
 	_exp_hop_btn.pressed.connect(func() -> void: explore_toggle_vehicle.emit())
 	act_hb.add_child(_exp_hop_btn)
 
@@ -4155,8 +4367,7 @@ func _build_explore_hud() -> void:
 	_exp_summon_btn.add_theme_font_override("font", _font_display_med)
 	_exp_summon_btn.add_theme_font_size_override("font_size", 14)
 	_exp_summon_btn.add_theme_color_override("font_color", Color("#FFFFFF"))
-	_exp_summon_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#10B981"), Color("#FFFFFF"), 16, 2, 4))
-	_exp_summon_btn.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#059669"), Color("#FFFFFF"), 16, 2, 4))
+	_apply_toy_btn_states(_exp_summon_btn, Color("#10B981"), Color("#FFFFFF"), 16, 2, 4)
 	_exp_summon_btn.pressed.connect(func() -> void: explore_summon_kart.emit())
 	act_hb.add_child(_exp_summon_btn)
 
@@ -4167,8 +4378,7 @@ func _build_explore_hud() -> void:
 	_exp_split_btn.add_theme_font_override("font", _font_display_med)
 	_exp_split_btn.add_theme_font_size_override("font_size", 14)
 	_exp_split_btn.add_theme_color_override("font_color", Color("#FFFFFF"))
-	_exp_split_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#F97316"), Color("#FFFFFF"), 16, 2, 4))
-	_exp_split_btn.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#EA580C"), Color("#FFFFFF"), 16, 2, 4))
+	_apply_toy_btn_states(_exp_split_btn, Color("#F97316"), Color("#FFFFFF"), 16, 2, 4)
 	_exp_split_btn.add_theme_stylebox_override("disabled", _make_toy_tile_style(Color("#94A3B8"), Color("#E2E8F0"), 16, 2, 2))
 	_exp_split_btn.pressed.connect(func() -> void: explore_split_requested.emit())
 	act_hb.add_child(_exp_split_btn)
@@ -4180,8 +4390,7 @@ func _build_explore_hud() -> void:
 	_exp_reshape_btn.add_theme_font_override("font", _font_display_med)
 	_exp_reshape_btn.add_theme_font_size_override("font_size", 14)
 	_exp_reshape_btn.add_theme_color_override("font_color", Color("#FFFFFF"))
-	_exp_reshape_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#8B5CF6"), Color("#FFFFFF"), 16, 2, 4))
-	_exp_reshape_btn.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#7C3AED"), Color("#FFFFFF"), 16, 2, 4))
+	_apply_toy_btn_states(_exp_reshape_btn, Color("#8B5CF6"), Color("#FFFFFF"), 16, 2, 4)
 	_exp_reshape_btn.pressed.connect(func() -> void: explore_reshape_requested.emit(0, 0))
 	act_hb.add_child(_exp_reshape_btn)
 
@@ -4189,7 +4398,7 @@ func _build_explore_hud() -> void:
 	hint_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_exp_bot_action_bar.add_child(hint_wrap)
 	_exp_bot_hide_nodes.clear()
-	_exp_bot_hide_nodes.append_array([pad_fb_center, act_center, hint_wrap])
+	_exp_bot_hide_nodes.append_array([act_center, hint_wrap])
 
 	var hint_pill := PanelContainer.new()
 	hint_pill.add_theme_stylebox_override("panel", _make_pill_flat(Color(1, 1, 1, 0.88), 14))
@@ -4208,16 +4417,18 @@ func _build_explore_hud() -> void:
 	_build_explore_world_map_modal()
 
 
-func _make_explore_stat_chip(parent_hb: HBoxContainer, txt: String, bg: Color, fg: Color) -> Label:
+func _make_explore_stat_chip(parent_container: Container, txt: String, bg: Color, fg: Color) -> Label:
 	var p := PanelContainer.new()
+	p.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	p.add_theme_stylebox_override("panel", _make_pill_flat(bg, 10))
 	var lbl := Label.new()
 	lbl.text = txt
+	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	lbl.add_theme_font_override("font", _font_body_bold)
 	lbl.add_theme_font_size_override("font_size", 12)
 	lbl.add_theme_color_override("font_color", fg)
-	p.add_child(_pad_hv(lbl, 8, 3))
-	parent_hb.add_child(p)
+	p.add_child(_pad_hv(lbl, 8, 4))
+	parent_container.add_child(p)
 	return lbl
 
 
@@ -4231,6 +4442,8 @@ func _build_explore_puzzle_modal() -> void:
 
 	_exp_puz_card = PanelContainer.new()
 	_exp_puz_card.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	_exp_puz_card.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_exp_puz_card.clip_contents = true
 	_exp_puz_card.offset_left = 44
 	_exp_puz_card.offset_right = -44
 	_exp_puz_card.offset_top = -352
@@ -4239,54 +4452,63 @@ func _build_explore_puzzle_modal() -> void:
 	_explore_puzzle_modal.add_child(_exp_puz_card)
 
 	var vb := VBoxContainer.new()
+	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vb.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	vb.add_theme_constant_override("separation", 8)
-	_exp_puz_card.add_child(_pad_hv(vb, 18, 12))
+	_exp_puz_pad = _pad_hv(vb, 18, 10)
+	_exp_puz_card.add_child(_exp_puz_pad)
 
 	# Header: Speaker Badge + Title/Skill + Read Aloud + Count With Me! + Live Age Tier + Close
 	var hdr_hb := HBoxContainer.new()
-	hdr_hb.add_theme_constant_override("separation", 10)
+	hdr_hb.add_theme_constant_override("separation", 8)
 	vb.add_child(hdr_hb)
 
 	_exp_puz_badge_panel = PanelContainer.new()
-	_exp_puz_badge_panel.custom_minimum_size = Vector2(46, 46)
+	_exp_puz_badge_panel.custom_minimum_size = Vector2(40, 40)
 	_exp_puz_badge_lbl = Label.new()
 	_exp_puz_badge_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_exp_puz_badge_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_exp_puz_badge_lbl.add_theme_font_override("font", _font_display)
-	_exp_puz_badge_lbl.add_theme_font_size_override("font_size", 22)
+	_exp_puz_badge_lbl.add_theme_font_size_override("font_size", 21)
 	_exp_puz_badge_panel.add_child(_exp_puz_badge_lbl)
 	hdr_hb.add_child(_exp_puz_badge_panel)
 
 	var hdr_tvb := VBoxContainer.new()
 	hdr_tvb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr_tvb.alignment = BoxContainer.ALIGNMENT_CENTER
+	hdr_tvb.add_theme_constant_override("separation", 0)
 	hdr_hb.add_child(hdr_tvb)
 
 	_exp_puz_title_lbl = Label.new()
+	_exp_puz_title_lbl.clip_text = true
+	_exp_puz_title_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_exp_puz_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_exp_puz_title_lbl.add_theme_font_override("font", _font_display)
-	_exp_puz_title_lbl.add_theme_font_size_override("font_size", 20)
+	_exp_puz_title_lbl.add_theme_font_size_override("font_size", 19)
 	_exp_puz_title_lbl.add_theme_color_override("font_color", Color("#0F172A"))
 	hdr_tvb.add_child(_exp_puz_title_lbl)
 
 	_exp_puz_skill_lbl = Label.new()
+	_exp_puz_skill_lbl.clip_text = true
+	_exp_puz_skill_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_exp_puz_skill_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_exp_puz_skill_lbl.add_theme_font_override("font", _font_body_bold)
 	_exp_puz_skill_lbl.add_theme_font_size_override("font_size", 12)
 	_exp_puz_skill_lbl.add_theme_color_override("font_color", Color("#0D9488"))
 	hdr_tvb.add_child(_exp_puz_skill_lbl)
 
-	_exp_puz_speak_btn = _make_white_pill_button("🔊 Read Aloud", 13, Vector2(126, 36))
+	_exp_puz_speak_btn = _make_white_pill_button("🔊 Read Aloud", 13, Vector2(124, 36))
 	_exp_puz_speak_btn.pressed.connect(func() -> void: explore_speak_prompt_requested.emit())
 	hdr_hb.add_child(_exp_puz_speak_btn)
 
 	_exp_puz_count_btn = Button.new()
 	_exp_puz_count_btn.text = "Count With Me! 🔊"
-	_exp_puz_count_btn.custom_minimum_size = Vector2(158, 36)
+	_exp_puz_count_btn.custom_minimum_size = Vector2(154, 36)
 	_exp_puz_count_btn.focus_mode = Control.FOCUS_NONE
 	_exp_puz_count_btn.add_theme_font_override("font", _font_display_med)
 	_exp_puz_count_btn.add_theme_font_size_override("font_size", 13)
 	_exp_puz_count_btn.add_theme_color_override("font_color", Color("#1E293B"))
-	_exp_puz_count_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#FEF08A"), Color("#F59E0B"), 14, 2, 3))
-	_exp_puz_count_btn.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#FDE047"), Color("#F59E0B"), 14, 2, 3))
+	_apply_toy_btn_states(_exp_puz_count_btn, Color("#FEF08A"), Color("#F59E0B"), 14, 2, 3)
 	_exp_puz_count_btn.pressed.connect(func() -> void: explore_count_along_requested.emit())
 	hdr_hb.add_child(_exp_puz_count_btn)
 
@@ -4311,55 +4533,69 @@ func _build_explore_puzzle_modal() -> void:
 
 	# Middle Row: Left Speech/Prompt + Right Interactive Visual Manipulative
 	_exp_puz_mid_hb = HBoxContainer.new()
+	_exp_puz_mid_hb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_exp_puz_mid_hb.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_exp_puz_mid_hb.add_theme_constant_override("separation", 14)
 	vb.add_child(_exp_puz_mid_hb)
 
 	var left_vb := VBoxContainer.new()
 	left_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	left_vb.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	left_vb.size_flags_stretch_ratio = 1.05
-	left_vb.alignment = BoxContainer.ALIGNMENT_CENTER
+	left_vb.alignment = BoxContainer.ALIGNMENT_BEGIN
 	left_vb.add_theme_constant_override("separation", 6)
 	_exp_puz_mid_hb.add_child(left_vb)
 
 	var greet_box := PanelContainer.new()
+	greet_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	greet_box.add_theme_stylebox_override("panel", _make_pill_flat(Color("#F1F5F9"), 14))
 	left_vb.add_child(greet_box)
 	_exp_puz_greeting_lbl = Label.new()
 	_exp_puz_greeting_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_exp_puz_greeting_lbl.custom_minimum_size = Vector2(320, 0)
+	_exp_puz_greeting_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_exp_puz_greeting_lbl.add_theme_font_override("font", _font_body)
 	_exp_puz_greeting_lbl.add_theme_font_size_override("font_size", 13)
 	_exp_puz_greeting_lbl.add_theme_color_override("font_color", Color("#334155"))
-	greet_box.add_child(_pad_hv(_exp_puz_greeting_lbl, 12, 6))
+	greet_box.add_child(_pad_hv(_exp_puz_greeting_lbl, 12, 5))
 
 	_exp_puz_prompt_lbl = Label.new()
 	_exp_puz_prompt_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_exp_puz_prompt_lbl.custom_minimum_size = Vector2(320, 0)
+	_exp_puz_prompt_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_exp_puz_prompt_lbl.add_theme_font_override("font", _font_display)
-	_exp_puz_prompt_lbl.add_theme_font_size_override("font_size", 21)
+	_exp_puz_prompt_lbl.add_theme_font_size_override("font_size", 20)
 	_exp_puz_prompt_lbl.add_theme_color_override("font_color", Color("#0F172A"))
 	left_vb.add_child(_exp_puz_prompt_lbl)
 
 	_exp_puz_feedback_panel = PanelContainer.new()
+	_exp_puz_feedback_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_exp_puz_feedback_panel.visible = false
 	left_vb.add_child(_exp_puz_feedback_panel)
 	_exp_puz_feedback_lbl = Label.new()
 	_exp_puz_feedback_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_exp_puz_feedback_lbl.custom_minimum_size = Vector2(260, 0)
+	_exp_puz_feedback_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_exp_puz_feedback_lbl.add_theme_font_override("font", _font_display_med)
-	_exp_puz_feedback_lbl.add_theme_font_size_override("font_size", 14)
-	_exp_puz_feedback_panel.add_child(_pad_hv(_exp_puz_feedback_lbl, 12, 6))
+	_exp_puz_feedback_lbl.add_theme_font_size_override("font_size", 13)
+	_exp_puz_feedback_panel.add_child(_pad_hv(_exp_puz_feedback_lbl, 12, 5))
 
 	# Right Visual & Interactive Manipulative Frame
-	var vis_frame := PanelContainer.new()
-	vis_frame.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	vis_frame.size_flags_stretch_ratio = 1.35
-	vis_frame.custom_minimum_size = Vector2(0, 146)
-	vis_frame.add_theme_stylebox_override("panel", _make_setting_section_style())
-	_exp_puz_mid_hb.add_child(vis_frame)
+	_exp_puz_visual_panel = PanelContainer.new()
+	_exp_puz_visual_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_exp_puz_visual_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_exp_puz_visual_panel.size_flags_stretch_ratio = 1.35
+	_exp_puz_visual_panel.custom_minimum_size = Vector2(360, 148)
+	_exp_puz_visual_panel.clip_contents = true
+	_exp_puz_visual_panel.add_theme_stylebox_override("panel", _make_setting_section_style())
+	_exp_puz_mid_hb.add_child(_exp_puz_visual_panel)
 
 	var vis_vb := VBoxContainer.new()
 	vis_vb.alignment = BoxContainer.ALIGNMENT_CENTER
+	vis_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vis_vb.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	vis_vb.add_theme_constant_override("separation", 6)
-	vis_frame.add_child(_pad_hv(vis_vb, 10, 6))
+	_exp_puz_visual_panel.add_child(_pad_hv(vis_vb, 10, 6))
 
 	var vis_center := CenterContainer.new()
 	vis_vb.add_child(vis_center)
@@ -4404,8 +4640,7 @@ func _build_explore_puzzle_modal() -> void:
 	_exp_puz_replay_btn.add_theme_font_override("font", _font_display)
 	_exp_puz_replay_btn.add_theme_font_size_override("font_size", 17)
 	_exp_puz_replay_btn.add_theme_color_override("font_color", Color("#FFFFFF"))
-	_exp_puz_replay_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#0284C7"), Color("#FFFFFF"), 18, 2, 5))
-	_exp_puz_replay_btn.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#0EA5E9"), Color("#FFFFFF"), 18, 2, 5))
+	_apply_toy_btn_states(_exp_puz_replay_btn, Color("#0284C7"), Color("#FFFFFF"), 18, 2, 5)
 	_exp_puz_replay_btn.pressed.connect(func() -> void: explore_replay_puzzle.emit())
 	_exp_puz_ch_hb.add_child(_exp_puz_replay_btn)
 
@@ -4417,8 +4652,7 @@ func _build_explore_puzzle_modal() -> void:
 	_exp_puz_continue_btn.add_theme_font_override("font", _font_display)
 	_exp_puz_continue_btn.add_theme_font_size_override("font_size", 18)
 	_exp_puz_continue_btn.add_theme_color_override("font_color", Color("#FFFFFF"))
-	_exp_puz_continue_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#34C759"), Color("#FFFFFF"), 18, 2, 5))
-	_exp_puz_continue_btn.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#22C55E"), Color("#FFFFFF"), 18, 2, 5))
+	_apply_toy_btn_states(_exp_puz_continue_btn, Color("#34C759"), Color("#FFFFFF"), 18, 2, 5)
 	_exp_puz_continue_btn.pressed.connect(func() -> void: explore_close_puzzle.emit())
 	_exp_puz_ch_hb.add_child(_exp_puz_continue_btn)
 
@@ -4432,6 +4666,8 @@ func _build_explore_morph_modal() -> void:
 
 	_exp_morph_card = PanelContainer.new()
 	_exp_morph_card.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	_exp_morph_card.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_exp_morph_card.clip_contents = true
 	_exp_morph_card.offset_left = -360
 	_exp_morph_card.offset_right = 360
 	_exp_morph_card.offset_top = -436
@@ -4441,7 +4677,8 @@ func _build_explore_morph_modal() -> void:
 
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 10)
-	_exp_morph_card.add_child(_pad_hv(vb, 20, 14))
+	_exp_morph_pad = _pad_hv(vb, 20, 14)
+	_exp_morph_card.add_child(_exp_morph_pad)
 
 	var hdr_hb := HBoxContainer.new()
 	hdr_hb.add_theme_constant_override("separation", 8)
@@ -4517,10 +4754,12 @@ func update_explore_hud(data: Dictionary) -> void:
 
 	_exp_stars_lbl.text = "★ %d" % int(data.get("stars", 0))
 	_exp_quests_lbl.text = "Friends %d/%d" % [int(data.get("quests_done", 0)), int(data.get("quests_total", 8))]
-	_exp_chests_lbl.text = "Chests %d/%d" % [int(data.get("chests_done", 0)), int(data.get("chests_total", 6))]
+	_exp_chests_total = int(data.get("chests_total", 14))
+	_exp_pads_total = int(data.get("pads_total", 12))
+	_exp_chests_lbl.text = "Chests %d/%d" % [int(data.get("chests_done", 0)), _exp_chests_total]
 	_exp_blobs_lbl.text = "Blobs %d/%d" % [int(data.get("blobs_done", 0)), int(data.get("blobs_total", 24))]
 	if is_instance_valid(_exp_pads_lbl):
-		_exp_pads_lbl.text = "Pads %d/%d" % [int(data.get("pads_done", 0)), int(data.get("pads_total", 4))]
+		_exp_pads_lbl.text = "Pads %d/%d" % [int(data.get("pads_done", 0)), _exp_pads_total]
 	_exp_biome_lbl.text = "📍 %s" % str(data.get("biome", "Numberland"))
 
 	if on_foot:
@@ -4557,7 +4796,7 @@ func update_explore_hud(data: Dictionary) -> void:
 
 	var pad_fb: String = str(data.get("pad_feedback", ""))
 	if is_instance_valid(_exp_pad_feedback_panel):
-		_exp_pad_feedback_panel.visible = not pad_fb.is_empty()
+		_exp_pad_feedback_panel.visible = (not pad_fb.is_empty()) and (not _exp_hud_minimized)
 		if not pad_fb.is_empty():
 			_exp_pad_feedback_lbl.text = pad_fb
 
@@ -4838,7 +5077,7 @@ func _sync_explore_world_map_footer(points: Array) -> void:
 			_exp_wm_go_btn.text = "Teleport Here!"
 		_exp_wm_go_btn.disabled = false
 		_exp_wm_go_btn.set_meta("target_id", str(found.get("id", "")))
-		_exp_wm_go_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#22C55E"), Color("#FFFFFF"), 14, 2, 4))
+		_apply_toy_btn_states(_exp_wm_go_btn, Color("#22C55E"), Color("#FFFFFF"), 14, 2, 4)
 	else:
 		_exp_wm_detail_title.text = "🔒 %s" % str(found.get("label", ""))
 		_exp_wm_detail_sub.text = str(found.get("locked_hint", "Help this Numberblock on Hub Island first!"))
@@ -4846,7 +5085,7 @@ func _sync_explore_world_map_footer(points: Array) -> void:
 		_exp_wm_go_btn.disabled = npc_tp.is_empty()
 		_exp_wm_go_btn.text = "Go Help #%d on Hub" % int(found.get("num", 1))
 		_exp_wm_go_btn.set_meta("target_id", npc_tp)
-		_exp_wm_go_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#F59E0B"), Color("#FFFFFF"), 14, 2, 4))
+		_apply_toy_btn_states(_exp_wm_go_btn, Color("#F59E0B"), Color("#FFFFFF"), 14, 2, 4)
 
 
 func _build_explore_world_map_modal() -> void:
@@ -4874,13 +5113,14 @@ func _build_explore_world_map_modal() -> void:
 	_explore_world_map_modal.add_child(center_c)
 
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(960, 620)
+	card.custom_minimum_size = Vector2(920, 580)
+	card.clip_contents = true
 	card.add_theme_stylebox_override("panel", _make_white_card_style(Color("#38BDF8"), 28, 4, 8))
 	center_c.add_child(card)
 
 	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 10)
-	card.add_child(_pad_hv(vb, 18, 16))
+	vb.add_theme_constant_override("separation", 8)
+	card.add_child(_pad_hv(vb, 16, 12))
 
 	var hdr := HBoxContainer.new()
 	hdr.add_theme_constant_override("separation", 10)
@@ -4894,29 +5134,29 @@ func _build_explore_world_map_modal() -> void:
 	var ttl := Label.new()
 	ttl.text = "🗺️ Numberland World Map"
 	ttl.add_theme_font_override("font", _font_display)
-	ttl.add_theme_font_size_override("font_size", 24)
+	ttl.add_theme_font_size_override("font_size", 22)
 	ttl.add_theme_color_override("font_color", Color("#0F172A"))
 	title_vb.add_child(ttl)
 
 	_exp_wm_sub_lbl = Label.new()
 	_exp_wm_sub_lbl.text = "0/8 Realms Unlocked • 0/24 Shrines Solved"
 	_exp_wm_sub_lbl.add_theme_font_override("font", _font_body_bold)
-	_exp_wm_sub_lbl.add_theme_font_size_override("font_size", 14)
+	_exp_wm_sub_lbl.add_theme_font_size_override("font_size", 13)
 	_exp_wm_sub_lbl.add_theme_color_override("font_color", Color("#0284C7"))
 	title_vb.add_child(_exp_wm_sub_lbl)
 
-	var close_b := _make_white_pill_button("✕", 18, Vector2(44, 44))
+	var close_b := _make_white_pill_button("✕", 18, Vector2(42, 42))
 	close_b.tooltip_text = "Close Map [Tab / Esc]"
 	close_b.pressed.connect(func() -> void: explore_world_map_toggled.emit(false))
 	hdr.add_child(close_b)
 
 	var body_hb := HBoxContainer.new()
 	body_hb.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	body_hb.add_theme_constant_override("separation", 16)
+	body_hb.add_theme_constant_override("separation", 14)
 	vb.add_child(body_hb)
 
 	var left_vb := VBoxContainer.new()
-	left_vb.add_theme_constant_override("separation", 10)
+	left_vb.add_theme_constant_override("separation", 8)
 	body_hb.add_child(left_vb)
 
 	var map_panel := PanelContainer.new()
@@ -4924,7 +5164,7 @@ func _build_explore_world_map_modal() -> void:
 	left_vb.add_child(map_panel)
 
 	_exp_wm_canvas = ExploreWorldMapCanvas.new()
-	_exp_wm_canvas.custom_minimum_size = Vector2(450, 450)
+	_exp_wm_canvas.custom_minimum_size = Vector2(410, 410)
 	_exp_wm_canvas.point_selected.connect(func(pid_str: String) -> void:
 		_exp_wm_selected_id = pid_str
 		_exp_wm_last_sig = ""
@@ -4941,7 +5181,7 @@ func _build_explore_world_map_modal() -> void:
 
 	var foot_hb := HBoxContainer.new()
 	foot_hb.add_theme_constant_override("separation", 10)
-	foot_p.add_child(_pad_hv(foot_hb, 12, 8))
+	foot_p.add_child(_pad_hv(foot_hb, 12, 6))
 
 	var det_vb := VBoxContainer.new()
 	det_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -4950,6 +5190,9 @@ func _build_explore_world_map_modal() -> void:
 
 	_exp_wm_detail_title = Label.new()
 	_exp_wm_detail_title.text = "Select a Destination"
+	_exp_wm_detail_title.clip_text = true
+	_exp_wm_detail_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_exp_wm_detail_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_exp_wm_detail_title.add_theme_font_override("font", _font_display)
 	_exp_wm_detail_title.add_theme_font_size_override("font_size", 15)
 	_exp_wm_detail_title.add_theme_color_override("font_color", Color("#0F172A"))
@@ -4957,6 +5200,9 @@ func _build_explore_world_map_modal() -> void:
 
 	_exp_wm_detail_sub = Label.new()
 	_exp_wm_detail_sub.text = "Tap any island, friend, or shrine!"
+	_exp_wm_detail_sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_exp_wm_detail_sub.custom_minimum_size = Vector2(240, 0)
+	_exp_wm_detail_sub.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_exp_wm_detail_sub.add_theme_font_override("font", _font_body_bold)
 	_exp_wm_detail_sub.add_theme_font_size_override("font_size", 12)
 	_exp_wm_detail_sub.add_theme_color_override("font_color", Color("#475569"))
@@ -4964,12 +5210,12 @@ func _build_explore_world_map_modal() -> void:
 
 	_exp_wm_go_btn = Button.new()
 	_exp_wm_go_btn.text = "Teleport Here!"
-	_exp_wm_go_btn.custom_minimum_size = Vector2(146, 42)
+	_exp_wm_go_btn.custom_minimum_size = Vector2(142, 40)
 	_exp_wm_go_btn.focus_mode = Control.FOCUS_NONE
 	_exp_wm_go_btn.add_theme_font_override("font", _font_display)
 	_exp_wm_go_btn.add_theme_font_size_override("font_size", 14)
 	_exp_wm_go_btn.add_theme_color_override("font_color", Color("#FFFFFF"))
-	_exp_wm_go_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#22C55E"), Color("#FFFFFF"), 14, 2, 4))
+	_apply_toy_btn_states(_exp_wm_go_btn, Color("#22C55E"), Color("#FFFFFF"), 14, 2, 4)
 	_exp_wm_go_btn.pressed.connect(func() -> void:
 		var tid: String = str(_exp_wm_go_btn.get_meta("target_id", ""))
 		if not tid.is_empty():
@@ -4997,6 +5243,25 @@ func show_explore_toast(title: String, subtitle: String, border_col: Color = Col
 	_exp_toast_panel.add_theme_stylebox_override("panel", _make_white_card_style(border_col, 24, 3, 6))
 	_exp_toast_panel.visible = true
 	_exp_toast_timer = 2.8
+
+
+func show_realm_arrival_banner(realm_name: String, accent_color: Color = Color("#F59E0B")) -> void:
+	if realm_name.is_empty() or not is_instance_valid(_exp_realm_banner_panel):
+		return
+	var rim_col: Color = Color("#F59E0B") if accent_color.get_luminance() > 0.85 else accent_color
+	_exp_realm_banner_eyebrow.text = "★ ENTERING REALM ★"
+	_exp_realm_banner_eyebrow.add_theme_color_override("font_color", rim_col.darkened(0.15))
+	_exp_realm_banner_title.text = realm_name
+	_exp_realm_banner_panel.add_theme_stylebox_override("panel", _make_white_card_style(rim_col, 24, 3, 6))
+	if is_instance_valid(_exp_realm_banner_center):
+		var pad_vis: bool = is_instance_valid(_exp_pad_feedback_panel) and _exp_pad_feedback_panel.visible
+		_exp_realm_banner_center.offset_top = 194 if pad_vis else 150
+		_exp_realm_banner_center.offset_bottom = 264 if pad_vis else 220
+	_exp_realm_banner_panel.visible = not _exp_hud_minimized
+	_exp_realm_banner_panel.modulate.a = 0.0
+	_exp_realm_banner_panel.scale = Vector2.ONE
+	_exp_realm_banner_dur = 2.4
+	_exp_realm_banner_timer = _exp_realm_banner_dur
 
 
 func mark_explore_choice_missed(val: int) -> void:
@@ -5084,8 +5349,8 @@ func show_explore_puzzle(puzzle: Dictionary, solved: bool = false, feedback: Str
 			var is_foc: bool = (i == _exp_puz_focus_idx and not solved and not is_missed)
 			var brd_c: Color = Color("#FACC15") if is_foc else Color("#FFFFFF")
 			var bw: int = 5 if is_foc else 3
-			btn.add_theme_stylebox_override("normal", _make_toy_tile_style(base_c, brd_c, 16, bw, 5))
-			btn.add_theme_stylebox_override("hover", _make_toy_tile_style(base_c.lightened(0.10), Color("#FACC15"), 16, 4, 5))
+			_apply_toy_btn_states(btn, base_c, brd_c, 16, bw, 5)
+			btn.add_theme_stylebox_override("hover", _make_toy_tile_style(base_c.lightened(0.11), Color("#FACC15"), 16, 4, 5))
 			btn.add_theme_stylebox_override("disabled", _make_toy_tile_style(base_c, Color("#FFFFFF"), 16, 3, 2))
 		else:
 			btn.visible = false
@@ -5112,6 +5377,62 @@ func show_explore_puzzle(puzzle: Dictionary, solved: bool = false, feedback: Str
 	_explore_puzzle_modal.visible = true
 	if is_instance_valid(_exp_bot_action_bar):
 		_exp_bot_action_bar.visible = false
+	_sync_explore_puzzle_card_rect()
+	call_deferred("_sync_explore_puzzle_card_rect")
+
+
+func show_explore_puzzle_feedback(msg: String, is_success: bool = false) -> void:
+	if not is_instance_valid(_exp_puz_feedback_panel) or not is_instance_valid(_exp_puz_feedback_lbl):
+		return
+	if msg.is_empty():
+		_exp_puz_feedback_panel.visible = false
+	else:
+		_exp_puz_feedback_panel.visible = true
+		if is_success:
+			_exp_puz_feedback_panel.add_theme_stylebox_override("panel", _make_pill_flat(Color("#DCFCE7"), 14))
+			_exp_puz_feedback_lbl.text = "★ %s" % msg
+			_exp_puz_feedback_lbl.add_theme_color_override("font_color", Color("#166534"))
+		else:
+			_exp_puz_feedback_panel.add_theme_stylebox_override("panel", _make_pill_flat(Color("#FEF3C7"), 14))
+			_exp_puz_feedback_lbl.text = "💡 %s" % msg
+			_exp_puz_feedback_lbl.add_theme_color_override("font_color", Color("#92400E"))
+	_sync_explore_puzzle_card_rect()
+	call_deferred("_sync_explore_puzzle_card_rect")
+
+
+func show_explore_puzzle_hint(hint: String) -> void:
+	show_explore_puzzle_feedback(hint, false)
+
+
+func _sync_explore_puzzle_card_rect() -> void:
+	if not is_instance_valid(_exp_puz_card):
+		return
+	var vp: Viewport = get_viewport()
+	var vp_sz: Vector2 = vp.get_visible_rect().size if vp != null else Vector2(1280.0, 720.0)
+	var vp_w: float = maxf(640.0, vp_sz.x)
+	var margin: float = 24.0 if vp_w < 1120.0 else 44.0
+	var target_h: float = 64.0 if _exp_puz_minimized else 338.0
+	var target_top: float = -78.0 if _exp_puz_minimized else -352.0
+	var target_w: float = maxf(320.0, vp_w - 2.0 * margin)
+	if is_instance_valid(_exp_puz_pad):
+		var v_pad: int = 4 if _exp_puz_minimized else 10
+		_exp_puz_pad.add_theme_constant_override("margin_top", v_pad)
+		_exp_puz_pad.add_theme_constant_override("margin_bottom", v_pad)
+	if is_instance_valid(_exp_puz_badge_panel):
+		_exp_puz_badge_panel.custom_minimum_size = Vector2(36, 36) if _exp_puz_minimized else Vector2(40, 40)
+	_exp_puz_card.anchor_left = 0.0
+	_exp_puz_card.anchor_right = 1.0
+	_exp_puz_card.anchor_top = 1.0
+	_exp_puz_card.anchor_bottom = 1.0
+	_exp_puz_card.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_exp_puz_card.clip_contents = true
+	_exp_puz_card.custom_minimum_size = Vector2(0.0, target_h)
+	_exp_puz_card.offset_left = margin
+	_exp_puz_card.offset_right = -margin
+	_exp_puz_card.offset_top = target_top
+	_exp_puz_card.offset_bottom = -14.0
+	if _exp_puz_card.is_inside_tree() and _exp_puz_card.size.y > target_h + 1.0:
+		_exp_puz_card.set_deferred("size", Vector2(target_w, target_h))
 
 
 func set_explore_puzzle_focus(idx: int) -> void:
@@ -5123,7 +5444,8 @@ func set_explore_puzzle_focus(idx: int) -> void:
 			continue
 		var base_c: Color = btn_palette[i % btn_palette.size()]
 		var is_foc: bool = (i == _exp_puz_focus_idx)
-		btn.add_theme_stylebox_override("normal", _make_toy_tile_style(base_c.lightened(0.06) if is_foc else base_c, Color("#FACC15") if is_foc else Color("#FFFFFF"), 16, 5 if is_foc else 3, 5))
+		_apply_toy_btn_states(btn, base_c.lightened(0.06) if is_foc else base_c, Color("#FACC15") if is_foc else Color("#FFFFFF"), 16, 5 if is_foc else 3, 5)
+		btn.add_theme_stylebox_override("hover", _make_toy_tile_style(base_c.lightened(0.11), Color("#FACC15"), 16, 4, 5))
 
 
 func get_explore_puzzle_choice_value(idx: int) -> int:
@@ -5151,11 +5473,11 @@ func set_explore_puzzle_minimized(min_flag: bool) -> void:
 		_exp_puz_mid_hb.visible = not min_flag
 	if is_instance_valid(_exp_puz_ch_hb):
 		_exp_puz_ch_hb.visible = not min_flag
-	if is_instance_valid(_exp_puz_card):
-		_exp_puz_card.offset_top = -78 if min_flag else -352
 	if is_instance_valid(_exp_puz_min_btn):
 		_exp_puz_min_btn.text = "▲" if min_flag else "—"
 		_exp_puz_min_btn.tooltip_text = "Restore Window [M]" if min_flag else "Minimize Window [M]"
+	_sync_explore_puzzle_card_rect()
+	call_deferred("_sync_explore_puzzle_card_rect")
 
 
 func open_explore_morph_pad(active_id: int) -> void:
@@ -5181,8 +5503,8 @@ func refresh_explore_morph_pad(active_id: int, focus_id: int) -> void:
 		var is_foc: bool = (rid == _exp_morph_focus_id)
 		var brd: Color = Color("#FACC15") if is_foc else (Color("#10B981") if is_act else (Color("#E53935") if rid in [10, 11] else Color("#FFFFFF")))
 		var bw: int = 5 if (is_foc or is_act) else 2
-		btn.add_theme_stylebox_override("normal", _make_toy_tile_style(sc, brd, 14, bw, 4))
-		btn.add_theme_stylebox_override("hover", _make_toy_tile_style(sc.lightened(0.08), Color("#FACC15"), 14, 4, 4))
+		_apply_toy_btn_states(btn, sc, brd, 14, bw, 4)
+		btn.add_theme_stylebox_override("hover", _make_toy_tile_style(sc.lightened(0.10), Color("#FACC15"), 14, 4, 4))
 		btn.add_theme_color_override("font_color", Color("#1E293B") if is_light else Color("#FFFFFF"))
 		btn.add_theme_color_override("font_hover_color", Color("#1E293B") if is_light else Color("#FFFFFF"))
 
@@ -5207,7 +5529,12 @@ func set_explore_morph_minimized(min_flag: bool) -> void:
 		_exp_morph_sub_lbl.visible = not min_flag
 	if is_instance_valid(_exp_morph_grid):
 		_exp_morph_grid.visible = not min_flag
+	if is_instance_valid(_exp_morph_pad):
+		var mp_v: int = 6 if min_flag else 14
+		_exp_morph_pad.add_theme_constant_override("margin_top", mp_v)
+		_exp_morph_pad.add_theme_constant_override("margin_bottom", mp_v)
 	if is_instance_valid(_exp_morph_card):
+		_exp_morph_card.grow_vertical = Control.GROW_DIRECTION_BEGIN
 		if min_flag:
 			_exp_morph_card.offset_left = -240
 			_exp_morph_card.offset_right = 240
@@ -5237,6 +5564,10 @@ func set_explore_hud_minimized(min_flag: bool) -> void:
 		_exp_toast_center.visible = false
 	elif is_instance_valid(_exp_toast_center):
 		_exp_toast_center.visible = true
+	if is_instance_valid(_exp_pad_feedback_panel) and min_flag:
+		_exp_pad_feedback_panel.visible = false
+	if is_instance_valid(_exp_realm_banner_panel) and min_flag:
+		_exp_realm_banner_panel.visible = false
 	for ctrl in _exp_tr_hide_nodes:
 		if is_instance_valid(ctrl):
 			ctrl.visible = not min_flag
@@ -5254,6 +5585,7 @@ func _rebuild_explore_puzzle_visual(puzzle: Dictionary) -> void:
 	_clear_hbox(_exp_puz_manip_bar)
 	_exp_puz_visual_items.clear()
 	_exp_puz_manip_bar.visible = false
+	_exp_puz_visual_box.add_theme_constant_override("separation", 10)
 
 	var vkind: String = str(puzzle.get("visual_kind", "combine"))
 	var imode: String = str(puzzle.get("interactive_mode", "choice"))
@@ -5528,6 +5860,8 @@ func _rebuild_explore_puzzle_visual(puzzle: Dictionary) -> void:
 
 		"fair-share":
 			var groups: int = clampi(rnum, 2, 6)
+			var compact_fs: bool = groups >= 5
+			_exp_puz_visual_box.add_theme_constant_override("separation", 6 if compact_fs else 10)
 			if _exp_puz_baskets.size() != groups:
 				_exp_puz_baskets.clear()
 				for _gi in range(groups):
@@ -5536,19 +5870,24 @@ func _rebuild_explore_puzzle_visual(puzzle: Dictionary) -> void:
 			for bv in _exp_puz_baskets:
 				dealt_sum += bv
 			var remaining: int = maxi(0, lnum - dealt_sum)
-			var tot_tile := _make_nb_mini_tile(clampi(remaining, 1, 20), 44, 20)
+			var tot_tile := _make_nb_mini_tile(clampi(remaining, 1, 20), 40 if compact_fs else 44, 18 if compact_fs else 20)
 			if remaining == 0:
 				(tot_tile.get_child(0) as Label).text = "0"
 			_exp_puz_visual_box.add_child(tot_tile)
-			_exp_puz_visual_box.add_child(_make_op_label("÷", Color("#0284C7")))
+			var div_lbl := _make_op_label("÷", Color("#0284C7"))
+			if compact_fs:
+				div_lbl.text = "÷"
+				div_lbl.add_theme_font_size_override("font_size", 24)
+			_exp_puz_visual_box.add_child(div_lbl)
 			for g in range(groups):
 				var gi: int = g
 				var b_btn := Button.new()
-				b_btn.custom_minimum_size = Vector2(66 if groups >= 6 else 76, 56)
+				b_btn.custom_minimum_size = Vector2(54, 52) if compact_fs else Vector2(74, 56)
 				b_btn.focus_mode = Control.FOCUS_NONE
-				b_btn.text = "Basket %d\n[%d]" % [g + 1, _exp_puz_baskets[g]]
+				b_btn.text = ("B%d\n[%d]" if compact_fs else "Basket %d\n[%d]") % [g + 1, _exp_puz_baskets[g]]
+				b_btn.tooltip_text = "Basket %d — tap to deal 1 block" % (g + 1)
 				b_btn.add_theme_font_override("font", _font_body_bold)
-				b_btn.add_theme_font_size_override("font_size", 11 if groups >= 6 else 12)
+				b_btn.add_theme_font_size_override("font_size", 11 if compact_fs else 12)
 				b_btn.add_theme_color_override("font_color", Color("#0369A1"))
 				b_btn.add_theme_stylebox_override("normal", _make_white_card_style(Color("#38BDF8"), 12, 2, 3))
 				b_btn.add_theme_stylebox_override("hover", _make_white_card_style(Color("#0284C7"), 12, 3, 3))
@@ -5596,7 +5935,7 @@ func _rebuild_explore_puzzle_visual(puzzle: Dictionary) -> void:
 				chk_b.add_theme_font_override("font", _font_display_med)
 				chk_b.add_theme_font_size_override("font_size", 12)
 				chk_b.add_theme_color_override("font_color", Color("#FFFFFF"))
-				chk_b.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#22C55E"), Color("#FFFFFF"), 10, 2, 2))
+				_apply_toy_btn_states(chk_b, Color("#22C55E"), Color("#FFFFFF"), 10, 2, 2)
 				chk_b.pressed.connect(func() -> void: explore_answer_puzzle.emit(share_val))
 				_exp_puz_manip_bar.add_child(chk_b)
 
@@ -5624,6 +5963,10 @@ func _rebuild_explore_puzzle_visual(puzzle: Dictionary) -> void:
 			_exp_puz_visual_items.append(cb_r)
 			_exp_puz_visual_box.add_child(_make_op_label("=", Color("#334155")))
 			_exp_puz_visual_box.add_child(_make_question_tile(50))
+
+	if is_instance_valid(_explore_puzzle_modal) and _explore_puzzle_modal.visible:
+		_sync_explore_puzzle_card_rect()
+		call_deferred("_sync_explore_puzzle_card_rect")
 
 
 func _setup_tap_fill_bar(expected_missing: int) -> void:
