@@ -82,6 +82,8 @@ export interface UIHandlers {
   onExploreSpeakPrompt?: () => void;
   onExploreSpeakNumber?: (num: number) => void;
   onExploreTriggerCountAlong?: () => void;
+  onExploreToggleWorldMap?: (open?: boolean) => void;
+  onExploreTeleport?: (targetId: string) => void;
   onResetIslandProgress?: () => void;
   onGetProgressSummary?: () => MathProgressSummary;
 }

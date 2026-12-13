@@ -7,6 +7,7 @@ extends Node
 
 var _voice_clips: Dictionary = {}
 var _voice_queue: Array[String] = []
+var last_voice_keys: Array[String] = []
 var _voice_player: AudioStreamPlayer
 
 var _engine_player: AudioStreamPlayer
@@ -284,6 +285,9 @@ func play_voice(key: String, interrupt: bool = true) -> void:
 	if interrupt:
 		_voice_queue.clear()
 		_voice_player.stop()
+		last_voice_keys = [key]
+	else:
+		last_voice_keys.append(key)
 	_voice_queue.append(key)
 	if not _voice_player.playing:
 		_pop_next_voice()
@@ -292,14 +296,44 @@ func play_voice(key: String, interrupt: bool = true) -> void:
 func play_voice_sequence(keys: Array[String], interrupt: bool = true) -> void:
 	if not _is_voice_enabled():
 		return
+	var valid_keys: Array[String] = []
+	for k in keys:
+		if _voice_clips.has(k):
+			valid_keys.append(k)
+	if valid_keys.is_empty():
+		return
 	if interrupt:
 		_voice_queue.clear()
 		_voice_player.stop()
-	for k in keys:
-		if _voice_clips.has(k):
-			_voice_queue.append(k)
+		last_voice_keys = valid_keys.duplicate()
+	else:
+		for k in valid_keys:
+			last_voice_keys.append(k)
+	for k in valid_keys:
+		_voice_queue.append(k)
 	if not _voice_player.playing and not _voice_queue.is_empty():
 		_pop_next_voice()
+
+
+func stop_voice() -> void:
+	_voice_queue.clear()
+	if is_instance_valid(_voice_player):
+		_voice_player.stop()
+
+
+func _append_number_voice_keys(seq: Array[String], n: int) -> void:
+	var cn: int = clampi(n, 1, 20)
+	var direct := "num_%d" % cn
+	if _voice_clips.has(direct):
+		seq.append(direct)
+	elif cn > 10:
+		var rem: int = cn - 10
+		if _voice_clips.has("num_10"):
+			seq.append("num_10")
+		if _voice_clips.has("op_plus"):
+			seq.append("op_plus")
+		if _voice_clips.has("num_%d" % rem):
+			seq.append("num_%d" % rem)
 
 
 func play_catchphrase(id: int) -> void:
@@ -307,37 +341,55 @@ func play_catchphrase(id: int) -> void:
 	var k := "char_%d_catchphrase" % cid
 	if _voice_clips.has(k):
 		play_voice(k, true)
-	else:
-		play_number(cid)
+		return
+	var seq: Array[String] = []
+	_append_number_voice_keys(seq, cid)
+	if not seq.is_empty():
+		play_voice_sequence(seq, true)
 
 
 func play_number(n: int) -> void:
-	var k := "num_%d" % clampi(n, 1, 20)
-	if _voice_clips.has(k):
-		play_voice(k, true)
+	var seq: Array[String] = []
+	_append_number_voice_keys(seq, n)
+	if not seq.is_empty():
+		play_voice_sequence(seq, true)
+
+
+func play_character_celebration(speaker_id: int) -> void:
+	var cid: int = clampi(speaker_id, 1, 20)
+	if cid == 1 and _voice_clips.has("one_wins_trophy"):
+		play_voice("one_wins_trophy", true)
+		return
+	var seq: Array[String] = []
+	_append_number_voice_keys(seq, cid)
+	if _voice_clips.has("cheer_hooray"):
+		seq.append("cheer_hooray")
+	if not seq.is_empty():
+		play_voice_sequence(seq, true)
 
 
 func play_equation_voice(left: int, op: String, right: int, result: int) -> void:
 	if not _is_voice_enabled():
 		return
-	var op_word := "plus" if op == "+" else ("minus" if op == "-" else op)
+	var op_word := "plus" if op == "+" else ("minus" if op == "-" else ("times" if op in ["*", "×"] else op))
 	var eq_key := "eq_%d_%s_%d_%d" % [left, op_word, right, result]
 	if _voice_clips.has(eq_key):
 		play_voice(eq_key, true)
 		return
 	var seq: Array[String] = []
-	if _voice_clips.has("num_%d" % left):
-		seq.append("num_%d" % left)
+	_append_number_voice_keys(seq, left)
 	if op == "+" and _voice_clips.has("op_plus"):
 		seq.append("op_plus")
 	elif op == "-" and _voice_clips.has("op_minus"):
 		seq.append("op_minus")
-	if _voice_clips.has("num_%d" % right):
-		seq.append("num_%d" % right)
+	elif op in ["*", "×"] and _voice_clips.has("op_times"):
+		seq.append("op_times")
+	elif op in ["/", "÷"] and _voice_clips.has("op_divided_by"):
+		seq.append("op_divided_by")
+	_append_number_voice_keys(seq, right)
 	if _voice_clips.has("op_equals"):
 		seq.append("op_equals")
-	if _voice_clips.has("num_%d" % result):
-		seq.append("num_%d" % result)
+	_append_number_voice_keys(seq, result)
 	if not seq.is_empty():
 		play_voice_sequence(seq, true)
 

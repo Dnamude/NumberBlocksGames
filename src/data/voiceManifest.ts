@@ -14,6 +14,10 @@ export interface CharacterVoiceProfile {
   /** Expressive pitch & rate tuning for Web Speech fallback */
   webSpeechPitch: number;
   webSpeechRate: number;
+  /** Matches the studio character's gender so Web Speech fallback never swaps male/female */
+  webSpeechGender: 'female' | 'male';
+  /** Deterministic slot across distinct OS voices of the same gender */
+  webSpeechVoiceSlot: number;
 }
 
 export interface VoiceClipDefinition {
@@ -42,6 +46,8 @@ export const CHARACTER_VOICE_PROFILES: Record<VoiceSpeakerId, CharacterVoiceProf
     actingStyle: 'excited, bouncy British sports announcer',
     webSpeechPitch: 1.24,
     webSpeechRate: 1.0,
+    webSpeechGender: 'female',
+    webSpeechVoiceSlot: 0,
   },
   1: {
     speaker: 1,
@@ -52,6 +58,8 @@ export const CHARACTER_VOICE_PROFILES: Record<VoiceSpeakerId, CharacterVoiceProf
     actingStyle: 'bubbly, high-pitched, delighted British animation mascot',
     webSpeechPitch: 1.48,
     webSpeechRate: 1.02,
+    webSpeechGender: 'female',
+    webSpeechVoiceSlot: 0,
   },
   2: {
     speaker: 2,
@@ -62,6 +70,8 @@ export const CHARACTER_VOICE_PROFILES: Record<VoiceSpeakerId, CharacterVoiceProf
     actingStyle: 'cheerful, rhythmic, playful British voice',
     webSpeechPitch: 1.28,
     webSpeechRate: 1.0,
+    webSpeechGender: 'male',
+    webSpeechVoiceSlot: 0,
   },
   3: {
     speaker: 3,
@@ -72,6 +82,8 @@ export const CHARACTER_VOICE_PROFILES: Record<VoiceSpeakerId, CharacterVoiceProf
     actingStyle: 'theatrical, cheeky, proud British cartoon performer',
     webSpeechPitch: 1.32,
     webSpeechRate: 1.02,
+    webSpeechGender: 'female',
+    webSpeechVoiceSlot: 1,
   },
   4: {
     speaker: 4,
@@ -82,6 +94,8 @@ export const CHARACTER_VOICE_PROFILES: Record<VoiceSpeakerId, CharacterVoiceProf
     actingStyle: 'warm, sturdy, friendly British cartoon buddy',
     webSpeechPitch: 1.06,
     webSpeechRate: 0.96,
+    webSpeechGender: 'male',
+    webSpeechVoiceSlot: 1,
   },
   5: {
     speaker: 5,
@@ -92,6 +106,8 @@ export const CHARACTER_VOICE_PROFILES: Record<VoiceSpeakerId, CharacterVoiceProf
     actingStyle: 'bright, musical, upbeat pop-star energy',
     webSpeechPitch: 1.18,
     webSpeechRate: 0.99,
+    webSpeechGender: 'female',
+    webSpeechVoiceSlot: 2,
   },
   6: {
     speaker: 6,
@@ -102,6 +118,8 @@ export const CHARACTER_VOICE_PROFILES: Record<VoiceSpeakerId, CharacterVoiceProf
     actingStyle: 'playful, jazzy, game-loving British charm',
     webSpeechPitch: 1.22,
     webSpeechRate: 1.01,
+    webSpeechGender: 'female',
+    webSpeechVoiceSlot: 3,
   },
   7: {
     speaker: 7,
@@ -112,6 +130,8 @@ export const CHARACTER_VOICE_PROFILES: Record<VoiceSpeakerId, CharacterVoiceProf
     actingStyle: 'sunny, cheerful, breezy British voice',
     webSpeechPitch: 1.16,
     webSpeechRate: 0.98,
+    webSpeechGender: 'male',
+    webSpeechVoiceSlot: 2,
   },
   8: {
     speaker: 8,
@@ -122,6 +142,8 @@ export const CHARACTER_VOICE_PROFILES: Record<VoiceSpeakerId, CharacterVoiceProf
     actingStyle: 'heroic, booming, joyful cartoon superhero',
     webSpeechPitch: 0.86,
     webSpeechRate: 0.95,
+    webSpeechGender: 'male',
+    webSpeechVoiceSlot: 3,
   },
   9: {
     speaker: 9,
@@ -132,6 +154,8 @@ export const CHARACTER_VOICE_PROFILES: Record<VoiceSpeakerId, CharacterVoiceProf
     actingStyle: 'calm, gentle, slightly stuffy British tone',
     webSpeechPitch: 0.92,
     webSpeechRate: 0.92,
+    webSpeechGender: 'male',
+    webSpeechVoiceSlot: 4,
   },
   10: {
     speaker: 10,
@@ -142,6 +166,8 @@ export const CHARACTER_VOICE_PROFILES: Record<VoiceSpeakerId, CharacterVoiceProf
     actingStyle: 'energetic, heroic, bright rocket captain',
     webSpeechPitch: 1.12,
     webSpeechRate: 1.0,
+    webSpeechGender: 'female',
+    webSpeechVoiceSlot: 4,
   },
   11: {
     speaker: 11,
@@ -152,6 +178,8 @@ export const CHARACTER_VOICE_PROFILES: Record<VoiceSpeakerId, CharacterVoiceProf
     actingStyle: 'sporty, bubbly, match-day British football fan',
     webSpeechPitch: 1.26,
     webSpeechRate: 1.03,
+    webSpeechGender: 'female',
+    webSpeechVoiceSlot: 1,
   },
   12: {
     speaker: 12,
@@ -162,6 +190,8 @@ export const CHARACTER_VOICE_PROFILES: Record<VoiceSpeakerId, CharacterVoiceProf
     actingStyle: 'serene, confident, radiant British super-rectangle',
     webSpeechPitch: 1.14,
     webSpeechRate: 0.97,
+    webSpeechGender: 'female',
+    webSpeechVoiceSlot: 2,
   },
   13: {
     speaker: 13,
@@ -172,6 +202,8 @@ export const CHARACTER_VOICE_PROFILES: Record<VoiceSpeakerId, CharacterVoiceProf
     actingStyle: 'zany, playful, comical British circus juggler',
     webSpeechPitch: 1.24,
     webSpeechRate: 1.04,
+    webSpeechGender: 'male',
+    webSpeechVoiceSlot: 0,
   },
   14: {
     speaker: 14,
@@ -182,6 +214,8 @@ export const CHARACTER_VOICE_PROFILES: Record<VoiceSpeakerId, CharacterVoiceProf
     actingStyle: 'cool, adventurous, upbeat British extreme skater',
     webSpeechPitch: 1.08,
     webSpeechRate: 1.02,
+    webSpeechGender: 'male',
+    webSpeechVoiceSlot: 1,
   },
   15: {
     speaker: 15,
@@ -192,6 +226,8 @@ export const CHARACTER_VOICE_PROFILES: Record<VoiceSpeakerId, CharacterVoiceProf
     actingStyle: 'sharp, encouraging, secret-agent British squad leader',
     webSpeechPitch: 1.16,
     webSpeechRate: 1.0,
+    webSpeechGender: 'female',
+    webSpeechVoiceSlot: 3,
   },
   16: {
     speaker: 16,
@@ -202,6 +238,8 @@ export const CHARACTER_VOICE_PROFILES: Record<VoiceSpeakerId, CharacterVoiceProf
     actingStyle: 'bubbly, rhythmic, party-loving British square star',
     webSpeechPitch: 1.2,
     webSpeechRate: 1.01,
+    webSpeechGender: 'female',
+    webSpeechVoiceSlot: 0,
   },
   17: {
     speaker: 17,
@@ -212,6 +250,8 @@ export const CHARACTER_VOICE_PROFILES: Record<VoiceSpeakerId, CharacterVoiceProf
     actingStyle: 'artistic, whimsical, warm British painter',
     webSpeechPitch: 1.13,
     webSpeechRate: 0.98,
+    webSpeechGender: 'male',
+    webSpeechVoiceSlot: 2,
   },
   18: {
     speaker: 18,
@@ -222,6 +262,8 @@ export const CHARACTER_VOICE_PROFILES: Record<VoiceSpeakerId, CharacterVoiceProf
     actingStyle: 'fast, electric, superhero British speedster',
     webSpeechPitch: 1.04,
     webSpeechRate: 1.08,
+    webSpeechGender: 'male',
+    webSpeechVoiceSlot: 3,
   },
   19: {
     speaker: 19,
@@ -232,6 +274,8 @@ export const CHARACTER_VOICE_PROFILES: Record<VoiceSpeakerId, CharacterVoiceProf
     actingStyle: 'quirky, inventive, playful British shape-shifter',
     webSpeechPitch: 1.19,
     webSpeechRate: 1.0,
+    webSpeechGender: 'female',
+    webSpeechVoiceSlot: 4,
   },
   20: {
     speaker: 20,
@@ -242,6 +286,8 @@ export const CHARACTER_VOICE_PROFILES: Record<VoiceSpeakerId, CharacterVoiceProf
     actingStyle: 'dapper, theatrical, triumphant British dance showman',
     webSpeechPitch: 0.96,
     webSpeechRate: 0.98,
+    webSpeechGender: 'male',
+    webSpeechVoiceSlot: 4,
   },
 };
 

@@ -7,6 +7,8 @@ import {
   EXPLORE_MORPH_PAD_POS,
   EXPLORE_NPCS,
   EXPLORE_RAMPS,
+  EXPLORE_REALMS,
+  EXPLORE_REALM_SHRINES,
 } from '../data/exploreCurriculum';
 import { NUMBERBLOCK_SPECS } from '../data/numberblocks';
 import { isSoftwareGpuDetected } from '../platform/capabilities';
@@ -14,6 +16,9 @@ import type {
   ExploreBuddyCollisionMode,
   ExploreNpcId,
   ExploreNpcSpec,
+  ExploreRealmId,
+  ExploreRealmShrineSpec,
+  ExploreRealmSpec,
   ExploreVisualModel,
   ExploreWeightPadSpec,
   NumberblockId,
@@ -65,6 +70,7 @@ export interface ExploreBlobPickup {
   collected: boolean;
   mesh: THREE.Group;
   phase: number;
+  realmId?: ExploreRealmId;
 }
 
 export interface ExploreBuddyActor {
@@ -118,6 +124,32 @@ export interface ExploreWeightPadActor {
   discMat: THREE.MeshStandardMaterial;
   cornerCrystals: THREE.Mesh[];
   cornerMat: THREE.MeshStandardMaterial;
+}
+
+export interface ExploreShrineActor {
+  spec: ExploreRealmShrineSpec;
+  group: THREE.Group;
+  crystalMesh: THREE.Mesh;
+  beaconGroup: THREE.Group;
+  uncompletedMarker: THREE.Object3D;
+  completedMarker: THREE.Object3D;
+  ringMat: THREE.MeshStandardMaterial;
+  completed: boolean;
+}
+
+interface ExploreRealmBuild {
+  spec: ExploreRealmSpec;
+  group: THREE.Group;
+  bridgeGroup: THREE.Group;
+  sealedGateGroup: THREE.Group;
+  barrierBeam: THREE.Mesh;
+  foamRing: THREE.Mesh;
+  landmarkSpinObj: THREE.Object3D | null;
+  landmarkFloatObj: THREE.Object3D | null;
+  landmarkFloatBaseY: number;
+  unlocked: boolean;
+  unlockProgress: number;
+  shrines: ExploreShrineActor[];
 }
 
 interface ExploreNpcActor {
@@ -585,6 +617,9 @@ export class ExploreWorld {
   private readonly cloudShadows: ExploreCloudShadow[] = [];
   private readonly footprints: ExploreFootprint[] = [];
   private readonly bouncePads: ExploreBouncePadActor[] = [];
+  private readonly realms: ExploreRealmBuild[] = [];
+  public readonly shrines: ExploreShrineActor[] = [];
+  private readonly unlockedRealms = new Set<ExploreRealmId>();
 
   private footprintCursor = 0;
   private footprintLeftRight = 1;
@@ -724,6 +759,7 @@ export class ExploreWorld {
     this.buildNpcs();
     this.buildMysteryChests();
     this.buildCollectibleBlobs();
+    this.buildExpandedRealms();
     this.buildWanderingBuddies();
     this.buildDialogueBlockPool();
 
@@ -864,6 +900,14 @@ export class ExploreWorld {
       const s = t * t * (3 - 2 * t);
       y -= 2.45 * s;
     }
+
+    // Satellite Realm Islands (centered at R = 160m, radius 35m)
+    if (r > 120.0) {
+      for (let i = 0; i < EXPLORE_REALMS.length; i++) {
+        const satY = this.sampleSatelliteIslandGround(x, z, EXPLORE_REALMS[i]);
+        if (satY > y) y = satY;
+      }
+    }
     return y;
   }
 
@@ -975,6 +1019,14 @@ export class ExploreWorld {
         RAINBOW_BRIDGE.archH
       );
       if (rDeck > h) h = rDeck;
+    }
+
+    // 3b. Unlocked Satellite Realm Causeway Bridges
+    for (let i = 0; i < EXPLORE_REALMS.length; i++) {
+      const realm = EXPLORE_REALMS[i];
+      if (!this.unlockedRealms.has(realm.id)) continue;
+      const deckY = this.sampleRealmBridgeHeight(x, z, realm);
+      if (deckY > h) h = deckY;
     }
 
     // 4. Stunt Ramps
@@ -1374,6 +1426,155 @@ export class ExploreWorld {
       default:
         break;
     }
+  }
+
+  public setRealmUnlocked(
+    realmId: ExploreRealmId,
+    unlocked: boolean,
+    animate: boolean
+  ): void {
+    if (this.disposed) return;
+    if (unlocked) {
+      this.unlockedRealms.add(realmId);
+    } else {
+      this.unlockedRealms.delete(realmId);
+    }
+    for (let i = 0; i < this.realms.length; i++) {
+      const realm = this.realms[i];
+      if (realm.spec.id !== realmId) continue;
+      const wasUnlocked = realm.unlocked;
+      realm.unlocked = unlocked;
+      if (!unlocked) {
+        realm.unlockProgress = 0;
+        realm.bridgeGroup.visible = false;
+        realm.bridgeGroup.position.y = -3.6;
+        realm.sealedGateGroup.visible = true;
+      } else if (!animate || wasUnlocked) {
+        realm.unlockProgress = 1;
+        realm.bridgeGroup.visible = true;
+        realm.bridgeGroup.position.y = 0;
+        realm.sealedGateGroup.visible = false;
+      }
+      break;
+    }
+  }
+
+  public setShrineCompleted(shrineId: string, completed: boolean): void {
+    for (let i = 0; i < this.shrines.length; i++) {
+      const sh = this.shrines[i];
+      if (sh.spec.id === shrineId) {
+        sh.completed = completed;
+        sh.uncompletedMarker.visible = !completed;
+        sh.completedMarker.visible = completed;
+        break;
+      }
+    }
+  }
+
+  public clampPlayablePosition(
+    pos: THREE.Vector3,
+    unlockedRealms: ReadonlySet<ExploreRealmId>
+  ): { clamped: boolean; blockedLockedRealm: ExploreRealmSpec | null } {
+    const x = pos.x;
+    const z = pos.z;
+    const r = Math.hypot(x, z);
+
+    // 1. Check any unlocked satellite island or bridge corridor first
+    for (let i = 0; i < EXPLORE_REALMS.length; i++) {
+      const realm = EXPLORE_REALMS[i];
+      if (!unlockedRealms.has(realm.id)) continue;
+      if (Math.hypot(x - realm.centerX, z - realm.centerZ) <= realm.playableRadius) {
+        return { clamped: false, blockedLockedRealm: null };
+      }
+      const sinA = Math.sin(realm.angleRad);
+      const cosA = Math.cos(realm.angleRad);
+      const along = x * sinA + z * cosA;
+      const across = -x * cosA + z * sinA;
+      if (
+        along >= realm.bridgeStartR - 1.0 &&
+        along <= realm.bridgeEndR + 1.0 &&
+        Math.abs(across) <= 4.15
+      ) {
+        return { clamped: false, blockedLockedRealm: null };
+      }
+    }
+
+    // 2. Check Hub interior & shoreline portal barrier for locked realms
+    let blockedLockedRealm: ExploreRealmSpec | null = null;
+    for (let i = 0; i < EXPLORE_REALMS.length; i++) {
+      const realm = EXPLORE_REALMS[i];
+      if (unlockedRealms.has(realm.id)) continue;
+      const sinA = Math.sin(realm.angleRad);
+      const cosA = Math.cos(realm.angleRad);
+      const along = x * sinA + z * cosA;
+      const across = -x * cosA + z * sinA;
+      if (along >= 87.2 && along <= 94.5 && Math.abs(across) <= 5.4) {
+        blockedLockedRealm = realm;
+        if (along > 87.6) {
+          const backX = 87.6 * sinA - across * cosA;
+          const backZ = 87.6 * cosA + across * sinA;
+          pos.x = backX;
+          pos.z = backZ;
+          return { clamped: true, blockedLockedRealm };
+        }
+      }
+    }
+
+    if (r <= 90.0) {
+      return { clamped: false, blockedLockedRealm: null };
+    }
+
+    // 3. Project out-of-bounds point onto the nearest valid walkable edge (Hub, unlocked bridge, or unlocked island)
+    let bestDistSq = Infinity;
+    let bestX = r > 0.001 ? (x / r) * 90.0 : 0;
+    let bestZ = r > 0.001 ? (z / r) * 90.0 : 90.0;
+    bestDistSq = (x - bestX) * (x - bestX) + (z - bestZ) * (z - bestZ);
+
+    for (let i = 0; i < EXPLORE_REALMS.length; i++) {
+      const realm = EXPLORE_REALMS[i];
+      if (!unlockedRealms.has(realm.id)) continue;
+
+      const dx = x - realm.centerX;
+      const dz = z - realm.centerZ;
+      const rd = Math.hypot(dx, dz);
+      const rx =
+        rd > 0.001
+          ? realm.centerX + (dx / rd) * realm.playableRadius
+          : realm.teleportX;
+      const rz =
+        rd > 0.001
+          ? realm.centerZ + (dz / rd) * realm.playableRadius
+          : realm.teleportZ;
+      const rDistSq = (x - rx) * (x - rx) + (z - rz) * (z - rz);
+      if (rDistSq < bestDistSq) {
+        bestDistSq = rDistSq;
+        bestX = rx;
+        bestZ = rz;
+      }
+
+      const sinA = Math.sin(realm.angleRad);
+      const cosA = Math.cos(realm.angleRad);
+      const along = x * sinA + z * cosA;
+      const across = -x * cosA + z * sinA;
+      const clampedAlong = THREE.MathUtils.clamp(
+        along,
+        realm.bridgeStartR - 1.0,
+        realm.bridgeEndR + 1.0
+      );
+      const clampedAcross = THREE.MathUtils.clamp(across, -4.15, 4.15);
+      const bx = clampedAlong * sinA - clampedAcross * cosA;
+      const bz = clampedAlong * cosA + clampedAcross * sinA;
+      const bDistSq = (x - bx) * (x - bx) + (z - bz) * (z - bz);
+      if (bDistSq < bestDistSq) {
+        bestDistSq = bDistSq;
+        bestX = bx;
+        bestZ = bz;
+      }
+    }
+
+    pos.x = bestX;
+    pos.z = bestZ;
+    return { clamped: true, blockedLockedRealm };
   }
 
   // =========================================================================
@@ -5167,6 +5368,804 @@ export class ExploreWorld {
     }
   }
 
+  private sampleSatelliteIslandGround(
+    x: number,
+    z: number,
+    realm: ExploreRealmSpec
+  ): number {
+    const dx = x - realm.centerX;
+    const dz = z - realm.centerZ;
+    const rd = Math.hypot(dx, dz);
+    if (rd > realm.islandRadius + 2.5) return -3.0;
+
+    // Smooth island plateau at y = 0.35m out to rd = 28m, then golden beach drop into ocean
+    let flatMask = 1.0;
+    if (rd < 10.5) {
+      flatMask = smoothstep01((rd - 5.5) / 5.0);
+    }
+    const bridgeEntryX = realm.centerX - Math.sin(realm.angleRad) * 27.5;
+    const bridgeEntryZ = realm.centerZ - Math.cos(realm.angleRad) * 27.5;
+    const entryDist = Math.hypot(x - bridgeEntryX, z - bridgeEntryZ);
+    if (entryDist < 9.5) {
+      flatMask *= smoothstep01((entryDist - 5.0) / 4.5);
+    }
+    for (let i = 0; i < EXPLORE_REALM_SHRINES.length; i++) {
+      const sh = EXPLORE_REALM_SHRINES[i];
+      if (sh.realmId !== realm.id) continue;
+      const sd = Math.hypot(x - sh.worldX, z - sh.worldZ);
+      if (sd < 7.5) {
+        flatMask *= smoothstep01((sd - 4.0) / 3.5);
+      }
+    }
+
+    const gentleHill =
+      Math.max(0, Math.sin(x * 0.085) * Math.cos(z * 0.075) * 0.42 + 0.16) *
+      flatMask *
+      (1 - smoothstep01((rd - 21.0) / 6.0));
+    let y = 0.35 + gentleHill;
+    if (rd > 28.5) {
+      const beachT = smoothstep01((rd - 28.5) / 7.2);
+      y -= 2.25 * beachT;
+    }
+    return y;
+  }
+
+  private sampleRealmBridgeHeight(
+    x: number,
+    z: number,
+    realm: ExploreRealmSpec
+  ): number {
+    const sinA = Math.sin(realm.angleRad);
+    const cosA = Math.cos(realm.angleRad);
+    const along = x * sinA + z * cosA;
+    if (along < realm.bridgeStartR - 0.8 || along > realm.bridgeEndR + 0.8) {
+      return -999;
+    }
+    const across = Math.abs(-x * cosA + z * sinA);
+    if (across > 4.6) return -999;
+    const span = realm.bridgeEndR - realm.bridgeStartR;
+    const u = THREE.MathUtils.clamp((along - realm.bridgeStartR) / span, 0, 1);
+    return 0.15 * (1 - u) + 0.35 * u + Math.sin(u * Math.PI) * 1.9;
+  }
+
+  private buildSatelliteIslandTerrainMesh(realm: ExploreRealmSpec): THREE.Mesh {
+    const radialSegs = 48;
+    const ringSegs = 22;
+    const maxR = realm.islandRadius + 1.2;
+    const vCount = (ringSegs + 1) * (radialSegs + 1);
+    const positions = new Float32Array(vCount * 3);
+    const colors = new Float32Array(vCount * 3);
+    const uvs = new Float32Array(vCount * 2);
+    const indices: number[] = [];
+
+    const colInner = new THREE.Color(realm.groundHex);
+    const colOuter = new THREE.Color('#81C784').lerp(new THREE.Color(realm.accentHex), 0.14);
+    const colSand = new THREE.Color('#FDE68A');
+    const tmpCol = new THREE.Color();
+
+    let v = 0;
+    for (let rIdx = 0; rIdx <= ringSegs; rIdx++) {
+      const rFrac = rIdx / ringSegs;
+      const rad = rFrac * maxR;
+      for (let aIdx = 0; aIdx <= radialSegs; aIdx++) {
+        const aFrac = aIdx / radialSegs;
+        const theta = aFrac * Math.PI * 2;
+        const wx = realm.centerX + Math.cos(theta) * rad;
+        const wz = realm.centerZ + Math.sin(theta) * rad;
+        const wy = this.sampleSatelliteIslandGround(wx, wz, realm);
+
+        positions[v * 3] = wx;
+        positions[v * 3 + 1] = wy;
+        positions[v * 3 + 2] = wz;
+
+        if (rad < 27.5) {
+          tmpCol.copy(colInner).lerp(colOuter, THREE.MathUtils.clamp(rad / 27.5, 0, 1));
+        } else {
+          const sandMix = smoothstep01((rad - 27.5) / 3.8);
+          tmpCol.copy(colOuter).lerp(colSand, sandMix);
+        }
+        colors[v * 3] = tmpCol.r;
+        colors[v * 3 + 1] = tmpCol.g;
+        colors[v * 3 + 2] = tmpCol.b;
+
+        uvs[v * 2] = wx * 0.08;
+        uvs[v * 2 + 1] = wz * 0.08;
+        v++;
+      }
+    }
+
+    const rowStride = radialSegs + 1;
+    for (let rIdx = 0; rIdx < ringSegs; rIdx++) {
+      for (let aIdx = 0; aIdx < radialSegs; aIdx++) {
+        const i0 = rIdx * rowStride + aIdx;
+        const i1 = i0 + 1;
+        const i2 = i0 + rowStride;
+        const i3 = i2 + 1;
+        indices.push(i0, i1, i2, i1, i3, i2);
+      }
+    }
+
+    const geo = this.trackGeo(new THREE.BufferGeometry());
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+
+    const mat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.78,
+        metalness: 0.02,
+      })
+    );
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.receiveShadow = true;
+    mesh.userData.skipAO = true;
+    return mesh;
+  }
+
+  private buildRealmCauseway(realm: ExploreRealmSpec): {
+    bridgeGroup: THREE.Group;
+    sealedGateGroup: THREE.Group;
+    barrierBeam: THREE.Mesh;
+  } {
+    const sinA = Math.sin(realm.angleRad);
+    const cosA = Math.cos(realm.angleRad);
+
+    const bridgeGroup = new THREE.Group();
+    const span = realm.bridgeEndR - realm.bridgeStartR;
+    const segs = 12;
+    const segLen = span / segs + 0.35;
+
+    const stoneMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#E2E8F0',
+        roughness: 0.55,
+      })
+    );
+    const trimMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: realm.accentHex,
+        emissive: realm.accentHex,
+        emissiveIntensity: 0.55,
+        roughness: 0.28,
+      })
+    );
+    const lanternGlowMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#FFFBEB',
+        emissive: '#FACC15',
+        emissiveIntensity: 1.55,
+        roughness: 0.16,
+      })
+    );
+    const pillarMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: '#94A3B8', roughness: 0.65 })
+    );
+
+    const deckGeo = this.trackGeo(new RoundedBoxGeometry(9.0, 0.45, segLen, 2, 0.08));
+    const railGeo = this.trackGeo(new THREE.BoxGeometry(0.45, 0.62, segLen));
+    const pierGeo = this.trackGeo(new THREE.CylinderGeometry(0.48, 0.62, 4.2, 8));
+    const lanternGeo = this.trackGeo(new THREE.SphereGeometry(0.28, 10, 8));
+
+    for (let s = 0; s < segs; s++) {
+      const u = (s + 0.5) / segs;
+      const rMid = realm.bridgeStartR + u * span;
+      const deckY = 0.15 * (1 - u) + 0.35 * u + Math.sin(u * Math.PI) * 1.9;
+      const slopeTan =
+        (0.2 + Math.cos(u * Math.PI) * Math.PI * 1.9) / Math.max(1, span);
+      const slopePitch = Math.atan(slopeTan);
+
+      const segNode = new THREE.Group();
+      segNode.position.set(sinA * rMid, deckY, cosA * rMid);
+      segNode.rotation.set(0, realm.angleRad, 0);
+
+      const plank = new THREE.Mesh(deckGeo, stoneMat);
+      plank.position.y = -0.22;
+      plank.rotation.x = -slopePitch;
+      plank.receiveShadow = true;
+      plank.castShadow = true;
+      segNode.add(plank);
+
+      for (const side of [-4.35, 4.35]) {
+        const rail = new THREE.Mesh(railGeo, trimMat);
+        rail.position.set(side, 0.25, 0);
+        rail.rotation.x = -slopePitch;
+        segNode.add(rail);
+      }
+
+      if (s % 3 === 1) {
+        for (const side of [-4.35, 4.35]) {
+          const pier = new THREE.Mesh(pierGeo, pillarMat);
+          pier.position.set(side * 0.9, -2.05, 0);
+          segNode.add(pier);
+
+          const lamp = new THREE.Mesh(lanternGeo, lanternGlowMat);
+          lamp.position.set(side, 0.78, 0);
+          segNode.add(lamp);
+        }
+      }
+      bridgeGroup.add(segNode);
+    }
+
+    bridgeGroup.visible = false;
+    bridgeGroup.position.y = -3.6;
+
+    // Sealed Portal Archway at Hub shoreline (r = 86.4m) when Realm is locked
+    const sealedGateGroup = new THREE.Group();
+    const gateR = 86.4;
+    const gateY = this.sampleBaseGroundHeight(sinA * gateR, cosA * gateR);
+    sealedGateGroup.position.set(sinA * gateR, gateY, cosA * gateR);
+    sealedGateGroup.rotation.y = realm.angleRad;
+
+    const postGeo = this.trackGeo(new RoundedBoxGeometry(0.95, 5.2, 0.95, 2, 0.1));
+    const capGeo = this.trackGeo(new RoundedBoxGeometry(10.8, 0.9, 1.1, 2, 0.12));
+    for (const gx of [-4.6, 4.6]) {
+      const post = new THREE.Mesh(postGeo, pillarMat);
+      post.position.set(gx, 2.5, 0);
+      post.castShadow = true;
+      sealedGateGroup.add(post);
+
+      const postTrim = new THREE.Mesh(
+        this.trackGeo(new THREE.CylinderGeometry(0.65, 0.65, 0.35, 16)),
+        trimMat
+      );
+      postTrim.position.set(gx, 5.15, 0);
+      sealedGateGroup.add(postTrim);
+    }
+
+    const lintel = new THREE.Mesh(capGeo, trimMat);
+    lintel.position.set(0, 5.35, 0);
+    lintel.castShadow = true;
+    sealedGateGroup.add(lintel);
+
+    const beamMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: realm.accentHex,
+        emissive: realm.accentHex,
+        emissiveIntensity: 1.45,
+        transparent: true,
+        opacity: 0.45,
+        roughness: 0.15,
+      })
+    );
+    const barrierBeam = new THREE.Mesh(
+      this.trackGeo(new THREE.BoxGeometry(8.2, 4.2, 0.25)),
+      beamMat
+    );
+    barrierBeam.position.set(0, 2.2, 0);
+    sealedGateGroup.add(barrierBeam);
+
+    const lockGem = new THREE.Mesh(
+      this.trackGeo(new THREE.OctahedronGeometry(0.82, 0)),
+      this.trackMat(
+        new THREE.MeshStandardMaterial({
+          color: '#FFFBEB',
+          emissive: '#FACC15',
+          emissiveIntensity: 1.85,
+          roughness: 0.15,
+        })
+      )
+    );
+    lockGem.position.set(0, 2.5, 0);
+    sealedGateGroup.add(lockGem);
+
+    return { bridgeGroup, sealedGateGroup, barrierBeam };
+  }
+
+  private buildRealmLandmark(realm: ExploreRealmSpec): {
+    group: THREE.Group;
+    spinObj: THREE.Object3D | null;
+    floatObj: THREE.Object3D | null;
+    floatBaseY: number;
+  } {
+    const group = new THREE.Group();
+    const baseY = this.sampleSatelliteIslandGround(realm.centerX, realm.centerZ, realm);
+    group.position.set(realm.centerX, baseY, realm.centerZ);
+
+    const whiteStoneMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.36 })
+    );
+    const accentMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: realm.accentHex,
+        emissive: realm.accentHex,
+        emissiveIntensity: 0.45,
+        roughness: 0.25,
+      })
+    );
+    const goldMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#FFD54F',
+        emissive: '#FFA000',
+        emissiveIntensity: 0.9,
+        roughness: 0.2,
+        metalness: 0.45,
+      })
+    );
+
+    // Central circular courtyard plinth
+    const plinth = new THREE.Mesh(
+      this.trackGeo(new THREE.CylinderGeometry(5.6, 6.4, 0.4, 28)),
+      whiteStoneMat
+    );
+    plinth.position.y = 0.2;
+    plinth.receiveShadow = true;
+    group.add(plinth);
+
+    const plinthRing = new THREE.Mesh(
+      this.trackGeo(new THREE.TorusGeometry(5.65, 0.16, 10, 36)),
+      accentMat
+    );
+    plinthRing.rotation.x = Math.PI / 2;
+    plinthRing.position.y = 0.4;
+    group.add(plinthRing);
+
+    let spinObj: THREE.Object3D | null = null;
+    let floatObj: THREE.Object3D | null = null;
+    let floatBaseY = 4.0;
+
+    switch (realm.numberId) {
+      case 1: {
+        // Giant Golden Trophy Arch & Crown Star
+        const archTorus = new THREE.Mesh(
+          this.trackGeo(new THREE.TorusGeometry(4.2, 0.45, 12, 32, Math.PI)),
+          accentMat
+        );
+        archTorus.position.y = 1.6;
+        group.add(archTorus);
+
+        const star = new THREE.Mesh(
+          this.trackGeo(
+            new THREE.ExtrudeGeometry(createStarShape(1.55, 0.72, 5), {
+              depth: 0.45,
+              bevelEnabled: true,
+              bevelThickness: 0.1,
+              bevelSize: 0.1,
+              bevelSegments: 2,
+            })
+          ),
+          goldMat
+        );
+        star.geometry.center();
+        star.position.y = 4.6;
+        group.add(star);
+        spinObj = star;
+        floatObj = star;
+        floatBaseY = 4.6;
+        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 1.4, kind: 'landmark' });
+        break;
+      }
+      case 3: {
+        // 3-Ring Big Top Tent & Juggling Hoops
+        const tentCone = new THREE.Mesh(
+          this.trackGeo(new THREE.ConeGeometry(4.8, 4.6, 12)),
+          accentMat
+        );
+        tentCone.position.y = 5.4;
+        tentCone.castShadow = true;
+        group.add(tentCone);
+        for (let p = 0; p < 3; p++) {
+          const a = (p / 3) * Math.PI * 2;
+          const post = new THREE.Mesh(
+            this.trackGeo(new THREE.CylinderGeometry(0.32, 0.36, 3.2, 10)),
+            whiteStoneMat
+          );
+          post.position.set(Math.cos(a) * 3.4, 1.8, Math.sin(a) * 3.4);
+          group.add(post);
+        }
+        const hoopCluster = new THREE.Group();
+        hoopCluster.position.y = 8.4;
+        for (let h = 0; h < 3; h++) {
+          const hoop = new THREE.Mesh(
+            this.trackGeo(new THREE.TorusGeometry(1.15, 0.12, 8, 24)),
+            goldMat
+          );
+          hoop.rotation.x = h * 0.7;
+          hoop.rotation.y = (h * Math.PI) / 3;
+          hoopCluster.add(hoop);
+        }
+        group.add(hoopCluster);
+        spinObj = hoopCluster;
+        floatObj = hoopCluster;
+        floatBaseY = 8.4;
+        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 2.0, kind: 'landmark' });
+        break;
+      }
+      case 4: {
+        // 2x2 Square Emerald Castle & Turrets
+        const castleColors = ['#43A047', '#66BB6A', '#2E7D32', '#81C784'];
+        let ci = 0;
+        for (const ox of [-2.4, 2.4]) {
+          for (const oz of [-2.4, 2.4]) {
+            const tower = new THREE.Mesh(
+              this.trackGeo(new RoundedBoxGeometry(1.85, 4.4, 1.85, 2, 0.12)),
+              this.trackMat(
+                new THREE.MeshStandardMaterial({ color: castleColors[ci++ % 4], roughness: 0.32 })
+              )
+            );
+            tower.position.set(ox, 2.4, oz);
+            tower.castShadow = true;
+            group.add(tower);
+          }
+        }
+        const cubeCenter = new THREE.Mesh(
+          this.trackGeo(new RoundedBoxGeometry(2.1, 2.1, 2.1, 2, 0.14)),
+          goldMat
+        );
+        cubeCenter.position.y = 5.4;
+        group.add(cubeCenter);
+        spinObj = cubeCenter;
+        floatObj = cubeCenter;
+        floatBaseY = 5.4;
+        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 1.9, kind: 'landmark' });
+        break;
+      }
+      case 5: {
+        // Starlight Stage & Giant 5-Point Glowing Star
+        const star = new THREE.Mesh(
+          this.trackGeo(
+            new THREE.ExtrudeGeometry(createStarShape(2.4, 1.05, 5), {
+              depth: 0.5,
+              bevelEnabled: true,
+              bevelThickness: 0.1,
+              bevelSize: 0.1,
+              bevelSegments: 2,
+            })
+          ),
+          accentMat
+        );
+        star.geometry.center();
+        star.position.y = 4.6;
+        group.add(star);
+        spinObj = star;
+        floatObj = star;
+        floatBaseY = 4.6;
+        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 1.5, kind: 'landmark' });
+        break;
+      }
+      case 6: {
+        // Giant Spinning Indigo 6-Sided Die Monument
+        const diePillar = new THREE.Mesh(
+          this.trackGeo(new THREE.CylinderGeometry(1.25, 1.65, 2.8, 12)),
+          whiteStoneMat
+        );
+        diePillar.position.y = 1.6;
+        group.add(diePillar);
+        const faceMats = [1, 2, 3, 4, 5, 6].map((dots) => {
+          const tex = this.trackTex(createDiceFaceTexture(dots, '#5E35B1'));
+          return this.trackMat(
+            new THREE.MeshStandardMaterial({
+              map: tex,
+              roughness: 0.25,
+            })
+          );
+        });
+        const bigDie = new THREE.Mesh(
+          this.trackGeo(new THREE.BoxGeometry(2.6, 2.6, 2.6)),
+          faceMats
+        );
+        bigDie.position.y = 5.2;
+        bigDie.castShadow = true;
+        group.add(bigDie);
+        spinObj = bigDie;
+        floatObj = bigDie;
+        floatBaseY = 5.2;
+        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 1.85, kind: 'landmark' });
+        break;
+      }
+      case 7: {
+        // 7-Band Luminous Crystal Rainbow Sanctuary
+        const rainbowHexes = ['#E53935', '#FB8C00', '#FDD835', '#43A047', '#29B6F6', '#5C6BC0', '#AB47BC'];
+        for (let b = 0; b < 7; b++) {
+          const band = new THREE.Mesh(
+            this.trackGeo(new THREE.TorusGeometry(5.2 - b * 0.42, 0.2, 8, 32, Math.PI)),
+            this.trackMat(
+              new THREE.MeshStandardMaterial({
+                color: rainbowHexes[b],
+                emissive: rainbowHexes[b],
+                emissiveIntensity: 0.65,
+                roughness: 0.2,
+              })
+            )
+          );
+          band.position.y = 0.5;
+          group.add(band);
+        }
+        const prism = new THREE.Mesh(
+          this.trackGeo(new THREE.OctahedronGeometry(1.25, 0)),
+          goldMat
+        );
+        prism.position.y = 2.6;
+        group.add(prism);
+        spinObj = prism;
+        floatObj = prism;
+        floatBaseY = 2.6;
+        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 1.4, kind: 'landmark' });
+        break;
+      }
+      case 10: {
+        // Ten's Spaceport Gantry & White-Red Ten Rocket Tower
+        const towerBody = new THREE.Mesh(
+          this.trackGeo(new RoundedBoxGeometry(1.6, 6.2, 1.6, 2, 0.14)),
+          this.trackMat(
+            new THREE.MeshStandardMaterial({
+              color: '#FFFFFF',
+              emissive: '#E53935',
+              emissiveIntensity: 0.18,
+              roughness: 0.22,
+            })
+          )
+        );
+        towerBody.position.y = 3.5;
+        towerBody.castShadow = true;
+        group.add(towerBody);
+        const noseCone = new THREE.Mesh(
+          this.trackGeo(new THREE.ConeGeometry(1.25, 2.1, 12)),
+          accentMat
+        );
+        noseCone.position.y = 7.6;
+        group.add(noseCone);
+        const orbitRing = new THREE.Mesh(
+          this.trackGeo(new THREE.TorusGeometry(3.2, 0.16, 8, 32)),
+          goldMat
+        );
+        orbitRing.rotation.x = Math.PI * 0.35;
+        orbitRing.position.y = 4.6;
+        group.add(orbitRing);
+        spinObj = orbitRing;
+        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 1.8, kind: 'landmark' });
+        break;
+      }
+      case 12:
+      default: {
+        // Twelve's 3x4 Super Rectangle Array Pergola & Sun Clock
+        for (let r = 0; r < 3; r++) {
+          for (let c = 0; c < 4; c++) {
+            const tile = new THREE.Mesh(
+              this.trackGeo(new RoundedBoxGeometry(1.15, 0.24, 1.15, 2, 0.06)),
+              r === 0 || r === 2 || c === 0 || c === 3 ? accentMat : goldMat
+            );
+            tile.position.set((c - 1.5) * 1.4, 0.45, (r - 1.0) * 1.4);
+            group.add(tile);
+          }
+        }
+        const sunStar = new THREE.Mesh(
+          this.trackGeo(
+            new THREE.ExtrudeGeometry(createStarShape(1.9, 0.9, 12), {
+              depth: 0.35,
+              bevelEnabled: true,
+              bevelThickness: 0.08,
+              bevelSize: 0.08,
+              bevelSegments: 1,
+            })
+          ),
+          goldMat
+        );
+        sunStar.geometry.center();
+        sunStar.position.y = 5.4;
+        group.add(sunStar);
+        spinObj = sunStar;
+        floatObj = sunStar;
+        floatBaseY = 5.4;
+        this.colliders.push({ x: realm.centerX, z: realm.centerZ, radius: 1.5, kind: 'landmark' });
+        break;
+      }
+    }
+
+    return { group, spinObj, floatObj, floatBaseY };
+  }
+
+  private buildExpandedRealms(): void {
+    const shrineBaseGeo = this.trackGeo(new THREE.CylinderGeometry(1.45, 1.75, 0.32, 20));
+    const shrineRingGeo = this.trackGeo(new THREE.TorusGeometry(1.52, 0.09, 8, 28));
+    const crystalGeo = this.trackGeo(new THREE.OctahedronGeometry(0.62, 0));
+    const starGeo = this.trackGeo(
+      new THREE.ExtrudeGeometry(createStarShape(0.46, 0.22, 5), {
+        depth: 0.14,
+        bevelEnabled: true,
+        bevelThickness: 0.03,
+        bevelSize: 0.03,
+        bevelSegments: 1,
+      })
+    );
+    starGeo.center();
+    const whiteMat = this.trackMat(
+      new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.32 })
+    );
+    const goldBeaconMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#FFFDE7',
+        emissive: '#FFC107',
+        emissiveIntensity: 1.85,
+        roughness: 0.15,
+      })
+    );
+    const greenStarMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#D1FAE5',
+        emissive: '#10B981',
+        emissiveIntensity: 1.85,
+        roughness: 0.15,
+      })
+    );
+    const foamMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: '#E0F7FA',
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false,
+      })
+    );
+
+    const blobColors = ['#FF5252', '#FF9800', '#FFEB3B', '#4CAF50', '#29B6F6', '#7E57C2', '#EC407A'];
+    const blobFaceMats = blobColors.map((c) => this.createBlobFaceMat(c));
+    const blobEarMats = blobColors.map((c) =>
+      this.trackMat(new THREE.MeshStandardMaterial({ color: c, roughness: 0.24 }))
+    );
+    const blobBodyGeo = this.trackGeo(new THREE.SphereGeometry(0.62, 12, 10));
+    const blobEarGeo = this.trackGeo(new THREE.SphereGeometry(0.19, 8, 6));
+
+    for (let rIdx = 0; rIdx < EXPLORE_REALMS.length; rIdx++) {
+      const realmSpec = EXPLORE_REALMS[rIdx];
+      const realmRoot = new THREE.Group();
+      realmRoot.name = `explore-${realmSpec.id}`;
+
+      // 1. Sculpted Satellite Island Terrain + White Surf Ring
+      const terrainMesh = this.buildSatelliteIslandTerrainMesh(realmSpec);
+      realmRoot.add(terrainMesh);
+
+      const foamRing = new THREE.Mesh(
+        this.trackGeo(new THREE.RingGeometry(realmSpec.islandRadius - 2.6, realmSpec.islandRadius - 0.6, 48, 1)),
+        foamMat
+      );
+      foamRing.rotation.x = -Math.PI / 2;
+      foamRing.position.set(realmSpec.centerX, -1.24, realmSpec.centerZ);
+      foamRing.userData.skipAO = true;
+      realmRoot.add(foamRing);
+
+      // 2. Causeway Bridge & Shoreline Portal Gate
+      const { bridgeGroup, sealedGateGroup, barrierBeam } = this.buildRealmCauseway(realmSpec);
+      realmRoot.add(bridgeGroup, sealedGateGroup);
+
+      // 3. Themed Numberblock Landmark Monument
+      const lm = this.buildRealmLandmark(realmSpec);
+      realmRoot.add(lm.group);
+
+      // 4. 3 Puzzle Shrines per Realm (24 total)
+      const realmShrines: ExploreShrineActor[] = [];
+      const shrineAccentMat = this.trackMat(
+        new THREE.MeshStandardMaterial({
+          color: realmSpec.accentHex,
+          emissive: realmSpec.accentHex,
+          emissiveIntensity: 1.15,
+          roughness: 0.2,
+        })
+      );
+      const qTex = this.createQuestionBadgeTexture(realmSpec.accentHex);
+      const qSpriteMat = this.trackMat(
+        new THREE.SpriteMaterial({ map: qTex, transparent: true, depthWrite: false })
+      );
+
+      for (const shSpec of EXPLORE_REALM_SHRINES) {
+        if (shSpec.realmId !== realmSpec.id) continue;
+        const groundY = this.sampleSatelliteIslandGround(shSpec.worldX, shSpec.worldZ, realmSpec);
+        const sGroup = new THREE.Group();
+        sGroup.position.set(shSpec.worldX, groundY, shSpec.worldZ);
+
+        const pedestal = new THREE.Mesh(shrineBaseGeo, whiteMat);
+        pedestal.position.y = 0.16;
+        pedestal.receiveShadow = true;
+        pedestal.castShadow = true;
+        sGroup.add(pedestal);
+
+        const ring = new THREE.Mesh(shrineRingGeo, shrineAccentMat);
+        ring.rotation.x = Math.PI / 2;
+        ring.position.y = 0.34;
+        sGroup.add(ring);
+
+        const crystalMesh = new THREE.Mesh(crystalGeo, shrineAccentMat);
+        crystalMesh.position.y = 1.65;
+        sGroup.add(crystalMesh);
+
+        const beaconGroup = new THREE.Group();
+        beaconGroup.position.y = 3.25;
+        const uncomp = new THREE.Group();
+        const diamond = new THREE.Mesh(
+          this.trackGeo(new THREE.OctahedronGeometry(0.36, 0)),
+          goldBeaconMat
+        );
+        diamond.scale.set(0.85, 1.35, 0.85);
+        uncomp.add(diamond);
+        const qSp = new THREE.Sprite(qSpriteMat);
+        qSp.position.y = 0.8;
+        qSp.scale.set(0.75, 0.75, 1);
+        qSp.userData.skipAO = true;
+        uncomp.add(qSp);
+        beaconGroup.add(uncomp);
+
+        const compStar = new THREE.Mesh(starGeo, greenStarMat);
+        compStar.visible = false;
+        beaconGroup.add(compStar);
+        sGroup.add(beaconGroup);
+
+        realmRoot.add(sGroup);
+        this.colliders.push({
+          x: shSpec.worldX,
+          z: shSpec.worldZ,
+          radius: 1.25,
+          kind: 'landmark',
+        });
+
+        const actor: ExploreShrineActor = {
+          spec: shSpec,
+          group: sGroup,
+          crystalMesh,
+          beaconGroup,
+          uncompletedMarker: uncomp,
+          completedMarker: compStar,
+          ringMat: shrineAccentMat,
+          completed: false,
+        };
+        realmShrines.push(actor);
+        this.shrines.push(actor);
+      }
+
+      // 5. 2 Golden Numberblobs per Realm (visible once unlocked)
+      for (let b = 0; b < 2; b++) {
+        const ang = realmSpec.angleRad + (b === 0 ? -0.52 : 0.52);
+        const bx = realmSpec.centerX + Math.sin(ang) * 10.5;
+        const bz = realmSpec.centerZ + Math.cos(ang) * 10.5;
+        const by = this.sampleSatelliteIslandGround(bx, bz, realmSpec) + 0.65;
+        const cIdx = (rIdx * 2 + b) % blobColors.length;
+
+        const bMesh = new THREE.Group();
+        const body = new THREE.Mesh(blobBodyGeo, blobFaceMats[cIdx]);
+        body.scale.set(1.05, 0.92, 1.0);
+        body.rotation.y = -Math.PI / 2;
+        bMesh.add(body);
+        const earL = new THREE.Mesh(blobEarGeo, blobEarMats[cIdx]);
+        earL.position.set(-0.4, 0.5, 0);
+        const earR = new THREE.Mesh(blobEarGeo, blobEarMats[cIdx]);
+        earR.position.set(0.4, 0.5, 0);
+        bMesh.add(earL, earR);
+        bMesh.position.set(bx, by, bz);
+        bMesh.visible = false;
+        this.root.add(bMesh);
+
+        this.blobs.push({
+          id: `${realmSpec.id}-blob-${b + 1}`,
+          index: this.blobs.length,
+          x: bx,
+          z: bz,
+          baseY: by,
+          color: blobColors[cIdx],
+          collected: false,
+          mesh: bMesh,
+          phase: (rIdx * 2 + b) * 0.72,
+          realmId: realmSpec.id,
+        });
+      }
+
+      this.root.add(realmRoot);
+      this.realms.push({
+        spec: realmSpec,
+        group: realmRoot,
+        bridgeGroup,
+        sealedGateGroup,
+        barrierBeam,
+        foamRing,
+        landmarkSpinObj: lm.spinObj,
+        landmarkFloatObj: lm.floatObj,
+        landmarkFloatBaseY: lm.floatBaseY,
+        unlocked: false,
+        unlockProgress: 0,
+        shrines: realmShrines,
+      });
+    }
+  }
+
   private buildWanderingBuddies(): void {
     const shadowTex = this.trackTex(createContactShadowTexture());
     const shadowMat = this.trackMat(
@@ -5502,7 +6501,8 @@ export class ExploreWorld {
     openedChests: ReadonlySet<string>,
     activatedPadsOrCb?: ReadonlySet<string> | ((buddyPos: THREE.Vector3) => void),
     dialogueHighlightPos?: THREE.Vector3 | null,
-    onGreetBuddyCb?: (buddyPos: THREE.Vector3) => void
+    onGreetBuddyCb?: (buddyPos: THREE.Vector3) => void,
+    completedShrines?: ReadonlySet<string>
   ): void {
     if (this.disposed) return;
     const clampedDt = Math.min(Math.max(dt, 0), 0.05);
@@ -5718,12 +6718,60 @@ export class ExploreWorld {
       }
     }
 
-    // 12. 24 Collectible Numberblobs
+    // 12. 24+16 Collectible Numberblobs
     for (let i = 0; i < this.blobs.length; i++) {
       const blob = this.blobs[i];
       if (blob.collected) continue;
+      if (blob.realmId) {
+        const canSee = this.unlockedRealms.has(blob.realmId);
+        blob.mesh.visible = canSee;
+        if (!canSee) continue;
+      }
       blob.mesh.position.y = blob.baseY + Math.sin(time * 3.8 + blob.phase) * 0.18;
       blob.mesh.rotation.y += 1.45 * clampedDt;
+    }
+
+    // 12b. 8 Satellite Realms, Rising Causeway Bridges & 24 Puzzle Shrines
+    for (let i = 0; i < this.realms.length; i++) {
+      const realm = this.realms[i];
+      if (realm.unlocked) {
+        if (realm.unlockProgress < 1) {
+          realm.unlockProgress = Math.min(1, realm.unlockProgress + clampedDt / 1.15);
+        }
+        const t = realm.unlockProgress;
+        const ease = 1 - Math.pow(1 - t, 3);
+        realm.bridgeGroup.visible = true;
+        realm.bridgeGroup.position.y = (1 - ease) * -3.6;
+        realm.sealedGateGroup.visible = false;
+      } else {
+        realm.unlockProgress = 0;
+        realm.bridgeGroup.visible = false;
+        realm.sealedGateGroup.visible = true;
+        const pulse = 1 + Math.sin(time * 3.5 + i) * 0.08;
+        realm.barrierBeam.scale.set(1, pulse, 1);
+      }
+      if (realm.landmarkSpinObj) {
+        realm.landmarkSpinObj.rotation.y = time * 0.85 + i * 0.7;
+      }
+      if (realm.landmarkFloatObj) {
+        realm.landmarkFloatObj.position.y =
+          realm.landmarkFloatBaseY + Math.sin(time * 2.1 + i * 0.8) * 0.28;
+      }
+      realm.foamRing.rotation.z = time * 0.18 + i;
+      const foamS = 1 + Math.sin(time * 2.2 + i) * 0.014;
+      realm.foamRing.scale.set(foamS, foamS, 1);
+    }
+
+    for (let i = 0; i < this.shrines.length; i++) {
+      const sh = this.shrines[i];
+      const done = completedShrines ? completedShrines.has(sh.spec.id) : sh.completed;
+      sh.completed = done;
+      sh.uncompletedMarker.visible = !done;
+      sh.completedMarker.visible = done;
+      sh.crystalMesh.rotation.y = time * 1.4 + i * 0.5;
+      sh.crystalMesh.position.y = 1.65 + Math.sin(time * 2.8 + i * 0.7) * 0.16;
+      sh.beaconGroup.position.y = 3.25 + Math.sin(time * 3.1 + i * 0.9) * 0.18;
+      sh.beaconGroup.rotation.y = time * 1.45 + i * 0.6;
     }
 
     // 13. Wandering & Split-Spawned +1/+2/+3 Combine Buddies
@@ -5954,6 +7002,9 @@ export class ExploreWorld {
     this.footprints.length = 0;
     this.weightPads.length = 0;
     this.bouncePads.length = 0;
+    this.realms.length = 0;
+    this.shrines.length = 0;
+    this.unlockedRealms.clear();
     this.colliders.length = 0;
     this.morphRings.length = 0;
     this.fountainJetMeshes.length = 0;

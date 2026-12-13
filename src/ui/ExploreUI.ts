@@ -1,5 +1,6 @@
 import {
   EXPLORE_NPCS,
+  EXPLORE_REALMS,
   getEducationLevelLabel,
 } from '../data/exploreCurriculum';
 import {
@@ -14,6 +15,7 @@ import {
   ExplorePromptAction,
   ExplorePuzzle,
   ExploreQuestToast,
+  ExploreTeleportPoint,
   ExploreVisualModel,
   NumberblockId,
   ParentSettings,
@@ -367,6 +369,31 @@ function createHomeSvg(): SVGSVGElement {
   return svg;
 }
 
+function createMapSvg(className?: string): SVGSVGElement {
+  const svg = svgEl('svg', {
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    'aria-hidden': 'true',
+    ...(className ? { class: className } : {}),
+  });
+  svg.append(
+    svgEl('path', {
+      d: 'M3 6.2 9 3.6l6 2.6 6-2.6v14.2l-6 2.6-6-2.6-6 2.6V6.2Z',
+      fill: '#E0F2FE',
+      stroke: '#0284C7',
+      'stroke-width': '1.8',
+      'stroke-linejoin': 'round',
+    }),
+    svgEl('path', {
+      d: 'M9 3.6v14.2M15 6.2v14.2',
+      stroke: '#0369A1',
+      'stroke-width': '1.6',
+      'stroke-linecap': 'round',
+    })
+  );
+  return svg;
+}
+
 function createCloseSvg(): SVGSVGElement {
   const svg = svgEl('svg', { viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': 'true' });
   svg.appendChild(
@@ -592,6 +619,10 @@ function createPromptActionSvg(kind: ExplorePromptAction['kind']): SVGSVGElement
       return createReshapeSvg('nb-explore-prompt-svg');
     case 'combine-buddy':
       return createSplitSvg('nb-explore-prompt-svg');
+    case 'solve-shrine':
+      return createStarSvg('nb-explore-prompt-svg');
+    case 'locked-realm':
+      return createMapSvg('nb-explore-prompt-svg');
     case 'talk-npc':
     case 'fountain':
     case 'ramp':
@@ -719,10 +750,25 @@ export class ExploreUI {
   private pauseMinimized = false;
   private pauseOpen = false;
 
-  // HUD Clean-View Toggle
+  // HUD Clean-View Toggle & World Map
+  private mapUtilBtn!: HTMLButtonElement;
   private hudToggleBtn!: HTMLButtonElement;
   private hudToggleLabelEl!: HTMLElement;
   private hudMinimized = false;
+
+  // Overhead World Map Overlay
+  private worldMapBackdrop!: HTMLElement;
+  private worldMapCanvas!: HTMLCanvasElement;
+  private worldMapCtx: CanvasRenderingContext2D | null = null;
+  private worldMapSubtitleEl!: HTMLElement;
+  private worldMapDetailTitleEl!: HTMLElement;
+  private worldMapDetailSubEl!: HTMLElement;
+  private worldMapActionBtn!: HTMLButtonElement;
+  private worldMapListEl!: HTMLElement;
+  private worldMapOpen = false;
+  private selectedTeleportId: string | null = null;
+  private worldMapHitTargets: Array<{ id: string; x: number; y: number; r: number }> = [];
+  private lastWorldMapListSig = '';
 
   private isVisible = false;
   private puzzleOpen = false;
@@ -845,8 +891,18 @@ export class ExploreUI {
       eduGroup.appendChild(btn);
     }
 
-    // Utility Icons: Pick/Garage, Home, Settings, Pause
+    // Utility Icons: World Map, Pick/Garage, Home, Settings, Pause, Hide UI
     const utilityRow = el('div', 'nb-explore-utility-row');
+
+    this.mapUtilBtn = el(
+      'button',
+      'nb-icon-btn nb-explore-util-btn nb-explore-map-util'
+    ) as HTMLButtonElement;
+    this.mapUtilBtn.type = 'button';
+    this.mapUtilBtn.setAttribute('aria-label', 'Open Overhead World Map');
+    this.mapUtilBtn.title = 'World Map & Fast Travel [Tab]';
+    this.mapUtilBtn.appendChild(createMapSvg());
+    this.listen(this.mapUtilBtn, 'click', () => this.handlers.onExploreToggleWorldMap?.());
 
     const pickBtn = el('button', 'nb-icon-btn nb-explore-util-btn') as HTMLButtonElement;
     pickBtn.type = 'button';
@@ -901,17 +957,31 @@ export class ExploreUI {
       this.setHudMinimized(!this.hudMinimized);
     });
 
-    utilityRow.append(pickBtn, homeBtn, settingsBtn, pauseBtn, this.hudToggleBtn);
+    utilityRow.append(this.mapUtilBtn, pickBtn, homeBtn, settingsBtn, pauseBtn, this.hudToggleBtn);
     topRightControls.append(eduGroup, utilityRow);
 
-    // Island Minimap Radar
+    // Clickable Island Minimap Radar -> Opens Overhead World Map & Teleport
     const minimapWrap = el('div', 'nb-explore-minimap-wrap');
+    minimapWrap.setAttribute('role', 'button');
+    minimapWrap.tabIndex = 0;
+    minimapWrap.setAttribute('aria-label', 'Open Overhead World Map & Fast Travel');
+    minimapWrap.title = 'Click for Overhead World Map & Teleport [Tab]';
     this.minimapCanvas = document.createElement('canvas');
     this.minimapCanvas.className = 'nb-explore-minimap-canvas';
     this.minimapCtx = this.minimapCanvas.getContext('2d');
     this.syncMinimapCanvasResolution();
     const northBadge = el('span', 'nb-explore-minimap-n', 'N');
-    minimapWrap.append(this.minimapCanvas, northBadge);
+    const mapBadge = el('span', 'nb-explore-minimap-badge', 'MAP');
+    minimapWrap.append(this.minimapCanvas, northBadge, mapBadge);
+    this.listen(minimapWrap, 'click', () => {
+      this.handlers.onExploreToggleWorldMap?.(true);
+    });
+    this.listen(minimapWrap, 'keydown', (e) => {
+      if (e.code === 'Enter' || e.code === 'Space') {
+        e.preventDefault();
+        this.handlers.onExploreToggleWorldMap?.(true);
+      }
+    });
 
     topRight.append(topRightControls, minimapWrap);
     topRow.append(profileCard, topRight);
@@ -1047,7 +1117,7 @@ export class ExploreUI {
     this.kbdHintEl = el(
       'div',
       'nb-explore-kbd-hint',
-      'WASD / Arrows Move • SPACE Hop • E Talk / Open • F Walk / Drive • C Summon • X Split • V Reshape • M Minimize • H Hide UI'
+      'WASD / Arrows Move • SPACE Hop • E Talk / Open • F Walk / Drive • C Summon • X Split • V Reshape • TAB World Map • M Minimize • H Hide UI'
     );
 
     bottomArea.append(this.padFeedbackEl, this.promptBtn, controlsRow, this.kbdHintEl);
@@ -1405,15 +1475,112 @@ export class ExploreUI {
     pauseCard.appendChild(pauseActions);
     this.pauseBackdrop.appendChild(pauseCard);
 
+    this.buildWorldMapOverlay();
+
     container.append(
       topRow,
       this.toastEl,
       bottomArea,
       this.puzzleBackdrop,
       this.morphBackdrop,
-      this.pauseBackdrop
+      this.pauseBackdrop,
+      this.worldMapBackdrop
     );
     this.root.appendChild(container);
+  }
+
+  private buildWorldMapOverlay(): void {
+    this.worldMapBackdrop = el('div', 'nb-explore-worldmap-backdrop');
+    this.worldMapBackdrop.setAttribute('role', 'dialog');
+    this.worldMapBackdrop.setAttribute('aria-modal', 'true');
+    this.worldMapBackdrop.setAttribute('aria-label', 'Numberland Archipelago World Map');
+    this.listen(this.worldMapBackdrop, 'click', (e) => {
+      if (e.target === this.worldMapBackdrop) {
+        this.handlers.onExploreToggleWorldMap?.(false);
+      }
+    });
+
+    const card = el('div', 'nb-card nb-explore-worldmap-card');
+    this.listen(card, 'click', (e) => e.stopPropagation());
+
+    const head = el('div', 'nb-worldmap-head');
+    const titleCol = el('div', 'nb-worldmap-title-col');
+    const titleEl = el('h2', 'nb-worldmap-title', 'Numberland World Map');
+    this.worldMapSubtitleEl = el(
+      'p',
+      'nb-worldmap-sub',
+      '0/8 Realms Unlocked • 0/24 Shrines Solved'
+    );
+    titleCol.append(titleEl, this.worldMapSubtitleEl);
+
+    const closeBtn = el(
+      'button',
+      'nb-icon-btn nb-worldmap-close-btn'
+    ) as HTMLButtonElement;
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', 'Close World Map');
+    closeBtn.title = 'Close Map [Tab / Esc]';
+    closeBtn.appendChild(createCloseSvg());
+    this.listen(closeBtn, 'click', (e) => {
+      e.stopPropagation();
+      this.handlers.onExploreToggleWorldMap?.(false);
+    });
+    head.append(titleCol, closeBtn);
+
+    const body = el('div', 'nb-worldmap-body');
+    const stageCol = el('div', 'nb-worldmap-stage-col');
+
+    const canvasWrap = el('div', 'nb-worldmap-canvas-wrap');
+    this.worldMapCanvas = document.createElement('canvas');
+    this.worldMapCanvas.className = 'nb-worldmap-canvas';
+    this.worldMapCanvas.setAttribute('aria-label', 'Interactive Numberland Archipelago Map');
+    this.worldMapCtx = this.worldMapCanvas.getContext('2d');
+    this.listen(this.worldMapCanvas, 'click', (e) => {
+      const hitId = this.hitTestWorldMapPoint(e.clientX, e.clientY);
+      if (!hitId) return;
+      this.selectedTeleportId = hitId;
+      if (this.lastHud) {
+        this.updateWorldMapModal(this.lastHud);
+      }
+    });
+    this.listen(this.worldMapCanvas, 'dblclick', (e) => {
+      const hitId = this.hitTestWorldMapPoint(e.clientX, e.clientY);
+      if (!hitId) return;
+      this.selectedTeleportId = hitId;
+      this.handlers.onExploreTeleport?.(hitId);
+    });
+    canvasWrap.appendChild(this.worldMapCanvas);
+
+    const footer = el('div', 'nb-worldmap-footer');
+    const detailMeta = el('div', 'nb-worldmap-detail-meta');
+    this.worldMapDetailTitleEl = el('div', 'nb-worldmap-detail-title', 'Select a Destination');
+    this.worldMapDetailSubEl = el(
+      'div',
+      'nb-worldmap-detail-sub',
+      'Tap any island, friend, or shrine to view or teleport!'
+    );
+    detailMeta.append(this.worldMapDetailTitleEl, this.worldMapDetailSubEl);
+
+    this.worldMapActionBtn = el(
+      'button',
+      'nb-btn nb-btn--green nb-worldmap-go-btn',
+      'Teleport Here!'
+    ) as HTMLButtonElement;
+    this.worldMapActionBtn.type = 'button';
+    this.listen(this.worldMapActionBtn, 'click', () => {
+      const targetId = this.worldMapActionBtn.dataset.teleportTarget;
+      if (targetId) {
+        this.handlers.onExploreTeleport?.(targetId);
+      }
+    });
+    footer.append(detailMeta, this.worldMapActionBtn);
+
+    stageCol.append(canvasWrap, footer);
+    this.worldMapListEl = el('div', 'nb-worldmap-list-col');
+    body.append(stageCol, this.worldMapListEl);
+
+    card.append(head, body);
+    this.worldMapBackdrop.appendChild(card);
   }
 
   public setPuzzleMinimized(min: boolean): void {
@@ -1499,6 +1666,11 @@ export class ExploreUI {
         targetTag === 'INPUT' || targetTag === 'TEXTAREA' || targetTag === 'SELECT';
 
       if (e.code === 'Escape') {
+        if (this.worldMapOpen) {
+          e.preventDefault();
+          this.handlers.onExploreToggleWorldMap?.(false);
+          return;
+        }
         if (this.puzzleOpen) {
           e.preventDefault();
           this.setPuzzleMinimized(false);
@@ -1691,6 +1863,7 @@ export class ExploreUI {
       this.puzzleOpen = false;
       this.morphOpen = false;
       this.pauseOpen = false;
+      this.worldMapOpen = false;
       this.lastPuzzleId = '';
       this.setPuzzleMinimized(false);
       this.setMorphMinimized(false);
@@ -1699,6 +1872,7 @@ export class ExploreUI {
       this.puzzleBackdrop.classList.remove('is-open');
       this.morphBackdrop.classList.remove('is-open');
       this.pauseBackdrop.classList.remove('is-open');
+      this.worldMapBackdrop.classList.remove('is-open');
     } else {
       this.syncMinimapCanvasResolution();
     }
@@ -1787,7 +1961,12 @@ export class ExploreUI {
     }
 
     // 5. Contextual Proximity Action Pill & Bottom Quick Dock
-    if (exploreHud.activePrompt && !exploreHud.activePuzzle && !exploreHud.morphPadOpen) {
+    if (
+      exploreHud.activePrompt &&
+      !exploreHud.activePuzzle &&
+      !exploreHud.morphPadOpen &&
+      !exploreHud.worldMapOpen
+    ) {
       this.promptBtn.hidden = false;
       this.promptBtn.dataset.kind = exploreHud.activePrompt.kind;
       const isTouch =
@@ -1839,9 +2018,17 @@ export class ExploreUI {
     // 7. Magic Morph Pad Modal
     this.updateMorphModal(exploreHud);
 
+    // 7b. Overhead World Map Overlay
+    const wantMapOpen = Boolean(exploreHud.worldMapOpen);
+    this.worldMapOpen = wantMapOpen;
+    this.worldMapBackdrop.classList.toggle('is-open', wantMapOpen);
+    if (wantMapOpen) {
+      this.updateWorldMapModal(exploreHud);
+    }
+
     this.container.classList.toggle(
       'has-dialogue-open',
-      this.puzzleOpen || this.morphOpen || this.pauseOpen
+      this.puzzleOpen || this.morphOpen || this.pauseOpen || this.worldMapOpen
     );
   }
 
@@ -3226,26 +3413,19 @@ export class ExploreUI {
     const half = size * 0.5;
     ctx.clearRect(0, 0, size, size);
 
-    // Compute world bounds from markers (with generous minimum island radius)
-    let minX = -115;
-    let maxX = 115;
-    let minZ = -115;
-    let maxZ = 115;
-    for (const m of hud.markers) {
-      if (m.x < minX) minX = m.x - 18;
-      if (m.x > maxX) maxX = m.x + 18;
-      if (m.z < minZ) minZ = m.z - 18;
-      if (m.z > maxZ) maxZ = m.z + 18;
-    }
-    const span = Math.max(maxX - minX, maxZ - minZ, 220);
-    const pad = size * 0.1;
+    const unlockedSet = new Set(hud.unlockedRealmIds ?? []);
+    const solvedSet = new Set(hud.completedShrineIds ?? []);
+
+    // Keep Hub compact until a realm opens, then zoom out cleanly to include satellite islands
+    let extent = unlockedSet.size > 0 ? 204 : 115;
+    extent = Math.max(extent, Math.abs(hud.worldX) + 26, Math.abs(hud.worldZ) + 26);
+    const span = extent * 2;
+    const pad = size * 0.08;
     const scale = (size - pad * 2) / span;
-    const midX = (minX + maxX) * 0.5;
-    const midZ = (minZ + maxZ) * 0.5;
 
     const proj = (x: number, z: number): { cx: number; cy: number } => ({
-      cx: half + (x - midX) * scale,
-      cy: half + (z - midZ) * scale,
+      cx: half + x * scale,
+      cy: half + z * scale,
     });
 
     // 1. Ocean backdrop + subtle radar ring
@@ -3259,9 +3439,53 @@ export class ExploreUI {
     ctx.arc(half, half, half - 4, 0, Math.PI * 2);
     ctx.stroke();
 
-    // 2. Island silhouette (lush green landmass centered at origin)
+    // 1b. Satellite Realm Causeway Bridges & Islands
     const center = proj(0, 0);
-    const islandR = Math.min(half - 8, 108 * scale);
+    for (const realm of EXPLORE_REALMS) {
+      const unlocked = unlockedSet.has(realm.id);
+      const sinA = Math.sin(realm.angleRad);
+      const cosA = Math.cos(realm.angleRad);
+      if (unlocked) {
+        const bStart = proj(sinA * realm.bridgeStartR, cosA * realm.bridgeStartR);
+        const bEnd = proj(sinA * realm.bridgeEndR, cosA * realm.bridgeEndR);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.moveTo(bStart.cx, bStart.cy);
+        ctx.lineTo(bEnd.cx, bEnd.cy);
+        ctx.stroke();
+        ctx.strokeStyle =
+          realm.accentHex.toLowerCase() === '#ffffff' ? '#ffd54f' : realm.accentHex;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(bStart.cx, bStart.cy);
+        ctx.lineTo(bEnd.cx, bEnd.cy);
+        ctx.stroke();
+
+        const rc = proj(realm.centerX, realm.centerZ);
+        const satR = Math.max(8, realm.islandRadius * scale);
+        ctx.fillStyle = realm.groundHex;
+        ctx.strokeStyle = '#ffe082';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(rc.cx, rc.cy, satR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else if (unlockedSet.size === 0) {
+        // Subtle shoreline portal tick when zoomed onto Hub
+        const s0 = proj(sinA * 86, cosA * 86);
+        const s1 = proj(sinA * 95, cosA * 95);
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(s0.cx, s0.cy);
+        ctx.lineTo(s1.cx, s1.cy);
+        ctx.stroke();
+      }
+    }
+
+    // 2. Hub Island silhouette (lush green landmass centered at origin)
+    const islandR = Math.min(half - 8, 100 * scale);
     ctx.fillStyle = '#388e3c';
     ctx.strokeStyle = '#ffe082';
     ctx.lineWidth = 2;
@@ -3277,14 +3501,14 @@ export class ExploreUI {
     ctx.fill();
 
     // 3. Ring road + cross plaza avenues
-    const ringR = islandR * 0.68;
+    const ringR = islandR * 0.62;
     ctx.strokeStyle = 'rgba(232, 240, 254, 0.55)';
-    ctx.lineWidth = size >= 110 ? 5 : 3.5;
+    ctx.lineWidth = size >= 110 && unlockedSet.size === 0 ? 4.5 : 2.8;
     ctx.beginPath();
     ctx.arc(center.cx, center.cy, ringR, 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.lineWidth = size >= 110 ? 3 : 2;
+    ctx.lineWidth = size >= 110 && unlockedSet.size === 0 ? 2.5 : 1.6;
     ctx.beginPath();
     ctx.moveTo(center.cx - ringR, center.cy);
     ctx.lineTo(center.cx + ringR, center.cy);
@@ -3295,17 +3519,19 @@ export class ExploreUI {
     // Center Fountain Plaza landmark
     ctx.fillStyle = '#29B6F6';
     ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 1.4;
+    ctx.lineWidth = 1.3;
     ctx.beginPath();
-    ctx.arc(center.cx, center.cy, size >= 110 ? 5 : 3.5, 0, Math.PI * 2);
+    ctx.arc(center.cx, center.cy, unlockedSet.size > 0 ? 3.2 : 4.5, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
-    // 4. Markers (blobs -> chests/morph/fountain -> NPCs -> parked kart -> player)
+    // 4. Markers (blobs -> realms -> chests/morph/fountain -> shrines -> NPCs -> parked kart -> player)
+    const dotScale = unlockedSet.size > 0 ? 0.78 : 1.0;
     const drawMarker = (m: ExploreMinimapMarker): void => {
       const { cx, cy } = proj(m.x, m.z);
       ctx.save();
       ctx.translate(cx, cy);
+      ctx.scale(dotScale, dotScale);
       if (m.kind === 'blob') {
         if (!m.completed) {
           ctx.fillStyle = '#FF9800';
@@ -3313,6 +3539,25 @@ export class ExploreUI {
           ctx.arc(0, 0, 1.8, 0, Math.PI * 2);
           ctx.fill();
         }
+      } else if (m.kind === 'realm') {
+        if (m.unlocked && m.completed) {
+          ctx.fillStyle = '#10B981';
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(0, 0, 4.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      } else if (m.kind === 'shrine') {
+        const done = solvedSet.has(m.id) || Boolean(m.completed);
+        ctx.fillStyle = done ? '#10B981' : '#FFD54F';
+        ctx.strokeStyle = '#1b2a4a';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.arc(0, 0, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
       } else if (m.kind === 'fountain') {
         ctx.fillStyle = '#4FC3F7';
         ctx.strokeStyle = '#ffffff';
@@ -3350,15 +3595,6 @@ export class ExploreUI {
         ctx.arc(0, 0, size >= 110 ? 4.8 : 3.8, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
-        if (done) {
-          ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          ctx.moveTo(-2, 0.2);
-          ctx.lineTo(-0.4, 1.8);
-          ctx.lineTo(2.4, -1.6);
-          ctx.stroke();
-        }
       } else if (m.kind === 'kart') {
         ctx.fillStyle = '#29B6F6';
         ctx.strokeStyle = '#ffffff';
@@ -3371,13 +3607,15 @@ export class ExploreUI {
 
     const order: Record<ExploreMinimapMarker['kind'], number> = {
       blob: 1,
-      fountain: 2,
-      chest: 3,
-      pad: 4,
-      morph: 5,
-      npc: 6,
-      kart: 7,
-      player: 8,
+      realm: 2,
+      fountain: 3,
+      chest: 4,
+      pad: 5,
+      shrine: 6,
+      morph: 7,
+      npc: 8,
+      kart: 9,
+      player: 10,
     };
     const sorted = hud.markers
       .filter((m) => m.kind !== 'player')
@@ -3387,7 +3625,6 @@ export class ExploreUI {
       drawMarker(m);
     }
 
-    // Also render parked kart if onFoot and not explicitly duplicated in markers
     const hasKartMarker = hud.markers.some((m) => m.kind === 'kart');
     if (hud.onFoot && !hasKartMarker) {
       drawMarker({
@@ -3404,7 +3641,7 @@ export class ExploreUI {
     ctx.translate(playerCoord.cx, playerCoord.cy);
     ctx.rotate(Math.PI - hud.headingRad);
 
-    ctx.fillStyle = 'rgba(255, 213, 79, 0.42)';
+    ctx.fillStyle = 'rgba(255, 213, 79, 0.45)';
     ctx.beginPath();
     ctx.arc(0, 0, size >= 110 ? 9 : 7, 0, Math.PI * 2);
     ctx.fill();
@@ -3428,6 +3665,481 @@ export class ExploreUI {
     ctx.restore();
   }
 
+  private updateWorldMapModal(hud: ExploreHudState): void {
+    const unlockedCount = (hud.unlockedRealmIds ?? []).length;
+    const shrinesSolved = hud.shrinesSolved ?? 0;
+    const shrinesTotal = hud.shrinesTotal ?? 24;
+    this.worldMapSubtitleEl.textContent = `${unlockedCount}/8 Realms Unlocked • ${shrinesSolved}/${shrinesTotal} Shrines Solved`;
+
+    const points = hud.teleportPoints ?? [];
+    const listSig = points
+      .map(
+        (p) =>
+          `${p.id}:${p.unlocked ? 1 : 0}:${p.completed ? 1 : 0}:${p.completedCount ?? ''}`
+      )
+      .join('|');
+
+    if (listSig !== this.lastWorldMapListSig) {
+      this.lastWorldMapListSig = listSig;
+      this.rebuildWorldMapDirectory(points);
+    }
+
+    if (!this.selectedTeleportId || !points.some((p) => p.id === this.selectedTeleportId)) {
+      const firstUnlockedRealm = points.find((p) => p.kind === 'realm' && p.unlocked);
+      this.selectedTeleportId = firstUnlockedRealm?.id ?? points[0]?.id ?? null;
+    }
+
+    const itemBtns = this.worldMapListEl.querySelectorAll<HTMLElement>('[data-teleport-id]');
+    itemBtns.forEach((btn) => {
+      btn.classList.toggle('is-selected', btn.dataset.teleportId === this.selectedTeleportId);
+    });
+
+    this.syncWorldMapSelectionUi(points);
+    this.drawWorldMapCanvas(hud, points);
+  }
+
+  private rebuildWorldMapDirectory(points: ExploreTeleportPoint[]): void {
+    this.worldMapListEl.replaceChildren();
+
+    const makePillStyle = (pill: HTMLElement, numId?: NumberblockId, accent?: string): void => {
+      if (numId) {
+        applyNbBadgeStyle(pill, numId);
+      } else {
+        const bg = accent ?? '#29B6F6';
+        pill.style.background = bg;
+        pill.style.color = getReadableText(bg);
+        pill.style.borderColor = '#ffffff';
+      }
+    };
+
+    const hubHeader = el('div', 'nb-worldmap-sec-title', 'Hub Island & Friends');
+    const hubGrid = el('div', 'nb-worldmap-grid');
+    const hubPoints = points.filter((p) => p.kind === 'hub' || p.kind === 'npc');
+    for (const pt of hubPoints) {
+      const btn = el('button', 'nb-worldmap-item') as HTMLButtonElement;
+      btn.type = 'button';
+      btn.dataset.teleportId = pt.id;
+      const pill = el(
+        'span',
+        'nb-worldmap-num-pill',
+        pt.numberId ? String(pt.numberId) : pt.kind === 'hub' ? '★' : '?'
+      );
+      makePillStyle(pill, pt.numberId, pt.accentHex);
+      const meta = el('span', 'nb-worldmap-item-meta');
+      meta.append(
+        el('span', 'nb-worldmap-item-label', pt.label),
+        el('span', 'nb-worldmap-item-sub', pt.completed ? '✓ Helped!' : pt.subtitle)
+      );
+      btn.append(pill, meta);
+      this.listen(btn, 'click', () => {
+        this.selectedTeleportId = pt.id;
+        this.handlers.onExploreTeleport?.(pt.id);
+      });
+      hubGrid.appendChild(btn);
+    }
+
+    const realmsHeader = el('div', 'nb-worldmap-sec-title', 'Numberblock Archipelago (8 Realms)');
+    this.worldMapListEl.append(hubHeader, hubGrid, realmsHeader);
+
+    for (const realm of EXPLORE_REALMS) {
+      const realmPt = points.find((p) => p.id === realm.id);
+      if (!realmPt) continue;
+      const stack = el('div', 'nb-worldmap-realm-stack');
+      const rBtn = el(
+        'button',
+        `nb-worldmap-item${realmPt.unlocked ? '' : ' is-locked'}`
+      ) as HTMLButtonElement;
+      rBtn.type = 'button';
+      rBtn.dataset.teleportId = realmPt.id;
+      const rPill = el('span', 'nb-worldmap-num-pill', String(realm.numberId));
+      makePillStyle(rPill, realm.numberId, realm.accentHex);
+      const statusText = realmPt.unlocked
+        ? `${realmPt.completedCount ?? 0}/${realmPt.totalCount ?? 3} ★ Shrines • Tap to Warp`
+        : `🔒 Help #${realm.numberId} on Hub first`;
+      const meta = el('span', 'nb-worldmap-item-meta');
+      meta.append(
+        el('span', 'nb-worldmap-item-label', realmPt.label),
+        el('span', 'nb-worldmap-item-sub', statusText)
+      );
+      rBtn.append(rPill, meta);
+      this.listen(rBtn, 'click', () => {
+        this.selectedTeleportId = realmPt.id;
+        if (realmPt.unlocked) {
+          this.handlers.onExploreTeleport?.(realmPt.id);
+        } else if (this.lastHud) {
+          this.updateWorldMapModal(this.lastHud);
+        }
+      });
+      stack.appendChild(rBtn);
+
+      if (realmPt.unlocked) {
+        const shrineRow = el('div', 'nb-worldmap-shrine-row');
+        const shrines = points.filter((p) => p.kind === 'shrine' && p.realmId === realm.id);
+        for (const sh of shrines) {
+          const sBtn = el(
+            'button',
+            `nb-worldmap-shrine-btn${sh.completed ? ' is-done' : ''}`
+          ) as HTMLButtonElement;
+          sBtn.type = 'button';
+          sBtn.dataset.teleportId = sh.id;
+          sBtn.textContent = `${sh.completed ? '✓' : '★'} ${sh.label.replace(' Shrine', '')}`;
+          sBtn.title = `${sh.label} (${sh.subtitle})`;
+          this.listen(sBtn, 'click', () => {
+            this.selectedTeleportId = sh.id;
+            this.handlers.onExploreTeleport?.(sh.id);
+          });
+          shrineRow.appendChild(sBtn);
+        }
+        stack.appendChild(shrineRow);
+      }
+
+      this.worldMapListEl.appendChild(stack);
+    }
+  }
+
+  private syncWorldMapSelectionUi(points: ExploreTeleportPoint[]): void {
+    const pt = points.find((p) => p.id === this.selectedTeleportId) ?? null;
+    if (!pt) {
+      this.worldMapDetailTitleEl.textContent = 'Select a Destination';
+      this.worldMapDetailSubEl.textContent = 'Tap any island, friend, or shrine to view or teleport!';
+      this.worldMapActionBtn.disabled = true;
+      this.worldMapActionBtn.className = 'nb-btn nb-btn--green nb-worldmap-go-btn';
+      this.worldMapActionBtn.textContent = 'Select Point';
+      this.worldMapActionBtn.dataset.teleportTarget = '';
+      return;
+    }
+
+    if (pt.unlocked) {
+      this.worldMapDetailTitleEl.textContent = pt.label;
+      this.worldMapDetailSubEl.textContent = pt.subtitle;
+      this.worldMapActionBtn.disabled = false;
+      this.worldMapActionBtn.className = 'nb-btn nb-btn--green nb-worldmap-go-btn';
+      this.worldMapActionBtn.textContent = 'Teleport Here!';
+      this.worldMapActionBtn.dataset.teleportTarget = pt.id;
+    } else {
+      this.worldMapDetailTitleEl.textContent = `🔒 ${pt.label}`;
+      this.worldMapDetailSubEl.textContent =
+        pt.lockedHint ?? 'Help that Numberblock on Hub Island first!';
+      this.worldMapActionBtn.disabled = !pt.unlockNpcTeleportId;
+      this.worldMapActionBtn.className = 'nb-btn nb-btn--sun nb-worldmap-go-btn';
+      this.worldMapActionBtn.textContent = pt.numberId
+        ? `Go Help #${pt.numberId} on Hub`
+        : 'Go to Hub Island';
+      this.worldMapActionBtn.dataset.teleportTarget = pt.unlockNpcTeleportId ?? 'hub-welcome';
+    }
+  }
+
+  private drawWorldMapCanvas(
+    hud: ExploreHudState,
+    points: ExploreTeleportPoint[]
+  ): void {
+    const canvas = this.worldMapCanvas;
+    const size = 600;
+    const dpr = Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, 2);
+    const targetPx = Math.round(size * dpr);
+    if (canvas.width !== targetPx || canvas.height !== targetPx) {
+      canvas.width = targetPx;
+      canvas.height = targetPx;
+      this.worldMapCtx = canvas.getContext('2d');
+    }
+    const ctx = this.worldMapCtx ?? canvas.getContext('2d');
+    if (!ctx) return;
+    this.worldMapCtx = ctx;
+
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const half = size * 0.5;
+    const worldSpan = 424;
+    const pad = 20;
+    const scale = (size - pad * 2) / worldSpan;
+    const proj = (x: number, z: number): { cx: number; cy: number } => ({
+      cx: half + x * scale,
+      cy: half + z * scale,
+    });
+
+    this.worldMapHitTargets = [];
+    const unlockedSet = new Set(hud.unlockedRealmIds ?? []);
+    const solvedSet = new Set(hud.completedShrineIds ?? []);
+
+    // 1. Ocean Radial Backdrop & Compass Ring
+    const grad = ctx.createRadialGradient(half, half, 30, half, half, half);
+    grad.addColorStop(0, '#1e6499');
+    grad.addColorStop(0.6, '#13406d');
+    grad.addColorStop(1, '#0b2140');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+
+    ctx.strokeStyle = 'rgba(186, 230, 253, 0.2)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(half, half, 160 * scale, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+    ctx.font = '800 12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('N', half, 12);
+    ctx.fillText('S', half, size - 12);
+    ctx.fillText('W', 12, half);
+    ctx.fillText('E', size - 12, half);
+
+    // 2. Causeway Bridges (Locked Dashed vs Unlocked Glowing)
+    for (const realm of EXPLORE_REALMS) {
+      const unlocked = unlockedSet.has(realm.id);
+      const sinA = Math.sin(realm.angleRad);
+      const cosA = Math.cos(realm.angleRad);
+      const sPt = proj(sinA * realm.bridgeStartR, cosA * realm.bridgeStartR);
+      const ePt = proj(sinA * realm.bridgeEndR, cosA * realm.bridgeEndR);
+      if (unlocked) {
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 11;
+        ctx.beginPath();
+        ctx.moveTo(sPt.cx, sPt.cy);
+        ctx.lineTo(ePt.cx, ePt.cy);
+        ctx.stroke();
+
+        ctx.strokeStyle =
+          realm.accentHex.toLowerCase() === '#ffffff' ? '#ffd54f' : realm.accentHex;
+        ctx.lineWidth = 7;
+        ctx.beginPath();
+        ctx.moveTo(sPt.cx, sPt.cy);
+        ctx.lineTo(ePt.cx, ePt.cy);
+        ctx.stroke();
+      } else {
+        ctx.save();
+        ctx.setLineDash([6, 6]);
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(sPt.cx, sPt.cy);
+        ctx.lineTo(ePt.cx, ePt.cy);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 3. Hub Island + Ring Road + Fountain
+    const center = proj(0, 0);
+    const hubR = 96 * scale;
+    ctx.fillStyle = '#FDE68A';
+    ctx.beginPath();
+    ctx.arc(center.cx, center.cy, hubR + 5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#4ADE80';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(center.cx, center.cy, hubR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(241, 245, 249, 0.72)';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(center.cx, center.cy, 54 * scale, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // 4. Satellite Realm Islands
+    for (const realm of EXPLORE_REALMS) {
+      const unlocked = unlockedSet.has(realm.id);
+      const rc = proj(realm.centerX, realm.centerZ);
+      const satR = realm.islandRadius * scale;
+      const isSelected = this.selectedTeleportId === realm.id;
+
+      ctx.save();
+      if (unlocked) {
+        ctx.fillStyle = '#FDE68A';
+        ctx.beginPath();
+        ctx.arc(rc.cx, rc.cy, satR + 3, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = realm.groundHex;
+        ctx.strokeStyle = isSelected ? '#F59E0B' : '#ffffff';
+        ctx.lineWidth = isSelected ? 4 : 2.2;
+        ctx.beginPath();
+        ctx.arc(rc.cx, rc.cy, satR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = 'rgba(30, 58, 95, 0.76)';
+        ctx.strokeStyle = isSelected ? '#F59E0B' : 'rgba(148, 163, 184, 0.65)';
+        ctx.lineWidth = isSelected ? 3.5 : 2;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.arc(rc.cx, rc.cy, satR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // Realm Number Pill
+      const spec = getNbSpecSafe(realm.numberId);
+      ctx.fillStyle = unlocked ? spec.primaryColor : '#334155';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(rc.cx, rc.cy, 15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = unlocked ? getReadableText(spec.primaryColor) : '#cbd5e1';
+      ctx.font = '800 13px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(unlocked ? String(realm.numberId) : `🔒${realm.numberId}`, rc.cx, rc.cy + 0.5);
+
+      // Realm Name Ribbon below island
+      ctx.fillStyle = unlocked ? 'rgba(15, 23, 42, 0.85)' : 'rgba(15, 23, 42, 0.65)';
+      ctx.font = '700 10px sans-serif';
+      const labelTxt = realm.name;
+      const textW = ctx.measureText(labelTxt).width + 10;
+      const ly = rc.cy + satR + 11;
+      ctx.fillRect(rc.cx - textW * 0.5, ly - 8, textW, 16);
+      ctx.fillStyle = unlocked ? '#ffffff' : '#94a3b8';
+      ctx.fillText(labelTxt, rc.cx, ly);
+      ctx.restore();
+
+      this.worldMapHitTargets.push({
+        id: realm.id,
+        x: rc.cx,
+        y: rc.cy,
+        r: satR * 0.75,
+      });
+    }
+
+    // 5. Shrines & Hub Landmarks/NPCs
+    for (const pt of points) {
+      if (pt.kind === 'realm') continue;
+      if (pt.kind === 'shrine' && !pt.unlocked) continue;
+      const p = proj(pt.x, pt.z);
+      const isSelected = this.selectedTeleportId === pt.id;
+      const r = pt.kind === 'shrine' ? 8 : pt.kind === 'npc' ? 10.5 : 9;
+
+      ctx.save();
+      if (isSelected) {
+        ctx.strokeStyle = '#F59E0B';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(p.cx, p.cy, r + 4, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      if (pt.kind === 'shrine') {
+        const done = solvedSet.has(pt.id) || Boolean(pt.completed);
+        ctx.fillStyle = done ? '#10B981' : '#FFD54F';
+        ctx.strokeStyle = '#1b2a4a';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(p.cx, p.cy, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#0f172a';
+        ctx.font = '800 9px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(done ? '✓' : '★', p.cx, p.cy + 0.5);
+      } else if (pt.kind === 'npc' && pt.numberId) {
+        const spec = getNbSpecSafe(pt.numberId);
+        ctx.fillStyle = spec.primaryColor;
+        ctx.strokeStyle = pt.completed ? '#10B981' : '#ffffff';
+        ctx.lineWidth = pt.completed ? 2.8 : 2;
+        ctx.beginPath();
+        ctx.arc(p.cx, p.cy, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = getReadableText(spec.primaryColor);
+        ctx.font = '800 10px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(pt.numberId), p.cx, p.cy + 0.5);
+      } else {
+        ctx.fillStyle = pt.accentHex ?? '#29B6F6';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(p.cx, p.cy, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      this.worldMapHitTargets.push({ id: pt.id, x: p.cx, y: p.cy, r: r + 4 });
+    }
+
+    // 6. Parked Kart Marker
+    if (hud.onFoot) {
+      const kp = proj(hud.kartParkedX, hud.kartParkedZ);
+      ctx.fillStyle = '#29B6F6';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.8;
+      ctx.fillRect(kp.cx - 6, kp.cy - 4, 12, 8);
+      ctx.strokeRect(kp.cx - 6, kp.cy - 4, 12, 8);
+    }
+
+    // 7. Live Player Arrow + "YOU" Tag
+    const pp = proj(hud.worldX, hud.worldZ);
+    const pulse = 15 + Math.sin(performance.now() * 0.006) * 3;
+    ctx.save();
+    ctx.translate(pp.cx, pp.cy);
+
+    ctx.fillStyle = 'rgba(255, 213, 79, 0.36)';
+    ctx.beginPath();
+    ctx.arc(0, 0, pulse, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.rotate(Math.PI - hud.headingRad);
+    const pSpec = getNbSpecSafe(hud.playerNumberId);
+    ctx.fillStyle =
+      pSpec.primaryColor.toLowerCase() === '#ffffff' ? '#E53935' : pSpec.primaryColor;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(0, -11);
+    ctx.lineTo(8.5, 8);
+    ctx.lineTo(0, 4);
+    ctx.lineTo(-8.5, 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(-16, -24, 32, 13);
+    ctx.strokeStyle = '#ffd54f';
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(-16, -24, 32, 13);
+    ctx.fillStyle = '#ffd54f';
+    ctx.font = '800 9px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('YOU', 0, -17.5);
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  private hitTestWorldMapPoint(clientX: number, clientY: number): string | null {
+    const rect = this.worldMapCanvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const x = ((clientX - rect.left) / rect.width) * 600;
+    const y = ((clientY - rect.top) / rect.height) * 600;
+    let bestId: string | null = null;
+    let bestDist = Infinity;
+    for (let i = this.worldMapHitTargets.length - 1; i >= 0; i--) {
+      const ht = this.worldMapHitTargets[i];
+      const d = Math.hypot(x - ht.x, y - ht.y);
+      if (d <= ht.r + 7 && d < bestDist) {
+        bestDist = d;
+        bestId = ht.id;
+      }
+    }
+    return bestId;
+  }
+
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -3442,6 +4154,9 @@ export class ExploreUI {
     this.puzzleChoiceBtns = [];
     this.manipulativeControls = [];
     this.wrongChoicesForPuzzle.clear();
+    this.worldMapHitTargets = [];
+    this.worldMapOpen = false;
+    this.selectedTeleportId = null;
     this.container?.remove();
   }
 

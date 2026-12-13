@@ -169,6 +169,12 @@ export class MathProgressStore {
               1,
               Math.min(20, Math.round(Number(s.lastNumberId) || 4))
             ) as NumberblockId,
+            unlockedRealmIds: Array.isArray(s.unlockedRealmIds)
+              ? (s.unlockedRealmIds.filter((x) => typeof x === 'string') as ExploreSaveData['unlockedRealmIds'])
+              : [],
+            completedShrineIds: Array.isArray(s.completedShrineIds)
+              ? s.completedShrineIds.filter((x) => typeof x === 'string')
+              : [],
           };
         }
       }
@@ -279,6 +285,8 @@ export class MathProgressStore {
       activatedPadIds: [...this.islandSave.activatedPadIds],
       transformedDistrictIds: [...this.islandSave.transformedDistrictIds],
       collectedBlobIds: [...this.islandSave.collectedBlobIds],
+      unlockedRealmIds: [...(this.islandSave.unlockedRealmIds ?? [])],
+      completedShrineIds: [...(this.islandSave.completedShrineIds ?? [])],
     };
   }
 
@@ -291,6 +299,8 @@ export class MathProgressStore {
       activatedPadIds: [...save.activatedPadIds],
       transformedDistrictIds: [...save.transformedDistrictIds],
       collectedBlobIds: [...save.collectedBlobIds],
+      unlockedRealmIds: [...(save.unlockedRealmIds ?? [])],
+      completedShrineIds: [...(save.completedShrineIds ?? [])],
     };
     this.save();
   }

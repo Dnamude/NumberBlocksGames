@@ -170,10 +170,15 @@ var _explore_prompt_label: String = ""
 var _explore_active_puzzle: Dictionary = {}
 var _explore_active_target_kind: String = ""
 var _explore_active_target_id: String = ""
+var _explore_active_realm_id: String = ""
 var _explore_active_npc_pos: Vector3 = Vector3.ZERO
 var _explore_active_puzzle_solved: bool = false
 var _explore_puz_focus_idx: int = 0
 var _explore_morph_focus_id: int = 4
+var _explore_unlocked_realms: Dictionary = {}
+var _explore_completed_shrines: Dictionary = {}
+var _explore_world_map_open: bool = false
+var _prev_tab_pressed: bool = false
 
 var _exp_prev_e: bool = false
 var _exp_prev_f: bool = false
@@ -464,6 +469,8 @@ func _connect_hud_signals() -> void:
 	_hud.explore_speak_prompt_requested.connect(_on_explore_speak_prompt)
 	_hud.explore_count_along_requested.connect(_on_explore_count_along)
 	_hud.explore_team_combine_requested.connect(_on_explore_team_combine)
+	_hud.explore_world_map_toggled.connect(_on_explore_world_map_toggled)
+	_hud.explore_teleport_requested.connect(_on_explore_teleport)
 	_hud.reset_island_progress_requested.connect(_on_reset_island_progress)
 
 	_garage.count_step.connect(func(cur: int, tot: int, kind: String) -> void:
@@ -878,7 +885,9 @@ func _process(dt: float) -> void:
 			else:
 				_set_paused(not _paused)
 		elif _screen == "explore":
-			if _hud.is_explore_puzzle_open():
+			if _hud.is_explore_world_map_open():
+				_on_explore_world_map_toggled(false)
+			elif _hud.is_explore_puzzle_open():
 				_on_explore_close_puzzle()
 			elif _hud.is_explore_morph_open():
 				_on_explore_close_morph_pad()
@@ -903,6 +912,11 @@ func _process(dt: float) -> void:
 	if h_down and not _prev_h_pressed and _screen == "explore" and not _paused and not _hud.is_settings_open():
 		_hud.set_explore_hud_minimized(not _hud.is_explore_hud_minimized())
 	_prev_h_pressed = h_down
+
+	var tab_down: bool = Input.is_key_pressed(KEY_TAB)
+	if tab_down and not _prev_tab_pressed and _screen == "explore" and not _paused and not _hud.is_settings_open():
+		_on_explore_world_map_toggled(not _explore_world_map_open)
+	_prev_tab_pressed = tab_down
 
 	_poll_controller_navigation(dt)
 
@@ -1693,6 +1707,8 @@ func _input(event: InputEvent) -> void:
 		var kev := event as InputEventKey
 		if kev.keycode == KEY_CTRL and kev.location == KEY_LOCATION_RIGHT:
 			_exp_p2_rctrl_down = kev.pressed
+		if _screen == "explore" and kev.keycode == KEY_TAB and not _paused and not _hud.is_settings_open():
+			get_viewport().set_input_as_handled()
 
 	if _screen == "explore" and not _paused:
 		if event is InputEventMouseButton:
@@ -2662,6 +2678,10 @@ func _start_explore() -> void:
 	_explore_activated_pads.clear()
 	_explore_transformed_districts.clear()
 	_explore_collected_blob_ids.clear()
+	_explore_unlocked_realms.clear()
+	_explore_completed_shrines.clear()
+	_explore_world_map_open = false
+	_hud.set_explore_world_map_open(false)
 
 	# Load persistent Island Save if available!
 	var saved: Dictionary = _gd().load_island_progress() if _gd() != null else {}
@@ -2678,6 +2698,12 @@ func _start_explore() -> void:
 		_restore_dict_flags(saved.get("activated_pads", {}), _explore_activated_pads)
 		_restore_dict_flags(saved.get("transformed_districts", {}), _explore_transformed_districts)
 		_restore_dict_flags(saved.get("collected_blobs", {}), _explore_collected_blob_ids)
+		_restore_dict_flags(saved.get("unlocked_realms", {}), _explore_unlocked_realms)
+		_restore_dict_flags(saved.get("completed_shrines", {}), _explore_completed_shrines)
+		for nid in _explore_befriended.keys():
+			var rm_n: Dictionary = _explore_world.get_realm_by_npc(str(nid))
+			if not rm_n.is_empty():
+				_explore_unlocked_realms[str(rm_n["id"])] = true
 
 		for bid in _explore_collected_blob_ids.keys():
 			_explore_world.mark_blob_collected_by_id(str(bid))
@@ -2686,6 +2712,12 @@ func _start_explore() -> void:
 			_explore_world.set_pad_activated(str(pid), true)
 		for did in _explore_transformed_districts.keys():
 			_explore_world.apply_district_transform(str(did), false)
+		for rid in _explore_unlocked_realms.keys():
+			if bool(_explore_unlocked_realms[rid]):
+				_explore_world.set_realm_unlocked(str(rid), true, false)
+		for sid in _explore_completed_shrines.keys():
+			if bool(_explore_completed_shrines[sid]):
+				_explore_world.set_shrine_completed(str(sid), true)
 
 	_explore_kart_pos = Vector3(
 		ExploreWorldScript.KART_SPAWN_POS.x,
@@ -2767,6 +2799,8 @@ func _save_explore_progress() -> void:
 		"activated_pads": _explore_activated_pads.duplicate(true),
 		"transformed_districts": _explore_transformed_districts.duplicate(true),
 		"collected_blobs": _explore_collected_blob_ids.duplicate(true),
+		"unlocked_realms": _explore_unlocked_realms.duplicate(true),
+		"completed_shrines": _explore_completed_shrines.duplicate(true),
 	})
 
 
@@ -2840,6 +2874,8 @@ func _on_education_level_changed(level: String) -> void:
 			_explore_active_puzzle = _explore_world.pick_adaptive_npc_puzzle(_explore_active_target_id, level, weakest)
 		elif _explore_active_target_kind == "chest":
 			_explore_active_puzzle = _explore_world.get_chest_puzzle(_explore_active_target_id, level)
+		elif _explore_active_target_kind == "shrine":
+			_explore_active_puzzle = _explore_world.get_shrine_puzzle(_explore_active_target_id, level)
 		_explore_puz_focus_idx = 0
 		_count_along_active = false
 		_hud.set_explore_count_along_step(0, 0)
@@ -2929,7 +2965,7 @@ func _update_explore(dt: float) -> void:
 	_handle_explore_hotkeys()
 	_update_count_along(dt)
 
-	var modal_open: bool = _hud.is_explore_puzzle_open() or _hud.is_explore_morph_blocking()
+	var modal_open: bool = _hud.is_explore_puzzle_open() or _hud.is_explore_morph_blocking() or _explore_world_map_open
 	var move_v: Vector2 = Vector2.ZERO if modal_open else _read_explore_move_vector()
 
 	if _explore_hopping:
@@ -2966,7 +3002,7 @@ func _update_explore(dt: float) -> void:
 		_update_explore_p2_camera(dt)
 
 	var p_pos: Vector3 = _get_explore_focus_pos()
-	_explore_world.update_world(dt, _explore_elapsed, p_pos, _explore_befriended, _explore_opened_chests)
+	_explore_world.update_world(dt, _explore_elapsed, p_pos, _explore_befriended, _explore_opened_chests, _explore_completed_shrines)
 	_check_explore_blob_collection(p_pos)
 	_check_explore_buddy_combine()
 	_check_explore_weight_pads()
@@ -2996,6 +3032,10 @@ func _update_count_along(dt: float) -> void:
 func _on_explore_speak_prompt() -> void:
 	if _screen != "explore" or _explore_active_puzzle.is_empty():
 		return
+	var speaker_num: int = int(_explore_active_puzzle.get("speaker_number", 4))
+	if not _explore_active_puzzle_solved:
+		_audio.play_catchphrase(speaker_num)
+		return
 	var lnum: int = int(_explore_active_puzzle.get("left_num", 1))
 	var rnum: int = int(_explore_active_puzzle.get("right_num", 0))
 	var tot: int = int(_explore_active_puzzle.get("total_num", 1))
@@ -3005,7 +3045,7 @@ func _on_explore_speak_prompt() -> void:
 	elif vkind == "take-away" and rnum > 0:
 		_audio.play_equation_voice(clampi(lnum, 1, 20), "-", clampi(rnum, 1, 20), clampi(int(_explore_active_puzzle.get("correct_choice", 1)), 1, 20))
 	else:
-		_audio.play_catchphrase(int(_explore_active_puzzle.get("speaker_number", 4)))
+		_audio.play_character_celebration(speaker_num)
 
 
 func _on_explore_count_along() -> void:
@@ -3059,7 +3099,7 @@ func _handle_explore_hotkeys() -> void:
 				_on_explore_answer_puzzle(_hud.get_explore_puzzle_choice_value(2))
 			elif k4 and not _exp_prev_4:
 				_on_explore_answer_puzzle(_hud.get_explore_puzzle_choice_value(3))
-	elif _hud.is_explore_morph_blocking():
+	elif _hud.is_explore_morph_blocking() or _explore_world_map_open:
 		pass
 	else:
 		if e_just:
@@ -3089,7 +3129,7 @@ func _handle_explore_hotkeys() -> void:
 	_exp_prev_3 = k3
 	_exp_prev_4 = k4
 
-	if _explore_p2_active and not _hud.is_explore_puzzle_open() and not _hud.is_explore_morph_blocking():
+	if _explore_p2_active and not _hud.is_explore_puzzle_open() and not _hud.is_explore_morph_blocking() and not _explore_world_map_open:
 		var pads: Array[int] = Input.get_connected_joypads()
 		var j2_a: bool = false
 		var j2_b: bool = false
@@ -3497,6 +3537,12 @@ func _on_explore_p2_toggle_vehicle() -> void:
 
 
 func _clamp_island_xz(pos: Vector3) -> Vector3:
+	if is_instance_valid(_explore_world) and _explore_world.realms.size() > 0:
+		var res: Dictionary = _explore_world.clamp_playable_position(pos, _explore_unlocked_realms)
+		var br: Dictionary = res.get("blocked_realm", {}) as Dictionary
+		if not br.is_empty():
+			_explore_pad_feedback = "Help Numberblock %d on Hub Island to unlock %s!" % [int(br["number_id"]), str(br["name"])]
+		return res.get("pos", pos) as Vector3
 	var r: float = sqrt(pos.x * pos.x + pos.z * pos.z)
 	if r > ExploreWorldScript.MAX_PLAYABLE_RADIUS and r > 0.001:
 		var scale_f: float = ExploreWorldScript.MAX_PLAYABLE_RADIUS / r
@@ -3508,6 +3554,9 @@ func _check_explore_blob_collection(p_pos: Vector3) -> void:
 	for i in range(_explore_world.blobs.size()):
 		var b: Dictionary = _explore_world.blobs[i]
 		if bool(b.get("collected", false)):
+			continue
+		var rid: String = str(b.get("realm_id", ""))
+		if not rid.is_empty() and not bool(_explore_unlocked_realms.get(rid, false)):
 			continue
 		var bp: Vector3 = b.get("base_pos", Vector3.ZERO) as Vector3
 		if Vector2(p_pos.x - bp.x, p_pos.z - bp.z).length() < 2.6:
@@ -3620,6 +3669,7 @@ func _check_explore_buddy_combine() -> void:
 						bn.set_anim_state("wave")
 					_explore_combine_cooldown = 0.5
 					_audio.play_sfx("count")
+					_audio.play_number(add_n)
 					_hud.show_explore_toast("Hello Friend!", "Numberblock %d waved hello!" % add_n, Color("#FDE047"))
 					break
 
@@ -3669,6 +3719,7 @@ func _check_explore_buddy_combine() -> void:
 						bn2.set_anim_state("wave")
 					_explore_p2_combine_cd = 0.5
 					_audio.play_sfx("count")
+					_audio.play_number(add2)
 					break
 				elif mode == "ask":
 					break
@@ -3809,6 +3860,7 @@ func _check_explore_weight_pads() -> void:
 			_explore_stars += rst
 			_grant_explore_xp(rxp)
 			_audio.play_sfx("victory")
+			_audio.play_catchphrase(_explore_player_id)
 			_hud.show_explore_toast(
 				"★ %s!" % str(pspec["title"]),
 				str(pspec["unlock_msg"]) + " (+%d XP)" % rxp,
@@ -3828,6 +3880,8 @@ func _update_explore_proximity(p_pos: Vector3) -> void:
 	_explore_prompt_kind = ""
 	_explore_prompt_target = ""
 	_explore_prompt_label = ""
+	if _explore_world_map_open:
+		return
 	var best_d: float = 999.0
 
 	# 1. Nearest NPC (within 5.2m)
@@ -3862,6 +3916,24 @@ func _update_explore_proximity(p_pos: Vector3) -> void:
 			_explore_prompt_target = "morph"
 			_explore_prompt_label = "[E] Open Morph Pad (1–20)"
 
+	# 3a. Unlocked Realm Math Shrines (within 5.4m)
+	if _explore_prompt_kind.is_empty():
+		var best_sd: float = 5.4
+		for sh in _explore_world.shrines:
+			var sid: String = str(sh["id"])
+			var rid: String = str(sh["realm_id"])
+			if not bool(_explore_unlocked_realms.get(rid, false)):
+				continue
+			if bool(_explore_completed_shrines.get(sid, false)):
+				continue
+			var sp: Vector3 = sh["pos"] as Vector3
+			var sd: float = Vector2(p_pos.x - sp.x, p_pos.z - sp.z).length()
+			if sd < best_sd:
+				best_sd = sd
+				_explore_prompt_kind = "solve-shrine"
+				_explore_prompt_target = sid
+				_explore_prompt_label = "[E] Solve %s" % str(sh["title"])
+
 	# 3b. Combine Buddy prompt (in combine or ask modes)
 	if _explore_prompt_kind.is_empty() and str(_gd_settings().get("explore_buddy_collision", "combine")) in ["combine", "ask"]:
 		var buddy_range: float = 3.8 if _explore_on_foot else 4.4
@@ -3888,6 +3960,22 @@ func _update_explore_proximity(p_pos: Vector3) -> void:
 			_explore_prompt_target = str(best_b_idx)
 			_explore_prompt_label = "[E] Combine +%d (%d + %d = %d)" % [best_b_n, _explore_player_id, best_b_n, _explore_player_id + best_b_n]
 
+	# 3c. Locked Realm Shoreline Gate
+	if _explore_prompt_kind.is_empty():
+		for rm in _explore_world.realms:
+			var rid: String = str(rm["id"])
+			if bool(_explore_unlocked_realms.get(rid, false)):
+				continue
+			var sin_a: float = sin(float(rm["angle_rad"]))
+			var cos_a: float = cos(float(rm["angle_rad"]))
+			var along: float = p_pos.x * sin_a + p_pos.z * cos_a
+			var across: float = -p_pos.x * cos_a + p_pos.z * sin_a
+			if along >= 85.2 and along <= 90.5 and absf(across) <= 5.0:
+				_explore_prompt_kind = "locked-realm"
+				_explore_prompt_target = rid
+				_explore_prompt_label = "🔒 Help #%d to Unlock %s" % [int(rm["number_id"]), str(rm["name"])]
+				break
+
 	# 4. Parked Kart (when on foot within 4.6m)
 	if _explore_prompt_kind.is_empty() and _explore_on_foot:
 		var kd: float = Vector2(p_pos.x - _explore_kart_pos.x, p_pos.z - _explore_kart_pos.z).length()
@@ -3898,7 +3986,7 @@ func _update_explore_proximity(p_pos: Vector3) -> void:
 
 
 func _on_explore_interact() -> void:
-	if _screen != "explore" or not is_instance_valid(_explore_world) or _explore_hopping:
+	if _screen != "explore" or not is_instance_valid(_explore_world) or _explore_hopping or _explore_world_map_open:
 		return
 	if is_instance_valid(_drama) and _drama.is_active():
 		return
@@ -3932,6 +4020,32 @@ func _on_explore_interact() -> void:
 				var mid_npc: Vector3 = (_get_explore_focus_pos() + _explore_active_npc_pos) * 0.5
 				_explore_world.show_dialogue_blocks(mid_npc, _explore_active_puzzle)
 
+		"solve-shrine":
+			var sh_d: Dictionary = _explore_world.get_shrine_by_id(_explore_prompt_target)
+			if sh_d.is_empty():
+				return
+			_explore_active_target_kind = "shrine"
+			_explore_active_target_id = _explore_prompt_target
+			_explore_active_realm_id = str(sh_d.get("realm_id", ""))
+			_explore_active_puzzle_solved = false
+			_explore_active_npc_pos = sh_d.get("pos", Vector3.ZERO) as Vector3
+			_explore_active_puzzle = _explore_world.get_shrine_puzzle(_explore_prompt_target, edu_lvl)
+			_explore_puz_focus_idx = 0
+			_count_along_active = false
+			_audio.play_sfx("click")
+			_audio.play_catchphrase(int(_explore_active_puzzle.get("speaker_number", 1)))
+			_hud.show_explore_puzzle(_explore_active_puzzle, false, "", 0)
+			if _explore_active_npc_pos != Vector3.ZERO:
+				var mid_sh: Vector3 = (_get_explore_focus_pos() + _explore_active_npc_pos) * 0.5
+				_explore_world.show_dialogue_blocks(mid_sh, _explore_active_puzzle)
+
+		"locked-realm":
+			var rm_d: Dictionary = _explore_world.get_realm_by_id(_explore_prompt_target)
+			if not rm_d.is_empty():
+				_explore_pad_feedback = "Help Numberblock %d on Hub Island to unlock %s!" % [int(rm_d["number_id"]), str(rm_d["name"])]
+				_audio.play_sfx("error")
+				_push_explore_hud()
+
 		"open-chest":
 			_explore_active_target_kind = "chest"
 			_explore_active_target_id = _explore_prompt_target
@@ -3945,6 +4059,7 @@ func _on_explore_interact() -> void:
 			_explore_puz_focus_idx = 0
 			_count_along_active = false
 			_audio.play_sfx("click")
+			_audio.play_catchphrase(int(_explore_active_puzzle.get("speaker_number", 4)))
 			_hud.show_explore_puzzle(_explore_active_puzzle, false, "", 0)
 			if _explore_active_npc_pos != Vector3.ZERO:
 				var mid_ch: Vector3 = (_get_explore_focus_pos() + _explore_active_npc_pos) * 0.5
@@ -4040,28 +4155,47 @@ func _on_explore_answer_puzzle(choice: int) -> void:
 		var xp_r: int = int(_explore_active_puzzle.get("xp_reward", 50))
 		var star_r: int = int(_explore_active_puzzle.get("star_reward", 4))
 		var first_clear: bool = true
+		var newly_opened_realm: String = ""
 		if _explore_active_target_kind == "npc":
 			first_clear = not bool(_explore_befriended.get(_explore_active_target_id, false))
 			_explore_befriended[_explore_active_target_id] = true
 			if _explore_active_target_id in ["npc-three", "npc-four", "npc-five", "npc-seven", "npc-ten", "npc-twelve"]:
 				_explore_transformed_districts[_explore_active_target_id] = true
 				_explore_world.apply_district_transform(_explore_active_target_id, true)
+			var realm_d: Dictionary = _explore_world.get_realm_by_npc(_explore_active_target_id)
+			if not realm_d.is_empty():
+				var rid: String = str(realm_d["id"])
+				if not bool(_explore_unlocked_realms.get(rid, false)):
+					_explore_unlocked_realms[rid] = true
+					_explore_world.set_realm_unlocked(rid, true, true)
+					newly_opened_realm = str(realm_d["name"])
 		elif _explore_active_target_kind == "chest":
 			first_clear = not bool(_explore_opened_chests.get(_explore_active_target_id, false))
 			_explore_opened_chests[_explore_active_target_id] = true
+		elif _explore_active_target_kind == "shrine":
+			first_clear = not bool(_explore_completed_shrines.get(_explore_active_target_id, false))
+			_explore_completed_shrines[_explore_active_target_id] = true
+			_explore_world.set_shrine_completed(_explore_active_target_id, true)
 
 		var mult_xp: int = xp_r if first_clear else maxi(15, xp_r / 3)
 		var mult_stars: int = star_r if first_clear else 1
 		_explore_stars += mult_stars
 		_grant_explore_xp(mult_xp)
 		_audio.play_sfx("success")
-		_audio.play_number(clampi(correct, 1, 20))
+		_audio.play_character_celebration(int(_explore_active_puzzle.get("speaker_number", clampi(correct, 1, 20))))
 		_hud.show_explore_puzzle(_explore_active_puzzle, true, "", _explore_puz_focus_idx)
-		_hud.show_explore_toast(
-			"Quest Complete! +%d XP" % mult_xp,
-			"%s  •  ★ +%d" % [str(_explore_active_puzzle.get("title", "")), mult_stars],
-			Color("#10B981")
-		)
+		if not newly_opened_realm.is_empty():
+			_hud.show_explore_toast(
+				"NEW REALM OPENED: %s!" % newly_opened_realm,
+				"+%d XP  •  Cross the bridge or press TAB for Map!" % mult_xp,
+				Color("#F59E0B")
+			)
+		else:
+			_hud.show_explore_toast(
+				"Quest Complete! +%d XP" % mult_xp,
+				"%s  •  ★ +%d" % [str(_explore_active_puzzle.get("title", "")), mult_stars],
+				Color("#10B981")
+			)
 		if _explore_befriended.size() >= 1:
 			_unlock_explore_sticker("numberland-explorer", "Island Explorer Unlocked!", "You made a Numberblock friend on the island!")
 		if _explore_befriended.size() >= 3:
@@ -4072,6 +4206,7 @@ func _on_explore_answer_puzzle(choice: int) -> void:
 		_push_explore_hud()
 	else:
 		_audio.play_sfx("error")
+		_audio.play_voice("pitstop_try_again", true)
 		_hud.mark_explore_choice_missed(choice)
 		var hint: String = str(_explore_active_puzzle.get("hint", "Count carefully and try again!"))
 		_hud.show_explore_puzzle(_explore_active_puzzle, false, hint, _explore_puz_focus_idx)
@@ -4079,6 +4214,7 @@ func _on_explore_answer_puzzle(choice: int) -> void:
 
 func _on_explore_close_puzzle() -> void:
 	_count_along_active = false
+	_audio.stop_voice()
 	_hud.close_explore_puzzle()
 	if is_instance_valid(_explore_world):
 		_explore_world.clear_dialogue_blocks()
@@ -4212,7 +4348,12 @@ func _push_explore_hud() -> void:
 		return
 	var p_pos: Vector3 = _get_explore_focus_pos()
 	var edu_lvl: String = str(_gd_settings().get("education_level", "builder-4-6"))
-	var map_snap: Dictionary = _explore_world.get_minimap_snapshot(_explore_befriended, _explore_opened_chests)
+	var map_snap: Dictionary = _explore_world.get_minimap_snapshot(
+		_explore_befriended,
+		_explore_opened_chests,
+		_explore_unlocked_realms,
+		_explore_completed_shrines
+	)
 	map_snap["player_pos"] = Vector2(p_pos.x, p_pos.z)
 	map_snap["heading_rad"] = _explore_actor_yaw if _explore_on_foot else _explore_kart_yaw
 	map_snap["kart_pos"] = Vector2(_explore_kart_pos.x, _explore_kart_pos.z)
@@ -4259,5 +4400,199 @@ func _push_explore_hud() -> void:
 		"p2_on_foot": _explore_p2_on_foot,
 		"can_team_combine": can_team,
 		"pad_feedback": _explore_pad_feedback,
+		"unlocked_realms": _explore_unlocked_realms,
+		"completed_shrines": _explore_completed_shrines,
+		"world_map_open": _explore_world_map_open,
+		"teleport_points": _build_explore_teleport_points(),
 		"map": map_snap,
 	})
+
+
+func _on_explore_world_map_toggled(open_flag: bool) -> void:
+	if _screen != "explore" or not is_instance_valid(_explore_world):
+		return
+	if open_flag and _hud.is_explore_morph_open():
+		_hud.close_explore_morph_pad()
+	_explore_world_map_open = open_flag
+	_hud.set_explore_world_map_open(open_flag)
+	_audio.play_sfx("click")
+	_push_explore_hud()
+
+
+func _build_explore_teleport_points() -> Array[Dictionary]:
+	var pts: Array[Dictionary] = [
+		{
+			"id": "hub-welcome",
+			"kind": "hub",
+			"label": "Welcome Plaza",
+			"subtitle": "Hub Island Spawn • Kart Bay",
+			"canvas_pos": Vector2(3.2, 56.0),
+			"yaw": PI,
+			"unlocked": true,
+			"num": 4,
+			"color": Color("#43A047"),
+		},
+		{
+			"id": "hub-fountain",
+			"kind": "hub",
+			"label": "Number Fountain",
+			"subtitle": "Hub Island Center",
+			"canvas_pos": Vector2(0.0, 12.0),
+			"yaw": PI,
+			"unlocked": true,
+			"num": 0,
+			"color": Color("#29B6F6"),
+		},
+		{
+			"id": "hub-morph",
+			"kind": "hub",
+			"label": "Magic Morph Pad",
+			"subtitle": "Transform 1–20",
+			"canvas_pos": Vector2(ExploreWorldScript.MORPH_PAD_POS.x, ExploreWorldScript.MORPH_PAD_POS.z + 5.0),
+			"yaw": PI,
+			"unlocked": true,
+			"num": 0,
+			"color": Color("#AB47BC"),
+		},
+	]
+	if not is_instance_valid(_explore_world):
+		return pts
+
+	for n_entry in _explore_world.npcs:
+		var nid: String = str(n_entry["id"])
+		var np: Vector3 = n_entry["pos"] as Vector3
+		var num_v: int = int(n_entry["num"])
+		var to_center := Vector2(-np.x, -np.z)
+		var dir_in := to_center.normalized() if to_center.length() > 0.1 else Vector2(0.0, 1.0)
+		var land_xz := Vector2(np.x, np.z) + dir_in * 4.0
+		var face_yaw: float = atan2(np.x - land_xz.x, np.z - land_xz.y)
+		pts.append({
+			"id": "hub-%s" % nid,
+			"kind": "npc",
+			"label": "%s (%d)" % [str(n_entry["name"]), num_v],
+			"subtitle": str(n_entry.get("biome", "Hub Friend")),
+			"canvas_pos": land_xz,
+			"yaw": face_yaw,
+			"unlocked": true,
+			"done": bool(_explore_befriended.get(nid, false)),
+			"num": num_v,
+			"color": n_entry.get("color", Color("#FACC15")),
+		})
+
+	for rm in _explore_world.realms:
+		var rid: String = str(rm["id"])
+		var npc_id: String = str(rm["npc_id"])
+		var num_v: int = int(rm["number_id"])
+		var is_unl: bool = bool(_explore_unlocked_realms.get(rid, false))
+		var solved_c: int = 0
+		for sh in _explore_world.shrines:
+			if str(sh["realm_id"]) == rid and bool(_explore_completed_shrines.get(str(sh["id"]), false)):
+				solved_c += 1
+		var tp_xz := Vector2(float(rm["teleport_x"]), float(rm["teleport_z"]))
+		var face_yaw: float = atan2(float(rm["center_x"]) - tp_xz.x, float(rm["center_z"]) - tp_xz.y)
+		pts.append({
+			"id": rid,
+			"kind": "realm",
+			"label": str(rm["name"]),
+			"subtitle": str(rm["subtitle"]),
+			"canvas_pos": tp_xz,
+			"yaw": face_yaw,
+			"unlocked": is_unl,
+			"done": is_unl and solved_c >= 3,
+			"solved_count": solved_c,
+			"num": num_v,
+			"color": Color(str(rm["accent_hex"])),
+			"unlock_npc_tp": "hub-%s" % npc_id,
+			"locked_hint": "Help Numberblock %d on Hub Island to unlock %s!" % [num_v, str(rm["name"])],
+		})
+
+	for sh in _explore_world.shrines:
+		var sid: String = str(sh["id"])
+		var rid: String = str(sh["realm_id"])
+		var rm: Dictionary = _explore_world.get_realm_by_id(rid)
+		var is_unl: bool = bool(_explore_unlocked_realms.get(rid, false))
+		var spos: Vector3 = sh["pos"] as Vector3
+		var tpos: Vector3 = sh["teleport_pos"] as Vector3
+		var txz := Vector2(tpos.x, tpos.z)
+		var face_yaw: float = atan2(spos.x - txz.x, spos.z - txz.y)
+		var num_v: int = int(sh["number_id"])
+		pts.append({
+			"id": sid,
+			"kind": "shrine",
+			"realm_id": rid,
+			"label": str(sh["title"]),
+			"subtitle": "%s • %s" % [str(rm.get("name", rid)), str(sh["topic_tag"])],
+			"canvas_pos": txz,
+			"yaw": face_yaw,
+			"unlocked": is_unl,
+			"done": bool(_explore_completed_shrines.get(sid, false)),
+			"num": num_v,
+			"color": Color(str(sh["accent_hex"])),
+			"unlock_npc_tp": "hub-%s" % str(rm.get("npc_id", "npc-one")),
+			"locked_hint": "Unlock %s first by helping #%d on Hub!" % [str(rm.get("name", rid)), num_v],
+		})
+	return pts
+
+
+func _on_explore_teleport(target_id: String) -> bool:
+	if _screen != "explore" or not is_instance_valid(_explore_world):
+		return false
+	var target: Dictionary = {}
+	for pt in _build_explore_teleport_points():
+		if str(pt.get("id", "")) == target_id:
+			target = pt
+			break
+	if target.is_empty():
+		return false
+	if not bool(target.get("unlocked", false)):
+		_explore_pad_feedback = str(target.get("locked_hint", "Locked! Help that Numberblock first!"))
+		_audio.play_sfx("error")
+		_push_explore_hud()
+		return false
+
+	_on_explore_close_puzzle()
+	_on_explore_close_morph_pad()
+	_explore_hopping = false
+	_explore_world_map_open = false
+	_hud.set_explore_world_map_open(false)
+
+	var txz: Vector2 = target["canvas_pos"] as Vector2
+	var tyaw: float = float(target.get("yaw", PI))
+	var gy: float = _explore_world.sample_ground_height(txz.x, txz.y)
+	var dest_p := Vector3(txz.x, gy, txz.y)
+
+	var side_v := Vector3(cos(tyaw), 0.0, -sin(tyaw)).normalized()
+	var kart_dest: Vector3 = _clamp_island_xz(dest_p + side_v * 3.4)
+	kart_dest.y = _explore_world.sample_ground_height(kart_dest.x, kart_dest.z)
+
+	if _explore_on_foot:
+		_explore_actor_pos = dest_p
+		_explore_actor_yaw = tyaw
+		_explore_actor_vy = 0.0
+		if is_instance_valid(_explore_actor):
+			_explore_actor.position = _explore_actor_pos
+			_explore_actor.rotation.y = _explore_actor_yaw
+		_explore_kart_pos = kart_dest
+		_explore_kart_yaw = tyaw
+		_explore_kart_speed = 0.0
+		_explore_kart_vy = 0.0
+		if is_instance_valid(_explore_kart):
+			_explore_kart.position = _explore_kart_pos
+			_explore_kart.rotation.y = _explore_kart_yaw
+	else:
+		_explore_kart_pos = dest_p
+		_explore_kart_yaw = tyaw
+		_explore_kart_speed = 0.0
+		_explore_kart_vy = 0.0
+		if is_instance_valid(_explore_kart):
+			_explore_kart.position = _explore_kart_pos
+			_explore_kart.rotation.y = _explore_kart_yaw
+
+	_explore_cam_yaw = tyaw
+	_cam1_look_init = false
+	_explore_pad_feedback = ""
+	_audio.play_sfx("ability")
+	_hud.show_explore_toast("Teleported to %s!" % str(target.get("label", "Destination")), str(target.get("subtitle", "")), Color("#38BDF8"))
+	_update_explore_proximity(_get_explore_focus_pos())
+	_push_explore_hud()
+	return true

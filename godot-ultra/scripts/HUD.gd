@@ -38,6 +38,8 @@ signal explore_reshape_requested(cols: int, rows: int)
 signal explore_speak_prompt_requested()
 signal explore_count_along_requested()
 signal explore_team_combine_requested()
+signal explore_world_map_toggled(open: bool)
+signal explore_teleport_requested(target_id: String)
 signal reset_island_progress_requested()
 
 
@@ -106,6 +108,7 @@ class MinimapWidget:
 
 class ExploreMinimapWidget:
 	extends Control
+	signal minimap_clicked()
 	var player_pos: Vector2 = Vector2.ZERO
 	var heading_rad: float = PI
 	var kart_pos: Vector2 = Vector2(0.0, 56.0)
@@ -117,7 +120,20 @@ class ExploreMinimapWidget:
 	var npc_markers: Array[Dictionary] = []
 	var chest_markers: Array[Dictionary] = []
 	var pad_markers: Array[Dictionary] = []
+	var realm_markers: Array[Dictionary] = []
+	var shrine_markers: Array[Dictionary] = []
 	var player_color: Color = Color("#43A047")
+
+	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_STOP
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+
+	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+				minimap_clicked.emit()
+				accept_event()
 
 	func update_explore_map(data: Dictionary) -> void:
 		player_pos = data.get("player_pos", Vector2.ZERO) as Vector2
@@ -130,38 +146,66 @@ class ExploreMinimapWidget:
 		morph_pos = data.get("morph_pad", Vector2(0.0, 30.0)) as Vector2
 		player_color = data.get("player_color", Color("#43A047")) as Color
 		npc_markers.clear()
-		var raw_npcs: Array = data.get("npcs", [])
-		for n_item in raw_npcs:
+		for n_item in data.get("npcs", []):
 			if n_item is Dictionary:
 				npc_markers.append(n_item as Dictionary)
 		chest_markers.clear()
-		var raw_chests: Array = data.get("chests", [])
-		for c_item in raw_chests:
+		for c_item in data.get("chests", []):
 			if c_item is Dictionary:
 				chest_markers.append(c_item as Dictionary)
 		pad_markers.clear()
-		var raw_pads: Array = data.get("pads", [])
-		for p_item in raw_pads:
+		for p_item in data.get("pads", []):
 			if p_item is Dictionary:
 				pad_markers.append(p_item as Dictionary)
+		realm_markers.clear()
+		for r_item in data.get("realms", []):
+			if r_item is Dictionary:
+				realm_markers.append(r_item as Dictionary)
+		shrine_markers.clear()
+		for s_item in data.get("shrines", []):
+			if s_item is Dictionary:
+				shrine_markers.append(s_item as Dictionary)
 		queue_redraw()
+
+	func _get_extent() -> float:
+		for rm in realm_markers:
+			if bool(rm.get("unlocked", false)):
+				return 206.0
+		return 102.0
 
 	func _to_map(world_xz: Vector2) -> Vector2:
 		var center: Vector2 = size * 0.5
 		var map_r: float = maxf(24.0, minf(size.x, size.y) * 0.46)
-		var scale_f: float = map_r / 102.0
+		var scale_f: float = map_r / _get_extent()
 		return center + world_xz * scale_f
 
 	func _draw() -> void:
 		var center: Vector2 = size * 0.5
 		var map_r: float = maxf(24.0, minf(size.x, size.y) * 0.46)
-		var scale_f: float = map_r / 102.0
+		var extent: float = _get_extent()
+		var scale_f: float = map_r / extent
 
 		# Ocean backdrop
-		draw_circle(center, map_r, Color("#38BDF8"))
-		# Golden beach ring
+		draw_circle(center, map_r, Color("#0F2847"))
+
+		# Unlocked Bridges & Satellite Realms
+		for rm in realm_markers:
+			if not bool(rm.get("unlocked", false)):
+				continue
+			var ang: float = float(rm.get("angle_rad", 0.0))
+			var dir2 := Vector2(sin(ang), cos(ang))
+			var b0: Vector2 = _to_map(dir2 * float(rm.get("bridge_start_r", 85.0)))
+			var b1: Vector2 = _to_map(dir2 * float(rm.get("bridge_end_r", 131.0)))
+			var rcol: Color = rm.get("color", Color("#FACC15")) as Color
+			draw_line(b0, b1, Color.WHITE, 4.5, true)
+			draw_line(b0, b1, rcol, 2.5, true)
+			var rp: Vector2 = _to_map(rm.get("pos", Vector2.ZERO) as Vector2)
+			var sr: float = float(rm.get("radius", 35.0)) * scale_f
+			draw_circle(rp, sr + 1.5, Color("#FDE68A"))
+			draw_circle(rp, sr, rm.get("ground_color", Color("#66BB6A")) as Color)
+
+		# Hub Golden beach ring & lush grass
 		draw_circle(center, 94.0 * scale_f, Color("#FDE68A"))
-		# Lush island grass
 		draw_circle(center, 86.0 * scale_f, Color("#4ADE80"))
 		# Sparkle Brook stream
 		var brook_pts := PackedVector2Array([
@@ -169,30 +213,38 @@ class ExploreMinimapWidget:
 			_to_map(Vector2(0.0, -25.0)), _to_map(Vector2(26.0, 0.0)),
 			_to_map(Vector2(49.0, 23.0)), _to_map(Vector2(90.0, 28.0)),
 		])
-		draw_polyline(brook_pts, Color("#0EA5E9"), 3.2, true)
+		draw_polyline(brook_pts, Color("#0EA5E9"), 2.4 if extent > 120.0 else 3.2, true)
 		# Crosspaths
 		var road_col := Color("#E2E8F0")
-		draw_line(_to_map(Vector2(0.0, -75.0)), _to_map(Vector2(0.0, 68.0)), road_col, 4.0, true)
-		draw_line(_to_map(Vector2(-64.0, 0.0)), _to_map(Vector2(64.0, 0.0)), road_col, 4.0, true)
+		draw_line(_to_map(Vector2(0.0, -75.0)), _to_map(Vector2(0.0, 68.0)), road_col, 2.5 if extent > 120.0 else 4.0, true)
+		draw_line(_to_map(Vector2(-64.0, 0.0)), _to_map(Vector2(64.0, 0.0)), road_col, 2.5 if extent > 120.0 else 4.0, true)
 		# Ring road
-		draw_arc(center, 54.0 * scale_f, 0.0, TAU, 48, road_col, 5.5, true)
-		draw_arc(center, 54.0 * scale_f, 0.0, TAU, 48, Color("#94A3B8"), 1.5, true)
+		draw_arc(center, 54.0 * scale_f, 0.0, TAU, 48, road_col, 3.0 if extent > 120.0 else 5.5, true)
 
 		# Fountain & Morph Pad
 		var fp: Vector2 = _to_map(fountain_pos)
-		draw_circle(fp, 5.5, Color("#0284C7"))
-		draw_circle(fp, 3.2, Color("#FACC15"))
+		draw_circle(fp, 4.2, Color("#0284C7"))
+		draw_circle(fp, 2.4, Color("#FACC15"))
 		var mp: Vector2 = _to_map(morph_pos)
-		draw_circle(mp, 5.5, Color("#A855F7"))
-		draw_circle(mp, 3.0, Color("#FDE047"))
+		draw_circle(mp, 4.2, Color("#A855F7"))
+		draw_circle(mp, 2.2, Color("#FDE047"))
 
-		# Weight Pads (Rotated Diamonds)
+		# Shrines (unlocked)
+		for sm in shrine_markers:
+			if not bool(sm.get("unlocked", false)):
+				continue
+			var sp: Vector2 = _to_map(sm.get("pos", Vector2.ZERO) as Vector2)
+			var sdone: bool = bool(sm.get("done", false))
+			draw_circle(sp, 4.0, Color("#0F172A"))
+			draw_circle(sp, 2.8, Color("#10B981") if sdone else Color("#FACC15"))
+
+		# Weight Pads
 		for pm in pad_markers:
 			var wp: Vector2 = _to_map(pm.get("pos", Vector2.ZERO) as Vector2)
 			var done: bool = bool(pm.get("done", false))
 			var pcol: Color = Color("#10B981") if done else (pm.get("color", Color("#06B6D4")) as Color)
-			var ro: float = 6.0
-			var ri: float = 4.0
+			var ro: float = 4.6
+			var ri: float = 3.0
 			draw_colored_polygon(PackedVector2Array([
 				wp + Vector2(0.0, -ro), wp + Vector2(ro, 0.0),
 				wp + Vector2(0.0, ro), wp + Vector2(-ro, 0.0),
@@ -207,44 +259,226 @@ class ExploreMinimapWidget:
 			var cp: Vector2 = _to_map(cm.get("pos", Vector2.ZERO) as Vector2)
 			var done: bool = bool(cm.get("done", false))
 			var col: Color = Color("#10B981") if done else Color("#F59E0B")
-			draw_rect(Rect2(cp - Vector2(3.5, 3.5), Vector2(7.0, 7.0)), Color("#0F172A"))
-			draw_rect(Rect2(cp - Vector2(2.5, 2.5), Vector2(5.0, 5.0)), col)
+			draw_rect(Rect2(cp - Vector2(3.0, 3.0), Vector2(6.0, 6.0)), Color("#0F172A"))
+			draw_rect(Rect2(cp - Vector2(2.0, 2.0), Vector2(4.0, 4.0)), col)
 
 		# NPCs
 		for nm in npc_markers:
 			var np: Vector2 = _to_map(nm.get("pos", Vector2.ZERO) as Vector2)
 			var done: bool = bool(nm.get("done", false))
 			var col: Color = nm.get("color", Color("#FFFFFF")) as Color
-			draw_circle(np, 5.8, Color("#10B981") if done else Color("#FACC15"))
-			draw_circle(np, 4.0, col)
+			draw_circle(np, 4.8, Color("#10B981") if done else Color("#FACC15"))
+			draw_circle(np, 3.3, col)
 
 		# Parked Kart icon
 		var kp: Vector2 = _to_map(kart_pos)
-		draw_rect(Rect2(kp - Vector2(5.0, 3.5), Vector2(10.0, 7.0)), Color("#0F172A"))
-		draw_rect(Rect2(kp - Vector2(3.8, 2.3), Vector2(7.6, 4.6)), Color("#38BDF8"))
+		draw_rect(Rect2(kp - Vector2(4.5, 3.0), Vector2(9.0, 6.0)), Color("#0F172A"))
+		draw_rect(Rect2(kp - Vector2(3.3, 2.0), Vector2(6.6, 4.0)), Color("#38BDF8"))
 
 		# P2 Co-Op Dot
 		if has_p2:
 			var p2p: Vector2 = _to_map(p2_pos)
-			draw_circle(p2p, 6.2, Color("#0F172A"))
-			draw_circle(p2p, 4.2, p2_color)
+			draw_circle(p2p, 5.5, Color("#0F172A"))
+			draw_circle(p2p, 3.6, p2_color)
 
 		# Rotated Player Pointer
 		var pp: Vector2 = _to_map(player_pos)
 		var dir2 := Vector2(sin(heading_rad), cos(heading_rad)).normalized()
 		var perp := Vector2(-dir2.y, dir2.x)
 		var tri_out := PackedVector2Array([
-			pp + dir2 * 9.0,
-			pp - dir2 * 6.0 + perp * 6.5,
-			pp - dir2 * 6.0 - perp * 6.5,
+			pp + dir2 * 8.5,
+			pp - dir2 * 5.5 + perp * 6.0,
+			pp - dir2 * 5.5 - perp * 6.0,
 		])
 		var tri_in := PackedVector2Array([
-			pp + dir2 * 6.8,
-			pp - dir2 * 4.2 + perp * 4.4,
-			pp - dir2 * 4.2 - perp * 4.4,
+			pp + dir2 * 6.5,
+			pp - dir2 * 4.0 + perp * 4.0,
+			pp - dir2 * 4.0 - perp * 4.0,
 		])
 		draw_colored_polygon(tri_out, Color("#0F172A"))
 		draw_colored_polygon(tri_in, player_color)
+
+
+class ExploreWorldMapCanvas:
+	extends Control
+	signal point_selected(target_id: String)
+	signal point_activated(target_id: String)
+
+	var player_pos: Vector2 = Vector2.ZERO
+	var heading_rad: float = PI
+	var kart_pos: Vector2 = Vector2(0.0, 56.0)
+	var p2_pos: Vector2 = Vector2.ZERO
+	var has_p2: bool = false
+	var p2_color: Color = Color("#29B6F6")
+	var player_color: Color = Color("#43A047")
+	var realm_markers: Array[Dictionary] = []
+	var teleport_points: Array = []
+	var selected_id: String = ""
+	var _hit_targets: Array[Dictionary] = []
+
+	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_STOP
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+
+	func update_world_map(data: Dictionary) -> void:
+		player_pos = data.get("player_pos", Vector2.ZERO) as Vector2
+		heading_rad = float(data.get("heading_rad", PI))
+		kart_pos = data.get("kart_pos", Vector2(0.0, 56.0)) as Vector2
+		p2_pos = data.get("p2_pos", Vector2.ZERO) as Vector2
+		has_p2 = bool(data.get("has_p2", false))
+		p2_color = data.get("p2_color", Color("#29B6F6")) as Color
+		player_color = data.get("player_color", Color("#43A047")) as Color
+		selected_id = str(data.get("selected_id", ""))
+		realm_markers.clear()
+		for r_item in data.get("realms", []):
+			if r_item is Dictionary:
+				realm_markers.append(r_item as Dictionary)
+		teleport_points = (data.get("teleport_points", []) as Array).duplicate()
+		queue_redraw()
+
+	func _to_canvas(world_xz: Vector2) -> Vector2:
+		var side: float = maxf(80.0, minf(size.x, size.y))
+		var scale_f: float = (side - 44.0) / 424.0
+		return size * 0.5 + world_xz * scale_f
+
+	func _get_scale_f() -> float:
+		var side: float = maxf(80.0, minf(size.x, size.y))
+		return (side - 44.0) / 424.0
+
+	func _draw_centered_str(pos: Vector2, txt: String, fsz: int, col: Color) -> void:
+		var font: Font = ThemeDB.fallback_font
+		if font == null:
+			return
+		var tsz: Vector2 = font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz)
+		draw_string(font, Vector2(pos.x - tsz.x * 0.5, pos.y + tsz.y * 0.34), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, col)
+
+	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+				var best_id: String = ""
+				var best_d: float = INF
+				for ht_v in _hit_targets:
+					var ht: Dictionary = ht_v
+					var hp: Vector2 = ht["pos"] as Vector2
+					var hr: float = float(ht["r"])
+					var d: float = mb.position.distance_to(hp)
+					if d <= hr + 8.0 and d < best_d:
+						best_d = d
+						best_id = str(ht["id"])
+				if not best_id.is_empty():
+					if mb.double_click:
+						point_activated.emit(best_id)
+					else:
+						point_selected.emit(best_id)
+				accept_event()
+
+	func _draw() -> void:
+		_hit_targets.clear()
+		var center: Vector2 = size * 0.5
+		var scale_f: float = _get_scale_f()
+
+		draw_rect(Rect2(Vector2.ZERO, size), Color("#0C2344"))
+		draw_arc(center, 160.0 * scale_f, 0.0, TAU, 72, Color(0.73, 0.90, 0.99, 0.2), 1.5, true)
+		_draw_centered_str(Vector2(center.x, 12.0), "N", 12, Color("#93C5FD"))
+		_draw_centered_str(Vector2(center.x, size.y - 12.0), "S", 12, Color("#93C5FD"))
+		_draw_centered_str(Vector2(14.0, center.y), "W", 12, Color("#93C5FD"))
+		_draw_centered_str(Vector2(size.x - 14.0, center.y), "E", 12, Color("#93C5FD"))
+
+		# Bridges
+		for rm in realm_markers:
+			var ang: float = float(rm.get("angle_rad", 0.0))
+			var dir2 := Vector2(sin(ang), cos(ang))
+			var b0: Vector2 = _to_canvas(dir2 * float(rm.get("bridge_start_r", 85.0)))
+			var b1: Vector2 = _to_canvas(dir2 * float(rm.get("bridge_end_r", 131.0)))
+			if bool(rm.get("unlocked", false)):
+				var acol: Color = rm.get("color", Color("#FACC15")) as Color
+				draw_line(b0, b1, Color.WHITE, 9.0, true)
+				draw_line(b0, b1, acol, 5.5, true)
+			else:
+				draw_dashed_line(b0, b1, Color(0.58, 0.64, 0.72, 0.45), 3.0, 6.0)
+
+		# Hub Island
+		var hub_r: float = 96.0 * scale_f
+		draw_circle(center, hub_r + 4.0, Color("#FDE68A"))
+		draw_circle(center, hub_r, Color("#4ADE80"))
+		draw_arc(center, hub_r, 0.0, TAU, 48, Color.WHITE, 2.0, true)
+		draw_arc(center, 54.0 * scale_f, 0.0, TAU, 48, Color(0.95, 0.97, 0.99, 0.7), 4.5, true)
+
+		# Satellite Islands
+		for rm in realm_markers:
+			var rid: String = str(rm.get("id", ""))
+			var unl: bool = bool(rm.get("unlocked", false))
+			var rp: Vector2 = _to_canvas(rm.get("pos", Vector2.ZERO) as Vector2)
+			var sr: float = float(rm.get("radius", 35.0)) * scale_f
+			var is_sel: bool = (rid == selected_id)
+			if unl:
+				draw_circle(rp, sr + 3.0, Color("#F59E0B") if is_sel else Color("#FDE68A"))
+				draw_circle(rp, sr, rm.get("ground_color", Color("#66BB6A")) as Color)
+				draw_arc(rp, sr, 0.0, TAU, 36, Color("#F59E0B") if is_sel else Color.WHITE, 3.0 if is_sel else 2.0, true)
+			else:
+				draw_circle(rp, sr, Color(0.12, 0.23, 0.37, 0.78))
+				draw_arc(rp, sr, 0.0, TAU, 32, Color("#F59E0B") if is_sel else Color(0.58, 0.64, 0.72, 0.65), 3.0 if is_sel else 1.8, true)
+			var acol: Color = rm.get("color", Color("#38BDF8")) as Color
+			draw_circle(rp, 13.0, Color("#334155") if not unl else acol)
+			draw_arc(rp, 13.0, 0.0, TAU, 24, Color.WHITE, 1.8, true)
+			var num_txt: String = str(int(rm.get("num", 1))) if unl else ("#%d" % int(rm.get("num", 1)))
+			_draw_centered_str(rp, num_txt, 11, Color("#CBD5E1") if not unl else Color.WHITE)
+			_draw_centered_str(rp + Vector2(0.0, sr + 10.0), str(rm.get("name", "")), 9, Color.WHITE if unl else Color("#94A3B8"))
+			_hit_targets.append({"id": rid, "pos": rp, "r": maxf(20.0, sr * 0.8)})
+
+		# Teleport Points (Hub, NPCs, Unlocked Shrines)
+		for pt_v in teleport_points:
+			var pt: Dictionary = pt_v as Dictionary
+			var kind: String = str(pt.get("kind", ""))
+			if kind == "realm":
+				continue
+			if kind == "shrine" and not bool(pt.get("unlocked", false)):
+				continue
+			var pt_id: String = str(pt.get("id", ""))
+			var p2: Vector2 = _to_canvas(pt.get("canvas_pos", Vector2.ZERO) as Vector2)
+			var is_sel: bool = (pt_id == selected_id)
+			var pr: float = 7.5 if kind == "shrine" else (9.5 if kind == "npc" else 8.0)
+			if is_sel:
+				draw_circle(p2, pr + 4.0, Color("#F59E0B"))
+			if kind == "shrine":
+				var sdone: bool = bool(pt.get("done", false))
+				draw_circle(p2, pr, Color("#10B981") if sdone else Color("#FACC15"))
+				draw_arc(p2, pr, 0.0, TAU, 20, Color("#0F172A"), 1.5, true)
+				_draw_centered_str(p2, "✓" if sdone else "★", 9, Color("#0F172A"))
+			elif kind == "npc":
+				var ncol: Color = pt.get("color", Color("#FACC15")) as Color
+				draw_circle(p2, pr, ncol)
+				draw_arc(p2, pr, 0.0, TAU, 20, Color("#10B981") if bool(pt.get("done", false)) else Color.WHITE, 2.2, true)
+				_draw_centered_str(p2, str(int(pt.get("num", 1))), 10, Color("#0F172A") if ncol.get_luminance() > 0.65 else Color.WHITE)
+			else:
+				draw_circle(p2, pr, Color("#29B6F6"))
+				draw_arc(p2, pr, 0.0, TAU, 20, Color.WHITE, 1.8, true)
+			_hit_targets.append({"id": pt_id, "pos": p2, "r": pr + 5.0})
+
+		# Parked Kart & P2
+		var kp: Vector2 = _to_canvas(kart_pos)
+		draw_rect(Rect2(kp - Vector2(6.0, 4.0), Vector2(12.0, 8.0)), Color("#0F172A"))
+		draw_rect(Rect2(kp - Vector2(4.5, 2.6), Vector2(9.0, 5.2)), Color("#38BDF8"))
+		if has_p2:
+			var p2p: Vector2 = _to_canvas(p2_pos)
+			draw_circle(p2p, 6.5, Color("#0F172A"))
+			draw_circle(p2p, 4.5, p2_color)
+
+		# Live Player Arrow & "YOU" Label
+		var pp: Vector2 = _to_canvas(player_pos)
+		draw_circle(pp, 13.5, Color(0.98, 0.80, 0.15, 0.36))
+		var dir2 := Vector2(sin(heading_rad), cos(heading_rad)).normalized()
+		var perp := Vector2(-dir2.y, dir2.x)
+		draw_colored_polygon(PackedVector2Array([
+			pp + dir2 * 10.5, pp - dir2 * 7.0 + perp * 7.5, pp - dir2 * 7.0 - perp * 7.5,
+		]), Color.WHITE)
+		draw_colored_polygon(PackedVector2Array([
+			pp + dir2 * 8.5, pp - dir2 * 5.2 + perp * 5.2, pp - dir2 * 5.2 - perp * 5.2,
+		]), player_color)
+		draw_rect(Rect2(pp + Vector2(-15.0, -24.0), Vector2(30.0, 12.0)), Color("#0F172A"))
+		_draw_centered_str(pp + Vector2(0.0, -18.0), "YOU", 9, Color("#FACC15"))
+
 
 
 var selected_mode: String = "rally-math"
@@ -380,6 +614,17 @@ var _exp_puz_current_data: Dictionary = {}
 var _explore_morph_modal: Control
 var _exp_morph_btns: Dictionary = {}
 var _exp_morph_focus_id: int = 4
+
+var _explore_world_map_modal: Control
+var _exp_wm_sub_lbl: Label
+var _exp_wm_canvas: ExploreWorldMapCanvas
+var _exp_wm_detail_title: Label
+var _exp_wm_detail_sub: Label
+var _exp_wm_go_btn: Button
+var _exp_wm_list_vb: VBoxContainer
+var _exp_wm_selected_id: String = ""
+var _exp_wm_last_sig: String = ""
+var _exp_wm_item_btns: Dictionary = {}
 
 # Stickers modal ref
 var _stickers_grid: GridContainer
@@ -592,6 +837,8 @@ func show_screen(screen_name: String) -> void:
 		_explore_puzzle_modal.visible = false
 	if is_instance_valid(_explore_morph_modal):
 		_explore_morph_modal.visible = false
+	if is_instance_valid(_explore_world_map_modal):
+		_explore_world_map_modal.visible = false
 	if screen_name != "countdown":
 		_countdown_card.visible = false
 	if not (screen_name in ["playing", "explore", "countdown", "pitstop"]) and is_instance_valid(_drama_banner):
@@ -3678,6 +3925,11 @@ func _build_explore_hud() -> void:
 
 	_populate_edu_pills(edu_hb, _exp_hud_edu_btns, ["2–4", "4–6", "6–8"], 52, 34)
 
+	var exp_map_b := _make_white_pill_button("🗺", 18, Vector2(46, 46))
+	exp_map_b.tooltip_text = "World Map & Fast Travel [Tab]"
+	exp_map_b.pressed.connect(func() -> void: explore_world_map_toggled.emit(true))
+	tr_top_hb.add_child(exp_map_b)
+
 	var exp_home_b := _make_white_pill_button("🏠", 19, Vector2(46, 46))
 	exp_home_b.pressed.connect(func() -> void: quit_to_title_pressed.emit())
 	tr_top_hb.add_child(exp_home_b)
@@ -3697,7 +3949,7 @@ func _build_explore_hud() -> void:
 	mm_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tr_vb.add_child(mm_wrap)
 	_exp_tr_hide_nodes.clear()
-	_exp_tr_hide_nodes.append_array([edu_pill_box, exp_home_b, exp_pause_b, mm_wrap])
+	_exp_tr_hide_nodes.append_array([edu_pill_box, exp_map_b, exp_home_b, exp_pause_b, mm_wrap])
 
 	var mm_card := PanelContainer.new()
 	mm_card.add_theme_stylebox_override("panel", _make_white_card_style(Color("#E2E8F0"), 22, 2, 5))
@@ -3709,6 +3961,8 @@ func _build_explore_hud() -> void:
 
 	_explore_minimap = ExploreMinimapWidget.new()
 	_explore_minimap.custom_minimum_size = Vector2(164, 164)
+	_explore_minimap.tooltip_text = "Click to open Overhead World Map & Teleport [Tab]"
+	_explore_minimap.minimap_clicked.connect(func() -> void: explore_world_map_toggled.emit(true))
 	mm_vb.add_child(_explore_minimap)
 
 	_exp_dist_lbl = Label.new()
@@ -3718,6 +3972,17 @@ func _build_explore_hud() -> void:
 	_exp_dist_lbl.add_theme_font_size_override("font_size", 12)
 	_exp_dist_lbl.add_theme_color_override("font_color", Color("#0369A1"))
 	mm_vb.add_child(_exp_dist_lbl)
+
+	var mm_map_btn := Button.new()
+	mm_map_btn.text = "🗺️ Map [Tab]"
+	mm_map_btn.custom_minimum_size = Vector2(140, 28)
+	mm_map_btn.focus_mode = Control.FOCUS_NONE
+	mm_map_btn.add_theme_font_override("font", _font_body_bold)
+	mm_map_btn.add_theme_font_size_override("font_size", 12)
+	mm_map_btn.add_theme_color_override("font_color", Color("#FFFFFF"))
+	mm_map_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#0284C7"), Color("#FFFFFF"), 10, 2, 2))
+	mm_map_btn.pressed.connect(func() -> void: explore_world_map_toggled.emit(true))
+	mm_vb.add_child(mm_map_btn)
 
 	# --- TOP-CENTER: Quest Solved / Level-Up Toast Banner ---
 	_exp_toast_center = CenterContainer.new()
@@ -3864,7 +4129,7 @@ func _build_explore_hud() -> void:
 	hint_wrap.add_child(hint_pill)
 
 	_exp_controls_hint_lbl = Label.new()
-	_exp_controls_hint_lbl.text = "WASD Move  •  SPACE Hop  •  E Talk  •  F Kart  •  X Split  •  V Reshape  •  C Summon"
+	_exp_controls_hint_lbl.text = "WASD Move  •  SPACE Hop  •  E Talk  •  F Kart  •  X Split  •  V Reshape  •  C Summon  •  TAB Map"
 	_exp_controls_hint_lbl.add_theme_font_override("font", _font_body_bold)
 	_exp_controls_hint_lbl.add_theme_font_size_override("font_size", 12)
 	_exp_controls_hint_lbl.add_theme_color_override("font_color", Color("#334155"))
@@ -3872,6 +4137,7 @@ func _build_explore_hud() -> void:
 
 	_build_explore_puzzle_modal()
 	_build_explore_morph_modal()
+	_build_explore_world_map_modal()
 
 
 func _make_explore_stat_chip(parent_hb: HBoxContainer, txt: String, bg: Color, fg: Color) -> Label:
@@ -4220,7 +4486,7 @@ func update_explore_hud(data: Dictionary) -> void:
 		_exp_prompt_btn.text = prompt_lbl
 
 	if is_instance_valid(_exp_bot_action_bar):
-		_exp_bot_action_bar.visible = not _explore_puzzle_modal.visible and not is_explore_morph_blocking()
+		_exp_bot_action_bar.visible = not _explore_puzzle_modal.visible and not is_explore_morph_blocking() and not is_explore_world_map_open()
 
 	var edu_lvl: String = str(data.get("education_level", "builder-4-6"))
 	_sync_edu_pill_group(_exp_hud_edu_btns, edu_lvl)
@@ -4231,6 +4497,355 @@ func update_explore_hud(data: Dictionary) -> void:
 		var map_data: Dictionary = data.get("map", {}) as Dictionary
 		map_data["player_color"] = p_col
 		_explore_minimap.update_explore_map(map_data)
+
+	var want_map: bool = bool(data.get("world_map_open", false))
+	if is_instance_valid(_explore_world_map_modal):
+		_explore_world_map_modal.visible = want_map
+		if want_map:
+			update_explore_world_map(data)
+
+
+func is_explore_world_map_open() -> bool:
+	return is_instance_valid(_explore_world_map_modal) and _explore_world_map_modal.visible
+
+
+func set_explore_world_map_open(open_flag: bool) -> void:
+	if is_instance_valid(_explore_world_map_modal):
+		_explore_world_map_modal.visible = open_flag
+
+
+func update_explore_world_map(data: Dictionary) -> void:
+	if not is_instance_valid(_explore_world_map_modal):
+		return
+	var unlocked_d: Dictionary = data.get("unlocked_realms", {}) as Dictionary
+	var completed_sh: Dictionary = data.get("completed_shrines", {}) as Dictionary
+	if is_instance_valid(_exp_wm_sub_lbl):
+		_exp_wm_sub_lbl.text = "%d/8 Realms Unlocked • %d/24 Shrines Solved" % [
+			unlocked_d.size(),
+			completed_sh.size(),
+		]
+	var points: Array = data.get("teleport_points", [])
+	if _exp_wm_selected_id.is_empty() and points.size() > 0:
+		for pt_v in points:
+			var pt: Dictionary = pt_v as Dictionary
+			if str(pt.get("kind", "")) == "realm" and bool(pt.get("unlocked", false)):
+				_exp_wm_selected_id = str(pt.get("id", ""))
+				break
+		if _exp_wm_selected_id.is_empty():
+			_exp_wm_selected_id = str((points[0] as Dictionary).get("id", ""))
+
+	var sig_parts := PackedStringArray()
+	for pt_v in points:
+		var pt: Dictionary = pt_v as Dictionary
+		sig_parts.append("%s:%d:%d:%d" % [
+			str(pt.get("id", "")),
+			1 if bool(pt.get("unlocked", false)) else 0,
+			1 if bool(pt.get("done", false)) else 0,
+			int(pt.get("solved_count", 0)),
+		])
+	var sig: String = "|".join(sig_parts)
+	if sig != _exp_wm_last_sig:
+		_exp_wm_last_sig = sig
+		_rebuild_explore_world_map_list(points)
+
+	for bid in _exp_wm_item_btns.keys():
+		var b: Button = _exp_wm_item_btns[bid] as Button
+		if is_instance_valid(b):
+			var is_sel: bool = (str(bid) == _exp_wm_selected_id)
+			b.modulate = Color(1.06, 1.03, 0.88, 1.0) if is_sel else Color.WHITE
+
+	_sync_explore_world_map_footer(points)
+	if is_instance_valid(_exp_wm_canvas):
+		var map_data: Dictionary = (data.get("map", {}) as Dictionary).duplicate()
+		var pid: int = int(data.get("player_id", 4))
+		var spec: Dictionary = _get_spec_safe(pid)
+		map_data["player_color"] = _to_color(spec.get("primary_color", Color("#43A047")))
+		map_data["teleport_points"] = points
+		map_data["selected_id"] = _exp_wm_selected_id
+		_exp_wm_canvas.update_world_map(map_data)
+
+
+func _rebuild_explore_world_map_list(points: Array) -> void:
+	if not is_instance_valid(_exp_wm_list_vb):
+		return
+	for c in _exp_wm_list_vb.get_children():
+		c.queue_free()
+	_exp_wm_item_btns.clear()
+
+	var hub_hdr := Label.new()
+	hub_hdr.text = "HUB ISLAND & FRIENDS"
+	hub_hdr.add_theme_font_override("font", _font_display)
+	hub_hdr.add_theme_font_size_override("font_size", 13)
+	hub_hdr.add_theme_color_override("font_color", Color("#475569"))
+	_exp_wm_list_vb.add_child(hub_hdr)
+
+	var hub_grid := GridContainer.new()
+	hub_grid.columns = 2
+	hub_grid.add_theme_constant_override("h_separation", 6)
+	hub_grid.add_theme_constant_override("v_separation", 6)
+	_exp_wm_list_vb.add_child(hub_grid)
+
+	for pt_v in points:
+		var pt: Dictionary = pt_v as Dictionary
+		var kind: String = str(pt.get("kind", ""))
+		if kind != "hub" and kind != "npc":
+			continue
+		var pid_str: String = str(pt.get("id", ""))
+		var b := Button.new()
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.custom_minimum_size = Vector2(120, 40)
+		b.focus_mode = Control.FOCUS_NONE
+		var check_str: String = " ✓" if bool(pt.get("done", false)) else ""
+		b.text = "%s%s" % [str(pt.get("label", "")), check_str]
+		b.add_theme_font_override("font", _font_body_bold)
+		b.add_theme_font_size_override("font_size", 12)
+		b.add_theme_color_override("font_color", Color("#0F172A"))
+		b.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#EFF6FF"), Color("#93C5FD"), 12, 2, 2))
+		b.pressed.connect(func() -> void:
+			_exp_wm_selected_id = pid_str
+			explore_teleport_requested.emit(pid_str)
+		)
+		hub_grid.add_child(b)
+		_exp_wm_item_btns[pid_str] = b
+
+	var realm_hdr := Label.new()
+	realm_hdr.text = "NUMBERBLOCK ARCHIPELAGO (8 REALMS)"
+	realm_hdr.add_theme_font_override("font", _font_display)
+	realm_hdr.add_theme_font_size_override("font_size", 13)
+	realm_hdr.add_theme_color_override("font_color", Color("#475569"))
+	_exp_wm_list_vb.add_child(realm_hdr)
+
+	for pt_v in points:
+		var pt: Dictionary = pt_v as Dictionary
+		if str(pt.get("kind", "")) != "realm":
+			continue
+		var rid_str: String = str(pt.get("id", ""))
+		var unl: bool = bool(pt.get("unlocked", false))
+		var num_v: int = int(pt.get("num", 1))
+		var rb := Button.new()
+		rb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		rb.custom_minimum_size = Vector2(220, 44)
+		rb.focus_mode = Control.FOCUS_NONE
+		if unl:
+			rb.text = "#%d %s (%d/3 ★)" % [num_v, str(pt.get("label", "")), int(pt.get("solved_count", 0))]
+			rb.add_theme_color_override("font_color", Color("#0F172A"))
+			rb.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#ECFDF5"), Color("#34D399"), 12, 2, 2))
+		else:
+			rb.text = "🔒 #%d %s (Help #%d)" % [num_v, str(pt.get("label", "")), num_v]
+			rb.add_theme_color_override("font_color", Color("#64748B"))
+			rb.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#F1F5F9"), Color("#CBD5E1"), 12, 2, 1))
+		rb.add_theme_font_override("font", _font_body_bold)
+		rb.add_theme_font_size_override("font_size", 12)
+		rb.pressed.connect(func() -> void:
+			_exp_wm_selected_id = rid_str
+			if unl:
+				explore_teleport_requested.emit(rid_str)
+			else:
+				_sync_explore_world_map_footer(points)
+		)
+		_exp_wm_list_vb.add_child(rb)
+		_exp_wm_item_btns[rid_str] = rb
+
+		if unl:
+			var sh_hb := HBoxContainer.new()
+			sh_hb.add_theme_constant_override("separation", 4)
+			for sh_v in points:
+				var spt: Dictionary = sh_v as Dictionary
+				if str(spt.get("kind", "")) != "shrine" or str(spt.get("realm_id", "")) != rid_str:
+					continue
+				var sid_str: String = str(spt.get("id", ""))
+				var sdone: bool = bool(spt.get("done", false))
+				var sb := Button.new()
+				sb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				sb.custom_minimum_size = Vector2(68, 32)
+				sb.focus_mode = Control.FOCUS_NONE
+				sb.text = "%s %s" % ["✓" if sdone else "★", str(spt.get("label", "")).replace(" Shrine", "")]
+				sb.add_theme_font_override("font", _font_body_bold)
+				sb.add_theme_font_size_override("font_size", 11)
+				sb.add_theme_color_override("font_color", Color("#166534") if sdone else Color("#4C1D95"))
+				sb.add_theme_stylebox_override(
+					"normal",
+					_make_toy_tile_style(Color("#DCFCE7") if sdone else Color("#F5F3FF"), Color("#86EFAC") if sdone else Color("#C4B5FD"), 10, 2, 1)
+				)
+				sb.pressed.connect(func() -> void:
+					_exp_wm_selected_id = sid_str
+					explore_teleport_requested.emit(sid_str)
+				)
+				sh_hb.add_child(sb)
+				_exp_wm_item_btns[sid_str] = sb
+			_exp_wm_list_vb.add_child(sh_hb)
+
+
+func _sync_explore_world_map_footer(points: Array) -> void:
+	if not is_instance_valid(_exp_wm_go_btn):
+		return
+	var found: Dictionary = {}
+	for pt_v in points:
+		var pt: Dictionary = pt_v as Dictionary
+		if str(pt.get("id", "")) == _exp_wm_selected_id:
+			found = pt
+			break
+	if found.is_empty():
+		_exp_wm_detail_title.text = "Select a Destination"
+		_exp_wm_detail_sub.text = "Click any island, friend, or shrine to view or teleport!"
+		_exp_wm_go_btn.disabled = true
+		_exp_wm_go_btn.text = "Select Point"
+		_exp_wm_go_btn.set_meta("target_id", "")
+		return
+	if bool(found.get("unlocked", false)):
+		_exp_wm_detail_title.text = str(found.get("label", ""))
+		_exp_wm_detail_sub.text = str(found.get("subtitle", ""))
+		_exp_wm_go_btn.disabled = false
+		_exp_wm_go_btn.text = "Teleport Here!"
+		_exp_wm_go_btn.set_meta("target_id", str(found.get("id", "")))
+		_exp_wm_go_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#22C55E"), Color("#FFFFFF"), 14, 2, 4))
+	else:
+		_exp_wm_detail_title.text = "🔒 %s" % str(found.get("label", ""))
+		_exp_wm_detail_sub.text = str(found.get("locked_hint", "Help this Numberblock on Hub Island first!"))
+		var npc_tp: String = str(found.get("unlock_npc_tp", "hub-welcome"))
+		_exp_wm_go_btn.disabled = npc_tp.is_empty()
+		_exp_wm_go_btn.text = "Go Help #%d on Hub" % int(found.get("num", 1))
+		_exp_wm_go_btn.set_meta("target_id", npc_tp)
+		_exp_wm_go_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#F59E0B"), Color("#FFFFFF"), 14, 2, 4))
+
+
+func _build_explore_world_map_modal() -> void:
+	_explore_world_map_modal = Control.new()
+	_explore_world_map_modal.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_explore_world_map_modal.mouse_filter = Control.MOUSE_FILTER_STOP
+	_explore_world_map_modal.visible = false
+	_explore_hud.add_child(_explore_world_map_modal)
+
+	var dim := Button.new()
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.focus_mode = Control.FOCUS_NONE
+	dim.flat = true
+	var dim_sb := StyleBoxFlat.new()
+	dim_sb.bg_color = Color(0.04, 0.09, 0.20, 0.72)
+	dim.add_theme_stylebox_override("normal", dim_sb)
+	dim.add_theme_stylebox_override("hover", dim_sb)
+	dim.add_theme_stylebox_override("pressed", dim_sb)
+	dim.pressed.connect(func() -> void: explore_world_map_toggled.emit(false))
+	_explore_world_map_modal.add_child(dim)
+
+	var center_c := CenterContainer.new()
+	center_c.set_anchors_preset(Control.PRESET_FULL_RECT)
+	center_c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_explore_world_map_modal.add_child(center_c)
+
+	var card := PanelContainer.new()
+	card.custom_minimum_size = Vector2(920, 620)
+	card.add_theme_stylebox_override("panel", _make_white_card_style(Color("#38BDF8"), 28, 4, 8))
+	center_c.add_child(card)
+
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 10)
+	card.add_child(_pad_hv(vb, 18, 16))
+
+	var hdr := HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 10)
+	vb.add_child(hdr)
+
+	var title_vb := VBoxContainer.new()
+	title_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title_vb.add_theme_constant_override("separation", 2)
+	hdr.add_child(title_vb)
+
+	var ttl := Label.new()
+	ttl.text = "🗺️ Numberland World Map"
+	ttl.add_theme_font_override("font", _font_display)
+	ttl.add_theme_font_size_override("font_size", 24)
+	ttl.add_theme_color_override("font_color", Color("#0F172A"))
+	title_vb.add_child(ttl)
+
+	_exp_wm_sub_lbl = Label.new()
+	_exp_wm_sub_lbl.text = "0/8 Realms Unlocked • 0/24 Shrines Solved"
+	_exp_wm_sub_lbl.add_theme_font_override("font", _font_body_bold)
+	_exp_wm_sub_lbl.add_theme_font_size_override("font_size", 14)
+	_exp_wm_sub_lbl.add_theme_color_override("font_color", Color("#0284C7"))
+	title_vb.add_child(_exp_wm_sub_lbl)
+
+	var close_b := _make_white_pill_button("✕", 18, Vector2(44, 44))
+	close_b.tooltip_text = "Close Map [Tab / Esc]"
+	close_b.pressed.connect(func() -> void: explore_world_map_toggled.emit(false))
+	hdr.add_child(close_b)
+
+	var body_hb := HBoxContainer.new()
+	body_hb.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body_hb.add_theme_constant_override("separation", 16)
+	vb.add_child(body_hb)
+
+	var left_vb := VBoxContainer.new()
+	left_vb.add_theme_constant_override("separation", 10)
+	body_hb.add_child(left_vb)
+
+	var map_panel := PanelContainer.new()
+	map_panel.add_theme_stylebox_override("panel", _make_white_card_style(Color("#93C5FD"), 20, 3, 4))
+	left_vb.add_child(map_panel)
+
+	_exp_wm_canvas = ExploreWorldMapCanvas.new()
+	_exp_wm_canvas.custom_minimum_size = Vector2(450, 450)
+	_exp_wm_canvas.point_selected.connect(func(pid_str: String) -> void:
+		_exp_wm_selected_id = pid_str
+		_exp_wm_last_sig = ""
+	)
+	_exp_wm_canvas.point_activated.connect(func(pid_str: String) -> void:
+		_exp_wm_selected_id = pid_str
+		explore_teleport_requested.emit(pid_str)
+	)
+	map_panel.add_child(_pad_hv(_exp_wm_canvas, 4, 4))
+
+	var foot_p := PanelContainer.new()
+	foot_p.add_theme_stylebox_override("panel", _make_white_card_style(Color("#DBEAFE"), 16, 2, 2))
+	left_vb.add_child(foot_p)
+
+	var foot_hb := HBoxContainer.new()
+	foot_hb.add_theme_constant_override("separation", 10)
+	foot_p.add_child(_pad_hv(foot_hb, 12, 8))
+
+	var det_vb := VBoxContainer.new()
+	det_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	det_vb.add_theme_constant_override("separation", 2)
+	foot_hb.add_child(det_vb)
+
+	_exp_wm_detail_title = Label.new()
+	_exp_wm_detail_title.text = "Select a Destination"
+	_exp_wm_detail_title.add_theme_font_override("font", _font_display)
+	_exp_wm_detail_title.add_theme_font_size_override("font_size", 15)
+	_exp_wm_detail_title.add_theme_color_override("font_color", Color("#0F172A"))
+	det_vb.add_child(_exp_wm_detail_title)
+
+	_exp_wm_detail_sub = Label.new()
+	_exp_wm_detail_sub.text = "Tap any island, friend, or shrine!"
+	_exp_wm_detail_sub.add_theme_font_override("font", _font_body_bold)
+	_exp_wm_detail_sub.add_theme_font_size_override("font_size", 12)
+	_exp_wm_detail_sub.add_theme_color_override("font_color", Color("#475569"))
+	det_vb.add_child(_exp_wm_detail_sub)
+
+	_exp_wm_go_btn = Button.new()
+	_exp_wm_go_btn.text = "Teleport Here!"
+	_exp_wm_go_btn.custom_minimum_size = Vector2(146, 42)
+	_exp_wm_go_btn.focus_mode = Control.FOCUS_NONE
+	_exp_wm_go_btn.add_theme_font_override("font", _font_display)
+	_exp_wm_go_btn.add_theme_font_size_override("font_size", 14)
+	_exp_wm_go_btn.add_theme_color_override("font_color", Color("#FFFFFF"))
+	_exp_wm_go_btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#22C55E"), Color("#FFFFFF"), 14, 2, 4))
+	_exp_wm_go_btn.pressed.connect(func() -> void:
+		var tid: String = str(_exp_wm_go_btn.get_meta("target_id", ""))
+		if not tid.is_empty():
+			explore_teleport_requested.emit(tid)
+	)
+	foot_hb.add_child(_exp_wm_go_btn)
+
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body_hb.add_child(scroll)
+
+	_exp_wm_list_vb = VBoxContainer.new()
+	_exp_wm_list_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_exp_wm_list_vb.add_theme_constant_override("separation", 6)
+	scroll.add_child(_exp_wm_list_vb)
 
 
 func show_explore_toast(title: String, subtitle: String, border_col: Color = Color("#10B981")) -> void:

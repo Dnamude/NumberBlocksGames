@@ -1,5 +1,5 @@
 import './ui/styles.css';
-import { SoundEngine } from './audio/SoundEngine';
+import { SoundEngine, VoiceEventRecord } from './audio/SoundEngine';
 import { mathProgressStore } from './data/mathProgressStore';
 import { DEFAULT_PARENT_SETTINGS } from './data/numberblocks';
 import { AssetLibrary } from './engine/AssetLibrary';
@@ -38,6 +38,9 @@ type SimWithExplore = GameSimulation & {
   speakExplorePuzzlePrompt?: () => void;
   speakExploreNumber?: (num: number) => void;
   triggerExploreCountAlong?: () => void;
+  setExploreWorldMapOpen?: (open: boolean) => void;
+  toggleExploreWorldMap?: () => void;
+  teleportExploreTo?: (targetId: string) => boolean;
   resetExploreProgress?: () => void;
   getProgressSummary?: () => MathProgressSummary;
 };
@@ -57,6 +60,8 @@ type UIHandlersWithExplore = UIHandlers & {
   onExploreSpeakPrompt?: () => void;
   onExploreSpeakNumber?: (num: number) => void;
   onExploreTriggerCountAlong?: () => void;
+  onExploreToggleWorldMap?: (open?: boolean) => void;
+  onExploreTeleport?: (targetId: string) => void;
   onResetIslandProgress?: () => void;
   onGetProgressSummary?: () => MathProgressSummary;
 };
@@ -70,6 +75,9 @@ declare global {
       getPlayerLane: () => number;
       getExploreState: () => ExploreHudState | null;
       getProgressSummary: () => MathProgressSummary | null;
+      getLastVoiceEvent?: () => VoiceEventRecord | null;
+      toggleWorldMap?: (open?: boolean) => void;
+      teleportExplore?: (targetId: string) => boolean;
     };
   }
 }
@@ -353,6 +361,18 @@ function bootstrap(): void {
       sound.unlock();
       sim?.triggerExploreCountAlong?.();
     },
+    onExploreToggleWorldMap: (open) => {
+      sound.unlock();
+      if (open === undefined) {
+        sim?.toggleExploreWorldMap?.();
+      } else {
+        sim?.setExploreWorldMapOpen?.(open);
+      }
+    },
+    onExploreTeleport: (targetId) => {
+      sound.unlock();
+      sim?.teleportExploreTo?.(targetId);
+    },
     onResetIslandProgress: () => {
       sound.unlock();
       sim?.resetExploreProgress?.();
@@ -388,6 +408,15 @@ function bootstrap(): void {
     getPlayerLane: () => sim?.getPlayerNormalizedLane?.() ?? 0,
     getExploreState: () => sim?.getExploreState?.() ?? null,
     getProgressSummary: () => sim?.getProgressSummary?.() ?? null,
+    getLastVoiceEvent: () => sound.getLastVoiceEvent(),
+    toggleWorldMap: (open) => {
+      if (open === undefined) {
+        sim?.toggleExploreWorldMap?.();
+      } else {
+        sim?.setExploreWorldMapOpen?.(open);
+      }
+    },
+    teleportExplore: (targetId) => sim?.teleportExploreTo?.(targetId) ?? false,
   };
 
   // Unlock Web Audio on first user interaction across desktop, touch & Safari
@@ -445,6 +474,7 @@ function bootstrap(): void {
     const exploreState = isExplore ? (sim.getExploreState?.() ?? null) : null;
     const puzzleOpen = Boolean(exploreState?.activePuzzle);
     const morphPadOpen = Boolean(exploreState?.morphPadOpen);
+    const worldMapOpen = Boolean(exploreState?.worldMapOpen);
 
     heldKeys.add(e.code);
 
@@ -457,7 +487,8 @@ function bootstrap(): void {
           e.code === 'ArrowRight' ||
           e.code === 'KeyW' ||
           e.code === 'KeyS' ||
-          e.code === 'Space')
+          e.code === 'Space' ||
+          e.code === 'Tab')
       ) {
         e.preventDefault();
       }
@@ -518,7 +549,7 @@ function bootstrap(): void {
           }
           break;
         case 'KeyX':
-          if (!e.repeat && screen === 'playing' && !puzzleOpen && !morphPadOpen) {
+          if (!e.repeat && screen === 'playing' && !puzzleOpen && !morphPadOpen && !worldMapOpen) {
             e.preventDefault();
             sim.splitExploreNumber?.();
           }
@@ -527,6 +558,12 @@ function bootstrap(): void {
           if (!e.repeat && screen === 'playing') {
             e.preventDefault();
             sim.cycleExploreSuperRectangle?.();
+          }
+          break;
+        case 'Tab':
+          if (!e.repeat && screen === 'playing') {
+            e.preventDefault();
+            sim.toggleExploreWorldMap?.();
           }
           break;
         case 'KeyQ':
@@ -548,6 +585,8 @@ function bootstrap(): void {
         case 'Escape':
           if (screen === 'garage') {
             sim.backToTitle();
+          } else if (worldMapOpen) {
+            sim.setExploreWorldMapOpen?.(false);
           } else if (puzzleOpen) {
             sim.closeExplorePuzzle?.();
           } else if (morphPadOpen) {

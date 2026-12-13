@@ -15,9 +15,14 @@ import {
   EXPLORE_FOUNTAIN_POS,
   EXPLORE_MORPH_PAD_POS,
   EXPLORE_NPCS,
+  EXPLORE_REALMS,
+  EXPLORE_REALM_BY_ID,
+  EXPLORE_REALM_BY_NPC,
+  EXPLORE_REALM_SHRINES,
   EXPLORE_WEIGHT_PADS,
   doesNumberSatisfyPad,
   generateChestPuzzle,
+  generateRealmShrinePuzzle,
   getBiomeNameForPos,
   getCompositeLayoutsForNumber,
   getExplorerRankTitle,
@@ -37,6 +42,8 @@ import {
   ExplorePromptAction,
   ExplorePuzzle,
   ExploreQuestToast,
+  ExploreRealmId,
+  ExploreTeleportPoint,
   ExploreVisualModel,
   GameMode,
   GameScreen,
@@ -392,13 +399,17 @@ export class GameSimulation {
   private readonly exploreCompletedQuestIds = new Set<string>();
   private readonly exploreOpenedChestIds = new Set<string>();
   private readonly exploreNpcVariantCounts = new Map<ExploreNpcId, number>();
+  private readonly exploreUnlockedRealms = new Set<ExploreRealmId>();
+  private readonly exploreCompletedShrines = new Set<string>();
   private exploreActivePuzzle: ExplorePuzzle | null = null;
   private exploreModalClosedAtMs = 0;
   private exploreActivePuzzleTarget: {
-    kind: 'npc' | 'chest' | 'morph';
+    kind: 'npc' | 'chest' | 'morph' | 'shrine';
     npcId?: ExploreNpcId;
     chestId?: string;
     chestIndex?: number;
+    shrineId?: string;
+    realmId?: ExploreRealmId;
     worldPos: THREE.Vector3;
   } | null = null;
   private explorePuzzleAttempts = 0;
@@ -408,6 +419,7 @@ export class GameSimulation {
   private explorePuzzleCloseTimer: number | null = null;
   private exploreMorphPadOpen = false;
   private exploreMorphMinimized = false;
+  private exploreWorldMapOpen = false;
   private exploreActivePrompt: ExplorePromptAction | null = null;
   private exploreRecentToast: ExploreQuestToast | null = null;
   private exploreToastTimer = 0;
@@ -6724,6 +6736,8 @@ export class GameSimulation {
       transformedDistrictIds: Array.from(this.exploreTransformedDistricts),
       collectedBlobIds: Array.from(this.exploreCollectedBlobIds),
       lastNumberId: this.currentNumber,
+      unlockedRealmIds: Array.from(this.exploreUnlockedRealms),
+      completedShrineIds: Array.from(this.exploreCompletedShrines),
     });
   }
 
@@ -6887,6 +6901,8 @@ export class GameSimulation {
     this.exploreTransformedDistricts.clear();
     this.exploreCollectedBlobIds.clear();
     this.exploreNpcVariantCounts.clear();
+    this.exploreUnlockedRealms.clear();
+    this.exploreCompletedShrines.clear();
     this.exploreActivePuzzle = null;
     this.exploreActivePuzzleTarget = null;
     this.explorePuzzleAttempts = 0;
@@ -6901,6 +6917,7 @@ export class GameSimulation {
     this.exploreLayoutRows = undefined;
     this.exploreMorphPadOpen = false;
     this.exploreMorphMinimized = false;
+    this.exploreWorldMapOpen = false;
     this.exploreHopAnim = null;
     this.exploreActivePrompt = null;
     this.exploreRecentToast = null;
@@ -6947,6 +6964,9 @@ export class GameSimulation {
     this.exploreTransformedDistricts.clear();
     this.exploreCollectedBlobIds.clear();
     this.exploreNpcVariantCounts.clear();
+    this.exploreUnlockedRealms.clear();
+    this.exploreCompletedShrines.clear();
+    this.exploreWorldMapOpen = false;
     this.explorePadFeedback = null;
     this.explorePadFeedbackTimer = 0;
     this.exploreLastWrongPadId = null;
@@ -6962,9 +6982,23 @@ export class GameSimulation {
 
       for (const npcId of saved.befriendedNpcs) {
         this.exploreBefriendedNpcs.add(npcId);
+        const realm = EXPLORE_REALM_BY_NPC[npcId];
+        if (realm) {
+          this.exploreUnlockedRealms.add(realm.id);
+        }
+      }
+      for (const rId of saved.unlockedRealmIds ?? []) {
+        this.exploreUnlockedRealms.add(rId);
+      }
+      for (const rId of this.exploreUnlockedRealms) {
+        this.exploreWorld!.setRealmUnlocked(rId, true, false);
       }
       for (const qId of saved.completedQuestIds) {
         this.exploreCompletedQuestIds.add(qId);
+      }
+      for (const sId of saved.completedShrineIds ?? []) {
+        this.exploreCompletedShrines.add(sId);
+        this.exploreWorld!.setShrineCompleted(sId, true);
       }
       for (const cId of saved.openedChestIds) {
         this.exploreOpenedChestIds.add(cId);
@@ -7075,12 +7109,7 @@ export class GameSimulation {
     this.sound.setFinalStretch(false);
     this.sound.setBoostIntensity(false);
     this.sound.startMusic('menu');
-    this.sound.speakCharacter(
-      this.currentNumber,
-      `Welcome to Numberland Island! Let us explore!`,
-      undefined,
-      'high'
-    );
+    this.sound.playCharacterCatchphrase(this.currentNumber, 'high');
 
     this.sceneManager.resetCameraFollow();
     this.sceneManager.setExploreCameraFollow(
@@ -7112,6 +7141,9 @@ export class GameSimulation {
     this.exploreTransformedDistricts.clear();
     this.exploreCollectedBlobIds.clear();
     this.exploreNpcVariantCounts.clear();
+    this.exploreUnlockedRealms.clear();
+    this.exploreCompletedShrines.clear();
+    this.exploreWorldMapOpen = false;
     this.explorePadFeedback = null;
     this.explorePadFeedbackTimer = 0;
     this.exploreLastWrongPadId = null;
@@ -7287,12 +7319,7 @@ export class GameSimulation {
       NUMBERBLOCK_SPECS[nextId].primaryColor
     );
     this.sound.playCombineMagic();
-    this.sound.speakCharacter(
-      nextId,
-      `${prev} plus ${buddyNum} makes ${nextId}!`,
-      undefined,
-      'high'
-    );
+    this.sound.speakEquation(prev, '+', buddyNum, nextId);
     this.updateExploreProximityPrompt();
     this.syncHudImmediate();
   }
@@ -7335,12 +7362,7 @@ export class GameSimulation {
       this.explorePlayerGrounded = false;
     }
     this.sound.playBumpSubtract();
-    this.sound.speakCharacter(
-      partA,
-      `${total} splits into ${partA} and ${partB}!`,
-      undefined,
-      'high'
-    );
+    this.sound.speakEquation(total, '-', partB, partA);
     this.particles.emitPoppedBlocks(
       pos,
       Math.min(8, partB),
@@ -7367,11 +7389,12 @@ export class GameSimulation {
     this.particles.emitMathMagic(pos, spec.primaryColor, 22);
     this.particles.emitConfetti(pos, 18);
     this.sound.playCombineMagic();
-    this.sound.speakCharacter(
+    this.sound.playClipThenSpeak(
+      `num_${this.currentNumber}`,
       this.currentNumber,
       `${safeCols} times ${safeRows} makes ${this.currentNumber}!`,
-      undefined,
-      'high'
+      'high',
+      NUMBER_WORDS[this.currentNumber]
     );
     this.setCommentary(`Super Rectangle! ${safeCols} × ${safeRows} = ${this.currentNumber}!`);
 
@@ -7431,7 +7454,16 @@ export class GameSimulation {
         this.particles.emitDramaShockwave(this.exploreTempVecA, pad.accentHex);
         this.sound.playCombineMagic();
         this.sound.playCrowdCheer();
-        this.sound.speakCharacter(this.currentNumber, pad.unlockMessage, undefined, 'high');
+        const padClips =
+          this.currentNumber <= 10
+            ? [`char_${this.currentNumber}_catchphrase`, 'cheer_hooray']
+            : ['cheer_hooray'];
+        this.sound.playClipSequence(
+          padClips,
+          pad.unlockMessage,
+          this.currentNumber,
+          'high'
+        );
 
         this.exploreRecentToast = {
           id: `pad-${pad.id}`,
@@ -7549,7 +7581,13 @@ export class GameSimulation {
 
   private updateExploreProximityPrompt(): void {
     const morphBlocking = this.exploreMorphPadOpen && !this.exploreMorphMinimized;
-    if (!this.exploreWorld || this.exploreActivePuzzle || morphBlocking || this.exploreHopAnim) {
+    if (
+      !this.exploreWorld ||
+      this.exploreActivePuzzle ||
+      morphBlocking ||
+      this.exploreHopAnim ||
+      this.exploreWorldMapOpen
+    ) {
       this.exploreActivePrompt = null;
       return;
     }
@@ -7613,6 +7651,29 @@ export class GameSimulation {
       return;
     }
 
+    // 3b. Unlocked Realm Math Shrines (within 5.2m on foot, 6.4m in kart)
+    const shrineRangeSq = this.exploreOnFoot ? 5.2 * 5.2 : 6.4 * 6.4;
+    let bestShrineDistSq = shrineRangeSq;
+    let bestShrine = null;
+    for (const shrine of EXPLORE_REALM_SHRINES) {
+      if (!this.exploreUnlockedRealms.has(shrine.realmId)) continue;
+      if (this.exploreCompletedShrines.has(shrine.id)) continue;
+      const dSq = (px - shrine.worldX) ** 2 + (pz - shrine.worldZ) ** 2;
+      if (dSq <= bestShrineDistSq) {
+        bestShrineDistSq = dSq;
+        bestShrine = shrine;
+      }
+    }
+    if (bestShrine) {
+      this.exploreActivePrompt = {
+        kind: 'solve-shrine',
+        targetId: bestShrine.id,
+        label: `Solve ${bestShrine.title}`,
+        keyHint: 'E',
+      };
+      return;
+    }
+
     // 4. Nearby Combine Buddy (in combine or ask modes, on foot or in kart)
     if (
       this.settings.exploreBuddyCollision === 'combine' ||
@@ -7662,6 +7723,24 @@ export class GameSimulation {
       }
     }
 
+    // 5b. Locked Realm Shoreline Gate
+    for (const realm of EXPLORE_REALMS) {
+      if (this.exploreUnlockedRealms.has(realm.id)) continue;
+      const sinA = Math.sin(realm.angleRad);
+      const cosA = Math.cos(realm.angleRad);
+      const along = px * sinA + pz * cosA;
+      const across = -px * cosA + pz * sinA;
+      if (along >= 85.2 && along <= 90.5 && Math.abs(across) <= 5.0) {
+        this.exploreActivePrompt = {
+          kind: 'locked-realm',
+          targetId: realm.id,
+          label: `Help ${realm.numberId} to Unlock ${realm.name}`,
+          keyHint: '🔒',
+        };
+        return;
+      }
+    }
+
     // 6. Parked Kart Hop-In (within 6.2m) or Driving Hop-Out
     if (this.exploreOnFoot) {
       const kartDistSq = (px - this.exploreKartPos.x) ** 2 + (pz - this.exploreKartPos.z) ** 2;
@@ -7688,7 +7767,7 @@ export class GameSimulation {
   private tryExploreJump(): void {
     if (this.mode !== 'explore' || this.screen !== 'playing' || this.paused) return;
     const morphBlocking = this.exploreMorphPadOpen && !this.exploreMorphMinimized;
-    if (this.exploreHopAnim || this.exploreActivePuzzle || morphBlocking) return;
+    if (this.exploreHopAnim || this.exploreActivePuzzle || morphBlocking || this.exploreWorldMapOpen) return;
 
     if (this.exploreOnFoot) {
       if (this.explorePlayerGrounded) {
@@ -7834,6 +7913,7 @@ export class GameSimulation {
     } else if (
       this.exploreActivePuzzle ||
       (this.exploreMorphPadOpen && !this.exploreMorphMinimized) ||
+      this.exploreWorldMapOpen ||
       dramaBlocking
     ) {
       // Gently coast to rest during dialogue / morph studio / slow-mo combine drama
@@ -7919,12 +7999,14 @@ export class GameSimulation {
         this.explorePlayerPos.x += fwdX * this.explorePlayerSpeed * dt;
         this.explorePlayerPos.z += fwdZ * this.explorePlayerSpeed * dt;
 
-        // Soft circular island boundary cushion at r = 90m
-        const r = Math.hypot(this.explorePlayerPos.x, this.explorePlayerPos.z);
-        if (r > 90.0) {
-          const clampScale = 90.0 / r;
-          this.explorePlayerPos.x *= clampScale;
-          this.explorePlayerPos.z *= clampScale;
+        // Soft archipelago playable boundary cushion (Hub, Unlocked Bridges & Realms)
+        const footClamp = this.exploreWorld.clampPlayablePosition(
+          this.explorePlayerPos,
+          this.exploreUnlockedRealms
+        );
+        if (footClamp.blockedLockedRealm) {
+          this.explorePadFeedback = `Help Numberblock ${footClamp.blockedLockedRealm.numberId} on Hub Island to unlock ${footClamp.blockedLockedRealm.name}!`;
+          this.explorePadFeedbackTimer = 2.6;
         }
 
         // Solid collider push-out (fountain core, NPCs, trees, landmarks)
@@ -8051,17 +8133,17 @@ export class GameSimulation {
         this.exploreKartPos.x += fwdX * this.exploreKartSpeed * dt;
         this.exploreKartPos.z += fwdZ * this.exploreKartSpeed * dt;
 
-        // Soft island radial cushion at radius = 90m
-        const distR = Math.hypot(this.exploreKartPos.x, this.exploreKartPos.z);
-        if (distR > 90.0) {
-          const nx = this.exploreKartPos.x / distR;
-          const nz = this.exploreKartPos.z / distR;
-          this.exploreKartPos.x = nx * 90.0;
-          this.exploreKartPos.z = nz * 90.0;
-          const outDot = fwdX * nx + fwdZ * nz;
-          if (outDot > 0.25 && this.exploreKartSpeed > 4) {
-            this.exploreKartSpeed *= 0.55;
-          }
+        // Soft archipelago playable cushion (Hub, Unlocked Bridges & Realms)
+        const clampRes = this.exploreWorld.clampPlayablePosition(
+          this.exploreKartPos,
+          this.exploreUnlockedRealms
+        );
+        if (clampRes.clamped) {
+          this.exploreKartSpeed *= 0.6;
+        }
+        if (clampRes.blockedLockedRealm) {
+          this.explorePadFeedback = `Help Numberblock ${clampRes.blockedLockedRealm.numberId} on Hub Island to unlock ${clampRes.blockedLockedRealm.name}!`;
+          this.explorePadFeedbackTimer = 2.6;
         }
 
         // Solid collider bounce off fountain core, NPCs, trees & landmarks
@@ -8292,7 +8374,7 @@ export class GameSimulation {
             b.pickupCooldown = 2.0;
             b.isWaving = true;
             b.greetCooldown = 4.0;
-            this.sound.playCountNote(buddyNum);
+            this.sound.speakNumber(buddyNum, buddyNum);
             this.particles.emitMathMagic(
               this.exploreTempVecA.set(b.x, b.y + 1.0, b.z),
               NUMBERBLOCK_SPECS[buddyNum].primaryColor,
@@ -8315,6 +8397,7 @@ export class GameSimulation {
       for (let i = 0; i < this.exploreWorld.blobs.length; i++) {
         const blob = this.exploreWorld.blobs[i];
         if (blob.collected) continue;
+        if (blob.realmId && !this.exploreUnlockedRealms.has(blob.realmId)) continue;
         const dSq = (activePos.x - blob.x) ** 2 + (activePos.z - blob.z) ** 2;
         if (dSq <= pickupRadSq) {
           this.handleExploreBlobCollected(i);
@@ -8384,7 +8467,8 @@ export class GameSimulation {
       (buddyPos) => {
         this.sound.playCountNote(1);
         this.particles.emitTapPop(buddyPos, '#E53935');
-      }
+      },
+      this.exploreCompletedShrines
     );
 
     // Update smooth 3rd-person camera (with Hero Bullet-Time Drama Focus or NPC two-shot!)
@@ -8454,7 +8538,8 @@ export class GameSimulation {
       this.screen !== 'playing' ||
       !this.exploreWorld ||
       this.exploreHopAnim ||
-      this.exploreActivePuzzle
+      this.exploreActivePuzzle ||
+      this.exploreWorldMapOpen
     ) {
       return;
     }
@@ -8498,11 +8583,7 @@ export class GameSimulation {
       0,
       this.exploreKartPos.z - Math.sin(h) * 2.8
     );
-    const r = Math.hypot(exitPos.x, exitPos.z);
-    if (r > 89) {
-      exitPos.x *= 89 / r;
-      exitPos.z *= 89 / r;
-    }
+    this.exploreWorld.clampPlayablePosition(exitPos, this.exploreUnlockedRealms);
     this.exploreWorld.resolveHorizontalCollision(exitPos, 0.72);
     exitPos.y = this.exploreWorld.sampleTerrainHeight(exitPos.x, exitPos.z);
 
@@ -8538,7 +8619,8 @@ export class GameSimulation {
       this.screen !== 'playing' ||
       !this.exploreWorld ||
       !this.exploreOnFoot ||
-      this.exploreHopAnim
+      this.exploreHopAnim ||
+      this.exploreWorldMapOpen
     ) {
       return;
     }
@@ -8548,11 +8630,7 @@ export class GameSimulation {
       0,
       this.explorePlayerPos.z + Math.sin(h) * 3.1
     );
-    const r = Math.hypot(pos.x, pos.z);
-    if (r > 89) {
-      pos.x *= 89 / r;
-      pos.z *= 89 / r;
-    }
+    this.exploreWorld.clampPlayablePosition(pos, this.exploreUnlockedRealms);
     this.exploreWorld.resolveHorizontalCollision(pos, 1.3);
     pos.y = this.exploreWorld.sampleTerrainHeight(pos.x, pos.z);
 
@@ -8591,6 +8669,7 @@ export class GameSimulation {
       this.paused ||
       this.exploreHopAnim ||
       this.exploreActivePuzzle ||
+      this.exploreWorldMapOpen ||
       Boolean(this.activeDrama?.isExplore)
     ) {
       return;
@@ -8629,6 +8708,19 @@ export class GameSimulation {
         this.explorePadFeedbackTimer = 3.0;
         this.sound.playUiClick();
         this.sound.speakCharacter('announcer', pad.hintPrompt, undefined, 'high');
+        this.syncHudImmediate();
+      }
+      return;
+    }
+
+    if (prompt.kind === 'locked-realm' && prompt.targetId) {
+      const realm = EXPLORE_REALM_BY_ID[prompt.targetId as ExploreRealmId];
+      if (realm) {
+        const msg = `Help Numberblock ${realm.numberId} on Hub Island to unlock ${realm.name}!`;
+        this.explorePadFeedback = msg;
+        this.explorePadFeedbackTimer = 3.2;
+        this.sound.playUiClick();
+        this.sound.speakCharacter('announcer', msg, undefined, 'high');
         this.syncHudImmediate();
       }
       return;
@@ -8687,7 +8779,57 @@ export class GameSimulation {
 
       this.showDialogueBlocksForTarget(targetPos, puzzle.visual);
       this.sound.playUiClick();
-      this.sound.speakCharacter(npc.numberId, `${puzzle.greeting} ${puzzle.prompt}`, undefined, 'high');
+      this.sound.playClipThenSpeak(
+        `char_${npc.numberId}_catchphrase`,
+        npc.numberId,
+        `${puzzle.greeting} ${puzzle.prompt}`,
+        'high',
+        NUMBERBLOCK_SPECS[npc.numberId].catchphrase
+      );
+      this.syncHudImmediate();
+      return;
+    }
+
+    if (prompt.kind === 'solve-shrine' && prompt.targetId) {
+      const shrine = EXPLORE_REALM_SHRINES.find((s) => s.id === prompt.targetId);
+      if (!shrine || this.exploreCompletedShrines.has(shrine.id)) return;
+      const puzzle = generateRealmShrinePuzzle(shrine.id, this.settings.educationLevel);
+      const shrineY = this.exploreWorld.sampleTerrainHeight(shrine.worldX, shrine.worldZ);
+      const targetPos = new THREE.Vector3(shrine.worldX, shrineY, shrine.worldZ);
+
+      this.clearExplorePuzzleTimer();
+      this.stopExploreCountAlong();
+      this.exploreActivePuzzle = puzzle;
+      this.exploreActivePuzzleTarget = {
+        kind: 'shrine',
+        shrineId: shrine.id,
+        realmId: shrine.realmId,
+        worldPos: targetPos,
+      };
+      this.explorePuzzleAttempts = 0;
+      this.explorePuzzleFocusIndex = 0;
+      this.explorePuzzleSolved = false;
+      this.explorePuzzleFeedback = null;
+
+      if (this.exploreOnFoot) {
+        this.explorePlayerHeading = Math.atan2(
+          shrine.worldX - this.explorePlayerPos.x,
+          shrine.worldZ - this.explorePlayerPos.z
+        );
+        if (this.explorePlayerRig) {
+          this.explorePlayerRig.group.rotation.y = this.explorePlayerHeading;
+        }
+      }
+
+      this.showDialogueBlocksForTarget(targetPos, puzzle.visual);
+      this.sound.playUiClick();
+      this.sound.playClipThenSpeak(
+        `char_${puzzle.speakerNumber}_catchphrase`,
+        puzzle.speakerNumber,
+        `${puzzle.greeting} ${puzzle.prompt}`,
+        'high',
+        NUMBERBLOCK_SPECS[puzzle.speakerNumber].catchphrase
+      );
       this.syncHudImmediate();
       return;
     }
@@ -8718,7 +8860,13 @@ export class GameSimulation {
 
       this.showDialogueBlocksForTarget(targetPos, puzzle.visual);
       this.sound.playUiClick();
-      this.sound.speakCharacter('announcer', puzzle.prompt, undefined, 'high');
+      this.sound.playClipThenSpeak(
+        `num_${puzzle.speakerNumber}`,
+        puzzle.speakerNumber,
+        puzzle.prompt,
+        'high',
+        NUMBER_WORDS[puzzle.speakerNumber]
+      );
       this.syncHudImmediate();
     }
   }
@@ -8752,6 +8900,7 @@ export class GameSimulation {
     this.exploreStars += puzzle.starReward;
 
     const target = this.exploreActivePuzzleTarget;
+    let newlyOpenedRealmName: string | null = null;
     if (target?.kind === 'npc' && target.npcId) {
       this.exploreBefriendedNpcs.add(target.npcId);
       this.exploreCompletedQuestIds.add(puzzle.id);
@@ -8763,9 +8912,19 @@ export class GameSimulation {
         this.exploreTransformedDistricts.add(target.npcId);
         this.exploreWorld?.applyDistrictTransform(target.npcId, true);
       }
+      const realm = EXPLORE_REALM_BY_NPC[target.npcId];
+      if (realm && !this.exploreUnlockedRealms.has(realm.id)) {
+        this.exploreUnlockedRealms.add(realm.id);
+        this.exploreWorld?.setRealmUnlocked(realm.id, true, true);
+        newlyOpenedRealmName = realm.name;
+      }
     } else if (target?.kind === 'chest' && target.chestId) {
       this.exploreOpenedChestIds.add(target.chestId);
       this.exploreCompletedQuestIds.add(puzzle.id);
+    } else if (target?.kind === 'shrine' && target.shrineId) {
+      this.exploreCompletedShrines.add(target.shrineId);
+      this.exploreCompletedQuestIds.add(puzzle.id);
+      this.exploreWorld?.setShrineCompleted(target.shrineId, true);
     }
 
     // Unlock Explorer Stickers!
@@ -8792,16 +8951,32 @@ export class GameSimulation {
     this.particles.emitDramaShockwave(burstPos, speakerColor);
     this.sound.playCombineMagic();
     this.sound.playCrowdCheer();
-    this.sound.speakCharacter(puzzle.speakerNumber, puzzle.celebration, undefined, 'high');
+    if (newlyOpenedRealmName) {
+      this.sound.playFinishFanfare();
+    }
+    this.sound.playCharacterCelebration(
+      puzzle.speakerNumber,
+      puzzle.celebration,
+      'high'
+    );
 
-    this.exploreRecentToast = {
-      id: puzzle.id,
-      title: puzzle.title,
-      subtitle: puzzle.celebration,
-      xp: puzzle.xpReward,
-      stars: puzzle.starReward,
-      accentHex: speakerColor,
-    };
+    this.exploreRecentToast = newlyOpenedRealmName
+      ? {
+          id: `${puzzle.id}-realm`,
+          title: `NEW REALM OPENED: ${newlyOpenedRealmName}!`,
+          subtitle: 'Cross the glowing bridge or open the Map [Tab] to teleport!',
+          xp: puzzle.xpReward,
+          stars: puzzle.starReward,
+          accentHex: speakerColor,
+        }
+      : {
+          id: puzzle.id,
+          title: puzzle.title,
+          subtitle: puzzle.celebration,
+          xp: puzzle.xpReward,
+          stars: puzzle.starReward,
+          accentHex: speakerColor,
+        };
     this.exploreToastTimer = 3.8;
     this.grantExploreXp(puzzle.xpReward);
 
@@ -8826,6 +9001,7 @@ export class GameSimulation {
   public closeExplorePuzzle(): void {
     if (this.exploreActivePuzzle !== null) {
       this.exploreModalClosedAtMs = performance.now();
+      this.sound.stopVoice();
     }
     this.clearExplorePuzzleTimer();
     this.stopExploreCountAlong();
@@ -8844,7 +9020,13 @@ export class GameSimulation {
   public speakExplorePuzzlePrompt(): void {
     if (this.disposed || this.mode !== 'explore' || !this.exploreActivePuzzle) return;
     const p = this.exploreActivePuzzle;
-    this.sound.speakCharacter(p.speakerNumber, p.prompt, undefined, 'high');
+    this.sound.playClipThenSpeak(
+      `char_${p.speakerNumber}_catchphrase`,
+      p.speakerNumber,
+      p.prompt,
+      'high',
+      NUMBERBLOCK_SPECS[p.speakerNumber].catchphrase
+    );
   }
 
   public speakExploreNumber(num: number): void {
@@ -8897,7 +9079,7 @@ export class GameSimulation {
       this.sound.playClip(
         `num_${clampedStep}`,
         NUMBER_WORDS[clampedStep],
-        puzzle.speakerNumber,
+        clampedStep,
         'high'
       );
 
@@ -8949,7 +9131,7 @@ export class GameSimulation {
     this.particles.emitConfetti(pos, 26);
     this.sound.playCombineMagic();
     if (!opts?.silentSpeech) {
-      this.sound.speakNumber(clamped, clamped);
+      this.sound.playCharacterCatchphrase(clamped, 'high');
     }
 
     if (this.mode === 'explore' && this.screen === 'playing') {
@@ -9006,23 +9188,260 @@ export class GameSimulation {
         );
       } else if (target.kind === 'chest' && target.chestIndex !== undefined) {
         this.exploreActivePuzzle = generateChestPuzzle(target.chestIndex, level);
+      } else if (target.kind === 'shrine' && target.shrineId) {
+        this.exploreActivePuzzle = generateRealmShrinePuzzle(target.shrineId, level);
       }
       this.explorePuzzleAttempts = 0;
       this.explorePuzzleFocusIndex = 0;
       this.explorePuzzleFeedback = null;
       this.showDialogueBlocksForTarget(target.worldPos, this.exploreActivePuzzle.visual);
       this.sound.playUiClick();
-      this.sound.speakCharacter(
+      this.sound.playClipThenSpeak(
+        `char_${this.exploreActivePuzzle.speakerNumber}_catchphrase`,
         this.exploreActivePuzzle.speakerNumber,
         this.exploreActivePuzzle.prompt,
-        undefined,
-        'high'
+        'high',
+        NUMBERBLOCK_SPECS[this.exploreActivePuzzle.speakerNumber].catchphrase
       );
     }
 
     if (this.mode === 'explore' && this.screen === 'playing') {
       this.syncHudImmediate();
     }
+  }
+
+  public setExploreWorldMapOpen(open: boolean): void {
+    if (this.disposed || this.mode !== 'explore' || this.screen !== 'playing') return;
+    if (open) {
+      this.exploreMorphPadOpen = false;
+      this.exploreMorphMinimized = false;
+    }
+    this.exploreWorldMapOpen = open;
+    this.sound.playUiClick();
+    this.syncHudImmediate();
+  }
+
+  public toggleExploreWorldMap(): void {
+    this.setExploreWorldMapOpen(!this.exploreWorldMapOpen);
+  }
+
+  public buildExploreTeleportPoints(): ExploreTeleportPoint[] {
+    const points: ExploreTeleportPoint[] = [
+      {
+        id: 'hub-welcome',
+        kind: 'hub',
+        label: 'Welcome Plaza',
+        subtitle: 'Hub Island Spawn • Kart Garage Bay',
+        x: 3.2,
+        z: 56,
+        unlocked: true,
+        numberId: 4,
+        accentHex: '#43A047',
+      },
+      {
+        id: 'hub-fountain',
+        kind: 'hub',
+        label: 'Number Fountain',
+        subtitle: 'Hub Island Center',
+        x: 0,
+        z: 12,
+        unlocked: true,
+        accentHex: '#29B6F6',
+      },
+      {
+        id: 'hub-morph',
+        kind: 'hub',
+        label: 'Magic Morph Pad',
+        subtitle: 'Transform Into 1–20',
+        x: 0,
+        z: 34.5,
+        unlocked: true,
+        accentHex: '#AB47BC',
+      },
+    ];
+
+    for (const npc of EXPLORE_NPCS) {
+      const nr = Math.hypot(npc.worldX, npc.worldZ);
+      const scale = nr > 3.8 ? (nr - 3.8) / nr : 0.78;
+      points.push({
+        id: `hub-${npc.id}`,
+        kind: 'npc',
+        label: `${npc.name} (${npc.numberId})`,
+        subtitle: `${npc.biomeName} • ${npc.role}`,
+        x: Math.round(npc.worldX * scale * 10) / 10,
+        z: Math.round(npc.worldZ * scale * 10) / 10,
+        unlocked: true,
+        numberId: npc.numberId,
+        accentHex: npc.accentHex,
+        completed: this.exploreBefriendedNpcs.has(npc.id),
+      });
+    }
+
+    for (const realm of EXPLORE_REALMS) {
+      const unlocked = this.exploreUnlockedRealms.has(realm.id);
+      const solvedCount = EXPLORE_REALM_SHRINES.filter(
+        (s) => s.realmId === realm.id && this.exploreCompletedShrines.has(s.id)
+      ).length;
+      const npcSpec = NUMBERBLOCK_SPECS[realm.numberId];
+      points.push({
+        id: realm.id,
+        kind: 'realm',
+        label: realm.name,
+        subtitle: realm.focusSummary,
+        x: realm.teleportX,
+        z: realm.teleportZ,
+        unlocked,
+        lockedHint: `Answer ${npcSpec.name} (${realm.numberId}) right on Hub Island to open ${realm.name}!`,
+        unlockNpcTeleportId: `hub-${realm.npcId}`,
+        numberId: realm.numberId,
+        realmId: realm.id,
+        accentHex: realm.accentHex,
+        completedCount: solvedCount,
+        totalCount: 3,
+        completed: unlocked && solvedCount >= 3,
+      });
+    }
+
+    for (const shrine of EXPLORE_REALM_SHRINES) {
+      const realm = EXPLORE_REALM_BY_ID[shrine.realmId];
+      const unlocked = this.exploreUnlockedRealms.has(shrine.realmId);
+      const dx = shrine.worldX - realm.centerX;
+      const dz = shrine.worldZ - realm.centerZ;
+      const d = Math.hypot(dx, dz) || 1;
+      const safeR = Math.max(4, d - 3.6);
+      const tx = Math.round((realm.centerX + (dx / d) * safeR) * 10) / 10;
+      const tz = Math.round((realm.centerZ + (dz / d) * safeR) * 10) / 10;
+      points.push({
+        id: shrine.id,
+        kind: 'shrine',
+        label: shrine.title,
+        subtitle: `${realm.name} • ${shrine.topicTag}`,
+        x: tx,
+        z: tz,
+        unlocked,
+        lockedHint: `Help ${NUMBERBLOCK_SPECS[realm.numberId].name} (${realm.numberId}) to unlock ${realm.name}!`,
+        unlockNpcTeleportId: `hub-${realm.npcId}`,
+        numberId: shrine.numberId,
+        realmId: shrine.realmId,
+        accentHex: shrine.accentHex,
+        completed: this.exploreCompletedShrines.has(shrine.id),
+      });
+    }
+
+    return points;
+  }
+
+  public teleportExploreTo(targetId: string): boolean {
+    if (
+      this.disposed ||
+      this.mode !== 'explore' ||
+      this.screen !== 'playing' ||
+      !this.exploreWorld
+    ) {
+      return false;
+    }
+    const target = this.buildExploreTeleportPoints().find((p) => p.id === targetId);
+    if (!target) return false;
+
+    if (!target.unlocked) {
+      this.explorePadFeedback =
+        target.lockedHint ?? 'Locked! Help that Numberblock first to open this realm!';
+      this.explorePadFeedbackTimer = 3.2;
+      this.sound.playUiClick();
+      this.syncHudImmediate();
+      return false;
+    }
+
+    this.closeExplorePuzzle();
+    this.closeExploreMorphPad();
+    this.cancelDramaSequence();
+    this.clearDramaFlights();
+    this.exploreHopAnim = null;
+    this.exploreWorldMapOpen = false;
+
+    const ty = this.exploreWorld.sampleTerrainHeight(target.x, target.z);
+    const shrineTarget =
+      target.kind === 'shrine'
+        ? EXPLORE_REALM_SHRINES.find((s) => s.id === target.id)
+        : undefined;
+    const faceHeading = shrineTarget
+      ? Math.atan2(shrineTarget.worldX - target.x, shrineTarget.worldZ - target.z)
+      : target.realmId && target.kind === 'realm'
+        ? EXPLORE_REALM_BY_ID[target.realmId].angleRad
+        : target.kind === 'npc' && target.unlockNpcTeleportId === undefined
+          ? Math.atan2(-target.x, -target.z) + Math.PI
+          : Math.PI;
+
+    const kOffset = new THREE.Vector3(
+      target.x + Math.cos(faceHeading) * 3.0,
+      0,
+      target.z - Math.sin(faceHeading) * 3.0
+    );
+    this.exploreWorld.clampPlayablePosition(kOffset, this.exploreUnlockedRealms);
+    this.exploreWorld.resolveHorizontalCollision(kOffset, 1.3);
+    kOffset.y = this.exploreWorld.sampleTerrainHeight(kOffset.x, kOffset.z);
+
+    if (this.exploreOnFoot) {
+      this.explorePlayerPos.set(target.x, ty, target.z);
+      this.explorePlayerHeading = faceHeading;
+      this.explorePlayerSpeed = 0;
+      this.explorePlayerVy = 0;
+      this.explorePlayerGrounded = true;
+      this.explorePrevFootPos.copy(this.explorePlayerPos);
+      if (this.explorePlayerRig) {
+        this.explorePlayerRig.group.position.copy(this.explorePlayerPos);
+        this.explorePlayerRig.group.rotation.set(0, this.explorePlayerHeading, 0);
+      }
+      this.exploreKartPos.copy(kOffset);
+      this.exploreKartHeading = faceHeading;
+      this.exploreKartSpeed = 0;
+      this.exploreKartVy = 0;
+      this.exploreKartGrounded = true;
+      this.playerKart.group.position.copy(this.exploreKartPos);
+      this.playerKart.group.rotation.set(0, this.exploreKartHeading, 0);
+    } else {
+      this.exploreKartPos.set(target.x, ty, target.z);
+      this.exploreKartHeading = faceHeading;
+      this.exploreKartSpeed = 0;
+      this.exploreKartVy = 0;
+      this.exploreKartGrounded = true;
+      this.exploreKartPitch = 0;
+      this.explorePlayerPos.copy(this.exploreKartPos);
+      this.explorePlayerHeading = faceHeading;
+      this.playerKart.group.position.copy(this.exploreKartPos);
+      this.playerKart.group.rotation.set(0, this.exploreKartHeading, 0);
+    }
+
+    const activePos = this.exploreOnFoot ? this.explorePlayerPos : this.exploreKartPos;
+    this.particles.emitDramaShockwave(activePos, target.accentHex);
+    this.particles.emitConfetti(activePos, 24);
+    this.sound.playCombineMagic();
+    this.sound.playCharacterCatchphrase(
+      target.numberId ?? this.currentNumber,
+      'high'
+    );
+    this.exploreRecentToast = {
+      id: `tp-${target.id}-${Math.round(this.elapsedTime * 10)}`,
+      title: `Teleported to ${target.label}!`,
+      subtitle: target.subtitle,
+      xp: 0,
+      stars: 0,
+      accentHex: target.accentHex,
+    };
+    this.exploreToastTimer = 2.8;
+    this.sceneManager.resetCameraFollow();
+    this.sceneManager.setExploreCameraFollow(
+      0.5,
+      activePos,
+      this.exploreOnFoot ? this.explorePlayerHeading : this.exploreKartHeading,
+      0,
+      this.exploreOnFoot,
+      null
+    );
+    this.updateExploreProximityPrompt();
+    this.persistExploreState();
+    this.syncHudImmediate();
+    return true;
   }
 
   public getExploreState(): ExploreHudState | null {
@@ -9085,6 +9504,40 @@ export class GameSimulation {
       });
     }
 
+    for (const realm of EXPLORE_REALMS) {
+      const unlocked = this.exploreUnlockedRealms.has(realm.id);
+      const solvedInRealm = EXPLORE_REALM_SHRINES.filter(
+        (s) => s.realmId === realm.id && this.exploreCompletedShrines.has(s.id)
+      ).length;
+      markers.push({
+        id: realm.id,
+        kind: 'realm',
+        x: realm.centerX,
+        z: realm.centerZ,
+        numberId: realm.numberId,
+        label: realm.name,
+        realmId: realm.id,
+        unlocked,
+        completed: unlocked && solvedInRealm >= 3,
+      });
+    }
+
+    for (const shrine of EXPLORE_REALM_SHRINES) {
+      const unlocked = this.exploreUnlockedRealms.has(shrine.realmId);
+      if (!unlocked) continue;
+      markers.push({
+        id: shrine.id,
+        kind: 'shrine',
+        x: shrine.worldX,
+        z: shrine.worldZ,
+        numberId: shrine.numberId,
+        label: shrine.title,
+        realmId: shrine.realmId,
+        unlocked: true,
+        completed: this.exploreCompletedShrines.has(shrine.id),
+      });
+    }
+
     for (const spot of EXPLORE_CHEST_SPOTS) {
       markers.push({
         id: spot.id,
@@ -9098,6 +9551,7 @@ export class GameSimulation {
 
     for (const blob of this.exploreWorld.blobs) {
       if (blob.collected) continue;
+      if (blob.realmId && !this.exploreUnlockedRealms.has(blob.realmId)) continue;
       markers.push({
         id: blob.id,
         kind: 'blob',
@@ -9186,6 +9640,12 @@ export class GameSimulation {
       roamingBuddyCount: this.exploreWorld.getActiveBuddyCount(),
       dramaActive: Boolean(this.activeDrama?.isExplore),
       nearestBuddyPos,
+      unlockedRealmIds: Array.from(this.exploreUnlockedRealms),
+      completedShrineIds: Array.from(this.exploreCompletedShrines),
+      shrinesSolved: this.exploreCompletedShrines.size,
+      shrinesTotal: EXPLORE_REALM_SHRINES.length,
+      worldMapOpen: this.exploreWorldMapOpen,
+      teleportPoints: this.buildExploreTeleportPoints(),
     };
   }
 }

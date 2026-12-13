@@ -1,4 +1,4 @@
-import { NUMBER_WORDS } from '../data/numberblocks';
+import { NUMBER_WORDS, NUMBERBLOCK_SPECS } from '../data/numberblocks';
 import {
   CHARACTER_VOICE_PROFILES,
   GeneratedVoiceManifest,
@@ -14,6 +14,17 @@ export interface VoicePackStatus {
   geminiClipsLoaded: number;
   familyClipsCount: number;
   activeTier: 'family' | 'gemini' | 'webspeech';
+}
+
+export interface VoiceEventRecord {
+  clipIds: string[];
+  speaker: VoiceSpeakerId;
+  text?: string;
+  usedStudioClip: boolean;
+  webSpeechGender: 'female' | 'male';
+  voiceName?: string;
+  pitch?: number;
+  timestamp: number;
 }
 
 interface StepNote {
@@ -278,16 +289,26 @@ export class SoundEngine {
   private familyBlobs = new Map<string, Blob>();
   private manifestLoadStarted = false;
   private manifestDecodeInFlight = false;
+  private manifestReadyPromise: Promise<void> | null = null;
+  private decodingPromises = new Map<string, Promise<AudioBuffer | undefined>>();
   private activeVoiceSources = new Set<AudioBufferSourceNode>();
 
   private preferredVoice: SpeechSynthesisVoice | null = null;
+  private britishFemaleVoices: SpeechSynthesisVoice[] = [];
+  private britishMaleVoices: SpeechSynthesisVoice[] = [];
+  private otherFemaleVoices: SpeechSynthesisVoice[] = [];
+  private otherMaleVoices: SpeechSynthesisVoice[] = [];
   private voicesBound = false;
   private speechUnlocked = false;
   private activeUtterances = new Set<SpeechSynthesisUtterance>();
   private speechGen = 0;
+  private voiceSeqGen = 0;
+  private voicePlaybackGen = 0;
   private speechDeferTimer: number | null = null;
+  private followUpSpeechTimer: number | null = null;
   private speechDuckReleaseTimer: number | null = null;
   private speechDuckActive = false;
+  private lastVoiceEvent: VoiceEventRecord | null = null;
   private readonly handleVoicesChanged = (): void => {
     this.selectPreferredVoice();
   };
@@ -417,8 +438,7 @@ export class SoundEngine {
     }
 
     if (!settings.voiceEnabled && prevVoice) {
-      this.stopActiveVoiceBuffers();
-      this.cancelSpeech();
+      this.stopVoice();
     }
 
     this.notifyAudioState();
@@ -1367,6 +1387,137 @@ export class SoundEngine {
     };
   }
 
+  public getLastVoiceEvent(): VoiceEventRecord | null {
+    return this.lastVoiceEvent
+      ? { ...this.lastVoiceEvent, clipIds: [...this.lastVoiceEvent.clipIds] }
+      : null;
+  }
+
+  public stopVoice(): void {
+    this.voiceSeqGen++;
+    this.clearFollowUpSpeechTimer();
+    this.stopActiveVoiceBuffers();
+    this.cancelSpeech();
+  }
+
+  public hasClipAvailable(clipId: string): boolean {
+    if (
+      this.settings.useFamilyVoice &&
+      (this.familyBuffers.has(clipId) || this.familyBlobs.has(clipId))
+    ) {
+      return true;
+    }
+    return this.geminiBuffers.has(clipId) || this.geminiRawClips.has(clipId);
+  }
+
+  private clearFollowUpSpeechTimer(): void {
+    if (this.followUpSpeechTimer !== null) {
+      window.clearTimeout(this.followUpSpeechTimer);
+      this.followUpSpeechTimer = null;
+    }
+  }
+
+  private recordVoiceEvent(
+    clipIds: string[],
+    speaker: VoiceSpeakerId,
+    text: string | undefined,
+    usedStudioClip: boolean,
+    voiceName?: string,
+    pitch?: number
+  ): void {
+    const profile =
+      CHARACTER_VOICE_PROFILES[speaker] ?? CHARACTER_VOICE_PROFILES.announcer;
+    this.lastVoiceEvent = {
+      clipIds: [...clipIds],
+      speaker,
+      text,
+      usedStudioClip,
+      webSpeechGender: profile.webSpeechGender,
+      voiceName,
+      pitch: pitch ?? profile.webSpeechPitch,
+      timestamp: Date.now(),
+    };
+  }
+
+  private getCachedClipBuffer(clipId: string): AudioBuffer | undefined {
+    return (
+      (this.settings.useFamilyVoice ? this.familyBuffers.get(clipId) : undefined) ??
+      this.geminiBuffers.get(clipId)
+    );
+  }
+
+  private async resolveClipBuffer(clipId: string): Promise<AudioBuffer | undefined> {
+    if (this.disposed) return undefined;
+    const cached = this.getCachedClipBuffer(clipId);
+    if (cached) return cached;
+
+    if (
+      !this.geminiRawClips.has(clipId) &&
+      (!this.settings.useFamilyVoice || !this.familyBlobs.has(clipId)) &&
+      this.manifestReadyPromise
+    ) {
+      await this.manifestReadyPromise;
+    }
+
+    const postWaitCached = this.getCachedClipBuffer(clipId);
+    if (postWaitCached) return postWaitCached;
+
+    const existingPromise = this.decodingPromises.get(clipId);
+    if (existingPromise) return existingPromise;
+
+    const decodePromise = (async (): Promise<AudioBuffer | undefined> => {
+      const ctx = this.ensureContext();
+      if (!ctx || this.disposed) return undefined;
+
+      if (this.settings.useFamilyVoice) {
+        const famBlob = this.familyBlobs.get(clipId);
+        if (famBlob) {
+          try {
+            const arr = await famBlob.arrayBuffer();
+            const decoded = await ctx.decodeAudioData(arr);
+            if (!this.disposed) {
+              this.familyBuffers.set(clipId, decoded);
+            }
+            return decoded;
+          } catch {
+            // Fall through to Gemini raw clip
+          }
+        }
+      }
+
+      const rawBuf = this.geminiRawClips.get(clipId);
+      if (rawBuf) {
+        try {
+          const copy = rawBuf.slice(0);
+          const decoded = await ctx.decodeAudioData(copy);
+          if (!this.disposed) {
+            this.geminiBuffers.set(clipId, decoded);
+          }
+          return decoded;
+        } catch {
+          return undefined;
+        }
+      }
+      return undefined;
+    })();
+
+    this.decodingPromises.set(clipId, decodePromise);
+    try {
+      return await decodePromise;
+    } finally {
+      this.decodingPromises.delete(clipId);
+    }
+  }
+
+  private isVoiceBusy(): boolean {
+    return (
+      this.activeVoiceSources.size > 0 ||
+      this.activeUtterances.size > 0 ||
+      this.speechDeferTimer !== null ||
+      this.followUpSpeechTimer !== null
+    );
+  }
+
   public playClip(
     clipId: string,
     fallbackText?: string,
@@ -1375,23 +1526,371 @@ export class SoundEngine {
   ): void {
     if (this.disposed || !this.settings.voiceEnabled) return;
 
-    const familyBuf = this.settings.useFamilyVoice
-      ? this.familyBuffers.get(clipId)
-      : undefined;
-    if (familyBuf) {
-      this.playVoiceBufferSequence([familyBuf], priority);
+    if (priority === 'normal' && this.isVoiceBusy()) {
       return;
     }
 
-    const geminiBuf = this.geminiBuffers.get(clipId);
-    if (geminiBuf) {
-      this.playVoiceBufferSequence([geminiBuf], priority);
+    const seqGen = priority === 'high' ? ++this.voiceSeqGen : this.voiceSeqGen;
+    if (priority === 'high') {
+      this.clearFollowUpSpeechTimer();
+      this.stopActiveVoiceBuffers();
+      this.cancelSpeech();
+    }
+
+    const cached = this.getCachedClipBuffer(clipId);
+    if (cached) {
+      this.recordVoiceEvent([clipId], speaker, fallbackText, true);
+      const played = this.playVoiceBufferSequence([cached], priority);
+      if (!played && fallbackText && fallbackText.trim()) {
+        this.speakWithCharacterProfileInternal(
+          speaker,
+          fallbackText,
+          priority,
+          false,
+          [clipId]
+        );
+      }
+      return;
+    }
+
+    if (this.hasClipAvailable(clipId)) {
+      this.recordVoiceEvent([clipId], speaker, fallbackText, true);
+    }
+    void this.playClipAsync(clipId, fallbackText, speaker, priority, seqGen);
+  }
+
+  private async playClipAsync(
+    clipId: string,
+    fallbackText: string | undefined,
+    speaker: VoiceSpeakerId,
+    priority: 'high' | 'normal',
+    seqGen: number
+  ): Promise<void> {
+    const buf = await this.resolveClipBuffer(clipId);
+    if (this.disposed || !this.settings.voiceEnabled || seqGen !== this.voiceSeqGen) {
+      return;
+    }
+    if (buf) {
+      this.recordVoiceEvent([clipId], speaker, fallbackText, true);
+      const played = this.playVoiceBufferSequence([buf], priority);
+      if (!played && fallbackText && fallbackText.trim()) {
+        this.speakWithCharacterProfileInternal(
+          speaker,
+          fallbackText,
+          priority,
+          false,
+          [clipId]
+        );
+      }
+      return;
+    }
+    if (fallbackText && fallbackText.trim()) {
+      this.speakWithCharacterProfileInternal(
+        speaker,
+        fallbackText,
+        priority,
+        false
+      );
+    }
+  }
+
+  public playClipSequence(
+    clipIds: string[],
+    fallbackText?: string,
+    speaker: VoiceSpeakerId = 'announcer',
+    priority: 'high' | 'normal' = 'high',
+    overlapSec = 0.04
+  ): void {
+    if (this.disposed || !this.settings.voiceEnabled || clipIds.length === 0) return;
+
+    if (priority === 'normal' && this.isVoiceBusy()) {
+      return;
+    }
+
+    const seqGen = priority === 'high' ? ++this.voiceSeqGen : this.voiceSeqGen;
+    if (priority === 'high') {
+      this.clearFollowUpSpeechTimer();
+      this.stopActiveVoiceBuffers();
+      this.cancelSpeech();
+    }
+
+    const cachedBuffers: AudioBuffer[] = [];
+    for (const id of clipIds) {
+      const buf = this.getCachedClipBuffer(id);
+      if (!buf) {
+        cachedBuffers.length = 0;
+        break;
+      }
+      cachedBuffers.push(buf);
+    }
+
+    if (cachedBuffers.length === clipIds.length) {
+      this.recordVoiceEvent(clipIds, speaker, fallbackText, true);
+      const played = this.playVoiceBufferSequence(cachedBuffers, priority, overlapSec);
+      if (!played && fallbackText && fallbackText.trim()) {
+        this.speakWithCharacterProfileInternal(
+          speaker,
+          fallbackText,
+          priority,
+          false,
+          clipIds
+        );
+      }
+      return;
+    }
+
+    if (clipIds.every((id) => this.hasClipAvailable(id))) {
+      this.recordVoiceEvent(clipIds, speaker, fallbackText, true);
+    }
+    void this.playClipSequenceAsync(
+      clipIds,
+      fallbackText,
+      speaker,
+      priority,
+      overlapSec,
+      seqGen
+    );
+  }
+
+  private async playClipSequenceAsync(
+    clipIds: string[],
+    fallbackText: string | undefined,
+    speaker: VoiceSpeakerId,
+    priority: 'high' | 'normal',
+    overlapSec: number,
+    seqGen: number
+  ): Promise<void> {
+    const resolved = await Promise.all(
+      clipIds.map((id) => this.resolveClipBuffer(id))
+    );
+    if (this.disposed || !this.settings.voiceEnabled || seqGen !== this.voiceSeqGen) {
+      return;
+    }
+
+    const readyBuffers = resolved.filter((b): b is AudioBuffer => Boolean(b));
+    if (readyBuffers.length === clipIds.length) {
+      this.recordVoiceEvent(clipIds, speaker, fallbackText, true);
+      const played = this.playVoiceBufferSequence(
+        readyBuffers,
+        priority,
+        overlapSec
+      );
+      if (!played && fallbackText && fallbackText.trim()) {
+        this.speakWithCharacterProfileInternal(
+          speaker,
+          fallbackText,
+          priority,
+          false,
+          clipIds
+        );
+      }
       return;
     }
 
     if (fallbackText && fallbackText.trim()) {
-      this.speakWithCharacterProfile(speaker, fallbackText, priority);
+      this.speakWithCharacterProfileInternal(
+        speaker,
+        fallbackText,
+        priority,
+        false
+      );
     }
+  }
+
+  public playClipThenSpeak(
+    clipId: string,
+    speaker: VoiceSpeakerId,
+    text: string,
+    priority: 'high' | 'normal' = 'high',
+    clipSpokenText?: string
+  ): void {
+    if (this.disposed || !this.settings.voiceEnabled) return;
+
+    if (priority === 'normal' && this.isVoiceBusy()) {
+      return;
+    }
+
+    const seqGen = priority === 'high' ? ++this.voiceSeqGen : this.voiceSeqGen;
+    if (priority === 'high') {
+      this.clearFollowUpSpeechTimer();
+      this.stopActiveVoiceBuffers();
+      this.cancelSpeech();
+    }
+
+    const trimmedText = text.trim();
+    const skipFollowUp =
+      !trimmedText ||
+      (clipSpokenText !== undefined &&
+        clipSpokenText.trim().toLowerCase() === trimmedText.toLowerCase());
+
+    if (this.hasClipAvailable(clipId)) {
+      this.recordVoiceEvent([clipId], speaker, trimmedText, true);
+    }
+
+    const cached = this.getCachedClipBuffer(clipId);
+    if (cached) {
+      this.recordVoiceEvent([clipId], speaker, trimmedText, true);
+      const played = this.playVoiceBufferSequence(
+        [cached],
+        priority,
+        0,
+        skipFollowUp
+          ? undefined
+          : () => {
+              if (
+                this.disposed ||
+                !this.settings.voiceEnabled ||
+                seqGen !== this.voiceSeqGen
+              ) {
+                return;
+              }
+              this.clearFollowUpSpeechTimer();
+              this.followUpSpeechTimer = window.setTimeout(() => {
+                this.followUpSpeechTimer = null;
+                if (
+                  this.disposed ||
+                  !this.settings.voiceEnabled ||
+                  seqGen !== this.voiceSeqGen
+                ) {
+                  return;
+                }
+                this.speakWithCharacterProfileInternal(
+                  speaker,
+                  trimmedText,
+                  'high',
+                  false,
+                  [clipId]
+                );
+              }, 60);
+            }
+      );
+      if (!played && trimmedText) {
+        this.speakWithCharacterProfileInternal(
+          speaker,
+          trimmedText,
+          priority,
+          false,
+          [clipId]
+        );
+      }
+      return;
+    }
+
+    void this.playClipThenSpeakAsync(
+      clipId,
+      speaker,
+      trimmedText,
+      skipFollowUp,
+      priority,
+      seqGen
+    );
+  }
+
+  private async playClipThenSpeakAsync(
+    clipId: string,
+    speaker: VoiceSpeakerId,
+    trimmedText: string,
+    skipFollowUp: boolean,
+    priority: 'high' | 'normal',
+    seqGen: number
+  ): Promise<void> {
+    const buf = await this.resolveClipBuffer(clipId);
+    if (this.disposed || !this.settings.voiceEnabled || seqGen !== this.voiceSeqGen) {
+      return;
+    }
+
+    if (buf) {
+      this.recordVoiceEvent([clipId], speaker, trimmedText, true);
+      const played = this.playVoiceBufferSequence(
+        [buf],
+        priority,
+        0,
+        skipFollowUp
+          ? undefined
+          : () => {
+              if (
+                this.disposed ||
+                !this.settings.voiceEnabled ||
+                seqGen !== this.voiceSeqGen
+              ) {
+                return;
+              }
+              this.clearFollowUpSpeechTimer();
+              this.followUpSpeechTimer = window.setTimeout(() => {
+                this.followUpSpeechTimer = null;
+                if (
+                  this.disposed ||
+                  !this.settings.voiceEnabled ||
+                  seqGen !== this.voiceSeqGen
+                ) {
+                  return;
+                }
+                this.speakWithCharacterProfileInternal(
+                  speaker,
+                  trimmedText,
+                  'high',
+                  false,
+                  [clipId]
+                );
+              }, 60);
+            }
+      );
+      if (!played && trimmedText) {
+        this.speakWithCharacterProfileInternal(
+          speaker,
+          trimmedText,
+          priority,
+          false,
+          [clipId]
+        );
+      }
+      return;
+    }
+
+    if (trimmedText) {
+      this.speakWithCharacterProfileInternal(speaker, trimmedText, priority, false);
+    }
+  }
+
+  public playCharacterCatchphrase(
+    id: NumberblockId,
+    priority: 'high' | 'normal' = 'high'
+  ): void {
+    if (this.disposed || !this.settings.voiceEnabled) return;
+    const spec = NUMBERBLOCK_SPECS[id];
+    const clipId = `char_${id}_catchphrase`;
+    if (id <= 10 || this.hasClipAvailable(clipId)) {
+      this.playClip(clipId, spec.catchphrase, id, priority);
+      return;
+    }
+    this.speakWithCharacterProfileInternal(id, spec.catchphrase, priority, true);
+  }
+
+  public playCharacterCelebration(
+    speaker: VoiceSpeakerId,
+    text: string,
+    priority: 'high' | 'normal' = 'high'
+  ): void {
+    if (this.disposed || !this.settings.voiceEnabled) return;
+    if (speaker === 1) {
+      this.playClip('one_wins_trophy', text, 1, priority);
+      return;
+    }
+    if (typeof speaker === 'number' && speaker >= 2 && speaker <= 10) {
+      this.playClipSequence(
+        [`num_${speaker}`, 'cheer_hooray'],
+        text,
+        speaker,
+        priority,
+        0.04
+      );
+      return;
+    }
+    if (typeof speaker === 'number' && speaker > 10) {
+      this.playClipThenSpeak('cheer_hooray', speaker, text, priority);
+      return;
+    }
+    this.playClip('cheer_hooray', text, speaker, priority);
   }
 
   public speakCharacter(
@@ -1405,12 +1904,12 @@ export class SoundEngine {
       this.playClip(clipId, text, speaker, priority);
       return;
     }
-    this.speakWithCharacterProfile(speaker, text, priority);
+    this.speakWithCharacterProfileInternal(speaker, text, priority, true);
   }
 
   public speak(text: string, priority: 'high' | 'normal' = 'normal'): void {
     if (this.disposed || !this.settings.voiceEnabled) return;
-    this.speakWithCharacterProfile('announcer', text, priority);
+    this.speakWithCharacterProfileInternal('announcer', text, priority, true);
   }
 
   public speakNumber(num: number, speaker?: VoiceSpeakerId): void {
@@ -1433,14 +1932,39 @@ export class SoundEngine {
   ): void {
     if (this.disposed || !this.settings.voiceEnabled) return;
 
+    const seqGen = ++this.voiceSeqGen;
+    this.clearFollowUpSpeechTimer();
+    this.stopActiveVoiceBuffers();
+    this.cancelSpeech();
+
+    const leftWord = this.numberToWord(left);
+    const rightWord = this.numberToWord(right);
+    const resultWord = this.numberToWord(result);
+    const opWord =
+      op === '+'
+        ? 'plus'
+        : op === '-'
+          ? 'minus'
+          : op === '×'
+            ? 'times'
+            : 'divided by';
+    const fallbackText = `${leftWord}... ${opWord} ${rightWord}... equals ${resultWord}!`;
+
     // 1. Check iconic hero equation clip in Gemini/Family cache
     const heroClipId = getEquationClipId(left, op, right, result);
-    const familyHero = this.settings.useFamilyVoice
-      ? this.familyBuffers.get(heroClipId)
-      : undefined;
-    const heroBuf = familyHero ?? this.geminiBuffers.get(heroClipId);
-    if (heroBuf) {
-      this.playVoiceBufferSequence([heroBuf], 'high');
+    const cachedHero = this.getCachedClipBuffer(heroClipId);
+    if (cachedHero) {
+      this.recordVoiceEvent([heroClipId], 'announcer', fallbackText, true);
+      const played = this.playVoiceBufferSequence([cachedHero], 'high');
+      if (!played) {
+        this.speakWithCharacterProfileInternal(
+          'announcer',
+          fallbackText,
+          'high',
+          false,
+          [heroClipId]
+        );
+      }
       return;
     }
 
@@ -1460,50 +1984,106 @@ export class SoundEngine {
       'op_equals',
       `num_${Math.round(result)}`,
     ];
-    const resolvedModular: AudioBuffer[] = [];
+    const cachedModular: AudioBuffer[] = [];
     for (const id of modularIds) {
-      const buf =
-        (this.settings.useFamilyVoice ? this.familyBuffers.get(id) : undefined) ??
-        this.geminiBuffers.get(id);
+      const buf = this.getCachedClipBuffer(id);
       if (!buf) {
-        resolvedModular.length = 0;
+        cachedModular.length = 0;
         break;
       }
-      resolvedModular.push(buf);
+      cachedModular.push(buf);
     }
 
-    if (resolvedModular.length === modularIds.length) {
-      this.playVoiceBufferSequence(resolvedModular, 'high', 0.06);
+    if (cachedModular.length === modularIds.length) {
+      this.recordVoiceEvent(modularIds, 'announcer', fallbackText, true);
+      const played = this.playVoiceBufferSequence(cachedModular, 'high', 0.06);
+      if (!played) {
+        this.speakWithCharacterProfileInternal(
+          'announcer',
+          fallbackText,
+          'high',
+          false,
+          modularIds
+        );
+      }
+      return;
+    }
+
+    if (this.hasClipAvailable(heroClipId)) {
+      this.recordVoiceEvent([heroClipId], 'announcer', fallbackText, true);
+    } else if (modularIds.every((id) => this.hasClipAvailable(id))) {
+      this.recordVoiceEvent(modularIds, 'announcer', fallbackText, true);
+    }
+
+    void this.speakEquationAsync(heroClipId, modularIds, fallbackText, seqGen);
+  }
+
+  private async speakEquationAsync(
+    heroClipId: string,
+    modularIds: string[],
+    fallbackText: string,
+    seqGen: number
+  ): Promise<void> {
+    const heroBuf = await this.resolveClipBuffer(heroClipId);
+    if (this.disposed || !this.settings.voiceEnabled || seqGen !== this.voiceSeqGen) {
+      return;
+    }
+    if (heroBuf) {
+      this.recordVoiceEvent([heroClipId], 'announcer', fallbackText, true);
+      const played = this.playVoiceBufferSequence([heroBuf], 'high');
+      if (!played) {
+        this.speakWithCharacterProfileInternal(
+          'announcer',
+          fallbackText,
+          'high',
+          false,
+          [heroClipId]
+        );
+      }
+      return;
+    }
+
+    const resolvedModular = await Promise.all(
+      modularIds.map((id) => this.resolveClipBuffer(id))
+    );
+    if (this.disposed || !this.settings.voiceEnabled || seqGen !== this.voiceSeqGen) {
+      return;
+    }
+    const readyModular = resolvedModular.filter((b): b is AudioBuffer => Boolean(b));
+    if (readyModular.length === modularIds.length) {
+      this.recordVoiceEvent(modularIds, 'announcer', fallbackText, true);
+      const played = this.playVoiceBufferSequence(readyModular, 'high', 0.06);
+      if (!played) {
+        this.speakWithCharacterProfileInternal(
+          'announcer',
+          fallbackText,
+          'high',
+          false,
+          modularIds
+        );
+      }
       return;
     }
 
     // 3. Cheerful announcer Web Speech fallback with crisp slow-mo friendly spacing
-    const leftWord = this.numberToWord(left);
-    const rightWord = this.numberToWord(right);
-    const resultWord = this.numberToWord(result);
-    const opWord =
-      op === '+'
-        ? 'plus'
-        : op === '-'
-          ? 'minus'
-          : op === '×'
-            ? 'times'
-            : 'divided by';
-    this.speakWithCharacterProfile(
+    this.speakWithCharacterProfileInternal(
       'announcer',
-      `${leftWord}... ${opWord} ${rightWord}... equals ${resultWord}!`,
-      'high'
+      fallbackText,
+      'high',
+      false
     );
   }
 
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.voiceSeqGen++;
     this.musicShouldPlay = false;
     this.finalStretchActive = false;
     this.boostIntensityActive = false;
     this.teardownScheduler();
     this.teardownKartMotionRig();
+    this.clearFollowUpSpeechTimer();
     this.stopActiveVoiceBuffers();
     this.cancelSpeech();
     this.unbindSpeechVoices();
@@ -1512,6 +2092,7 @@ export class SoundEngine {
     this.geminiRawClips.clear();
     this.familyBuffers.clear();
     this.familyBlobs.clear();
+    this.decodingPromises.clear();
     this.audioStateListeners.clear();
 
     if (this.ctx) {
@@ -1845,7 +2426,13 @@ export class SoundEngine {
   // Voice Buffer Loading, Decoding & Active Source Management
   // =========================================================================
 
-  private async preloadVoiceManifest(): Promise<void> {
+  private preloadVoiceManifest(): Promise<void> {
+    if (this.manifestReadyPromise) return this.manifestReadyPromise;
+    this.manifestReadyPromise = this.preloadVoiceManifestInternal();
+    return this.manifestReadyPromise;
+  }
+
+  private async preloadVoiceManifestInternal(): Promise<void> {
     if (this.manifestLoadStarted || this.disposed) return;
     if (typeof fetch !== 'function') return;
     this.manifestLoadStarted = true;
@@ -1911,19 +2498,28 @@ export class SoundEngine {
 
     this.manifestDecodeInFlight = true;
     try {
-      for (const [clipId, rawBuf] of this.geminiRawClips.entries()) {
+      const pending = Array.from(this.geminiRawClips.entries()).filter(
+        ([clipId]) => !this.geminiBuffers.has(clipId)
+      );
+      const CONCURRENCY = 8;
+      for (let i = 0; i < pending.length; i += CONCURRENCY) {
         if (this.disposed) return;
-        if (this.geminiBuffers.has(clipId)) continue;
-        try {
-          // Copy buffer before decodeAudioData detaches it
-          const copy = rawBuf.slice(0);
-          const decoded = await ctx.decodeAudioData(copy);
-          if (!this.disposed) {
-            this.geminiBuffers.set(clipId, decoded);
-          }
-        } catch {
-          // Skip invalid audio file cleanly
-        }
+        const batch = pending.slice(i, i + CONCURRENCY);
+        await Promise.allSettled(
+          batch.map(async ([clipId, rawBuf]) => {
+            if (this.disposed || this.geminiBuffers.has(clipId)) return;
+            try {
+              // Copy buffer before decodeAudioData detaches it
+              const copy = rawBuf.slice(0);
+              const decoded = await ctx.decodeAudioData(copy);
+              if (!this.disposed) {
+                this.geminiBuffers.set(clipId, decoded);
+              }
+            } catch {
+              // Skip invalid audio file cleanly
+            }
+          })
+        );
       }
 
       await this.decodeFamilyBlobs(ctx);
@@ -1949,6 +2545,7 @@ export class SoundEngine {
   }
 
   private stopActiveVoiceBuffers(): void {
+    this.voicePlaybackGen++;
     for (const src of this.activeVoiceSources) {
       try {
         src.onended = null;
@@ -1963,27 +2560,35 @@ export class SoundEngine {
       }
     }
     this.activeVoiceSources.clear();
+    this.setSpeechDuck(false);
   }
 
   private playVoiceBufferSequence(
     buffers: AudioBuffer[],
     priority: 'high' | 'normal',
-    overlapSec = 0
-  ): void {
-    if (this.disposed || buffers.length === 0) return;
+    overlapSec = 0,
+    onComplete?: () => void
+  ): boolean {
+    if (this.disposed || buffers.length === 0) return false;
 
     if (priority === 'high') {
       this.stopActiveVoiceBuffers();
       this.cancelSpeech();
     } else if (this.activeVoiceSources.size > 0) {
       // Never talk over an active voice clip on normal priority
-      return;
+      return false;
     }
 
     const ctx = this.getReadyContext();
-    if (!ctx || !this.voiceBus) return;
+    if (!ctx || !this.voiceBus) return false;
+
+    const playbackGen = ++this.voicePlaybackGen;
+    this.setSpeechDuck(true);
 
     let cursorTime = ctx.currentTime + 0.01;
+    let remaining = buffers.length;
+    let completed = false;
+
     for (let i = 0; i < buffers.length; i++) {
       const buffer = buffers[i];
       const src = ctx.createBufferSource();
@@ -1998,6 +2603,14 @@ export class SoundEngine {
         } catch {
           // Ignore
         }
+        remaining--;
+        if (!completed && remaining <= 0) {
+          completed = true;
+          if (!this.disposed && playbackGen === this.voicePlaybackGen) {
+            this.setSpeechDuck(false);
+            onComplete?.();
+          }
+        }
       };
 
       src.start(cursorTime);
@@ -2007,6 +2620,7 @@ export class SoundEngine {
           : buffer.duration;
       cursorTime += stepAdvance;
     }
+    return true;
   }
 
   // =========================================================================
@@ -2456,6 +3070,16 @@ export class SoundEngine {
     text: string,
     priority: 'high' | 'normal'
   ): void {
+    this.speakWithCharacterProfileInternal(speaker, text, priority, true);
+  }
+
+  private speakWithCharacterProfileInternal(
+    speaker: VoiceSpeakerId,
+    text: string,
+    priority: 'high' | 'normal',
+    bumpSeq: boolean,
+    studioOverrideClipIds?: string[]
+  ): void {
     if (this.disposed || !this.settings.voiceEnabled) return;
     const normalized = text
       .replace(/ah-?choo/gi, 'Achoo')
@@ -2465,25 +3089,68 @@ export class SoundEngine {
       .replace(/\s+/g, ' ')
       .trim();
     if (!normalized) return;
+
+    const profile =
+      CHARACTER_VOICE_PROFILES[speaker] ?? CHARACTER_VOICE_PROFILES.announcer;
+    const isBusy =
+      this.activeVoiceSources.size > 0 ||
+      this.activeUtterances.size > 0 ||
+      this.speechDeferTimer !== null ||
+      this.followUpSpeechTimer !== null;
+
+    if (priority === 'normal' && isBusy) {
+      return;
+    }
+
+    if (bumpSeq) {
+      this.voiceSeqGen++;
+    }
+
+    const activeSeq = this.voiceSeqGen;
+
+    if (priority === 'high') {
+      this.clearFollowUpSpeechTimer();
+      this.stopActiveVoiceBuffers();
+      this.cancelSpeech();
+    }
+
+    if (
+      this.britishFemaleVoices.length === 0 &&
+      this.britishMaleVoices.length === 0 &&
+      this.otherFemaleVoices.length === 0 &&
+      this.otherMaleVoices.length === 0 &&
+      !this.preferredVoice
+    ) {
+      this.selectPreferredVoice();
+    }
+
+    const selection = this.selectVoiceForSpeaker(speaker);
+    const selectedVoice = selection.voice ?? this.preferredVoice;
+    let tunedPitch = profile.webSpeechPitch;
+    if (profile.webSpeechGender === 'male' && selection.genderMatched === false) {
+      tunedPitch = Math.max(0.55, profile.webSpeechPitch * 0.84);
+    } else if (
+      profile.webSpeechGender === 'female' &&
+      selection.genderMatched === false
+    ) {
+      tunedPitch = Math.min(1.65, profile.webSpeechPitch * 1.16);
+    }
+    const clampedPitch = Math.max(0.5, Math.min(2.0, tunedPitch));
+
+    this.recordVoiceEvent(
+      studioOverrideClipIds ?? [],
+      speaker,
+      normalized,
+      Boolean(studioOverrideClipIds && studioOverrideClipIds.length > 0),
+      selectedVoice?.name,
+      clampedPitch
+    );
+
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     if (typeof SpeechSynthesisUtterance === 'undefined') return;
 
     try {
       const synth = window.speechSynthesis;
-      if (priority === 'high') {
-        this.stopActiveVoiceBuffers();
-        this.cancelSpeech();
-      } else if (
-        this.activeVoiceSources.size > 0 ||
-        this.activeUtterances.size > 0 ||
-        this.speechDeferTimer !== null
-      ) {
-        return;
-      }
-
-      if (!this.preferredVoice) {
-        this.selectPreferredVoice();
-      }
 
       if (this.speechDeferTimer !== null) {
         window.clearTimeout(this.speechDeferTimer);
@@ -2497,27 +3164,48 @@ export class SoundEngine {
 
       this.speechDeferTimer = window.setTimeout(() => {
         this.speechDeferTimer = null;
-        if (this.disposed || !this.settings.voiceEnabled || gen !== this.speechGen) {
+        if (
+          this.disposed ||
+          !this.settings.voiceEnabled ||
+          gen !== this.speechGen ||
+          activeSeq !== this.voiceSeqGen
+        ) {
           return;
         }
 
         try {
-          if (!this.preferredVoice) {
+          if (
+            this.britishFemaleVoices.length === 0 &&
+            this.britishMaleVoices.length === 0 &&
+            this.otherFemaleVoices.length === 0 &&
+            this.otherMaleVoices.length === 0 &&
+            !this.preferredVoice
+          ) {
             this.selectPreferredVoice();
           }
 
-          const profile =
-            CHARACTER_VOICE_PROFILES[speaker] ?? CHARACTER_VOICE_PROFILES.announcer;
+          const latestSel = this.selectVoiceForSpeaker(speaker);
+          const voiceToUse = latestSel.voice ?? this.preferredVoice;
+          let finalPitch = profile.webSpeechPitch;
+          if (profile.webSpeechGender === 'male' && latestSel.genderMatched === false) {
+            finalPitch = Math.max(0.55, profile.webSpeechPitch * 0.84);
+          } else if (
+            profile.webSpeechGender === 'female' &&
+            latestSel.genderMatched === false
+          ) {
+            finalPitch = Math.min(1.65, profile.webSpeechPitch * 1.16);
+          }
+
           const utterance = new SpeechSynthesisUtterance(normalized);
 
-          if (this.preferredVoice) {
-            utterance.voice = this.preferredVoice;
-            utterance.lang = this.preferredVoice.lang;
+          if (voiceToUse) {
+            utterance.voice = voiceToUse;
+            utterance.lang = voiceToUse.lang;
           } else {
             utterance.lang = 'en-GB';
           }
 
-          utterance.pitch = Math.max(0.5, Math.min(2.0, profile.webSpeechPitch));
+          utterance.pitch = Math.max(0.5, Math.min(2.0, finalPitch));
           utterance.rate = Math.max(0.5, Math.min(2.0, profile.webSpeechRate));
           utterance.volume = 0.96;
 
@@ -2577,6 +3265,179 @@ export class SoundEngine {
     this.voicesBound = false;
   }
 
+  private classifyVoiceGender(voice: SpeechSynthesisVoice): 'female' | 'male' | 'unknown' {
+    const n = voice.name.toLowerCase();
+    const femaleHints = [
+      'female',
+      'woman',
+      'girl',
+      'martha',
+      'serena',
+      'kate',
+      'libby',
+      'sonia',
+      'maisie',
+      'hazel',
+      'susan',
+      'stephanie',
+      'fiona',
+      'moira',
+      'samantha',
+      'victoria',
+      'karen',
+      'tessa',
+      'ava',
+      'allison',
+      'zoe',
+      'nicky',
+      'kathy',
+      'princess',
+      'zira',
+      'aria',
+      'jenny',
+      'ana',
+      'emma',
+      'clara',
+      'amy',
+      'joanna',
+      'kendra',
+      'kimberly',
+      'salli',
+      'ivy',
+      'olivia',
+      'alice',
+      'shelley',
+      'sandy',
+      'ellen',
+      'catherine',
+    ];
+    for (const hint of femaleHints) {
+      if (n.includes(hint)) return 'female';
+    }
+    if (/\ben\+f/.test(n)) return 'female';
+
+    const maleHints = [
+      'daniel',
+      'arthur',
+      'oliver',
+      'ryan',
+      'alfie',
+      'thomas',
+      'george',
+      'william',
+      'graham',
+      'malcolm',
+      'alex',
+      'fred',
+      'ralph',
+      'junior',
+      'bruce',
+      'david',
+      'mark',
+      'guy',
+      'christopher',
+      'eric',
+      'davis',
+      'jason',
+      'tony',
+      'steffan',
+      'andrew',
+      'brian',
+      'roger',
+      'matthew',
+      'justin',
+      'joey',
+      'russell',
+      'eddy',
+      'reed',
+      'grandpa',
+      'rocko',
+      'albert',
+      'harry',
+      'jack',
+      'rishi',
+      'lee',
+    ];
+    if (/\bmale\b/.test(n) || /\bman\b/.test(n) || /\bboy\b/.test(n) || /\ben\+m/.test(n)) {
+      return 'male';
+    }
+    for (const hint of maleHints) {
+      if (n.includes(hint)) return 'male';
+    }
+    return 'unknown';
+  }
+
+  private sortVoicePool(
+    pool: SpeechSynthesisVoice[],
+    preferredOrder: string[]
+  ): SpeechSynthesisVoice[] {
+    return [...pool].sort((a, b) => {
+      const an = a.name.toLowerCase();
+      const bn = b.name.toLowerCase();
+      const ai = preferredOrder.findIndex((p) => an.includes(p));
+      const bi = preferredOrder.findIndex((p) => bn.includes(p));
+      const ar = ai >= 0 ? ai : preferredOrder.length;
+      const br = bi >= 0 ? bi : preferredOrder.length;
+      if (ar !== br) return ar - br;
+      return an.localeCompare(bn);
+    });
+  }
+
+  private selectVoiceForSpeaker(speaker: VoiceSpeakerId): {
+    voice: SpeechSynthesisVoice | null;
+    genderMatched: boolean | null;
+  } {
+    const profile =
+      CHARACTER_VOICE_PROFILES[speaker] ?? CHARACTER_VOICE_PROFILES.announcer;
+    const slot = Math.max(0, profile.webSpeechVoiceSlot);
+
+    if (profile.webSpeechGender === 'male') {
+      const matchedPool =
+        this.britishMaleVoices.length > 0
+          ? this.britishMaleVoices
+          : this.otherMaleVoices;
+      if (matchedPool.length > 0) {
+        return {
+          voice: matchedPool[slot % matchedPool.length],
+          genderMatched: true,
+        };
+      }
+      const fallbackPool =
+        this.britishFemaleVoices.length > 0
+          ? this.britishFemaleVoices
+          : this.otherFemaleVoices;
+      if (fallbackPool.length > 0) {
+        return {
+          voice: fallbackPool[slot % fallbackPool.length],
+          genderMatched: false,
+        };
+      }
+      return { voice: this.preferredVoice, genderMatched: null };
+    }
+
+    const matchedPool =
+      this.britishFemaleVoices.length > 0
+        ? this.britishFemaleVoices
+        : this.otherFemaleVoices;
+    if (matchedPool.length > 0) {
+      return {
+        voice: matchedPool[slot % matchedPool.length],
+        genderMatched: true,
+      };
+    }
+    const fallbackPool =
+      this.britishMaleVoices.length > 0
+        ? this.britishMaleVoices
+        : this.otherMaleVoices;
+    if (fallbackPool.length > 0) {
+      return {
+        voice: fallbackPool[slot % fallbackPool.length],
+        genderMatched: false,
+      };
+    }
+    return { voice: this.preferredVoice, genderMatched: null };
+  }
+
   private selectPreferredVoice(): void {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     try {
@@ -2588,61 +3449,90 @@ export class SoundEngine {
       );
       if (englishVoices.length === 0) return;
 
-      // 1. Prioritize warm British voices
-      const britishPreferredNames = [
-        'google uk english female',
-        'google uk english',
-        'martha',
-        'serena',
-        'kate',
-        'daniel',
-        'arthur',
-        'libby',
-        'sonia',
-      ];
+      const rawBritFemale: SpeechSynthesisVoice[] = [];
+      const rawBritMale: SpeechSynthesisVoice[] = [];
+      const rawOtherFemale: SpeechSynthesisVoice[] = [];
+      const rawOtherMale: SpeechSynthesisVoice[] = [];
+      const unknownBrit: SpeechSynthesisVoice[] = [];
+      const unknownOther: SpeechSynthesisVoice[] = [];
 
-      for (const target of britishPreferredNames) {
-        const match = englishVoices.find((v) =>
-          v.name.toLowerCase().includes(target)
-        );
-        if (match) {
-          this.preferredVoice = match;
-          return;
+      for (const v of englishVoices) {
+        const lang = v.lang.toLowerCase();
+        const n = v.name.toLowerCase();
+        const isBritish =
+          lang.startsWith('en-gb') ||
+          lang.startsWith('en_gb') ||
+          n.includes('uk english') ||
+          n.includes('great britain') ||
+          n.includes('british');
+        const gender = this.classifyVoiceGender(v);
+        if (gender === 'female') {
+          if (isBritish) rawBritFemale.push(v);
+          else rawOtherFemale.push(v);
+        } else if (gender === 'male') {
+          if (isBritish) rawBritMale.push(v);
+          else rawOtherMale.push(v);
+        } else {
+          if (isBritish) unknownBrit.push(v);
+          else unknownOther.push(v);
         }
       }
 
-      const britishLang = englishVoices.find((v) => {
-        const lang = v.lang.toLowerCase();
-        return lang.startsWith('en-gb') || lang.startsWith('en_gb');
-      });
-      if (britishLang) {
-        this.preferredVoice = britishLang;
-        return;
+      if (rawBritFemale.length === 0 && unknownBrit.length > 0) {
+        rawBritFemale.push(...unknownBrit);
+      }
+      if (rawOtherFemale.length === 0 && unknownOther.length > 0) {
+        rawOtherFemale.push(...unknownOther);
       }
 
-      // 2. Warm US/English fallback
-      const fallbackNames = [
+      this.britishFemaleVoices = this.sortVoicePool(rawBritFemale, [
+        'google uk english female',
+        'martha',
+        'serena',
+        'kate',
+        'libby',
+        'sonia',
+        'maisie',
+        'hazel',
+        'stephanie',
+      ]);
+      this.britishMaleVoices = this.sortVoicePool(rawBritMale, [
+        'google uk english male',
+        'daniel',
+        'arthur',
+        'oliver',
+        'ryan',
+        'alfie',
+        'thomas',
+        'george',
+        'william',
+      ]);
+      this.otherFemaleVoices = this.sortVoicePool(rawOtherFemale, [
         'samantha',
         'google us english',
         'aria',
         'jenny',
         'karen',
-      ];
-      for (const target of fallbackNames) {
-        const match = englishVoices.find((v) =>
-          v.name.toLowerCase().includes(target)
-        );
-        if (match) {
-          this.preferredVoice = match;
-          return;
-        }
-      }
+        'victoria',
+        'zira',
+      ]);
+      this.otherMaleVoices = this.sortVoicePool(rawOtherMale, [
+        'alex',
+        'david',
+        'guy',
+        'andrew',
+        'brian',
+        'matthew',
+        'mark',
+        'fred',
+      ]);
 
-      const usLang = englishVoices.find((v) => {
-        const lang = v.lang.toLowerCase();
-        return lang.startsWith('en-us') || lang.startsWith('en_us');
-      });
-      this.preferredVoice = usLang ?? englishVoices[0];
+      this.preferredVoice =
+        this.britishFemaleVoices[0] ??
+        this.otherFemaleVoices[0] ??
+        this.britishMaleVoices[0] ??
+        this.otherMaleVoices[0] ??
+        englishVoices[0];
     } catch {
       // Ignore
     }
@@ -2650,6 +3540,7 @@ export class SoundEngine {
 
   private cancelSpeech(): void {
     this.speechGen++;
+    this.clearFollowUpSpeechTimer();
     if (this.speechDeferTimer !== null) {
       window.clearTimeout(this.speechDeferTimer);
       this.speechDeferTimer = null;
