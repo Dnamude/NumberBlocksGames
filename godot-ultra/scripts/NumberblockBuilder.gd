@@ -19,6 +19,7 @@ const RAINBOW_COLORS: Array[Color] = [
 static var _mesh_cache: Dictionary = {}
 static var _tex_cache: Dictionary = {}
 static var _shared_pixar_shader: Shader = null
+static var _shared_pixar_mat: ShaderMaterial = null
 static var _prewarmed: bool = false
 
 @export var numberblock_id: int = 4
@@ -47,6 +48,9 @@ var _block_materials: Array[Material] = []
 var _block_base_colors: Array[Color] = []
 var _block_base_borders: Array[Color] = []
 var _block_has_borders: Array[bool] = []
+var _block_base_positions: Array[Vector3] = []
+var _block_row_indices: Array[int] = []
+var _stack_row_count: int = 1
 var _eyelids: Array[MeshInstance3D] = []
 var _pupils: Array[Dictionary] = [] # {node: MeshInstance3D, base_x: float}
 var _mouth_smile: Node3D
@@ -56,8 +60,19 @@ var _brows: Array[Dictionary] = []
 var _tentacles: Array[Dictionary] = [] # {pivot: Node3D, side: float, index: int}
 var _speed_wings: Array[Node3D] = []
 
+var expression_weights: Dictionary = {
+	"blink": 0.0,
+	"smile": 1.0,
+	"oh": 0.0,
+	"brows": 0.0,
+}
+var _expr_override_active: bool = false
+var _stack_squash_y: float = 0.0
+var _stack_lean_z: float = 0.0
+var _stack_pitch_x: float = 0.0
+
 var _phase: float = 0.0
-var _blink_timer: float = 2.1
+var _blink_timer: float = 2.8
 var _blink_duration: float = 0.0
 var _steer_look: float = 0.0
 var _look_yaw: float = 0.0
@@ -68,25 +83,34 @@ var _base_numberling_y: float = 1.2
 var _pixar_shader: Shader = null
 
 
+static func _get_shared_pixar_material() -> ShaderMaterial:
+	if _shared_pixar_shader == null and ResourceLoader.exists("res://shaders/pixar_block_sss.gdshader"):
+		_shared_pixar_shader = load("res://shaders/pixar_block_sss.gdshader") as Shader
+	if _shared_pixar_mat == null and _shared_pixar_shader != null:
+		_shared_pixar_mat = ShaderMaterial.new()
+		_shared_pixar_mat.shader = _shared_pixar_shader
+		_shared_pixar_mat.set_shader_parameter("use_instance_colors", 1.0)
+		_shared_pixar_mat.set_shader_parameter("border_width", 0.09)
+		_shared_pixar_mat.set_shader_parameter("ao_strength", 0.22)
+		_shared_pixar_mat.set_shader_parameter("rim_strength", 0.16)
+		_shared_pixar_mat.set_shader_parameter("sss_strength", 0.35)
+	return _shared_pixar_mat
+
+
 static func prewarm_caches() -> void:
 	if _prewarmed:
 		return
 	_prewarmed = true
-	if _shared_pixar_shader == null and ResourceLoader.exists("res://shaders/pixar_block_sss.gdshader"):
-		_shared_pixar_shader = load("res://shaders/pixar_block_sss.gdshader") as Shader
+	_get_shared_pixar_material()
 	var sizes: Array[float] = [0.54, 0.48, 0.46, 0.44, 0.42, 0.38, 0.36, 0.34, 0.33, 0.32, 0.31, 0.29, 0.28, 0.27]
 	for s in sizes:
 		_get_rounded_cube_mesh(s * 0.96, s * 0.14)
-	# Pre-generate Six's dice pip textures once so transforming to 6 never runs CPU pixel loops mid-race
-	var dice_colors: Array[Color] = [Color("#7E57C2"), Color("#5C6BC0")]
-	for dc in dice_colors:
-		for dots in range(1, 7):
-			_get_dice_texture_static(dc, dots)
 
 
 static func clear_caches() -> void:
 	_mesh_cache.clear()
 	_tex_cache.clear()
+	_shared_pixar_mat = null
 	_shared_pixar_shader = null
 	_prewarmed = false
 
@@ -96,6 +120,7 @@ func _init(p_id: int = 4, p_block_size: float = 0.42) -> void:
 	block_size = p_block_size
 	_base_block_size = p_block_size
 	_phase = float(numberblock_id) * 0.93
+	_blink_timer = randf_range(2.0, 6.0)
 
 
 func _ready() -> void:
@@ -161,14 +186,76 @@ func set_anim_state(state: String) -> void:
 	anim_state = state
 	anim_mode = state
 	_update_mouth_expression()
-	_update_brow_pose(_steer_look)
+	_update_brow_pose(_steer_look, 0.016)
 
 
 func set_look_yaw(rel_yaw: float) -> void:
 	_look_yaw = clampf(rel_yaw, -0.85, 0.85)
 
 
-func _update_brow_pose(steer_norm: float) -> void:
+## Facial expression pose hook for blink (0..1), smile (0..1), oh (0..1), brows (-1..1).
+func set_expression(expr_name: String, weight: float) -> void:
+	if expr_name == "brows":
+		expression_weights["brows"] = clampf(weight, -1.0, 1.0)
+	elif expression_weights.has(expr_name):
+		expression_weights[expr_name] = clampf(weight, 0.0, 1.0)
+	_expr_override_active = true
+	_update_mouth_expression()
+
+
+func set_facial_pose(blink: float, smile: float, oh: float, brows: float) -> void:
+	expression_weights["blink"] = clampf(blink, 0.0, 1.0)
+	expression_weights["smile"] = clampf(smile, 0.0, 1.0)
+	expression_weights["oh"] = clampf(oh, 0.0, 1.0)
+	expression_weights["brows"] = clampf(brows, -1.0, 1.0)
+	_expr_override_active = true
+	_update_mouth_expression()
+
+
+func clear_expression_override() -> void:
+	_expr_override_active = false
+	expression_weights["blink"] = 0.0
+	expression_weights["smile"] = 1.0
+	expression_weights["oh"] = 0.0
+	expression_weights["brows"] = 0.0
+	_update_mouth_expression()
+
+
+func trigger_blink() -> void:
+	_blink_duration = 0.14
+	_blink_timer = randf_range(2.0, 6.0)
+
+
+## Drives subtle volume-preserving squash-and-stretch + delayed lean cascade up the block stack.
+func apply_stack_motion(squash_y: float, lean_z: float, pitch_x: float) -> void:
+	_stack_squash_y = clampf(squash_y, -0.22, 0.22)
+	_stack_lean_z = clampf(lean_z, -0.25, 0.25)
+	_stack_pitch_x = clampf(pitch_x, -0.22, 0.22)
+	var max_row: float = maxf(1.0, float(_stack_row_count - 1))
+	for i in range(_block_meshes.size()):
+		var mi: MeshInstance3D = _block_meshes[i]
+		if not is_instance_valid(mi) or i >= _block_base_positions.size():
+			continue
+		var base_p: Vector3 = _block_base_positions[i]
+		var row_f: float = float(_block_row_indices[i]) if i < _block_row_indices.size() else 0.0
+		var height_frac: float = row_f / max_row
+		# Higher blocks whip slightly more with subtle phase delay up the stack
+		var lag_squash: float = _stack_squash_y * (0.75 + 0.35 * height_frac)
+		var sy: float = 1.0 + lag_squash
+		var sxz: float = 1.0 / sqrt(maxf(0.70, sy))
+		mi.scale = Vector3(sxz, sy, sxz)
+		var sway_x: float = _stack_lean_z * height_frac * height_frac * block_size * 0.42
+		var sway_z: float = _stack_pitch_x * height_frac * height_frac * block_size * 0.35
+		mi.position = Vector3(
+			base_p.x + sway_x,
+			base_p.y * (1.0 + _stack_squash_y * 0.55),
+			base_p.z + sway_z
+		)
+
+
+func _update_brow_pose(steer_norm: float, dt: float = 0.016) -> void:
+	var alpha: float = 1.0 - exp(-14.0 * maxf(0.001, dt))
+	var expr_brow: float = float(expression_weights.get("brows", 0.0)) if _expr_override_active else 0.0
 	for b in _brows:
 		var node: MeshInstance3D = b.get("node") as MeshInstance3D
 		if not is_instance_valid(node):
@@ -191,28 +278,27 @@ func _update_brow_pose(steer_norm: float) -> void:
 			"celebrate", "happy", "wave":
 				dy = block_size * 0.042
 				drot = side * 0.14
-		node.position.y = lerpf(node.position.y, base_y + dy, 0.28)
-		node.rotation.z = lerpf(node.rotation.z, base_rot + drot, 0.28)
+		if absf(expr_brow) > 0.001:
+			dy += block_size * 0.065 * expr_brow
+			drot += side * 0.22 * expr_brow
+		node.position.y = lerpf(node.position.y, base_y + dy, alpha)
+		node.rotation.z = lerpf(node.rotation.z, base_rot + drot, alpha)
 
 
 func highlight_block(idx: int) -> void:
 	_highlighted_idx = idx
-	for i in range(_block_materials.size()):
-		var mat: Material = _block_materials[i]
-		if mat == null:
+	for i in range(_block_meshes.size()):
+		var mi: MeshInstance3D = _block_meshes[i]
+		if not is_instance_valid(mi):
 			continue
+		var is_hi: bool = (i == idx)
+		var mat: Material = _block_materials[i] if i < _block_materials.size() else null
 		if mat is ShaderMaterial:
-			var sm := mat as ShaderMaterial
-			var base_c: Color = _block_base_colors[i] if i < _block_base_colors.size() else Color.WHITE
-			if i == idx:
-				sm.set_shader_parameter("albedo_color", base_c.lerp(Color("#FFD54F"), 0.55))
-				sm.set_shader_parameter("rim_strength", 0.48)
-			else:
-				sm.set_shader_parameter("albedo_color", base_c)
-				sm.set_shader_parameter("rim_strength", 0.16)
+			# Per-instance parameter keeps the shared ShaderMaterial completely untouched!
+			mi.set_instance_shader_parameter("block_highlight", 1.0 if is_hi else 0.0)
 		elif mat is StandardMaterial3D:
 			var std := mat as StandardMaterial3D
-			if i == idx:
+			if is_hi:
 				std.emission_enabled = true
 				std.emission = Color("#FFD54F")
 				std.emission_energy_multiplier = 1.65
@@ -226,19 +312,25 @@ func get_block_count() -> int:
 
 
 func update_anim(dt: float, speed_norm: float = 0.0, steer_norm: float = 0.0) -> void:
-	_phase += dt * (2.6 + speed_norm * 7.5)
-	_steer_look = lerpf(_steer_look, clampf(steer_norm, -1.0, 1.0), clampf(dt * 9.0, 0.0, 1.0))
-	_smoothed_look_yaw = lerpf(_smoothed_look_yaw, _look_yaw, clampf(dt * 8.5, 0.0, 1.0))
+	var safe_dt: float = clampf(dt, 0.0, 0.05)
+	var damp_9: float = 1.0 - exp(-9.0 * safe_dt)
+	var damp_8_5: float = 1.0 - exp(-8.5 * safe_dt)
+	var damp_12: float = 1.0 - exp(-12.0 * safe_dt)
+	var damp_8: float = 1.0 - exp(-8.0 * safe_dt)
 
-	# Blinking logic
-	_blink_timer -= dt
+	_phase += safe_dt * (2.6 + speed_norm * 7.5)
+	_steer_look = lerpf(_steer_look, clampf(steer_norm, -1.0, 1.0), damp_9)
+	_smoothed_look_yaw = lerpf(_smoothed_look_yaw, _look_yaw, damp_8_5)
+
+	# Natural randomized blinking (2.0..6.0 s intervals) + expression override support
+	_blink_timer -= safe_dt
 	if _blink_timer <= 0.0:
 		_blink_duration = 0.14
-		_blink_timer = randf_range(2.2, 4.6)
+		_blink_timer = randf_range(2.0, 6.0)
 
 	var lid_scale_y: float = 0.05
 	if _blink_duration > 0.0:
-		_blink_duration -= dt
+		_blink_duration -= safe_dt
 		var b_t: float = clampf(1.0 - absf(_blink_duration / 0.07 - 1.0), 0.0, 1.0)
 		lid_scale_y = lerpf(0.05, 1.02, b_t)
 	elif anim_state == "sneeze":
@@ -248,11 +340,14 @@ func update_anim(dt: float, speed_norm: float = 0.0, steer_norm: float = 0.0) ->
 	elif anim_state in ["celebrate", "happy", "wave"]:
 		lid_scale_y = 0.12
 
+	if _expr_override_active:
+		lid_scale_y = maxf(lid_scale_y, lerpf(0.05, 1.02, float(expression_weights.get("blink", 0.0))))
+
 	for lid in _eyelids:
 		if is_instance_valid(lid):
 			lid.scale.y = lid_scale_y
 
-	_update_brow_pose(_steer_look)
+	_update_brow_pose(_steer_look, safe_dt)
 
 	# Eye steer & nearby look-at tracking
 	var pupil_look: float = clampf(_steer_look + _smoothed_look_yaw * 1.15, -1.25, 1.25)
@@ -310,12 +405,12 @@ func update_anim(dt: float, speed_norm: float = 0.0, steer_norm: float = 0.0) ->
 			bounce_y = sin(_phase * 0.85) * block_size * 0.03
 
 		_body_root.position.y = bounce_y
-		_body_root.rotation.x = lerpf(_body_root.rotation.x, tilt_x, clampf(dt * 12.0, 0.0, 1.0))
-		_body_root.rotation.y = lerpf(_body_root.rotation.y, _smoothed_look_yaw * 0.28, clampf(dt * 8.5, 0.0, 1.0))
-		_body_root.rotation.z = lerpf(_body_root.rotation.z, tilt_z, clampf(dt * 12.0, 0.0, 1.0))
+		_body_root.rotation.x = lerpf(_body_root.rotation.x, tilt_x, damp_12)
+		_body_root.rotation.y = lerpf(_body_root.rotation.y, _smoothed_look_yaw * 0.28, damp_8_5)
+		_body_root.rotation.z = lerpf(_body_root.rotation.z, tilt_z, damp_12)
 
 	# Arms
-	var damp_arm: float = clampf(dt * 14.0, 0.0, 1.0)
+	var damp_arm: float = 1.0 - exp(-14.0 * safe_dt)
 	if is_instance_valid(_left_arm) and is_instance_valid(_right_arm):
 		if anim_state == "celebrate":
 			_left_arm.rotation.z = lerpf(_left_arm.rotation.z, 2.35 + sin(_phase * 3.0) * 0.28, damp_arm)
@@ -389,15 +484,15 @@ func update_anim(dt: float, speed_norm: float = 0.0, steer_norm: float = 0.0) ->
 			_left_leg.position.y = base_leg_y
 			_right_leg.position.y = base_leg_y
 		elif anim_state == "wave":
-			_left_leg.rotation.x = lerpf(_left_leg.rotation.x, sin(_phase * 1.2) * 0.10, clampf(dt * 8.0, 0.0, 1.0))
-			_right_leg.rotation.x = lerpf(_right_leg.rotation.x, -sin(_phase * 1.2) * 0.10, clampf(dt * 8.0, 0.0, 1.0))
+			_left_leg.rotation.x = lerpf(_left_leg.rotation.x, sin(_phase * 1.2) * 0.10, damp_8)
+			_right_leg.rotation.x = lerpf(_right_leg.rotation.x, -sin(_phase * 1.2) * 0.10, damp_8)
 			_left_leg.position.y = base_leg_y
 			_right_leg.position.y = base_leg_y
 		else:
-			_left_leg.rotation.x = lerpf(_left_leg.rotation.x, 0.0, clampf(dt * 8.0, 0.0, 1.0))
-			_right_leg.rotation.x = lerpf(_right_leg.rotation.x, 0.0, clampf(dt * 8.0, 0.0, 1.0))
-			_left_leg.position.y = lerpf(_left_leg.position.y, base_leg_y, clampf(dt * 8.0, 0.0, 1.0))
-			_right_leg.position.y = lerpf(_right_leg.position.y, base_leg_y, clampf(dt * 8.0, 0.0, 1.0))
+			_left_leg.rotation.x = lerpf(_left_leg.rotation.x, 0.0, damp_8)
+			_right_leg.rotation.x = lerpf(_right_leg.rotation.x, 0.0, damp_8)
+			_left_leg.position.y = lerpf(_left_leg.position.y, base_leg_y, damp_8)
+			_right_leg.position.y = lerpf(_right_leg.position.y, base_leg_y, damp_8)
 
 	# Eight's tentacles wave!
 	for t_entry in _tentacles:
@@ -428,6 +523,9 @@ func _clear_children() -> void:
 	_block_base_colors.clear()
 	_block_base_borders.clear()
 	_block_has_borders.clear()
+	_block_base_positions.clear()
+	_block_row_indices.clear()
+	_stack_row_count = 1
 	_eyelids.clear()
 	_pupils.clear()
 	_tentacles.clear()
@@ -486,6 +584,7 @@ func _rebuild() -> void:
 	var center_offset_x: float = (min_x + max_x) * 0.5
 	span_cols = maxi(1, roundi(max_x - min_x + 1.0))
 	var row_count: int = maxi(1, roundi(max_y - min_y + 1.0))
+	_stack_row_count = row_count
 	total_height = float(row_count) * block_size
 
 	_body_root = Node3D.new()
@@ -495,6 +594,7 @@ func _rebuild() -> void:
 	var cube_extent: float = block_size * 0.96
 	var cube_radius: float = block_size * 0.14
 	var cube_mesh: ArrayMesh = _get_rounded_cube_mesh(cube_extent, cube_radius)
+	var shared_mat: ShaderMaterial = _get_shared_pixar_material()
 
 	var block_colors: Array = spec.get("block_colors", [])
 	for i in range(blocks.size()):
@@ -506,22 +606,37 @@ func _rebuild() -> void:
 		var has_border: bool = bool(b.get("has_border", b.has("border_color") and border_c.a > 0.05))
 		var dice_dots: int = int(b.get("dice_dots", 0))
 
-		var mat: Material = _create_block_material(col_c, has_border, border_c, dice_dots)
 		var mi := MeshInstance3D.new()
 		mi.mesh = cube_mesh
-		mi.material_override = mat
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-		mi.position = Vector3(
+		var mat: Material
+		if shared_mat != null:
+			# ONE shared pixar_block_sss ShaderMaterial across ALL blocks (including Six's dice blocks!)
+			mat = shared_mat
+			mi.material_override = shared_mat
+			mi.set_instance_shader_parameter("block_color", col_c)
+			mi.set_instance_shader_parameter("block_border_color", border_c if has_border else col_c)
+			mi.set_instance_shader_parameter("block_has_border", 1.0 if has_border else 0.0)
+			mi.set_instance_shader_parameter("block_highlight", 0.0)
+			mi.set_instance_shader_parameter("dice_pips", float(dice_dots))
+		else:
+			mat = _create_block_material(col_c, has_border, border_c, dice_dots)
+			mi.material_override = mat
+
+		var local_pos := Vector3(
 			(float(b.x) - center_offset_x) * block_size,
 			(float(b.y) - min_y + 0.5) * block_size,
 			float(b.z) * block_size
 		)
+		mi.position = local_pos
 		_body_root.add_child(mi)
 		_block_meshes.append(mi)
 		_block_materials.append(mat)
 		_block_base_colors.append(col_c)
 		_block_base_borders.append(border_c)
 		_block_has_borders.append(has_border)
+		_block_base_positions.append(local_pos)
+		_block_row_indices.append(maxi(0, roundi(float(b.y) - min_y)))
 
 	# Compute top-row geometry for face & hat placement
 	var top_blocks: Array = []
@@ -796,12 +911,29 @@ func _add_eye_assembly(
 func _update_mouth_expression() -> void:
 	if _mouth_smile == null or _mouth_open == null:
 		return
+	if _expr_override_active:
+		var w_oh: float = float(expression_weights.get("oh", 0.0))
+		var w_smile: float = float(expression_weights.get("smile", 1.0))
+		var show_o: bool = w_oh > 0.35
+		var show_g: bool = (not show_o) and w_smile > 0.78
+		_mouth_open.visible = show_o
+		_mouth_open.scale = Vector3.ONE * lerpf(0.65, 1.15, w_oh)
+		if _mouth_grin != null:
+			_mouth_grin.visible = show_g
+			_mouth_grin.scale = Vector3.ONE * lerpf(0.82, 1.10, w_smile)
+		_mouth_smile.visible = (not show_o) and (not show_g)
+		_mouth_smile.scale = Vector3.ONE * lerpf(0.75, 1.08, w_smile)
+		return
+
 	var show_open: bool = anim_state in ["bump", "sneeze", "airborne"]
 	var show_grin: bool = anim_state in ["celebrate", "boost", "drift", "happy", "wave", "hop"] and _mouth_grin != null
 	_mouth_open.visible = show_open
+	_mouth_open.scale = Vector3.ONE
 	if _mouth_grin != null:
 		_mouth_grin.visible = show_grin and not show_open
+		_mouth_grin.scale = Vector3.ONE
 	_mouth_smile.visible = not show_open and not show_grin
+	_mouth_smile.scale = Vector3.ONE
 
 
 func _build_accessory(
@@ -1252,7 +1384,7 @@ func _resolve_blocks(spec: Dictionary) -> Array:
 	if not spec_blocks.is_empty():
 		var out: Array = []
 		for i in range(spec_blocks.size()):
-			var v = spec_blocks[i]
+			var v: Variant = spec_blocks[i]
 			var bx: float = 0.0
 			var by: float = float(i)
 			var bz: float = 0.0
@@ -1436,7 +1568,7 @@ static func _get_dice_texture_static(fill_col: Color, dots: int) -> ImageTexture
 
 
 static func _get_rounded_cube_mesh(extent: float, radius: float) -> ArrayMesh:
-	var key: String = "%.3f_%.3f" % [extent, radius]
+	var key: String = "bevel3_%.3f_%.3f" % [extent, radius]
 	if _mesh_cache.has(key):
 		return _mesh_cache[key] as ArrayMesh
 
@@ -1445,7 +1577,21 @@ static func _get_rounded_cube_mesh(extent: float, radius: float) -> ArrayMesh:
 	var half: float = extent * 0.5
 	var r: float = minf(radius, half * 0.42)
 	var inner: float = maxf(0.001, half - r)
-	var segs: int = 5
+
+	# 3-segment smooth toy-plastic bevel profile per edge (normals step cleanly at 45, 30, 15, 0 deg!)
+	var t30: float = 0.57735027 # tan(30 deg)
+	var t15: float = 0.26794919 # tan(15 deg)
+	var profile: Array[float] = [
+		-half,
+		-inner - r * t30,
+		-inner - r * t15,
+		-inner,
+		inner,
+		inner + r * t15,
+		inner + r * t30,
+		half,
+	]
+	var segs: int = profile.size() - 1
 
 	var faces: Array = [
 		{"n": Vector3(0, 0, 1), "u": Vector3(1, 0, 0), "v": Vector3(0, 1, 0)},
@@ -1461,15 +1607,19 @@ static func _get_rounded_cube_mesh(extent: float, radius: float) -> ArrayMesh:
 		var fu: Vector3 = f.u
 		var fv: Vector3 = f.v
 		for iy in range(segs):
+			var cy0: float = profile[iy]
+			var cy1: float = profile[iy + 1]
+			var v0: float = (cy0 + half) / maxf(0.0001, extent)
+			var v1: float = (cy1 + half) / maxf(0.0001, extent)
 			for ix in range(segs):
-				var u0: float = float(ix) / float(segs)
-				var u1: float = float(ix + 1) / float(segs)
-				var v0: float = float(iy) / float(segs)
-				var v1: float = float(iy + 1) / float(segs)
-				var p00 := _round_box_pt(fn, fu, fv, u0, v0, half, inner, r)
-				var p10 := _round_box_pt(fn, fu, fv, u1, v0, half, inner, r)
-				var p11 := _round_box_pt(fn, fu, fv, u1, v1, half, inner, r)
-				var p01 := _round_box_pt(fn, fu, fv, u0, v1, half, inner, r)
+				var cx0: float = profile[ix]
+				var cx1: float = profile[ix + 1]
+				var u0: float = (cx0 + half) / maxf(0.0001, extent)
+				var u1: float = (cx1 + half) / maxf(0.0001, extent)
+				var p00: Dictionary = _round_box_pt_coord(fn, fu, fv, cx0, cy0, half, inner, r)
+				var p10: Dictionary = _round_box_pt_coord(fn, fu, fv, cx1, cy0, half, inner, r)
+				var p11: Dictionary = _round_box_pt_coord(fn, fu, fv, cx1, cy1, half, inner, r)
+				var p01: Dictionary = _round_box_pt_coord(fn, fu, fv, cx0, cy1, half, inner, r)
 
 				_emit_rb_vert(st, p00, Vector2(u0, 1.0 - v0))
 				_emit_rb_vert(st, p11, Vector2(u1, 1.0 - v1))
@@ -1479,16 +1629,17 @@ static func _get_rounded_cube_mesh(extent: float, radius: float) -> ArrayMesh:
 				_emit_rb_vert(st, p01, Vector2(u0, 1.0 - v1))
 				_emit_rb_vert(st, p11, Vector2(u1, 1.0 - v1))
 
+	st.index()
 	var mesh: ArrayMesh = st.commit()
 	_mesh_cache[key] = mesh
 	return mesh
 
 
-static func _round_box_pt(
+static func _round_box_pt_coord(
 	fn: Vector3, fu: Vector3, fv: Vector3,
-	u: float, v: float, half: float, inner: float, r: float
+	cu: float, cv: float, half: float, inner: float, r: float
 ) -> Dictionary:
-	var raw: Vector3 = (fn + fu * (u * 2.0 - 1.0) + fv * (v * 2.0 - 1.0)) * half
+	var raw: Vector3 = fn * half + fu * cu + fv * cv
 	var clamped := Vector3(
 		clampf(raw.x, -inner, inner),
 		clampf(raw.y, -inner, inner),
@@ -1586,9 +1737,9 @@ func _resolve_accessory(id: int, raw: String) -> String:
 
 
 func _get_spec_safe(id: int) -> Dictionary:
-	var gd = get_node_or_null("/root/GameData")
+	var gd: Node = get_node_or_null("/root/GameData")
 	if gd != null and gd.has_method("get_spec"):
-		return gd.get_spec(id)
+		return gd.call("get_spec", id) as Dictionary
 	var fallback_colors: Array[String] = [
 		"#E53935", "#FB8C00", "#FDD835", "#43A047", "#29B6F6",
 		"#7E57C2", "#AB47BC", "#EC407A", "#9E9E9E", "#FFFFFF",

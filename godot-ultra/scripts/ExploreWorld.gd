@@ -181,6 +181,9 @@ var _mtn_foot_mat: StandardMaterial3D = null
 var _mtn_snow_mat: StandardMaterial3D = null
 var _sky_rainbow_root: Node3D = null
 var _sky_rainbow_mats: Array[ShaderMaterial] = []
+var _ocean_mesh_inst: MeshInstance3D = null
+var _blob_mm_entries: Array[Dictionary] = [] # [{mm: MultiMesh, sub_xform: Transform3D}]
+var _slow_tick_accum: float = 0.0
 var _ambient_fx_root: Node3D = null
 var _pollen_particles: GPUParticles3D = null
 var _pollen_mat: StandardMaterial3D = null
@@ -250,6 +253,7 @@ func build_island() -> void:
 	_build_chests()
 	_build_golden_blobs()
 	_build_expanded_realms()
+	_finalize_blobs_multimesh()
 	_build_wandering_ones()
 	_build_scenic_horizon()
 	_build_ambient_particles()
@@ -305,6 +309,9 @@ func clear_world() -> void:
 	_glb_scene_cache.clear()
 	_terrain_shader_mat = null
 	_ocean_shader_mat = null
+	_ocean_mesh_inst = null
+	_blob_mm_entries.clear()
+	_slow_tick_accum = 0.0
 	_grass_shader_mat = null
 	_grass_tuft_mesh = null
 	_cloud_mat = null
@@ -1035,7 +1042,9 @@ func _add_mm_batch(
 	colors: Array[Color],
 	sub_xform: Transform3D,
 	parent_node: Node3D = null,
-	cast_shadows: bool = true
+	cast_shadows: bool = true,
+	vis_end: float = 0.0,
+	vis_margin: float = 16.0
 ) -> MultiMeshInstance3D:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
@@ -1054,6 +1063,10 @@ func _add_mm_batch(
 		mmi.material_override = mat
 	if not cast_shadows:
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if vis_end > 0.0:
+		mmi.visibility_range_end = vis_end
+		mmi.visibility_range_end_margin = vis_margin
+		mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 	var target_parent: Node3D = parent_node if is_instance_valid(parent_node) else _world_root
 	target_parent.add_child(mmi)
 	return mmi
@@ -1066,7 +1079,9 @@ func _spawn_glb_multimesh(
 	part_materials: Dictionary = {},
 	colors_by_part: Dictionary = {},
 	parent_node: Node3D = null,
-	cast_shadows: bool = true
+	cast_shadows: bool = true,
+	vis_end: float = 0.0,
+	vis_margin: float = 18.0
 ) -> Array[MultiMeshInstance3D]:
 	var created: Array[MultiMeshInstance3D] = []
 	if xforms.is_empty():
@@ -1103,7 +1118,9 @@ func _spawn_glb_multimesh(
 			cols,
 			part["xform"] as Transform3D,
 			parent_node,
-			cast_shadows
+			cast_shadows,
+			vis_end,
+			vis_margin
 		)
 		created.append(mmi)
 	return created
@@ -1278,7 +1295,14 @@ func set_atmosphere(theme: String, sun_dir: Vector3 = Vector3(0.5, 0.7, 0.5)) ->
 		_ocean_shader_mat.set_shader_parameter("water_clarity", water_clar)
 
 	if _terrain_shader_mat is ShaderMaterial:
-		(_terrain_shader_mat as ShaderMaterial).set_shader_parameter("cloud_shadow_strength", cloud_shad_str)
+		var tsmat: ShaderMaterial = _terrain_shader_mat as ShaderMaterial
+		tsmat.set_shader_parameter("enable_cloud_shadows", 0.0 if theme == "starlight" else 1.0)
+		var g_tint := Color(0.76, 1.05, 0.72)
+		if theme == "sunset":
+			g_tint = Color(0.86, 0.96, 0.68)
+		elif theme == "starlight":
+			g_tint = Color(0.56, 0.80, 0.74)
+		tsmat.set_shader_parameter("ground_tint", g_tint)
 
 	if is_instance_valid(_grass_shader_mat):
 		_grass_shader_mat.set_shader_parameter("tip_tint", grass_tip)
@@ -1407,6 +1431,18 @@ func _make_lantern_post_with_light(accent_col: Color, add_omni: bool = true) -> 
 		omni.distance_fade_length = 20.0
 		post.add_child(omni)
 
+	# Distance culling on lantern geometry
+	var _lstack: Array[Node] = [post]
+	while not _lstack.is_empty():
+		var _ln: Node = _lstack.pop_back()
+		if _ln is GeometryInstance3D:
+			var _lgi: GeometryInstance3D = _ln as GeometryInstance3D
+			_lgi.visibility_range_end = 190.0
+			_lgi.visibility_range_end_margin = 22.0
+			_lgi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+		for _lc in _ln.get_children():
+			_lstack.append(_lc)
+
 	_lantern_lights.append({
 		"omni": omni,
 		"globe_mat": globe_mat,
@@ -1423,49 +1459,37 @@ func _make_lantern_post_with_light(accent_col: Color, add_omni: bool = true) -> 
 # ---------------------------------------------------------------------------
 
 func _build_island_terrain() -> void:
+	# Indexed 116x116 terrain grid: 13,689 shared vertices (down from ~80,736 unindexed!)
 	var grid_n: int = 116
+	var stride: int = grid_n + 1
 	var step: float = (ISLAND_HALF * 2.0) / float(grid_n)
-	var heights := PackedFloat32Array()
-	heights.resize((grid_n + 1) * (grid_n + 1))
-
-	for iz in range(grid_n + 1):
-		var wz: float = -ISLAND_HALF + float(iz) * step
-		for ix in range(grid_n + 1):
-			var wx: float = -ISLAND_HALF + float(ix) * step
-			heights[iz * (grid_n + 1) + ix] = _sample_terrain_base_height(wx, wz)
 
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
+	for iz in range(stride):
+		var wz: float = -ISLAND_HALF + float(iz) * step
+		for ix in range(stride):
+			var wx: float = -ISLAND_HALF + float(ix) * step
+			var h: float = _sample_terrain_base_height(wx, wz)
+			st.set_color(_terrain_biome_color(wx, wz, h))
+			st.set_uv(Vector2(wx, wz) * 0.08)
+			st.add_vertex(Vector3(wx, h, wz))
+
 	for iz in range(grid_n):
-		var z0: float = -ISLAND_HALF + float(iz) * step
-		var z1: float = z0 + step
 		for ix in range(grid_n):
-			var x0: float = -ISLAND_HALF + float(ix) * step
-			var x1: float = x0 + step
+			var i00: int = iz * stride + ix
+			var i10: int = i00 + 1
+			var i01: int = i00 + stride
+			var i11: int = i01 + 1
 
-			var h00: float = heights[iz * (grid_n + 1) + ix]
-			var h10: float = heights[iz * (grid_n + 1) + (ix + 1)]
-			var h01: float = heights[(iz + 1) * (grid_n + 1) + ix]
-			var h11: float = heights[(iz + 1) * (grid_n + 1) + (ix + 1)]
+			st.add_index(i00)
+			st.add_index(i10)
+			st.add_index(i11)
 
-			var c00: Color = _terrain_biome_color(x0, z0, h00)
-			var c10: Color = _terrain_biome_color(x1, z0, h10)
-			var c01: Color = _terrain_biome_color(x0, z1, h01)
-			var c11: Color = _terrain_biome_color(x1, z1, h11)
-
-			var uv00 := Vector2(x0, z0) * 0.08
-			var uv10 := Vector2(x1, z0) * 0.08
-			var uv01 := Vector2(x0, z1) * 0.08
-			var uv11 := Vector2(x1, z1) * 0.08
-
-			st.set_color(c00); st.set_uv(uv00); st.add_vertex(Vector3(x0, h00, z0))
-			st.set_color(c10); st.set_uv(uv10); st.add_vertex(Vector3(x1, h10, z0))
-			st.set_color(c11); st.set_uv(uv11); st.add_vertex(Vector3(x1, h11, z1))
-
-			st.set_color(c00); st.set_uv(uv00); st.add_vertex(Vector3(x0, h00, z0))
-			st.set_color(c11); st.set_uv(uv11); st.add_vertex(Vector3(x1, h11, z1))
-			st.set_color(c01); st.set_uv(uv01); st.add_vertex(Vector3(x0, h01, z1))
+			st.add_index(i00)
+			st.add_index(i11)
+			st.add_index(i01)
 
 	st.generate_normals()
 	var terrain_mesh: ArrayMesh = st.commit()
@@ -1479,31 +1503,18 @@ func _build_island_terrain() -> void:
 
 
 func _terrain_biome_color(x: float, z: float, h: float) -> Color:
+	# COLOR.r controls shoulder/pebble splat in terrain_multisplat_pbr.gdshader:
+	# 1.0 = pure meadow/cliff/shore, lower values = Sparkle Brook pebble riverbed
 	var r: float = sqrt(x * x + z * z)
-	var sand_col := Color("#F6D57E")
-	var pebble_col := Color("#C9B99B")
-	var grass_col := Color("#5CC759")
-	if x < -15.0 and z > -25.0:
-		grass_col = grass_col.lerp(Color("#4CC2A8"), 0.28)
-	elif x > 18.0 and z < -18.0:
-		grass_col = grass_col.lerp(Color("#E0A95C"), 0.34)
-	elif x < -12.0 and z < -28.0:
-		grass_col = grass_col.lerp(Color("#69D164"), 0.35)
-
-	if h > 3.2:
-		var rock_t: float = clampf((h - 3.2) / 4.0, 0.0, 0.55)
-		grass_col = grass_col.lerp(Color("#94A3B8"), rock_t)
-	elif h > 1.2:
-		grass_col = grass_col.lightened(clampf((h - 1.2) * 0.08, 0.0, 0.22))
-
+	var shoulder_r: float = 1.0
 	var bs: Dictionary = _brook_sample(x, z)
 	var bd: float = float(bs["dist"])
 	if bd < 3.4 and r <= 86.0:
 		var bed_t: float = 1.0 - smoothstep(1.6, 3.4, bd)
-		grass_col = grass_col.lerp(pebble_col, bed_t * 0.85)
-
-	var beach_t: float = smoothstep(83.5, 89.5, r)
-	return grass_col.lerp(sand_col, beach_t)
+		shoulder_r = lerpf(1.0, 0.14, bed_t)
+	var g_ch: float = clampf(0.55 + h * 0.05, 0.2, 1.0)
+	var b_ch: float = smoothstep(83.5, 89.5, r)
+	return Color(shoulder_r, g_ch, b_ch, 1.0)
 
 
 func _get_realm_centers_array() -> PackedVector2Array:
@@ -1532,150 +1543,35 @@ func _make_terrain_material() -> Material:
 	var r_nrm: Texture2D = _get_pbr_tex("rock", "normal")
 	var r_rgh: Texture2D = _get_pbr_tex("rock", "roughness")
 	var s_alb: Texture2D = _get_pbr_tex("stone", "albedo")
-	var s_nrm: Texture2D = _get_pbr_tex("stone", "normal")
-	var s_rgh: Texture2D = _get_pbr_tex("stone", "roughness")
 
-	if g_alb != null and g_nrm != null:
-		var sh := Shader.new()
-		sh.code = """
-shader_type spatial;
-render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_schlick_ggx;
-
-uniform sampler2D grass_alb : source_color, filter_linear_mipmap, repeat_enable;
-uniform sampler2D grass_nrm : hint_normal, filter_linear_mipmap, repeat_enable;
-uniform sampler2D grass_rgh : hint_default_white, filter_linear_mipmap, repeat_enable;
-uniform sampler2D rock_alb : source_color, filter_linear_mipmap, repeat_enable;
-uniform sampler2D rock_nrm : hint_normal, filter_linear_mipmap, repeat_enable;
-uniform sampler2D rock_rgh : hint_default_white, filter_linear_mipmap, repeat_enable;
-uniform sampler2D stone_alb : source_color, filter_linear_mipmap, repeat_enable;
-uniform sampler2D stone_nrm : hint_normal, filter_linear_mipmap, repeat_enable;
-uniform sampler2D stone_rgh : hint_default_white, filter_linear_mipmap, repeat_enable;
-uniform vec2 realm_centers[8];
-uniform float wetness = 0.0;
-uniform float cloud_shadow_strength = 1.0;
-
-varying vec3 wpos;
-varying vec3 wnrm;
-
-float hash21(vec2 p) {
-	p = fract(p * vec2(123.34, 456.21));
-	p += dot(p, p + 45.32);
-	return fract(p.x * p.y);
-}
-
-float value_noise(vec2 p) {
-	vec2 i = floor(p);
-	vec2 f = fract(p);
-	vec2 u = f * f * (3.0 - 2.0 * f);
-	float a = hash21(i);
-	float b = hash21(i + vec2(1.0, 0.0));
-	float c = hash21(i + vec2(0.0, 1.0));
-	float d = hash21(i + vec2(1.0, 1.0));
-	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-void vertex() {
-	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	wnrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
-}
-
-void fragment() {
-	float r_hub = length(wpos.xz);
-	float min_sat = 9999.0;
-	for (int i = 0; i < 8; i++) {
-		min_sat = min(min_sat, length(wpos.xz - realm_centers[i]));
-	}
-	float is_sat = step(115.0, r_hub);
-	float hub_beach = smoothstep(83.5, 89.5, r_hub);
-	float sat_beach = smoothstep(44.5, 48.5, min_sat) * (1.0 - smoothstep(0.85, 1.9, wpos.y));
-	float beach_mix = mix(hub_beach, sat_beach, is_sat);
-
-	float slope = 1.0 - clamp(wnrm.y, 0.0, 1.0);
-	float high_rock = smoothstep(2.2, 3.4, wpos.y);
-	float slope_rock = smoothstep(0.18, 0.42, slope) * smoothstep(0.85, 1.55, wpos.y);
-	float rock_mix = clamp(max(high_rock, slope_rock) * (1.0 - beach_mix), 0.0, 1.0);
-
-	// Dual-octave rotated grass UV eliminates visible grass repetition at distance
-	vec2 uv_g = wpos.xz * 0.095;
-	vec2 uv_g_macro = (mat2(vec2(0.8, -0.6), vec2(0.6, 0.8)) * uv_g) * 0.27;
-	vec2 uv_r = wpos.xz * 0.115;
-	vec2 uv_s = wpos.xz * 0.145;
-
-	float macro_n = value_noise(wpos.xz * 0.018);
-	float micro_n = value_noise(wpos.xz * 0.095);
-	float macro_blend = smoothstep(0.20, 0.80, macro_n);
-
-	vec3 g_samp = mix(texture(grass_alb, uv_g).rgb, texture(grass_alb, uv_g_macro).rgb, 0.36 + macro_blend * 0.28);
-	vec3 r_samp = texture(rock_alb, uv_r).rgb;
-	vec3 s_samp = texture(stone_alb, uv_s).rgb;
-
-	vec3 vcol_lin = pow(clamp(COLOR.rgb, vec3(0.0), vec3(1.0)), vec3(2.2));
-	vec3 grass_tint = pow(vec3(0.76, 1.04, 0.72), vec3(2.2));
-	vec3 grass_pbr = g_samp * grass_tint * mix(0.88, 1.12, macro_n * 0.7 + micro_n * 0.3);
-	vec3 grass_col = mix(grass_pbr, vcol_lin * mix(0.76, 1.14, dot(g_samp, vec3(0.333))), 0.40);
-	vec3 rock_col = mix(vcol_lin * 0.86, r_samp * pow(vec3(0.80, 0.84, 0.90), vec3(2.2)), 0.72);
-	vec3 sand_col = mix(vcol_lin, s_samp * pow(vec3(0.98, 0.86, 0.54), vec3(2.2)), 0.52);
-
-	vec3 col = mix(grass_col, rock_col, rock_mix);
-	col = mix(col, sand_col, beach_mix);
-
-	vec3 n_g = normalize(mix(texture(grass_nrm, uv_g).rgb, texture(grass_nrm, uv_g_macro).rgb, 0.34 + macro_blend * 0.22));
-	vec3 n_r = texture(rock_nrm, uv_r).rgb;
-	vec3 n_s = texture(stone_nrm, uv_s).rgb;
-	vec3 n_mix = mix(n_g, n_r, rock_mix);
-	n_mix = mix(n_mix, n_s, beach_mix * 0.72);
-
-	float rgh_g = clamp(mix(texture(grass_rgh, uv_g).r, texture(grass_rgh, uv_g_macro).r, 0.42) * 0.92, 0.58, 0.94);
-	float rgh_r = clamp(texture(rock_rgh, uv_r).r * 0.95, 0.62, 0.94);
-	float rgh_s = clamp(texture(stone_rgh, uv_s).r * 0.90, 0.74, 0.92);
-	float rough_final = mix(mix(rgh_g, rgh_r, rock_mix), rgh_s, beach_mix);
-
-	// Darkened glossy wet coastal sand band along ocean swash zone [-0.65, 0.14]
-	float swash_jitter = (micro_n - 0.5) * 0.08;
-	float wet_shore = pow(clamp(1.0 - smoothstep(-0.65, 0.14, wpos.y + swash_jitter), 0.0, 1.0), 1.4);
-	col *= mix(1.0, 0.64, wet_shore);
-	rough_final = mix(rough_final, 0.18, wet_shore * 0.88);
-
-	// Sunshower weather wetness darkening & damp specular sheen
-	col *= mix(1.0, 0.80, wetness * 0.50);
-	rough_final = mix(rough_final, 0.24, wetness * 0.62);
-
-	// Smooth drifting overhead cloud shadows (replaces Z-fighting pancake discs!)
-	if (cloud_shadow_strength > 0.01) {
-		vec2 cloud_uv = wpos.xz * 0.0052 + vec2(TIME * 0.011, TIME * 0.0045);
-		float c1 = value_noise(cloud_uv);
-		float c2 = value_noise(cloud_uv * 2.15 - vec2(TIME * 0.0065, -TIME * 0.0038));
-		float cloud_light = 1.0 - smoothstep(0.46, 0.78, c1 * 0.65 + c2 * 0.35);
-		col *= mix(mix(1.0, 0.86, cloud_shadow_strength), 1.0, cloud_light);
-	}
-
-	ALBEDO = col;
-	NORMAL_MAP = n_mix;
-	NORMAL_MAP_DEPTH = mix(mix(0.65, 0.95, rock_mix), 0.34, beach_mix);
-	ROUGHNESS = clamp(rough_final, 0.18, 0.95);
-	SPECULAR = clamp(0.32 + wetness * 0.28 + wet_shore * 0.42, 0.0, 1.0);
-}
-"""
-		var smat := ShaderMaterial.new()
-		smat.shader = sh
-		smat.set_shader_parameter("grass_alb", g_alb)
-		smat.set_shader_parameter("grass_nrm", g_nrm)
-		smat.set_shader_parameter("grass_rgh", g_rgh if g_rgh != null else g_alb)
-		smat.set_shader_parameter("rock_alb", r_alb if r_alb != null else g_alb)
-		smat.set_shader_parameter("rock_nrm", r_nrm if r_nrm != null else g_nrm)
-		smat.set_shader_parameter("rock_rgh", r_rgh if r_rgh != null else (g_rgh if g_rgh != null else g_alb))
-		smat.set_shader_parameter("stone_alb", s_alb if s_alb != null else g_alb)
-		smat.set_shader_parameter("stone_nrm", s_nrm if s_nrm != null else g_nrm)
-		smat.set_shader_parameter("stone_rgh", s_rgh if s_rgh != null else (g_rgh if g_rgh != null else g_alb))
-		smat.set_shader_parameter("realm_centers", _get_realm_centers_array())
-		smat.set_shader_parameter("wetness", 0.72 if (_current_weather == "sunshower" or _current_weather == "rain") else 0.0)
-		smat.set_shader_parameter("cloud_shadow_strength", 1.0)
-		_terrain_shader_mat = smat
-		return smat
+	var sh_path := "res://shaders/terrain_multisplat_pbr.gdshader"
+	if g_alb != null and g_nrm != null and ResourceLoader.exists(sh_path):
+		var sh: Shader = load(sh_path) as Shader
+		if sh != null:
+			var smat := ShaderMaterial.new()
+			smat.shader = sh
+			smat.set_shader_parameter("grass_albedo", g_alb)
+			smat.set_shader_parameter("grass_normal", g_nrm)
+			smat.set_shader_parameter("grass_rough", g_rgh if g_rgh != null else g_alb)
+			smat.set_shader_parameter("rock_albedo", r_alb if r_alb != null else g_alb)
+			smat.set_shader_parameter("rock_normal", r_nrm if r_nrm != null else g_nrm)
+			smat.set_shader_parameter("rock_rough", r_rgh if r_rgh != null else (g_rgh if g_rgh != null else g_alb))
+			smat.set_shader_parameter("stone_albedo", s_alb if s_alb != null else g_alb)
+			smat.set_shader_parameter("grass_scale", 0.095)
+			smat.set_shader_parameter("rock_scale", 0.085)
+			smat.set_shader_parameter("stone_scale", 0.135)
+			smat.set_shader_parameter("is_canyon", 0.0)
+			smat.set_shader_parameter("is_alpine", 0.0)
+			smat.set_shader_parameter("snow_height", 99.0)
+			smat.set_shader_parameter("water_level", WATER_Y)
+			smat.set_shader_parameter("wetness", 0.72 if (_current_weather == "sunshower" or _current_weather == "rain") else 0.0)
+			smat.set_shader_parameter("enable_cloud_shadows", 0.0 if _current_atmosphere == "starlight" else 1.0)
+			smat.set_shader_parameter("ground_tint", Color(0.76, 1.05, 0.72))
+			_terrain_shader_mat = smat
+			return smat
 
 	var fb := StandardMaterial3D.new()
-	fb.vertex_color_use_as_albedo = true
-	fb.vertex_color_is_srgb = true
+	fb.albedo_color = Color("#5CC759")
 	fb.roughness = 0.86
 	fb.specular = 0.28
 	_terrain_shader_mat = fb
@@ -1683,10 +1579,60 @@ void fragment() {
 
 
 func _build_ocean_water() -> void:
-	var plane := PlaneMesh.new()
-	plane.size = Vector2(1300.0, 1300.0)
-	plane.subdivide_width = 112
-	plane.subdivide_depth = 112
+	# Camera-centered concentric ring / radial-LOD ocean mesh:
+	# 1.8-2.0m crisp vertex resolution near the player tapering smoothly to 760m horizon!
+	var rings: Array[float] = [
+		1.8, 3.6, 5.6, 7.8, 10.2, 13.0, 16.2, 20.0, 24.5, 30.0,
+		36.5, 44.0, 53.0, 64.0, 77.0, 93.0, 112.0, 136.0, 165.0,
+		200.0, 244.0, 298.0, 364.0, 444.0, 540.0, 645.0, 760.0,
+	]
+	var angular_segs: int = 72
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	# Vertex 0: center
+	st.set_normal(Vector3.UP)
+	st.set_uv(Vector2(0.5, 0.5))
+	st.add_vertex(Vector3.ZERO)
+
+	for r_idx in range(rings.size()):
+		var rad: float = rings[r_idx]
+		for a_idx in range(angular_segs):
+			var ang: float = TAU * float(a_idx) / float(angular_segs)
+			var vx: float = cos(ang) * rad
+			var vz: float = sin(ang) * rad
+			st.set_normal(Vector3.UP)
+			st.set_uv(Vector2(vx * 0.002 + 0.5, vz * 0.002 + 0.5))
+			st.add_vertex(Vector3(vx, 0.0, vz))
+
+	# Inner fan around center (clockwise from +Y -> +Y front face)
+	for a_idx in range(angular_segs):
+		var next_a: int = (a_idx + 1) % angular_segs
+		st.add_index(0)
+		st.add_index(1 + a_idx)
+		st.add_index(1 + next_a)
+
+	# Concentric quad strips between consecutive rings
+	for r_idx in range(rings.size() - 1):
+		var inner_base: int = 1 + r_idx * angular_segs
+		var outer_base: int = 1 + (r_idx + 1) * angular_segs
+		for a_idx in range(angular_segs):
+			var next_a: int = (a_idx + 1) % angular_segs
+			var i_in0: int = inner_base + a_idx
+			var i_in1: int = inner_base + next_a
+			var i_out0: int = outer_base + a_idx
+			var i_out1: int = outer_base + next_a
+
+			st.add_index(i_in0)
+			st.add_index(i_out0)
+			st.add_index(i_out1)
+
+			st.add_index(i_in0)
+			st.add_index(i_out1)
+			st.add_index(i_in1)
+
+	var ocean_mesh: ArrayMesh = st.commit()
+	ocean_mesh.custom_aabb = AABB(Vector3(-800.0, -8.0, -800.0), Vector3(1600.0, 16.0, 1600.0))
 
 	var mat: Material = null
 	var sh_path := "res://shaders/water_archipelago_pbr.gdshader"
@@ -1716,11 +1662,12 @@ func _build_ocean_water() -> void:
 
 	var mi := MeshInstance3D.new()
 	mi.name = "OceanWater"
-	mi.mesh = plane
+	mi.mesh = ocean_mesh
 	mi.material_override = mat
 	mi.position = Vector3(0.0, WATER_Y, 0.0)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	_ocean_mesh_inst = mi
 	_world_root.add_child(mi)
 
 
@@ -3415,7 +3362,7 @@ func _build_living_details() -> void:
 		grass_pts.append(Transform3D(b, Vector3(gx, gy - 0.02, gz)))
 
 	if not grass_pts.is_empty():
-		_add_mm_batch("SwayingGrassTufts", tuft_mesh, grass_mat, grass_pts, [], Transform3D.IDENTITY, _world_root, false)
+		_add_mm_batch("SwayingGrassTufts", tuft_mesh, grass_mat, grass_pts, [], Transform3D.IDENTITY, _world_root, false, 95.0, 16.0)
 
 	# 2. 12 Hub Fluttering Butterflies
 	var bf_colors: Array[Color] = [Color("#FACC15"), Color("#38BDF8"), Color("#EC407A"), Color("#FB8C00"), Color("#AB47BC")]
@@ -3448,6 +3395,9 @@ func _build_living_details() -> void:
 		pd.position = Vector3(ps.x, sample_ground_height(ps.x, ps.y) + 0.025, ps.y)
 		pd.scale = Vector3(1.3, 1.0, 0.85)
 		pd.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		pd.visibility_range_end = 140.0
+		pd.visibility_range_end_margin = 18.0
+		pd.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 		_world_root.add_child(pd)
 
 
@@ -3464,11 +3414,17 @@ func _spawn_butterfly(anchor: Vector2, b_col: Color, phase: float, wing_m: BoxMe
 	l_wing.mesh = wing_m
 	l_wing.material_override = b_mat
 	l_wing.position.x = -0.12
+	l_wing.visibility_range_end = 90.0
+	l_wing.visibility_range_end_margin = 14.0
+	l_wing.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 	b_root.add_child(l_wing)
 	var r_wing := MeshInstance3D.new()
 	r_wing.mesh = wing_m
 	r_wing.material_override = b_mat
 	r_wing.position.x = 0.12
+	r_wing.visibility_range_end = 90.0
+	r_wing.visibility_range_end_margin = 14.0
+	r_wing.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 	b_root.add_child(r_wing)
 	_butterflies.append({
 		"root": b_root,
@@ -3599,8 +3555,8 @@ func _build_trees() -> void:
 
 	var trunk_mat := _make_tree_trunk_material()
 	var canopy_mat := _make_tree_canopy_material()
-	_spawn_glb_multimesh("HubOakTrees", "tree_oak", oak_xforms, {"Trunk": trunk_mat, "Mat_Trunk": trunk_mat, "Canopy": canopy_mat, "Mat_Canopy": canopy_mat}, {"Canopy": oak_colors, "Mat_Canopy": oak_colors})
-	_spawn_glb_multimesh("HubPineTrees", "tree_pine", pine_xforms, {"Trunk": trunk_mat, "Mat_Trunk": trunk_mat, "Canopy": canopy_mat, "Mat_Canopy": canopy_mat}, {"Canopy": pine_colors, "Mat_Canopy": pine_colors})
+	_spawn_glb_multimesh("HubOakTrees", "tree_oak", oak_xforms, {"Trunk": trunk_mat, "Mat_Trunk": trunk_mat, "Canopy": canopy_mat, "Mat_Canopy": canopy_mat}, {"Canopy": oak_colors, "Mat_Canopy": oak_colors}, null, true, 290.0, 28.0)
+	_spawn_glb_multimesh("HubPineTrees", "tree_pine", pine_xforms, {"Trunk": trunk_mat, "Mat_Trunk": trunk_mat, "Canopy": canopy_mat, "Mat_Canopy": canopy_mat}, {"Canopy": pine_colors, "Mat_Canopy": pine_colors}, null, true, 290.0, 28.0)
 
 	var petal_mat := StandardMaterial3D.new()
 	petal_mat.albedo_color = Color("#FFFFFF")
@@ -3609,8 +3565,8 @@ func _build_trees() -> void:
 	var leaf_mat := StandardMaterial3D.new()
 	leaf_mat.albedo_color = Color("#2E7D32")
 	leaf_mat.roughness = 0.72
-	_spawn_glb_multimesh("HubFlowerClusters", "realm_flower_cluster", flower_xforms, {"ClusterLeavesAndStems": leaf_mat, "Mat_Canopy": leaf_mat, "ClusterPetals": petal_mat, "Mat_Accent": petal_mat}, {"ClusterPetals": flower_colors, "Mat_Accent": flower_colors}, null, false)
-	_spawn_glb_multimesh("HubCoastalBoulders", "boulder_split", rock_xforms, {"*": _make_rock_pbr_material(Color("#8896A6"))})
+	_spawn_glb_multimesh("HubFlowerClusters", "realm_flower_cluster", flower_xforms, {"ClusterLeavesAndStems": leaf_mat, "Mat_Canopy": leaf_mat, "ClusterPetals": petal_mat, "Mat_Accent": petal_mat}, {"ClusterPetals": flower_colors, "Mat_Accent": flower_colors}, null, false, 125.0, 18.0)
+	_spawn_glb_multimesh("HubCoastalBoulders", "boulder_split", rock_xforms, {"*": _make_rock_pbr_material(Color("#8896A6"))}, {}, null, true, 220.0, 24.0)
 
 	var bush_rock_mat: StandardMaterial3D = _make_rock_pbr_material(Color("#7A8699"))
 	var berry_mat := StandardMaterial3D.new()
@@ -3625,7 +3581,9 @@ func _build_trees() -> void:
 		{"Mat_Canopy": canopy_mat, "Mat_Rock": bush_rock_mat, "Mat_Body": berry_mat, "Mat_Accent": petal_mat},
 		{"Mat_Canopy": bush_foliage_cols, "Mat_Accent": bush_blossom_cols},
 		null,
-		true
+		true,
+		165.0,
+		20.0
 	)
 
 
@@ -3945,23 +3903,109 @@ func _build_golden_blobs() -> void:
 		var pt: Vector2 = spots[i]
 		var gy: float = sample_ground_height(pt.x, pt.y)
 		var base_p := Vector3(pt.x, gy + 0.28, pt.y)
-
-		var node := Node3D.new()
-		node.position = base_p
-		_world_root.add_child(node)
-
 		var b_col: Color = blob_palette[i % blob_palette.size()]
-		var vis: Node3D = _create_numberblob_visual(b_col)
-		node.add_child(vis)
 
 		blobs.append({
 			"id": i,
 			"blob_id": "blob-%d" % i,
-			"node": node,
+			"realm_id": "",
 			"base_pos": base_p,
 			"collected": false,
 			"phase": float(i) * 0.72,
+			"color": b_col,
+			"mm_idx": i,
+			"mm_hidden": false,
 		})
+
+
+func _finalize_blobs_multimesh() -> void:
+	_blob_mm_entries.clear()
+	if blobs.is_empty():
+		return
+	var xforms: Array[Transform3D] = []
+	var colors: Array[Color] = []
+	var hidden_xf := Transform3D(Basis().scaled(Vector3.ZERO), Vector3(0.0, -9999.0, 0.0))
+	for i in range(blobs.size()):
+		var b: Dictionary = blobs[i]
+		b["mm_idx"] = i
+		var rid_b: String = str(b.get("realm_id", ""))
+		var initially_vis: bool = (not bool(b.get("collected", false))) and (rid_b.is_empty() or bool(_unlocked_realms.get(rid_b, false)))
+		b["mm_hidden"] = not initially_vis
+		if initially_vis:
+			xforms.append(Transform3D(Basis.IDENTITY, b["base_pos"] as Vector3))
+		else:
+			xforms.append(hidden_xf)
+		colors.append(b.get("color", Color("#FACC15")) as Color)
+
+	var body_mat := StandardMaterial3D.new()
+	body_mat.albedo_color = Color.WHITE
+	body_mat.vertex_color_use_as_albedo = true
+	body_mat.vertex_color_is_srgb = true
+	body_mat.emission_enabled = true
+	body_mat.emission = Color("#FFE082")
+	body_mat.emission_energy_multiplier = 0.24
+	body_mat.roughness = 0.14
+	body_mat.clearcoat_enabled = true
+	body_mat.clearcoat = 0.92
+	body_mat.clearcoat_roughness = 0.08
+
+	var face_mat := StandardMaterial3D.new()
+	face_mat.albedo_color = Color("#182032")
+	face_mat.roughness = 0.12
+	face_mat.clearcoat_enabled = true
+	face_mat.clearcoat = 0.88
+
+	var parts: Array[Dictionary] = _get_glb_parts("numberblob_hero")
+	var blob_scale_xf := Transform3D(Basis().scaled(Vector3.ONE * 1.12), Vector3.ZERO)
+	if not parts.is_empty():
+		for part in parts:
+			var pname: String = str(part["name"])
+			var mname: String = str(part.get("mat_name", ""))
+			var mesh_res: Mesh = part["mesh"] as Mesh
+			var is_face: bool = (mname == "Mat_Accent" or pname.to_lower().find("eye") != -1 or pname.to_lower().find("mouth") != -1)
+			var mat: Material = face_mat if is_face else body_mat
+			var cols: Array[Color] = [] if is_face else colors
+			var sub_xf: Transform3D = blob_scale_xf * (part["xform"] as Transform3D)
+			var mmi: MultiMeshInstance3D = _add_mm_batch(
+				"ExploreBlobsMM_%s" % pname,
+				mesh_res,
+				mat,
+				xforms,
+				cols,
+				sub_xf,
+				_world_root,
+				true,
+				155.0,
+				20.0
+			)
+			mmi.multimesh.custom_aabb = AABB(Vector3(-320.0, -20.0, -320.0), Vector3(640.0, 60.0, 640.0))
+			_blob_mm_entries.append({"mm": mmi.multimesh, "sub_xform": sub_xf})
+	else:
+		var bm := SphereMesh.new()
+		bm.radius = 0.44
+		bm.height = 0.78
+		var fb_sub := Transform3D(Basis.IDENTITY, Vector3(0.0, 0.42, 0.0))
+		var mmi_fb: MultiMeshInstance3D = _add_mm_batch(
+			"ExploreBlobsMM_Fallback",
+			bm,
+			body_mat,
+			xforms,
+			colors,
+			fb_sub,
+			_world_root,
+			true,
+			155.0,
+			20.0
+		)
+		mmi_fb.multimesh.custom_aabb = AABB(Vector3(-320.0, -20.0, -320.0), Vector3(640.0, 60.0, 640.0))
+		_blob_mm_entries.append({"mm": mmi_fb.multimesh, "sub_xform": fb_sub})
+
+
+func _set_blob_mm_transform(mm_idx: int, world_xf: Transform3D) -> void:
+	for entry in _blob_mm_entries:
+		var mm: MultiMesh = entry["mm"] as MultiMesh
+		if mm != null and mm_idx >= 0 and mm_idx < mm.instance_count:
+			mm.set_instance_transform(mm_idx, world_xf * (entry["sub_xform"] as Transform3D))
 
 
 func collect_blob(idx: int) -> void:
@@ -3969,6 +4013,9 @@ func collect_blob(idx: int) -> void:
 		return
 	var b: Dictionary = blobs[idx]
 	b["collected"] = true
+	b["mm_hidden"] = true
+	var mm_idx: int = int(b.get("mm_idx", idx))
+	_set_blob_mm_transform(mm_idx, Transform3D(Basis().scaled(Vector3.ZERO), Vector3(0.0, -9999.0, 0.0)))
 	var bn: Node3D = b.get("node") as Node3D
 	if is_instance_valid(bn):
 		bn.visible = false
@@ -4122,64 +4169,44 @@ func _get_realm_definitions() -> Array[Dictionary]:
 func _build_satellite_island_terrain_mesh(rm: Dictionary) -> MeshInstance3D:
 	var cx: float = float(rm["center_x"])
 	var cz: float = float(rm["center_z"])
-	var ground_col := Color(str(rm["ground_hex"]))
-	var accent_col := Color(str(rm["accent_hex"]))
-	var outer_col := Color("#81C784").lerp(accent_col, 0.14)
-	var rock_col := Color("#94A3B8")
-	var sand_col := Color("#F6D57E")
 
-	var grid_n: int = 39 # 40x40 vertices per 48m island
+	# Indexed 39x39 grid (1,600 shared vertices per island instead of ~9,126 unindexed)
+	var grid_n: int = 39
+	var stride: int = grid_n + 1
 	var span: float = 49.5
 	var step: float = (span * 2.0) / float(grid_n)
-	var heights := PackedFloat32Array()
-	var colors: Array[Color] = []
-	heights.resize((grid_n + 1) * (grid_n + 1))
-	colors.resize((grid_n + 1) * (grid_n + 1))
-
-	for iz in range(grid_n + 1):
-		var lz: float = -span + float(iz) * step
-		var wz: float = cz + lz
-		for ix in range(grid_n + 1):
-			var lx: float = -span + float(ix) * step
-			var wx: float = cx + lx
-			var idx: int = iz * (grid_n + 1) + ix
-			var h: float = _sample_satellite_terrain_height(wx, wz, rm)
-			heights[idx] = h
-
-			var dv: float = sqrt(lx * lx + lz * lz)
-			var c: Color = ground_col.lerp(outer_col, clampf(dv / 38.0, 0.0, 1.0))
-			if h > 2.2:
-				c = c.lerp(rock_col, clampf((h - 2.2) / 1.4, 0.0, 0.52))
-			elif h > 1.0:
-				c = c.lightened(clampf((h - 1.0) * 0.07, 0.0, 0.16))
-			var beach_t: float = smoothstep(44.2, 48.2, dv) * (1.0 - smoothstep(0.85, 1.9, h))
-			colors[idx] = c.lerp(sand_col, beach_t)
 
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	for iz in range(stride):
+		var lz: float = -span + float(iz) * step
+		var wz: float = cz + lz
+		for ix in range(stride):
+			var lx: float = -span + float(ix) * step
+			var wx: float = cx + lx
+			var h: float = _sample_satellite_terrain_height(wx, wz, rm)
+			var dv: float = sqrt(lx * lx + lz * lz)
+			var beach_t: float = smoothstep(44.2, 48.2, dv) * (1.0 - smoothstep(0.85, 1.9, h))
+			# Keep COLOR.r = 1.0 for pure meadow/cliff/shore in terrain_multisplat_pbr.gdshader
+			st.set_color(Color(1.0, clampf(0.55 + h * 0.05, 0.2, 1.0), beach_t, 1.0))
+			st.set_uv(Vector2(wx, wz) * 0.08)
+			st.add_vertex(Vector3(wx, h, wz))
+
 	for iz in range(grid_n):
-		var z0: float = cz - span + float(iz) * step
-		var z1: float = z0 + step
 		for ix in range(grid_n):
-			var x0: float = cx - span + float(ix) * step
-			var x1: float = x0 + step
-			var i00: int = iz * (grid_n + 1) + ix
+			var i00: int = iz * stride + ix
 			var i10: int = i00 + 1
-			var i01: int = i00 + (grid_n + 1)
+			var i01: int = i00 + stride
 			var i11: int = i01 + 1
 
-			var uv00 := Vector2(x0, z0) * 0.08
-			var uv10 := Vector2(x1, z0) * 0.08
-			var uv01 := Vector2(x0, z1) * 0.08
-			var uv11 := Vector2(x1, z1) * 0.08
+			st.add_index(i00)
+			st.add_index(i10)
+			st.add_index(i11)
 
-			st.set_color(colors[i00]); st.set_uv(uv00); st.add_vertex(Vector3(x0, heights[i00], z0))
-			st.set_color(colors[i10]); st.set_uv(uv10); st.add_vertex(Vector3(x1, heights[i10], z0))
-			st.set_color(colors[i11]); st.set_uv(uv11); st.add_vertex(Vector3(x1, heights[i11], z1))
-
-			st.set_color(colors[i00]); st.set_uv(uv00); st.add_vertex(Vector3(x0, heights[i00], z0))
-			st.set_color(colors[i11]); st.set_uv(uv11); st.add_vertex(Vector3(x1, heights[i11], z1))
-			st.set_color(colors[i01]); st.set_uv(uv01); st.add_vertex(Vector3(x0, heights[i01], z1))
+			st.add_index(i00)
+			st.add_index(i11)
+			st.add_index(i01)
 
 	st.generate_normals()
 	var mi := MeshInstance3D.new()
@@ -5039,31 +5066,25 @@ func _build_expanded_realms() -> void:
 			_spawn_bounce_pad(bpt.x, bpt.y, accent_col if bpi == 0 else Color("#FACC15"), float(r_idx * 2 + bpi) * 1.1, realm_root)
 			(_bounce_pads[_bounce_pads.size() - 1] as Dictionary)["realm_id"] = rid
 
-		# 11. Four Realm Sculpted Pixar Numberblobs per Satellite Island (32 total -> 56 blobs total!)
+		# 11. Four Realm Sculpted Pixar Numberblobs per Satellite Island (batched in MultiMesh!)
 		var bl_coords: Array = rm["blob_coords"] as Array
 		for bi in range(bl_coords.size()):
 			var blpt: Vector2 = bl_coords[bi] as Vector2
 			var bl_gy: float = _sample_satellite_terrain_height(blpt.x, blpt.y, rm)
 			var base_p := Vector3(blpt.x, bl_gy + 0.28, blpt.y)
-
-			var bnode := Node3D.new()
-			bnode.position = base_p
-			bnode.visible = false
-			realm_root.add_child(bnode)
-
 			var b_col: Color = accent_col if bi == 0 else blob_palette[(r_idx * 4 + bi) % blob_palette.size()]
-			var b_vis: Node3D = _create_numberblob_visual(b_col)
-			bnode.add_child(b_vis)
 
 			var bid_idx: int = blobs.size()
 			blobs.append({
 				"id": bid_idx,
 				"blob_id": "blob-%s-%d" % [rid, bi],
 				"realm_id": rid,
-				"node": bnode,
 				"base_pos": base_p,
 				"collected": false,
 				"phase": float(bid_idx) * 0.72,
+				"color": b_col,
+				"mm_idx": bid_idx,
+				"mm_hidden": true,
 			})
 
 		# 12. Collect Trees, Coastal Boulders, Lush Bushes, Flowers, 3-Blade Grass & Butterflies for this Realm
@@ -5164,18 +5185,18 @@ func _build_expanded_realms() -> void:
 			var bf_anc := Vector2(cx + sin(bfa) * 16.5, cz + cos(bfa) * 16.5)
 			_spawn_butterfly(bf_anc, accent_col if bfi == 0 else petal_palette[(bfi + r_idx) % petal_palette.size()], float(r_idx * 3 + bfi) * 0.9, wing_m)
 
-	# Batch all satellite nature props in shared GPU MultiMeshes
+	# Batch all satellite nature props in shared GPU MultiMeshes with visibility ranges
 	var trunk_mat := _make_tree_trunk_material()
 	var canopy_mat := _make_tree_canopy_material()
-	_spawn_glb_multimesh("RealmOakTrees", "tree_oak", r_oak_xforms, {"Trunk": trunk_mat, "Mat_Trunk": trunk_mat, "Canopy": canopy_mat, "Mat_Canopy": canopy_mat}, {"Canopy": r_oak_cols, "Mat_Canopy": r_oak_cols})
-	_spawn_glb_multimesh("RealmPineTrees", "tree_pine", r_pine_xforms, {"Trunk": trunk_mat, "Mat_Trunk": trunk_mat, "Canopy": canopy_mat, "Mat_Canopy": canopy_mat}, {"Canopy": r_pine_cols, "Mat_Canopy": r_pine_cols})
-	_spawn_glb_multimesh("RealmCoastalBoulders", "boulder_split", r_boulder_xforms, {"*": _make_rock_pbr_material(Color("#8896A6"))})
+	_spawn_glb_multimesh("RealmOakTrees", "tree_oak", r_oak_xforms, {"Trunk": trunk_mat, "Mat_Trunk": trunk_mat, "Canopy": canopy_mat, "Mat_Canopy": canopy_mat}, {"Canopy": r_oak_cols, "Mat_Canopy": r_oak_cols}, null, true, 290.0, 28.0)
+	_spawn_glb_multimesh("RealmPineTrees", "tree_pine", r_pine_xforms, {"Trunk": trunk_mat, "Mat_Trunk": trunk_mat, "Canopy": canopy_mat, "Mat_Canopy": canopy_mat}, {"Canopy": r_pine_cols, "Mat_Canopy": r_pine_cols}, null, true, 290.0, 28.0)
+	_spawn_glb_multimesh("RealmCoastalBoulders", "boulder_split", r_boulder_xforms, {"*": _make_rock_pbr_material(Color("#8896A6"))}, {}, null, true, 220.0, 24.0)
 
 	var r_petal_mat := StandardMaterial3D.new()
 	r_petal_mat.albedo_color = Color("#FFFFFF"); r_petal_mat.vertex_color_use_as_albedo = true; r_petal_mat.roughness = 0.48
 	var r_leaf_mat := StandardMaterial3D.new()
 	r_leaf_mat.albedo_color = Color("#2E7D32"); r_leaf_mat.roughness = 0.72
-	_spawn_glb_multimesh("RealmFlowerClusters", "realm_flower_cluster", r_flower_xforms, {"ClusterLeavesAndStems": r_leaf_mat, "Mat_Canopy": r_leaf_mat, "ClusterPetals": r_petal_mat, "Mat_Accent": r_petal_mat}, {"ClusterPetals": r_flower_cols, "Mat_Accent": r_flower_cols}, null, false)
+	_spawn_glb_multimesh("RealmFlowerClusters", "realm_flower_cluster", r_flower_xforms, {"ClusterLeavesAndStems": r_leaf_mat, "Mat_Canopy": r_leaf_mat, "ClusterPetals": r_petal_mat, "Mat_Accent": r_petal_mat}, {"ClusterPetals": r_flower_cols, "Mat_Accent": r_flower_cols}, null, false, 125.0, 18.0)
 
 	var r_bush_rock_mat: StandardMaterial3D = _make_rock_pbr_material(Color("#7A8699"))
 	var r_berry_mat := StandardMaterial3D.new()
@@ -5190,13 +5211,15 @@ func _build_expanded_realms() -> void:
 		{"Mat_Canopy": canopy_mat, "Mat_Rock": r_bush_rock_mat, "Mat_Body": r_berry_mat, "Mat_Accent": r_petal_mat},
 		{"Mat_Canopy": r_bush_foliage_cols, "Mat_Accent": r_bush_blossom_cols},
 		null,
-		true
+		true,
+		165.0,
+		20.0
 	)
 
 	if not r_grass_xforms.is_empty():
 		var r_tuft: ArrayMesh = _create_grass_tuft_mesh()
 		var r_gmat: ShaderMaterial = _get_grass_shader_material()
-		_add_mm_batch("RealmSwayingGrassTufts", r_tuft, r_gmat, r_grass_xforms, [], Transform3D.IDENTITY, _world_root, false)
+		_add_mm_batch("RealmSwayingGrassTufts", r_tuft, r_gmat, r_grass_xforms, [], Transform3D.IDENTITY, _world_root, false, 95.0, 16.0)
 
 	# 4 Floating Archipelago Hot Air Balloons
 	var balloon_specs: Array[Dictionary] = [
@@ -6119,6 +6142,21 @@ func update_world(
 	completed_shrines: Dictionary = {},
 	activated_pads: Dictionary = {}
 ) -> void:
+	# 10 Hz distance-throttled animation tick for distant actors (60-120m); paused > 120m
+	_slow_tick_accum += dt
+	var do_slow_tick: bool = false
+	var slow_dt: float = dt
+	if _slow_tick_accum >= 0.10:
+		do_slow_tick = true
+		slow_dt = _slow_tick_accum
+		_slow_tick_accum = 0.0
+	const NEAR_DIST_SQ: float = 3600.0 # 60m
+	const FAR_DIST_SQ: float = 14400.0 # 120m
+
+	# Snap concentric ring ocean mesh smoothly to 2.0m grid increments around player
+	if is_instance_valid(_ocean_mesh_inst):
+		_ocean_mesh_inst.position = Vector3(roundf(player_pos.x * 0.5) * 2.0, WATER_Y, roundf(player_pos.z * 0.5) * 2.0)
+
 	if is_instance_valid(_grass_shader_mat):
 		_grass_shader_mat.set_shader_parameter("player_world_pos", player_pos)
 
@@ -6140,11 +6178,18 @@ func update_world(
 	if is_instance_valid(_dice_sculpture_die):
 		_dice_sculpture_die.rotation.y = elapsed * 0.85
 	for bp in _bounce_pads:
+		var bp_pos: Vector3 = bp.get("pos", Vector3.ZERO) as Vector3
+		var bp_d2: float = (player_pos.x - bp_pos.x) * (player_pos.x - bp_pos.x) + (player_pos.z - bp_pos.z) * (player_pos.z - bp_pos.z)
+		var b_anim: float = float(bp.get("bounce_anim", 0.0))
+		if b_anim <= 0.0:
+			if bp_d2 > FAR_DIST_SQ:
+				continue
+			if bp_d2 > NEAR_DIST_SQ and not do_slow_tick:
+				continue
 		var ph: float = float(bp.get("phase", 0.0))
 		var ring: MeshInstance3D = bp.get("ring") as MeshInstance3D
 		if is_instance_valid(ring):
 			ring.position.y = 0.30 + sin(elapsed * 3.5 + ph) * 0.06
-		var b_anim: float = float(bp.get("bounce_anim", 0.0))
 		var bp_glb: Node3D = bp.get("glb") as Node3D
 		if is_instance_valid(bp_glb):
 			if b_anim > 0.0:
@@ -6164,6 +6209,10 @@ func update_world(
 				s_node.position.y = float(bp.get("star_base_y", 0.81)) + pulse_y
 
 	for wp in _weight_pads:
+		var wp_pos: Vector3 = wp.get("pos", Vector3.ZERO) as Vector3
+		var wp_d2: float = (player_pos.x - wp_pos.x) * (player_pos.x - wp_pos.x) + (player_pos.z - wp_pos.z) * (player_pos.z - wp_pos.z)
+		if wp_d2 > FAR_DIST_SQ or (wp_d2 > NEAR_DIST_SQ and not do_slow_tick):
+			continue
 		var cr: MeshInstance3D = wp.get("crystal") as MeshInstance3D
 		if is_instance_valid(cr) and cr.visible:
 			cr.rotation.y = elapsed * 2.1
@@ -6174,6 +6223,10 @@ func update_world(
 		var r_act: bool = bool(rwp.get("activated", false) or activated_pads.get(rpid, false))
 		if r_act and not bool(rwp.get("activated", false)):
 			set_realm_pad_activated(rpid, true, false)
+		var rwp_pos: Vector3 = rwp.get("pos", Vector3.ZERO) as Vector3
+		var rwp_d2: float = (player_pos.x - rwp_pos.x) * (player_pos.x - rwp_pos.x) + (player_pos.z - rwp_pos.z) * (player_pos.z - rwp_pos.z)
+		if rwp_d2 > FAR_DIST_SQ or (rwp_d2 > NEAR_DIST_SQ and not do_slow_tick):
+			continue
 		var rcr: MeshInstance3D = rwp.get("crystal") as MeshInstance3D
 		if is_instance_valid(rcr) and rcr.visible:
 			rcr.rotation.y = elapsed * 2.1
@@ -6224,6 +6277,11 @@ func update_world(
 		if not is_instance_valid(br):
 			continue
 		var anc: Vector2 = bf["anchor"] as Vector2
+		var bf_d2: float = (player_pos.x - anc.x) * (player_pos.x - anc.x) + (player_pos.z - anc.y) * (player_pos.z - anc.y)
+		if bf_d2 > 8100.0: # matches 90m visibility_range_end
+			continue
+		if bf_d2 > NEAR_DIST_SQ and not do_slow_tick:
+			continue
 		var ph: float = float(bf["phase"])
 		var bx: float = anc.x + sin(elapsed * 0.8 + ph) * 3.2
 		var bz: float = anc.y + cos(elapsed * 0.65 + ph) * 3.2
@@ -6311,22 +6369,48 @@ func update_world(
 				var extra_y: float = 0.14 if i == _dialogue_highlight_idx else 0.0
 				item.position = bp + Vector3(0.0, sin(elapsed * 3.2 + float(i) * 0.5) * 0.04 + extra_y, 0.0)
 
-	# 8 Hub NPCs
+	# 8 Hub NPCs (distance-throttled: 10 Hz beyond 60m, paused beyond 120m)
 	for entry in npcs:
-		_animate_npc_entry(entry, dt, elapsed, player_pos, bool(befriended.get(str(entry["id"]), false)))
+		var ep: Vector3 = entry["pos"] as Vector3
+		var ed2: float = (player_pos.x - ep.x) * (player_pos.x - ep.x) + (player_pos.z - ep.z) * (player_pos.z - ep.z)
+		if ed2 > FAR_DIST_SQ:
+			continue
+		if ed2 > NEAR_DIST_SQ:
+			if do_slow_tick:
+				_animate_npc_entry(entry, slow_dt, elapsed, player_pos, bool(befriended.get(str(entry["id"]), false)))
+		else:
+			_animate_npc_entry(entry, dt, elapsed, player_pos, bool(befriended.get(str(entry["id"]), false)))
 
-	# 8 Realm Hosts
+	# 8 Realm Hosts (distance-throttled)
 	for h_entry in realm_hosts:
+		var hp: Vector3 = h_entry["pos"] as Vector3
+		var hd2: float = (player_pos.x - hp.x) * (player_pos.x - hp.x) + (player_pos.z - hp.z) * (player_pos.z - hp.z)
+		if hd2 > FAR_DIST_SQ:
+			continue
 		var hid: String = str(h_entry["id"])
 		var h_done: bool = bool(befriended.get(hid, false) or befriended.get(str(h_entry["realm_id"]), false))
-		_animate_npc_entry(h_entry, dt, elapsed, player_pos, h_done)
+		if hd2 > NEAR_DIST_SQ:
+			if do_slow_tick:
+				_animate_npc_entry(h_entry, slow_dt, elapsed, player_pos, h_done)
+		else:
+			_animate_npc_entry(h_entry, dt, elapsed, player_pos, h_done)
 
-	# 6 Hub Chests
+	# 6 Hub Chests (distance-throttled unless actively animating open/close)
 	for c_entry in chests:
 		var cid: String = str(c_entry["id"])
 		var is_open: bool = bool(opened_chests.get(cid, false))
 		var target_a: float = 1.0 if is_open else 0.0
-		var cur_a: float = lerpf(float(c_entry["opened_anim"]), target_a, clampf(dt * 7.0, 0.0, 1.0))
+		var prev_a: float = float(c_entry["opened_anim"])
+		var animating_lid: bool = absf(prev_a - target_a) > 0.005
+		var cp: Vector3 = c_entry["pos"] as Vector3
+		var cd2: float = (player_pos.x - cp.x) * (player_pos.x - cp.x) + (player_pos.z - cp.z) * (player_pos.z - cp.z)
+		if not animating_lid:
+			if cd2 > FAR_DIST_SQ:
+				continue
+			if cd2 > NEAR_DIST_SQ and not do_slow_tick:
+				continue
+		var step_dt: float = dt if (cd2 <= NEAR_DIST_SQ or animating_lid) else slow_dt
+		var cur_a: float = lerpf(prev_a, target_a, clampf(step_dt * 7.0, 0.0, 1.0))
 		c_entry["opened_anim"] = cur_a
 		var lid_p: Node3D = c_entry["lid_pivot"] as Node3D
 		if is_instance_valid(lid_p):
@@ -6347,13 +6431,23 @@ func update_world(
 			var pulse: float = 1.0 if is_open else (1.0 + sin(elapsed * 3.2) * 0.09)
 			halo.scale = Vector3(pulse, 1.0, pulse)
 
-	# 8 Realm Chests
+	# 8 Realm Chests (distance-throttled unless actively animating)
 	for rc_entry in realm_chests:
 		var rcid: String = str(rc_entry["id"])
 		var rc_open: bool = bool(opened_chests.get(rcid, false) or rc_entry.get("opened", false))
 		rc_entry["opened"] = rc_open
 		var rc_target: float = 1.0 if rc_open else 0.0
-		var rc_cur: float = lerpf(float(rc_entry["opened_anim"]), rc_target, clampf(dt * 7.0, 0.0, 1.0))
+		var rc_prev: float = float(rc_entry["opened_anim"])
+		var rc_animating: bool = absf(rc_prev - rc_target) > 0.005
+		var rcp: Vector3 = rc_entry["pos"] as Vector3
+		var rcd2: float = (player_pos.x - rcp.x) * (player_pos.x - rcp.x) + (player_pos.z - rcp.z) * (player_pos.z - rcp.z)
+		if not rc_animating:
+			if rcd2 > FAR_DIST_SQ:
+				continue
+			if rcd2 > NEAR_DIST_SQ and not do_slow_tick:
+				continue
+		var rstep_dt: float = dt if (rcd2 <= NEAR_DIST_SQ or rc_animating) else slow_dt
+		var rc_cur: float = lerpf(rc_prev, rc_target, clampf(rstep_dt * 7.0, 0.0, 1.0))
 		rc_entry["opened_anim"] = rc_cur
 		var rc_lid: Node3D = rc_entry["lid_node"] as Node3D
 		if is_instance_valid(rc_lid):
@@ -6380,25 +6474,38 @@ func update_world(
 				rc_beacon.rotation.y = elapsed * 2.0
 				rc_beacon.position.y = 2.05 + sin(elapsed * 2.8) * 0.16
 
-	# 56 Spinning Golden Numberblobs (24 Hub + 32 Realm gated by unlock)
+	# 56 Spinning Golden Numberblobs (MultiMesh-batched, distance-throttled!)
+	var hidden_blob_xf := Transform3D(Basis().scaled(Vector3.ZERO), Vector3(0.0, -9999.0, 0.0))
 	for b_entry in blobs:
+		var mm_i: int = int(b_entry.get("mm_idx", -1))
 		if bool(b_entry["collected"]):
+			if not bool(b_entry.get("mm_hidden", false)):
+				b_entry["mm_hidden"] = true
+				_set_blob_mm_transform(mm_i, hidden_blob_xf)
 			continue
 		var rid_b: String = str(b_entry.get("realm_id", ""))
-		var bn: Node3D = b_entry["node"] as Node3D
+		var was_hidden: bool = bool(b_entry.get("mm_hidden", false))
 		if not rid_b.is_empty():
 			var can_see: bool = bool(_unlocked_realms.get(rid_b, false))
-			if is_instance_valid(bn):
-				bn.visible = can_see
 			if not can_see:
+				if not was_hidden:
+					b_entry["mm_hidden"] = true
+					_set_blob_mm_transform(mm_i, hidden_blob_xf)
 				continue
-		if is_instance_valid(bn):
-			var ph: float = float(b_entry["phase"])
-			var bp: Vector3 = b_entry["base_pos"] as Vector3
-			bn.rotation.y = elapsed * 2.4 + ph
-			bn.position.y = bp.y + sin(elapsed * 3.0 + ph) * 0.16
+		var bp: Vector3 = b_entry["base_pos"] as Vector3
+		var bd2: float = (player_pos.x - bp.x) * (player_pos.x - bp.x) + (player_pos.z - bp.z) * (player_pos.z - bp.z)
+		if not was_hidden:
+			if bd2 > FAR_DIST_SQ:
+				continue
+			if bd2 > NEAR_DIST_SQ and not do_slow_tick:
+				continue
+		b_entry["mm_hidden"] = false
+		var ph: float = float(b_entry["phase"])
+		var b_pos := Vector3(bp.x, bp.y + sin(elapsed * 3.0 + ph) * 0.16, bp.z)
+		var b_xf := Transform3D(Basis(Vector3.UP, elapsed * 2.4 + ph), b_pos)
+		_set_blob_mm_transform(mm_i, b_xf)
 
-	# Combine Buddies (20 Hub + 16 Gated Realm + launched Split Buddies)
+	# Combine Buddies (20 Hub + 16 Gated Realm + launched Split Buddies, distance-throttled!)
 	for f_entry in buddies:
 		var fn: NumberblockBuilder = f_entry["node"] as NumberblockBuilder
 		if not is_instance_valid(fn):
@@ -6479,6 +6586,13 @@ func update_world(
 			continue
 
 		var anc: Vector2 = f_entry["anchor"] as Vector2
+		var f_d2: float = (player_pos.x - anc.x) * (player_pos.x - anc.x) + (player_pos.z - anc.y) * (player_pos.z - anc.y)
+		if f_d2 > FAR_DIST_SQ:
+			continue
+		if f_d2 > NEAR_DIST_SQ and not do_slow_tick:
+			continue
+		var f_dt: float = dt if f_d2 <= NEAR_DIST_SQ else slow_dt
+
 		var rad: float = float(f_entry["radius"])
 		var spd: float = float(f_entry["speed"])
 		var ph: float = float(f_entry["phase"])
@@ -6488,17 +6602,17 @@ func update_world(
 		var dist_p: float = Vector2(player_pos.x - nx, player_pos.z - nz).length()
 		if dist_p < 5.8:
 			fn.set_anim_state("wave")
-			fn.rotation.y = lerp_angle(fn.rotation.y, atan2(player_pos.x - nx, player_pos.z - nz), clampf(dt * 8.0, 0.0, 1.0))
+			fn.rotation.y = lerp_angle(fn.rotation.y, atan2(player_pos.x - nx, player_pos.z - nz), clampf(f_dt * 8.0, 0.0, 1.0))
 			fn.set_look_yaw(0.0)
-			fn.update_anim(dt, 0.25, 0.0)
+			fn.update_anim(f_dt, 0.25, 0.0)
 		else:
 			fn.set_anim_state("walk")
 			fn.position = Vector3(nx, sample_ground_height(nx, nz), nz)
 			var vx: float = -sin(ang) * rad * spd
 			var vz: float = cos(ang) * rad * spd
-			fn.rotation.y = lerp_angle(fn.rotation.y, atan2(vx, vz), clampf(dt * 8.0, 0.0, 1.0))
+			fn.rotation.y = lerp_angle(fn.rotation.y, atan2(vx, vz), clampf(f_dt * 8.0, 0.0, 1.0))
 			fn.set_look_yaw(0.0)
-			fn.update_anim(dt, 0.65, 0.0)
+			fn.update_anim(f_dt, 0.65, 0.0)
 
 	# Expanded Satellite Realms & Causeway Bridges
 	for rm in realms:
@@ -6520,7 +6634,7 @@ func update_world(
 			gate_orb.rotation.y = elapsed * 1.8
 			gate_orb.position.y = 2.9 + sin(elapsed * 3.0) * 0.18
 
-	# 24 Math Shrines floating crystal markers
+	# 24 Math Shrines floating crystal markers (distance-throttled)
 	for sh in shrines:
 		var sid: String = str(sh["id"])
 		var is_done: bool = bool(sh.get("completed", false) or completed_shrines.get(sid, false))
@@ -6528,14 +6642,18 @@ func update_world(
 		var done_b: Node3D = sh.get("done_beacon") as Node3D
 		if is_instance_valid(gold_b):
 			gold_b.visible = not is_done
-			if not is_done:
-				gold_b.rotation.y = elapsed * 2.4
-				gold_b.position.y = 4.55 + sin(elapsed * 3.2 + float(sh.get("slot_idx", 0))) * 0.16
 		if is_instance_valid(done_b):
 			done_b.visible = is_done
-			if is_done:
-				done_b.rotation.y = elapsed * 1.4
-				done_b.position.y = 4.55 + sin(elapsed * 2.0) * 0.08
+		var sh_pos: Vector3 = sh.get("pos", Vector3.ZERO) as Vector3
+		var sh_d2: float = (player_pos.x - sh_pos.x) * (player_pos.x - sh_pos.x) + (player_pos.z - sh_pos.z) * (player_pos.z - sh_pos.z)
+		if sh_d2 > FAR_DIST_SQ or (sh_d2 > NEAR_DIST_SQ and not do_slow_tick):
+			continue
+		if is_instance_valid(gold_b) and not is_done:
+			gold_b.rotation.y = elapsed * 2.4
+			gold_b.position.y = 4.55 + sin(elapsed * 3.2 + float(sh.get("slot_idx", 0))) * 0.16
+		if is_instance_valid(done_b) and is_done:
+			done_b.rotation.y = elapsed * 1.4
+			done_b.position.y = 4.55 + sin(elapsed * 2.0) * 0.08
 
 
 func _animate_npc_entry(entry: Dictionary, dt: float, elapsed: float, player_pos: Vector3, is_befriended: bool) -> void:

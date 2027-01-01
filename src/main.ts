@@ -1,15 +1,23 @@
+import '@fontsource/fredoka/500.css';
+import '@fontsource/fredoka/600.css';
+import '@fontsource/fredoka/700.css';
+import '@fontsource/nunito/600.css';
+import '@fontsource/nunito/700.css';
+import '@fontsource/nunito/800.css';
 import './ui/styles.css';
 import { SoundEngine, VoiceEventRecord } from './audio/SoundEngine';
 import { mathProgressStore } from './data/mathProgressStore';
 import { DEFAULT_PARENT_SETTINGS } from './data/numberblocks';
 import { AssetLibrary } from './engine/AssetLibrary';
 import { GameSimulation } from './engine/GameSimulation';
+import { InputRouter, isInteractiveControl } from './engine/InputRouter';
 import { RallyKartRig } from './engine/RallyKartMesh';
 import { SceneManager } from './engine/SceneManager';
 import { RallyTrack } from './engine/TrackBuilder';
 import { UltraWorldEnhancer } from './engine/UltraWorldEnhancer';
 import { getDesktopBridge, IS_DESKTOP_EDITION } from './platform/capabilities';
 import {
+  ChildProfile,
   EducationLevel,
   ExploreHudState,
   GameMode,
@@ -197,6 +205,18 @@ function loadSavedSettings(): ParentSettings {
     ) {
       merged.exploreBuddyCollision = DEFAULT_PARENT_SETTINGS.exploreBuddyCollision;
     }
+    if (typeof merged.calmCamera !== 'boolean') {
+      merged.calmCamera = DEFAULT_PARENT_SETTINGS.calmCamera;
+    }
+    if (merged.ageBand !== 'toddler' && merged.ageBand !== 'kid') {
+      merged.ageBand = DEFAULT_PARENT_SETTINGS.ageBand;
+    }
+    if (typeof merged.leftHandedTouch !== 'boolean') {
+      merged.leftHandedTouch = DEFAULT_PARENT_SETTINGS.leftHandedTouch;
+    }
+    if (typeof merged.driveThroughQuizzes !== 'boolean') {
+      merged.driveThroughQuizzes = DEFAULT_PARENT_SETTINGS.driveThroughQuizzes;
+    }
     return merged;
   } catch {
     return { ...DEFAULT_PARENT_SETTINGS };
@@ -227,10 +247,12 @@ function bootstrap(): void {
     onSelectMode: (mode) => {
       sound.unlock();
       sim?.setMode(mode);
+      void AssetLibrary.loadModeAssets(mode);
     },
     onOpenGarage: () => {
       sound.unlock();
       sim?.openGarage();
+      void AssetLibrary.loadModeAssets('garage');
     },
     onSelectRacer: (id) => {
       sound.unlock();
@@ -246,6 +268,8 @@ function bootstrap(): void {
     },
     onStartRace: () => {
       sound.unlock();
+      const targetMode = sim?.getMode() ?? 'count-cruise';
+      void AssetLibrary.loadModeAssets(targetMode);
       sim?.startRace();
     },
     onBackToTitle: () => {
@@ -254,6 +278,8 @@ function bootstrap(): void {
     },
     onPlayAgain: () => {
       sound.unlock();
+      const targetMode = sim?.getMode() ?? 'count-cruise';
+      void AssetLibrary.loadModeAssets(targetMode);
       sim?.startRace();
     },
     onPitStopAnswer: (choice) => {
@@ -277,6 +303,38 @@ function bootstrap(): void {
       currentSettings = { ...nextSettings };
       saveSettings(currentSettings);
       sim?.updateSettings(currentSettings);
+    },
+    onSettingsOpenChange: (open) => {
+      sim?.setPauseReason('settings', open);
+    },
+    onRacePauseResume: () => {
+      sound.unlock();
+      sim?.setPauseReason('user', false);
+    },
+    onRacePauseRestart: () => {
+      sound.unlock();
+      sim?.setPauseReason('user', false);
+      sim?.startRace();
+    },
+    onRacePauseExitToMenu: () => {
+      sound.unlock();
+      sim?.setPauseReason('user', false);
+      sim?.openGarage();
+    },
+    onDriftChange: (active) => {
+      sound.unlock();
+      sim?.setTouchInput({ drift: active });
+    },
+    onResetMasteryProgress: () => {
+      sound.unlock();
+      sim?.resetMasteryProgress();
+    },
+    onChildProfileChange: (profile: ChildProfile) => {
+      sound.unlock();
+      sim?.handleChildProfileChange(profile);
+    },
+    onExplorePauseChange: (paused) => {
+      sim?.setPauseReason('user', paused);
     },
     onFamilyVoiceChanged: () => {
       void sound.reloadFamilyVoices();
@@ -382,23 +440,99 @@ function bootstrap(): void {
   };
 
   const ui = new UIManager(uiRoot, currentSettings, uiHandlers);
+  const inputRouter = new InputRouter();
+  ui.setInputRouter(inputRouter);
 
   let disposed = false;
   sim = new GameSimulation(canvas, ui, sound, currentSettings) as SimWithExplore;
   sim.start();
 
-  // Non-blocking AAA 3D asset preloading (procedural fallbacks render frame 0 instantly!)
-  void AssetLibrary.preloadAll();
-  AssetLibrary.onReady(() => {
+  const sceneManager = sim.getSceneManager();
+
+  // Fix B13: WebGL context loss / restoration handling with friendly notice & clean pause
+  const unsubContextLost = sceneManager.onContextLost(() => {
     if (disposed) return;
+    sim?.setPauseReason('hidden', true);
+    sound.suspendForBackground();
+    ui.showNotice(
+      'Graphics paused briefly while your screen resets — hang tight!',
+      'warn'
+    );
+  });
+  const unsubContextRestored = sceneManager.onContextRestored(() => {
+    if (disposed) return;
+    if (!document.hidden) {
+      sim?.setPauseReason('hidden', false);
+      sound.resumeFromBackground();
+    }
     SceneManager.applyLoadedHdrisToAll();
     RallyTrack.refreshAllActivePbrAndProps();
     UltraWorldEnhancer.refreshAllActivePbr();
-    const screen = sim?.getScreen();
-    if (screen === 'title' || screen === 'garage') {
-      RallyKartRig.refreshAllActiveKarts();
+    RallyKartRig.refreshAllActiveKarts();
+    ui.showNotice('Graphics restored! Ready to keep rolling!', 'success');
+  });
+
+  // Fix B17: Pause cleanly and suspend audio whenever the tab/window is backgrounded
+  const onVisibilityChange = (): void => {
+    if (disposed || !sim) return;
+    if (document.hidden) {
+      sim.setPauseReason('hidden', true);
+      sound.suspendForBackground();
+    } else if (!sceneManager.isContextLost()) {
+      sim.setPauseReason('hidden', false);
+      sound.resumeFromBackground();
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
+
+  // Non-blocking tiered AAA 3D asset loading + seamless hot-swap for already-active rigs
+  let pendingHdriRefresh = false;
+  let pendingPbrRefresh = false;
+  let pendingModelRefresh = false;
+  let upgradeFlushRaf: number | null = null;
+
+  const scheduleUpgradeFlush = (): void => {
+    if (upgradeFlushRaf !== null || disposed) return;
+    upgradeFlushRaf = window.requestAnimationFrame(() => {
+      upgradeFlushRaf = null;
+      if (disposed) return;
+      if (pendingHdriRefresh) {
+        pendingHdriRefresh = false;
+        SceneManager.applyLoadedHdrisToAll();
+      }
+      if (pendingPbrRefresh) {
+        pendingPbrRefresh = false;
+        RallyTrack.refreshAllActivePbrAndProps();
+        UltraWorldEnhancer.refreshAllActivePbr();
+      }
+      if (pendingModelRefresh) {
+        pendingModelRefresh = false;
+        RallyTrack.refreshAllActivePbrAndProps();
+        RallyKartRig.refreshAllActiveKarts();
+      }
+    });
+  };
+
+  const unsubAssetUpgraded = AssetLibrary.onAssetUpgraded((ev) => {
+    if (disposed) return;
+    if (ev.kind === 'hdri') pendingHdriRefresh = true;
+    else if (ev.kind === 'pbr') pendingPbrRefresh = true;
+    else if (ev.kind === 'model') pendingModelRefresh = true;
+    if (pendingHdriRefresh || pendingPbrRefresh || pendingModelRefresh) {
+      scheduleUpgradeFlush();
     }
   });
+
+  const unsubAssetReady = AssetLibrary.onReady(() => {
+    if (disposed) return;
+    pendingHdriRefresh = true;
+    pendingPbrRefresh = true;
+    pendingModelRefresh = true;
+    scheduleUpgradeFlush();
+  });
+
+  void AssetLibrary.preloadCritical();
+  AssetLibrary.scheduleIdlePrefetch();
 
   // Lightweight QA / debug inspection hook
   window.__NUMBERBLOCK_RALLY__ = {
@@ -467,14 +601,25 @@ function bootstrap(): void {
     return 0;
   };
 
-  const onKeyDown = (e: KeyboardEvent): void => {
+  const syncP2Keyboard = (): void => {
     if (!sim) return;
+    sim.setCoopP2KeyboardInput({
+      left: heldKeys.has('KeyJ'),
+      right: heldKeys.has('KeyL'),
+      forward: heldKeys.has('KeyI'),
+      backward: heldKeys.has('KeyK'),
+      jump: heldKeys.has('KeyU'),
+    });
+  };
+
+  const onKeyDown = (e: KeyboardEvent): boolean | void => {
+    if (!sim) return false;
     const screen = sim.getScreen();
-    const isExplore = sim.getMode() === 'explore';
-    const exploreState = isExplore ? (sim.getExploreState?.() ?? null) : null;
-    const puzzleOpen = Boolean(exploreState?.activePuzzle);
-    const morphPadOpen = Boolean(exploreState?.morphPadOpen);
-    const worldMapOpen = Boolean(exploreState?.worldMapOpen);
+    const isExplore = sim.isExploreMode();
+    const puzzleOpen = isExplore && sim.isExplorePuzzleOpen();
+    const morphPadOpen = isExplore && sim.isExploreMorphPadOpen();
+    const worldMapOpen = isExplore && sim.isExploreWorldMapOpen();
+    const interactiveTarget = isInteractiveControl(e.target);
 
     heldKeys.add(e.code);
 
@@ -487,28 +632,28 @@ function bootstrap(): void {
           e.code === 'ArrowRight' ||
           e.code === 'KeyW' ||
           e.code === 'KeyS' ||
-          e.code === 'Space' ||
-          e.code === 'Tab')
+          (!interactiveTarget && (e.code === 'Space' || e.code === 'Tab')))
       ) {
         e.preventDefault();
       }
 
-      if (puzzleOpen && !e.repeat && screen === 'playing') {
-        const choiceDigitMap: Record<string, number> = {
-          Digit1: 0,
-          Digit2: 1,
-          Digit3: 2,
-          Digit4: 3,
-        };
-        const choiceIdx = choiceDigitMap[e.code];
-        if (choiceIdx !== undefined) {
-          const choice = exploreState?.activePuzzle?.choices[choiceIdx];
-          if (choice !== undefined) {
-            e.preventDefault();
-            sim.answerExplorePuzzle?.(choice);
-            return;
-          }
-        }
+      // Note: Explore puzzle digit keys (Digit1..Digit4) are owned exclusively by
+      // ExploreUI's modal key handler on InputRouter (fixes B3 double-counting).
+
+      // Drop-In 2P Co-Op Explore keyboard controls (IJKL movement + U hop/assist)
+      if (
+        screen === 'playing' &&
+        !puzzleOpen &&
+        !morphPadOpen &&
+        !worldMapOpen &&
+        (e.code === 'KeyI' ||
+          e.code === 'KeyJ' ||
+          e.code === 'KeyK' ||
+          e.code === 'KeyL' ||
+          e.code === 'KeyU')
+      ) {
+        syncP2Keyboard();
+        return true;
       }
 
       switch (e.code) {
@@ -529,7 +674,9 @@ function bootstrap(): void {
           });
           break;
         case 'Space':
-          sim.setKeyboardInput({ jump: true, boost: false });
+          if (!interactiveTarget) {
+            sim.setKeyboardInput({ jump: true, boost: false });
+          }
           break;
         case 'ShiftLeft':
         case 'ShiftRight':
@@ -561,7 +708,7 @@ function bootstrap(): void {
           }
           break;
         case 'Tab':
-          if (!e.repeat && screen === 'playing') {
+          if (!interactiveTarget && !e.repeat && screen === 'playing') {
             e.preventDefault();
             sim.toggleExploreWorldMap?.();
           }
@@ -583,16 +730,23 @@ function bootstrap(): void {
           }
           break;
         case 'Escape':
-          if (screen === 'garage') {
-            sim.backToTitle();
-          } else if (worldMapOpen) {
-            sim.setExploreWorldMapOpen?.(false);
-          } else if (puzzleOpen) {
-            sim.closeExplorePuzzle?.();
-          } else if (morphPadOpen) {
-            sim.closeExploreMorphPad?.();
-          } else if (screen === 'playing' || screen === 'countdown') {
-            sim.togglePause();
+          if (!e.repeat) {
+            if (screen === 'garage') {
+              sim.backToTitle();
+              return true;
+            } else if (worldMapOpen) {
+              sim.setExploreWorldMapOpen?.(false);
+              return true;
+            } else if (puzzleOpen) {
+              sim.closeExplorePuzzle?.();
+              return true;
+            } else if (morphPadOpen) {
+              sim.closeExploreMorphPad?.();
+              return true;
+            } else if (screen === 'playing' || screen === 'countdown') {
+              sim.togglePause();
+              return true;
+            }
           }
           break;
         default:
@@ -611,6 +765,9 @@ function bootstrap(): void {
         case 'Space':
         case 'ArrowUp':
         case 'KeyW':
+          if (e.code === 'Space' && interactiveTarget) {
+            break;
+          }
           if (screen === 'playing' || screen === 'countdown') {
             e.preventDefault();
           }
@@ -640,10 +797,14 @@ function bootstrap(): void {
           }
           break;
         case 'Escape':
-          if (screen === 'garage') {
-            sim.backToTitle();
-          } else if (screen === 'playing' || screen === 'countdown') {
-            sim.togglePause();
+          if (!e.repeat) {
+            if (screen === 'garage') {
+              sim.backToTitle();
+              return true;
+            } else if (screen === 'playing' || screen === 'countdown') {
+              sim.togglePause();
+              return true;
+            }
           }
           break;
         default:
@@ -669,12 +830,23 @@ function bootstrap(): void {
         sim.selectRacer(picked);
       }
     }
+    return false;
   };
 
   const onKeyUp = (e: KeyboardEvent): void => {
     if (!sim) return;
     heldKeys.delete(e.code);
-    const isExplore = sim.getMode() === 'explore';
+    const isExplore = sim.isExploreMode();
+
+    if (
+      e.code === 'KeyI' ||
+      e.code === 'KeyJ' ||
+      e.code === 'KeyK' ||
+      e.code === 'KeyL' ||
+      e.code === 'KeyU'
+    ) {
+      syncP2Keyboard();
+    }
 
     if (isExplore) {
       switch (e.code) {
@@ -768,8 +940,34 @@ function bootstrap(): void {
     }
   };
 
+  // Direct 3D canvas tap & relative 1-finger swipe-to-steer / Explore virtual thumbstick
+  let activePointerId: number | null = null;
+  let pointerStartX = 0;
+  let pointerStartY = 0;
+  let dragAnchorX = 0;
+  let dragAnchorY = 0;
+  let dragAnchorLaneNorm = 0;
+  let pointerStartTime = 0;
+  let pointerDragging = false;
+
+  const resetCanvasPointer = (): void => {
+    if (activePointerId !== null) {
+      try {
+        if (canvas.hasPointerCapture?.(activePointerId)) {
+          canvas.releasePointerCapture(activePointerId);
+        }
+      } catch {
+        // Ignore release errors when pointer already disconnected
+      }
+    }
+    activePointerId = null;
+    pointerDragging = false;
+    sim?.setTouchInput({ dragSteerX: null, dragMoveY: null, steerAnalog: 0 });
+  };
+
   const onBlur = (): void => {
     heldKeys.clear();
+    resetCanvasPointer();
     sim?.setKeyboardInput({
       left: false,
       right: false,
@@ -785,18 +983,15 @@ function bootstrap(): void {
       morphStep: 0,
       steerAnalog: 0,
     });
-    sim?.setTouchInput({ dragSteerX: null, dragMoveY: null, steerAnalog: 0 });
+    sim?.setCoopP2KeyboardInput({
+      left: false,
+      right: false,
+      forward: false,
+      backward: false,
+      jump: false,
+    });
+    sim?.setTouchInput({ dragSteerX: null, dragMoveY: null, steerAnalog: 0, drift: false });
   };
-
-  // Direct 3D canvas tap & relative 1-finger swipe-to-steer / Explore virtual thumbstick
-  let activePointerId: number | null = null;
-  let pointerStartX = 0;
-  let pointerStartY = 0;
-  let dragAnchorX = 0;
-  let dragAnchorY = 0;
-  let dragAnchorLaneNorm = 0;
-  let pointerStartTime = 0;
-  let pointerDragging = false;
 
   const onCanvasPointerDown = (e: PointerEvent): void => {
     sound.unlock();
@@ -809,15 +1004,20 @@ function bootstrap(): void {
     dragAnchorLaneNorm = sim.getPlayerNormalizedLane?.() ?? 0;
     pointerStartTime = performance.now();
     pointerDragging = false;
+    // Fix B11: Capture pointer so releasing outside the canvas never leaves steering stuck
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic PointerEvents without active pointer capture support
+    }
   };
 
   const onCanvasPointerMove = (e: PointerEvent): void => {
     if (!sim || activePointerId !== e.pointerId) return;
     if (sim.getScreen() !== 'playing') return;
 
-    if (sim.getMode() === 'explore') {
-      const exploreState = sim.getExploreState?.();
-      if (exploreState && (exploreState.activePuzzle || exploreState.morphPadOpen)) {
+    if (sim.isExploreMode()) {
+      if (sim.hasActiveExploreModal()) {
         if (pointerDragging) {
           pointerDragging = false;
           sim.setTouchInput({ dragSteerX: null, dragMoveY: null, steerAnalog: 0 });
@@ -870,12 +1070,16 @@ function bootstrap(): void {
     const duration = performance.now() - pointerStartTime;
     const wasDragging = pointerDragging;
 
-    activePointerId = null;
-    pointerDragging = false;
-    sim.setTouchInput({ dragSteerX: null, dragMoveY: null, steerAnalog: 0 });
+    resetCanvasPointer();
 
     if (e.type === 'pointerup' && !wasDragging && dist < 14 && duration < 350) {
       sim.handleCanvasTap(e.clientX, e.clientY);
+    }
+  };
+
+  const onCanvasLostPointerCapture = (e: PointerEvent): void => {
+    if (activePointerId === null || activePointerId === e.pointerId) {
+      resetCanvasPointer();
     }
   };
 
@@ -883,37 +1087,62 @@ function bootstrap(): void {
     sim?.resize();
   };
 
+  const unregisterMainKeys = inputRouter.registerKeyHandler(10, onKeyDown);
+
   canvas.addEventListener('pointerdown', onCanvasPointerDown);
   canvas.addEventListener('pointermove', onCanvasPointerMove);
   canvas.addEventListener('pointerup', onCanvasPointerEnd);
   canvas.addEventListener('pointercancel', onCanvasPointerEnd);
+  canvas.addEventListener('lostpointercapture', onCanvasLostPointerCapture);
 
-  window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('blur', onBlur);
   window.addEventListener('resize', onResize);
   window.addEventListener('orientationchange', onResize);
   window.visualViewport?.addEventListener('resize', onResize);
 
-  window.addEventListener('beforeunload', () => {
+  const cleanupAll = (): void => {
+    if (disposed) return;
     disposed = true;
+    if (upgradeFlushRaf !== null) {
+      window.cancelAnimationFrame(upgradeFlushRaf);
+      upgradeFlushRaf = null;
+    }
+    unsubAssetUpgraded();
+    unsubAssetReady();
+    unsubContextLost();
+    unsubContextRestored();
+    unregisterMainKeys();
+    inputRouter.dispose();
+    document.removeEventListener('visibilitychange', onVisibilityChange);
     canvas.removeEventListener('pointerdown', onCanvasPointerDown);
     canvas.removeEventListener('pointermove', onCanvasPointerMove);
     canvas.removeEventListener('pointerup', onCanvasPointerEnd);
     canvas.removeEventListener('pointercancel', onCanvasPointerEnd);
+    canvas.removeEventListener('lostpointercapture', onCanvasLostPointerCapture);
     for (const evt of unlockEvents) {
       window.removeEventListener(evt, unlockAudio, { capture: true });
     }
-    window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('keyup', onKeyUp);
     window.removeEventListener('blur', onBlur);
     window.removeEventListener('resize', onResize);
     window.removeEventListener('orientationchange', onResize);
     window.visualViewport?.removeEventListener('resize', onResize);
+    window.removeEventListener('pagehide', onPageHide);
     sim?.dispose();
     ui.dispose();
     sound.dispose();
-  });
+  };
+
+  // Fix B14: Use pagehide (checking !e.persisted) instead of beforeunload so
+  // cancelled navigations or bfcache restores never destroy the live WebGL session.
+  const onPageHide = (e: PageTransitionEvent): void => {
+    sim?.flushPersistentState();
+    if (!e.persisted) {
+      cleanupAll();
+    }
+  };
+  window.addEventListener('pagehide', onPageHide);
 }
 
 if (document.readyState === 'loading') {

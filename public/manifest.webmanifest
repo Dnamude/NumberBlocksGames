@@ -1,0 +1,21 @@
+{
+  "name": "Numberblock Rally! — 3D Counting & Math Adventure",
+  "short_name": "Numberblock Rally",
+  "description": "Race down Mount Numberland and explore Numberland Island with Numberblocks 1 to 20 in an offline-friendly 3D math adventure.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#0b162a",
+  "theme_color": "#0b162a",
+  "lang": "en-GB",
+  "categories": ["education", "games", "kids"],
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%230b162a'/%3E%3Crect x='116' y='116' width='280' height='280' rx='44' fill='%23E53935' stroke='%23FFD54F' stroke-width='20'/%3E%3Ccircle cx='256' cy='228' r='44' fill='%23FFFFFF'/%3E%3Ccircle cx='256' cy='228' r='20' fill='%23111827'/%3E%3Cpath d='M196 312 Q256 364 316 312' fill='none' stroke='%23FFFFFF' stroke-width='22' stroke-linecap='round'/%3E%3C/svg%3E",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -26,6 +26,7 @@ var _tour_idx: int = 0
 var _tour_total: int = 0
 var _tour_timer: float = 0.0
 var _array_idx: int = 0
+var _expr_timer: float = 0.0
 var _audio: AudioDirector = null
 
 
@@ -50,6 +51,9 @@ func select_racer(id: int, play_voice: bool = true) -> Dictionary:
 		kart.set_driver(selected_id)
 		kart.set_night_lights(false)
 		kart.set_shield_active(selected_id in [7, 17])
+		if is_instance_valid(kart.driver):
+			kart.driver.set_facial_pose(0.0, 1.0, 0.22, 0.45)
+			_expr_timer = 1.35
 	var spec: Dictionary = _get_spec_safe(selected_id)
 	if play_voice and is_instance_valid(_audio):
 		_audio.play_sfx("click")
@@ -86,6 +90,14 @@ func stop_tour() -> void:
 		kart.highlight_wheel(-1)
 		if kart.driver != null:
 			kart.driver.highlight_block(-1)
+			if _expr_timer <= 0.0:
+				kart.driver.clear_expression_override()
+
+
+func preview_expression(expr_name: String, weight: float = 0.85, duration: float = 1.2) -> void:
+	if kart != null and is_instance_valid(kart.driver):
+		kart.driver.set_expression(expr_name, weight)
+		_expr_timer = maxf(_expr_timer, duration)
 
 
 func cycle_array_shape() -> Dictionary:
@@ -98,6 +110,9 @@ func cycle_array_shape() -> Dictionary:
 	var choice: Vector2i = layouts[_array_idx]
 	kart.set_array_layout(choice.x, choice.y)
 	kart.trigger_transform_pop()
+	if is_instance_valid(kart.driver):
+		kart.driver.set_facial_pose(0.0, 0.85, 0.55, 0.60)
+		_expr_timer = 1.15
 	if is_instance_valid(_audio):
 		_audio.play_sfx("count")
 	return {"cols": choice.x, "rows": choice.y, "label": "%d × %d" % [choice.x, choice.y]}
@@ -142,14 +157,22 @@ func update_garage(dt: float) -> void:
 			st.position = Vector3(cos(ang) * 6.8, 3.0 + sin(ang * 2.0) * 0.35, sin(ang) * 6.8)
 			st.rotate_y(dt * 1.1)
 
+	if _expr_timer > 0.0:
+		_expr_timer = maxf(0.0, _expr_timer - dt)
+		if _expr_timer <= 0.0 and not _tour_active and is_instance_valid(kart) and is_instance_valid(kart.driver):
+			kart.driver.clear_expression_override()
+
 	if is_instance_valid(kart):
-		kart.update_visuals(dt, 0.0, 0.0, {}, false, "celebrate" if _tour_active else "idle")
+		kart.update_visuals(dt, 0.0, 0.0, {}, false, "celebrate" if (_tour_active or _expr_timer > 0.7) else "idle")
 
 	if _tour_active:
 		_tour_timer -= dt
 		if _tour_timer <= 0.0:
 			if _tour_idx >= _tour_total:
 				stop_tour()
+				if is_instance_valid(kart) and is_instance_valid(kart.driver):
+					kart.driver.set_facial_pose(0.0, 1.0, 0.35, 0.55)
+					_expr_timer = 1.5
 				count_step.emit(_tour_total, _tour_total, _tour_kind + "_done")
 				if is_instance_valid(_audio):
 					_audio.play_sfx("success")
@@ -159,10 +182,14 @@ func update_garage(dt: float) -> void:
 					kart.driver.highlight_block(_tour_idx)
 				elif _tour_kind == "wheels" and kart != null:
 					kart.highlight_wheel(_tour_idx)
+				if is_instance_valid(kart) and is_instance_valid(kart.driver):
+					kart.driver.set_expression("oh", 0.60 if (_tour_idx % 2 == 0) else 0.25)
+					kart.driver.set_expression("brows", 0.50)
+					_expr_timer = 0.55
 				var num_spoken: int = _tour_idx + 1
 				if is_instance_valid(_audio):
 					_audio.play_sfx("blob")
-					if num_spoken <= 10:
+					if num_spoken <= 20:
 						_audio.play_number(num_spoken)
 				count_step.emit(num_spoken, _tour_total, _tour_kind)
 				_tour_idx += 1
@@ -297,9 +324,21 @@ func _build_studio() -> void:
 	var fill_omni := OmniLight3D.new()
 	fill_omni.position = Vector3(0.0, 5.2, 2.0)
 	fill_omni.light_color = Color("#FFFFFF")
-	fill_omni.light_energy = 0.9
+	fill_omni.light_energy = 0.85
+	fill_omni.light_specular = 0.30
 	fill_omni.omni_range = 18.0
 	add_child(fill_omni)
+
+	# Warm low-front bevel glint light to highlight the 3-segment rounded toy plastic & SSS glow
+	var bevel_fill := SpotLight3D.new()
+	bevel_fill.position = Vector3(-3.6, 2.4, 5.2)
+	bevel_fill.look_at_from_position(bevel_fill.position, Vector3(0, 1.15, 0), Vector3.UP)
+	bevel_fill.light_color = Color("#FFE8C8")
+	bevel_fill.light_energy = 1.15
+	bevel_fill.light_specular = 0.55
+	bevel_fill.spot_range = 16.0
+	bevel_fill.spot_angle = 48.0
+	add_child(bevel_fill)
 
 	# Floating playful pastel Numberblock cubes gently orbiting well behind the turntable!
 	var cube_m := BoxMesh.new()

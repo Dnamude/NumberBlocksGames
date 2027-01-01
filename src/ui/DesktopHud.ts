@@ -9,6 +9,7 @@ export interface DesktopHudHandlers {
   onChangeAtmosphere: (theme: AtmosphereTheme) => void;
   onPhotoFovChange: (fov: number) => void;
   onPhotoBokehChange: (aperture: number) => void;
+  onTogglePause?: () => void;
 }
 
 export interface MinimapPoint {
@@ -202,13 +203,20 @@ export class DesktopHud {
   private minimapTitleEl: HTMLElement | null = null;
   private minimapCanvas: HTMLCanvasElement | null = null;
   private minimapCtx: CanvasRenderingContext2D | null = null;
+  private minimapStaticCanvas: HTMLCanvasElement | null = null;
+  private minimapStaticCtx: CanvasRenderingContext2D | null = null;
+  private minimapStaticDirty = true;
 
   private speedoCard: HTMLElement | null = null;
   private speedoArcFill: SVGPathElement | null = null;
   private speedoValueEl: HTMLElement | null = null;
   private speedoBoostTag: HTMLElement | null = null;
+  private driftTierBadgeEl: HTMLElement | null = null;
   private driftSegments: HTMLElement[] = [];
   private controlHintEl: HTMLElement | null = null;
+  private pausePromptBtn: HTMLButtonElement | null = null;
+  private pausePromptKeyEl: HTMLElement | null = null;
+  private coopBadgeEl: HTMLElement | null = null;
 
   private actionsBar: HTMLElement | null = null;
   private photoBar: HTMLElement | null = null;
@@ -234,6 +242,21 @@ export class DesktopHud {
   private currentTheme: AtmosphereTheme = 'morning';
   private currentCourseLayout: CourseLayoutSetting | null = null;
   private lastGamepadPrompt: boolean | null = null;
+  private explicitCalmCamera: boolean | null = null;
+  private systemReducedMotion = false;
+  private lastCalmApplied: boolean | null = null;
+
+  // Diffed HUD state caches (zero redundant DOM writes at 20 Hz)
+  private lastSpeed = -1;
+  private lastArcOffset = '';
+  private lastBoosting: boolean | null = null;
+  private lastDrifting: boolean | null = null;
+  private lastSlipstreaming: boolean | null = null;
+  private lastDriftTier = -1;
+  private lastBoostTagKey = '';
+  private lastDriftSegPcts: [number, number, number] = [-1, -1, -1];
+  private lastPaused: boolean | null = null;
+  private lastCoopActive: boolean | null = null;
   private disposed = false;
   private readonly cleanups: Array<() => void> = [];
 
@@ -246,7 +269,48 @@ export class DesktopHud {
       return;
     }
 
+    this.bindReducedMotionListener();
     this.buildDom();
+    this.syncCalmCameraClass();
+  }
+
+  private bindReducedMotionListener(): void {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    try {
+      const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+      this.systemReducedMotion = mq.matches;
+      const onChange = (ev: MediaQueryListEvent): void => {
+        this.systemReducedMotion = ev.matches;
+        this.syncCalmCameraClass();
+      };
+      if (typeof mq.addEventListener === 'function') {
+        mq.addEventListener('change', onChange);
+        this.cleanups.push(() => mq.removeEventListener('change', onChange));
+      }
+    } catch {
+      // Ignore restricted matchMedia contexts
+    }
+  }
+
+  public setCalmCamera(calm: boolean): void {
+    this.explicitCalmCamera = Boolean(calm);
+    this.syncCalmCameraClass();
+  }
+
+  private syncCalmCameraClass(): void {
+    if (!this.container) return;
+    const bodyCalm =
+      typeof document !== 'undefined' &&
+      document.body.classList.contains('calm-camera');
+    const active = Boolean(
+      this.explicitCalmCamera === true ||
+        (this.explicitCalmCamera === null && bodyCalm) ||
+        this.systemReducedMotion
+    );
+    if (active !== this.lastCalmApplied) {
+      this.lastCalmApplied = active;
+      this.container.classList.toggle('calm-camera', active);
+    }
   }
 
   private buildDom(): void {
@@ -273,10 +337,21 @@ export class DesktopHud {
       ctx.scale(dpr, dpr);
     }
 
+    const staticCanvas = document.createElement('canvas');
+    staticCanvas.width = MINIMAP_W * dpr;
+    staticCanvas.height = MINIMAP_H * dpr;
+    const staticCtx = staticCanvas.getContext('2d');
+    if (staticCtx) {
+      staticCtx.scale(dpr, dpr);
+    }
+
     minimapCard.append(minimapHead, canvas);
     this.minimapCard = minimapCard;
     this.minimapCanvas = canvas;
     this.minimapCtx = ctx;
+    this.minimapStaticCanvas = staticCanvas;
+    this.minimapStaticCtx = staticCtx;
+    this.minimapStaticDirty = true;
 
     // 2. Bottom-Right: Animated SVG Speedometer & 3-Tier Drift Mini-Turbo Arc + Hint Pill
     const speedoWrap = el('div', 'nb-speedo-wrap');
@@ -347,9 +422,13 @@ export class DesktopHud {
 
     dialWrap.append(svg, readout);
 
-    // 3-Tier Drift Mini-Turbo Arc Bar (Blue -> Orange -> Purple)
+    // 3-Tier Drift Mini-Turbo Arc Bar (Tier 1 Blue -> Tier 2 Orange -> Tier 3 Gold)
     const driftWrap = el('div', 'nb-drift-bar');
+    const driftHead = el('div', 'nb-drift-head');
     const driftLabel = el('span', 'nb-drift-label', 'DRIFT MT');
+    this.driftTierBadgeEl = el('span', 'nb-drift-tier-badge', '');
+    this.driftTierBadgeEl.hidden = true;
+    driftHead.append(driftLabel, this.driftTierBadgeEl);
     const driftSegs = el('div', 'nb-drift-segments');
     const tierClasses = ['is-tier-1', 'is-tier-2', 'is-tier-3'] as const;
     for (let i = 0; i < 3; i += 1) {
@@ -359,7 +438,7 @@ export class DesktopHud {
       driftSegs.appendChild(seg);
       this.driftSegments.push(seg);
     }
-    driftWrap.append(driftLabel, driftSegs);
+    driftWrap.append(driftHead, driftSegs);
 
     speedoCard.append(dialWrap, driftWrap);
     this.speedoCard = speedoCard;
@@ -367,13 +446,28 @@ export class DesktopHud {
     this.controlHintEl = el(
       'div',
       'nb-console-hint-pill',
-      'A/D Steer • SPACE Hop • SHIFT Drift • E Power • P Photo'
+      'A/D Steer • SPACE Hop • SHIFT Drift • E Power • ESC Pause • P Photo'
     );
 
     speedoWrap.append(speedoCard, this.controlHintEl);
 
-    // 3. Top-Right Quick Action Chips (Photo Mode + Fullscreen)
+    // 3. Top-Right Quick Action Chips (2P Co-Op Badge + Pause Prompt + Photo Mode + Fullscreen)
     const actionsBar = el('div', 'nb-desktop-actions');
+
+    const coopBadge = el('span', 'nb-desktop-coop-badge coop-p2-badge', '🎮 P2 Helper Active!');
+    coopBadge.setAttribute('role', 'status');
+    coopBadge.setAttribute('aria-live', 'polite');
+    coopBadge.hidden = true;
+    this.coopBadgeEl = coopBadge;
+
+    const pauseBtn = el('button', 'nb-desktop-chip-btn nb-desktop-pause-prompt') as HTMLButtonElement;
+    pauseBtn.type = 'button';
+    pauseBtn.setAttribute('aria-label', 'Pause Race (Esc)');
+    const pauseKey = el('span', 'nb-desktop-chip-key', 'ESC');
+    this.pausePromptKeyEl = pauseKey;
+    pauseBtn.append(el('span', undefined, 'Pause'), pauseKey);
+    this.listen(pauseBtn, 'click', () => this.handlers.onTogglePause?.());
+    this.pausePromptBtn = pauseBtn;
 
     const photoBtn = el('button', 'nb-desktop-chip-btn') as HTMLButtonElement;
     photoBtn.type = 'button';
@@ -387,7 +481,7 @@ export class DesktopHud {
     fsBtn.append(createFullscreenSvg(), el('span', 'nb-desktop-chip-key', 'F11'));
     this.listen(fsBtn, 'click', () => this.handlers.onToggleFullscreen());
 
-    actionsBar.append(photoBtn, fsBtn);
+    actionsBar.append(coopBadge, pauseBtn, photoBtn, fsBtn);
     this.actionsBar = actionsBar;
 
     // 4. Cinematic Photo Mode Studio Panel + Viewfinder
@@ -555,35 +649,79 @@ export class DesktopHud {
       this.bounds = { minX, maxX, minZ, maxZ };
     }
 
+    this.minimapStaticDirty = true;
     this.drawMinimap([]);
   }
 
   public update(hud: HudState): void {
     if (!this.mounted || this.disposed) return;
 
-    const speed = Math.max(0, Math.round(hud.speedKmh));
-    if (this.speedoValueEl) {
-      this.speedoValueEl.textContent = String(speed);
-    }
+    this.syncCalmCameraClass();
 
-    const frac = Math.max(0, Math.min(1, speed / SPEEDO_MAX_KMH));
-    if (this.speedoArcFill) {
-      const offset = SPEEDO_ARC_LEN * (1 - frac);
-      this.speedoArcFill.style.strokeDashoffset = offset.toFixed(2);
+    const speed = Math.max(0, Math.round(hud.speedKmh));
+    if (speed !== this.lastSpeed) {
+      this.lastSpeed = speed;
+      if (this.speedoValueEl) {
+        this.speedoValueEl.textContent = String(speed);
+      }
+      const frac = Math.max(0, Math.min(1, speed / SPEEDO_MAX_KMH));
+      const offsetStr = (SPEEDO_ARC_LEN * (1 - frac)).toFixed(2);
+      if (offsetStr !== this.lastArcOffset && this.speedoArcFill) {
+        this.lastArcOffset = offsetStr;
+        this.speedoArcFill.style.strokeDashoffset = offsetStr;
+      }
     }
 
     const driftTier = hud.driftTier ?? 0;
     const driftCharge = Math.max(0, Math.min(1, hud.driftCharge ?? 0));
     const boosting = Boolean(hud.isBoosting);
+    const drifting = driftTier > 0 || driftCharge > 0.04;
     const slipstreaming =
       Boolean(hud.isSlipstreaming) || (hud.slipstreamCharge ?? 0) > 0.25;
 
     if (this.speedoCard) {
-      this.speedoCard.classList.toggle('is-boosting', boosting);
-      this.speedoCard.classList.toggle('is-drifting', driftTier > 0 || driftCharge > 0.04);
-      this.speedoCard.classList.toggle('is-slipstreaming', slipstreaming);
+      if (boosting !== this.lastBoosting) {
+        this.lastBoosting = boosting;
+        this.speedoCard.classList.toggle('is-boosting', boosting);
+      }
+      if (drifting !== this.lastDrifting) {
+        this.lastDrifting = drifting;
+        this.speedoCard.classList.toggle('is-drifting', drifting);
+      }
+      if (slipstreaming !== this.lastSlipstreaming) {
+        this.lastSlipstreaming = slipstreaming;
+        this.speedoCard.classList.toggle('is-slipstreaming', slipstreaming);
+      }
+      if (driftTier !== this.lastDriftTier) {
+        this.speedoCard.dataset.driftTier = String(driftTier);
+      }
     }
-    if (this.speedoBoostTag) {
+
+    // Drift Tier Badge (Tier 1 Blue / Tier 2 Orange / Tier 3 Gold)
+    if (driftTier !== this.lastDriftTier) {
+      this.lastDriftTier = driftTier;
+      if (this.driftTierBadgeEl) {
+        if (driftTier > 0) {
+          this.driftTierBadgeEl.hidden = false;
+          this.driftTierBadgeEl.textContent =
+            driftTier === 3 ? 'TIER 3 GOLD!' : driftTier === 2 ? 'TIER 2' : 'TIER 1';
+          this.driftTierBadgeEl.className = `nb-drift-tier-badge is-tier-${driftTier}`;
+        } else {
+          this.driftTierBadgeEl.hidden = true;
+          this.driftTierBadgeEl.className = 'nb-drift-tier-badge';
+        }
+      }
+    }
+
+    const boostTagKey = boosting
+      ? 'turbo'
+      : slipstreaming
+        ? 'slip'
+        : driftTier > 0
+          ? `tier-${driftTier}`
+          : 'none';
+    if (boostTagKey !== this.lastBoostTagKey && this.speedoBoostTag) {
+      this.lastBoostTagKey = boostTagKey;
       if (boosting) {
         this.speedoBoostTag.textContent = 'TURBO!';
         this.speedoBoostTag.className = 'nb-speedo-boost-tag is-active is-turbo';
@@ -591,7 +729,7 @@ export class DesktopHud {
         this.speedoBoostTag.textContent = 'SLIPSTREAM';
         this.speedoBoostTag.className = 'nb-speedo-boost-tag is-active is-slipstream';
       } else if (driftTier === 3) {
-        this.speedoBoostTag.textContent = 'ULTRA MT';
+        this.speedoBoostTag.textContent = 'GOLD MT!';
         this.speedoBoostTag.className = 'nb-speedo-boost-tag is-active is-tier-3';
       } else if (driftTier === 2) {
         this.speedoBoostTag.textContent = 'SUPER MT';
@@ -605,7 +743,7 @@ export class DesktopHud {
       }
     }
 
-    // 3-tier segmented Drift Mini-Turbo charge bar (0..0.33, 0.33..0.66, 0.66..1.0)
+    // 3-tier segmented Drift Mini-Turbo charge bar (diffed per segment!)
     for (let i = 0; i < this.driftSegments.length; i += 1) {
       const seg = this.driftSegments[i];
       const fill = seg.firstElementChild as HTMLElement | null;
@@ -614,18 +752,51 @@ export class DesktopHud {
       const segStart = i / 3;
       const segSpan = 1 / 3;
       const localFill = Math.max(0, Math.min(1, (driftCharge - segStart) / segSpan));
-      seg.classList.toggle('is-lit', active);
-      if (fill) {
-        fill.style.width = `${Math.round((active ? 1 : localFill) * 100)}%`;
+      const pct = Math.round((active ? 1 : localFill) * 100);
+      if (pct !== this.lastDriftSegPcts[i]) {
+        this.lastDriftSegPcts[i] = pct;
+        seg.classList.toggle('is-lit', active);
+        if (fill) {
+          fill.style.width = `${pct}%`;
+        }
+      } else {
+        const isLit = seg.classList.contains('is-lit');
+        if (isLit !== active) {
+          seg.classList.toggle('is-lit', active);
+        }
+      }
+    }
+
+    // Race Pause state & prompt chip (diffed)
+    const isPaused = Boolean(hud.isPaused);
+    if (isPaused !== this.lastPaused) {
+      this.lastPaused = isPaused;
+      this.container?.classList.toggle('is-paused', isPaused);
+      if (this.pausePromptBtn) {
+        this.pausePromptBtn.hidden = isPaused;
+      }
+    }
+
+    // 2P Co-Op Helper Badge (diffed)
+    const coopActive = Boolean(hud.coopP2Active);
+    if (coopActive !== this.lastCoopActive) {
+      this.lastCoopActive = coopActive;
+      if (this.coopBadgeEl) {
+        this.coopBadgeEl.hidden = !coopActive;
       }
     }
 
     const useGamepad = Boolean(hud.activeGamepad);
-    if (this.lastGamepadPrompt !== useGamepad && this.controlHintEl) {
+    if (this.lastGamepadPrompt !== useGamepad) {
       this.lastGamepadPrompt = useGamepad;
-      this.controlHintEl.textContent = useGamepad
-        ? 'L-Stick Steer • A Hop • RB/B Drift • LB/Y Power'
-        : 'A/D Steer • SPACE Hop • SHIFT Drift • E Power • P Photo';
+      if (this.controlHintEl) {
+        this.controlHintEl.textContent = useGamepad
+          ? 'L-Stick Steer • A Hop • RB/B Drift • LB/Y Power • ≡ Pause'
+          : 'A/D Steer • SPACE Hop • SHIFT Drift • E Power • ESC Pause • P Photo';
+      }
+      if (this.pausePromptKeyEl) {
+        this.pausePromptKeyEl.textContent = useGamepad ? '≡' : 'ESC';
+      }
     }
 
     if (hud.courseLayout && hud.courseLayout !== this.currentCourseLayout) {
@@ -695,20 +866,22 @@ export class DesktopHud {
     }
   }
 
-  public showPhotoSavedToast(label: string): void {
+  public showPhotoSavedToast(label: string, tone: 'success' | 'error' = 'success'): void {
     if (!this.mounted || this.disposed || !this.toastEl || !this.toastTextEl) return;
     if (this.toastTimer !== null) {
       window.clearTimeout(this.toastTimer);
       this.toastTimer = null;
     }
     this.toastTextEl.textContent = label;
+    this.toastEl.classList.toggle('is-error', tone === 'error');
+    this.toastEl.setAttribute('role', tone === 'error' ? 'alert' : 'status');
     this.toastEl.classList.remove('is-visible');
     void this.toastEl.offsetWidth;
     this.toastEl.classList.add('is-visible');
     this.toastTimer = window.setTimeout(() => {
       this.toastEl?.classList.remove('is-visible');
       this.toastTimer = null;
-    }, 2800);
+    }, tone === 'error' ? 5000 : 2800);
   }
 
   public dispose(): void {
@@ -731,12 +904,18 @@ export class DesktopHud {
     this.minimapTitleEl = null;
     this.minimapCanvas = null;
     this.minimapCtx = null;
+    this.minimapStaticCanvas = null;
+    this.minimapStaticCtx = null;
     this.currentCourseLayout = null;
     this.speedoCard = null;
     this.speedoArcFill = null;
     this.speedoValueEl = null;
     this.speedoBoostTag = null;
+    this.driftTierBadgeEl = null;
     this.controlHintEl = null;
+    this.pausePromptBtn = null;
+    this.pausePromptKeyEl = null;
+    this.coopBadgeEl = null;
     this.actionsBar = null;
     this.photoBar = null;
     this.viewfinderOverlay = null;
@@ -772,13 +951,13 @@ export class DesktopHud {
     return { cx, cy };
   }
 
-  private drawMinimap(racers: MinimapRacerDot[]): void {
-    const ctx = this.minimapCtx;
+  private renderStaticMinimapLayer(): void {
+    const ctx = this.minimapStaticCtx;
     if (!ctx) return;
 
     ctx.clearRect(0, 0, MINIMAP_W, MINIMAP_H);
 
-    // Draw spline track path
+    // Draw spline track path once per course
     if (this.trackPoints.length >= 2) {
       ctx.save();
       ctx.lineCap = 'round';
@@ -796,19 +975,16 @@ export class DesktopHud {
         }
       };
 
-      // Dark outer casing
       tracePath();
       ctx.strokeStyle = 'rgba(10, 18, 38, 0.85)';
       ctx.lineWidth = 10;
       ctx.stroke();
 
-      // Inner bright road ribbon
       tracePath();
       ctx.strokeStyle = 'rgba(205, 226, 255, 0.88)';
       ctx.lineWidth = 5;
       ctx.stroke();
 
-      // Center racing line
       tracePath();
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
       ctx.lineWidth = 1.4;
@@ -816,7 +992,7 @@ export class DesktopHud {
       ctx.restore();
     }
 
-    // Draw track feature markers
+    // Draw track feature markers once per course
     for (const marker of this.trackMarkers) {
       const { cx, cy } = this.projectToMinimap(marker.x, marker.z);
       ctx.save();
@@ -852,6 +1028,22 @@ export class DesktopHud {
         ctx.strokeRect(-3, -3, 6, 6);
       }
       ctx.restore();
+    }
+
+    this.minimapStaticDirty = false;
+  }
+
+  private drawMinimap(racers: MinimapRacerDot[]): void {
+    const ctx = this.minimapCtx;
+    if (!ctx) return;
+
+    if (this.minimapStaticDirty) {
+      this.renderStaticMinimapLayer();
+    }
+
+    ctx.clearRect(0, 0, MINIMAP_W, MINIMAP_H);
+    if (this.minimapStaticCanvas) {
+      ctx.drawImage(this.minimapStaticCanvas, 0, 0, MINIMAP_W, MINIMAP_H);
     }
 
     // Draw AI dots first, then player arrow on top

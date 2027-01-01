@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://numberblockrally.app/schemas/math-gates.schema.json",
+  "title": "Numberblock Rally Math Gates Contract & Test Vectors",
+  "description": "Cross-edition single source of truth for math gate resolution across Web (TypeScript) and Godot Ultra (GDScript). Guarantees zero false equations on +, -, ×, ÷ gates, forks, rocks, and helpers.",
+  "type": "object",
+  "required": ["schemaVersion", "bounds", "operators", "algorithm", "vectors"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "schemaVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "description": {
+      "type": "string"
+    },
+    "bounds": {
+      "type": "object",
+      "required": ["minNumber", "maxNumber"],
+      "additionalProperties": false,
+      "properties": {
+        "minNumber": { "type": "integer", "const": 1 },
+        "maxNumber": { "type": "integer", "const": 20 }
+      }
+    },
+    "operators": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": ["+", "-", "×", "÷"]
+      },
+      "minItems": 4,
+      "maxItems": 4,
+      "uniqueItems": true
+    },
+    "algorithm": {
+      "type": "object",
+      "required": ["summary", "rules"],
+      "additionalProperties": false,
+      "properties": {
+        "summary": { "type": "string" },
+        "rules": {
+          "type": "object",
+          "required": ["+", "-", "×", "÷"],
+          "additionalProperties": false,
+          "properties": {
+            "+": { "type": "string" },
+            "-": { "type": "string" },
+            "×": { "type": "string" },
+            "÷": { "type": "string" }
+          }
+        }
+      }
+    },
+    "vectors": {
+      "type": "array",
+      "minItems": 20,
+      "items": {
+        "type": "object",
+        "required": ["id", "category", "description", "input", "expected"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9_-]+$"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "addition",
+              "subtraction",
+              "multiplication",
+              "division",
+              "fork-bond",
+              "rock-collision",
+              "edge-case"
+            ]
+          },
+          "description": { "type": "string" },
+          "input": {
+            "type": "object",
+            "required": ["op", "left", "operand"],
+            "additionalProperties": false,
+            "properties": {
+              "op": { "type": "string", "enum": ["+", "-", "×", "÷"] },
+              "left": { "type": "integer", "minimum": 1, "maximum": 20 },
+              "operand": { "type": "integer", "minimum": 1, "maximum": 20 },
+              "target": { "type": "integer", "minimum": 1, "maximum": 20 }
+            }
+          },
+          "expected": {
+            "type": "object",
+            "required": ["right", "result", "isValidEquation", "equationText", "nonMathReward"],
+            "additionalProperties": false,
+            "properties": {
+              "right": { "type": "integer", "minimum": 0, "maximum": 20 },
+              "result": { "type": "integer", "minimum": 1, "maximum": 20 },
+              "isValidEquation": { "type": "boolean" },
+              "equationText": { "type": ["string", "null"] },
+              "nonMathReward": { "type": "boolean" },
+              "hitTarget": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

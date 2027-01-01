@@ -14,6 +14,7 @@ extends Node
 
 signal drama_started(info: Dictionary)
 signal drama_transformed(vehicle: JoltVehicleController, result_id: int, info: Dictionary)
+signal drama_transform_juice(racer_id: int, new_value: int, world_pos: Vector3)
 signal drama_finished()
 
 var _world_root: Node3D = null
@@ -54,6 +55,8 @@ var _flash_mat: StandardMaterial3D = null
 var _confetti: GPUParticles3D = null
 var _burst_spawned: bool = false
 var _last_usec: int = 0
+var _hit_stop_frames: int = 0
+var _cam_kick_timer: float = 0.0
 
 static var _trail_mesh: SphereMesh = null
 static var _ring_mesh: TorusMesh = null
@@ -198,6 +201,8 @@ func abort() -> void:
 	_clear_drama_nodes()
 	_active = false
 	_hijack_camera = false
+	_hit_stop_frames = 0
+	_cam_kick_timer = 0.0
 	_target_vehicle = null
 	_target_node = null
 	_on_transform_cb = Callable()
@@ -246,6 +251,8 @@ func trigger_explore_drama(payload: Dictionary) -> void:
 	_drama_color = color
 	_transformed = false
 	_burst_spawned = false
+	_hit_stop_frames = 0
+	_cam_kick_timer = 0.0
 	_real_elapsed = 0.0
 	_last_usec = Time.get_ticks_usec()
 
@@ -335,6 +342,8 @@ func trigger_math_drama(payload: Dictionary) -> void:
 	_drama_color = color
 	_transformed = false
 	_burst_spawned = false
+	_hit_stop_frames = 0
+	_cam_kick_timer = 0.0
 	_real_elapsed = 0.0
 	_last_usec = Time.get_ticks_usec()
 
@@ -387,8 +396,7 @@ func trigger_math_drama(payload: Dictionary) -> void:
 		_transformed = true
 		_target_vehicle.set_racer_number(_result_id, true)
 		_target_vehicle.trigger_bump_recovery(0.85)
-		_burst_spawned = true
-		_spawn_impact_burst(_drama_color, true)
+		_emit_transform_moment(true)
 
 	# Immediately place hero camera & flying actors on frame 0 so nothing ever flashes at (0,0,0)!
 	if _hijack_camera:
@@ -400,8 +408,51 @@ func trigger_math_drama(payload: Dictionary) -> void:
 	drama_started.emit(_current_info)
 
 
+func _emit_transform_moment(is_sub_event: bool) -> void:
+	var xf: Transform3D = _get_vehicle_xform()
+	var burst_world_pos: Vector3 = xf.origin + Vector3(0.0, 1.15, 0.0)
+
+	# Synchronized 3-4 frame hit-stop + burst + chime + camera kick + pad rumble
+	if _use_slowmo:
+		_hit_stop_frames = 4
+		Engine.time_scale = 0.02
+	_cam_kick_timer = 0.20
+
+	if not _burst_spawned:
+		_burst_spawned = true
+		_spawn_impact_burst(_drama_color, is_sub_event)
+
+	if is_instance_valid(_audio) and not is_sub_event:
+		_audio.play_sfx("success")
+
+	# Target ONLY the affected player's joypad (avoid vibrating P2 on P1 hits)
+	if is_instance_valid(_target_vehicle) and _target_vehicle.is_player:
+		var pads: Array[int] = Input.get_connected_joypads()
+		if _target_vehicle.player_index < pads.size():
+			var pad_id: int = pads[_target_vehicle.player_index]
+			Input.start_joy_vibration(
+				pad_id,
+				0.60 if is_sub_event else 0.38,
+				0.72 if is_sub_event else 0.45,
+				0.18 if is_sub_event else 0.14
+			)
+
+	_current_info["resolved"] = true
+	_current_info["racer_id"] = _left_id
+	_current_info["new_value"] = _result_id
+	_current_info["world_pos"] = burst_world_pos
+	_current_info["hit_stop_frames"] = _hit_stop_frames
+	drama_transformed.emit(_target_vehicle, _result_id, _current_info)
+	drama_transform_juice.emit(_left_id, _result_id, burst_world_pos)
+
+
 func _process(_delta: float) -> void:
 	var now_usec: int = Time.get_ticks_usec()
+	# Never advance slow-motion envelopes, hit-stop, or drama animations while game is paused / photo mode!
+	if get_tree() != null and get_tree().paused:
+		_last_usec = now_usec
+		return
+
 	var real_dt: float = clampf(float(now_usec - _last_usec) / 1000000.0, 0.0, 0.05)
 	_last_usec = now_usec
 
@@ -419,6 +470,16 @@ func _process(_delta: float) -> void:
 		abort()
 		return
 
+	# Crisp 3-4 frame hit-stop hold right at exact contact before resuming slow-mo envelope
+	if _hit_stop_frames > 0:
+		_hit_stop_frames -= 1
+		if _use_slowmo:
+			Engine.time_scale = 0.02
+		if _hijack_camera and is_instance_valid(_hero_cam):
+			_update_hero_camera(clampf(_real_elapsed / _real_duration, 0.0, 1.0))
+		return
+
+	_cam_kick_timer = maxf(0.0, _cam_kick_timer - real_dt)
 	_real_elapsed += real_dt
 	var progress: float = clampf(_real_elapsed / _real_duration, 0.0, 1.0)
 
@@ -442,13 +503,7 @@ func _process(_delta: float) -> void:
 				_target_vehicle.trigger_bump_recovery(0.85)
 		elif _on_transform_cb.is_valid():
 			_on_transform_cb.call(_result_id)
-		if not _burst_spawned:
-			_burst_spawned = true
-			_spawn_impact_burst(_drama_color, _is_sub)
-			if is_instance_valid(_audio) and not _is_sub:
-				_audio.play_sfx("success")
-		_current_info["resolved"] = true
-		drama_transformed.emit(_target_vehicle, _result_id, _current_info)
+		_emit_transform_moment(_is_sub)
 
 	# Hero 3/4 side-angle camera framing BOTH the character/kart and the full flight arc!
 	if _hijack_camera and is_instance_valid(_hero_cam):
@@ -494,7 +549,11 @@ func _update_hero_camera(progress: float) -> void:
 		+ fwd * 0.30
 	)
 	var cam_pos: Vector3 = pos + cam_offset
-	var cam_fov: float = lerpf(55.0, 48.0, sin(progress * PI))
+	var kick_env: float = clampf(_cam_kick_timer / 0.20, 0.0, 1.0)
+	if kick_env > 0.001:
+		var kick_shake: float = sin(kick_env * PI * 4.0) * kick_env * 0.16
+		cam_pos += up_v * kick_shake + right_v * (kick_shake * 0.65)
+	var cam_fov: float = lerpf(55.0, 48.0, sin(progress * PI)) - kick_env * 3.2
 	if is_instance_valid(_pcam_drama):
 		_pcam_drama.global_transform = Transform3D(Basis.looking_at(look_target - cam_pos, Vector3.UP), cam_pos)
 		_pcam_drama.set_fov(cam_fov)
@@ -830,7 +889,9 @@ func _update_actors(real_dt: float, progress: float) -> void:
 
 
 func _update_impact_fx(progress: float) -> void:
-	if not _burst_spawned or not is_instance_valid(_target_vehicle):
+	# Fix B15: Gate on target node (_target_vehicle OR Explore _target_node) so Explore shockwaves & flashes animate!
+	var tnode: Node3D = _get_target_node()
+	if not _burst_spawned or not is_instance_valid(tnode):
 		return
 	var xf: Transform3D = _get_vehicle_xform()
 	var since_burst: float = clampf((progress - _transform_at) / 0.42, 0.0, 1.0)
@@ -858,6 +919,8 @@ func _finish_drama() -> void:
 	_clear_drama_nodes()
 	_active = false
 	_hijack_camera = false
+	_hit_stop_frames = 0
+	_cam_kick_timer = 0.0
 	_target_vehicle = null
 	_target_node = null
 	_on_transform_cb = Callable()

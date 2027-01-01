@@ -116,7 +116,7 @@ export class UltraWorldEnhancer {
     phase: number;
   }> = [];
 
-  // 5. Distance-Culled Planar River Reflection
+  // 5. Distance-Culled Alternate-Frame Planar River Reflection
   private reflector: Reflector | null = null;
   private reflectorUniforms: {
     uTime: { value: number };
@@ -124,6 +124,9 @@ export class UltraWorldEnhancer {
     uTint: { value: THREE.Color };
   } | null = null;
   private readonly riverWorldPos = new THREE.Vector3();
+  private reflectorFrameIndex = 0;
+  private reflectorHasRenderedOnce = false;
+  private readonly reflectorHiddenCache: THREE.Object3D[] = [];
 
   // 6. Starlight GP Neon Road Curb Glow
   private readonly curbGlowGroup = new THREE.Group();
@@ -647,6 +650,7 @@ export class UltraWorldEnhancer {
     inst.castShadow = false;
     inst.receiveShadow = true;
     inst.frustumCulled = false;
+    inst.userData.skipReflection = true;
     markSkipAO(inst);
 
     const riverS = this.track.length * 0.3;
@@ -1034,9 +1038,59 @@ export class UltraWorldEnhancer {
         textureWidth: 512,
         textureHeight: 512,
         color: 0x80deea,
-        multisample: 2,
+        multisample: 0,
         shader: reflShader,
       });
+
+      // Restrict reflection virtual camera strictly to layer 0 (strip auxiliary detail layers)
+      reflector.camera.layers.set(0);
+
+      // Wrap Reflector.onBeforeRender:
+      // 1) Render reflection on alternate frames (reusing valid texture on odd frames)
+      // 2) Strip tiny/non-essential grass, particles, trails, petals, fireflies & fireworks from reflection pass
+      const origOnBeforeRender = reflector.onBeforeRender.bind(reflector);
+      reflector.onBeforeRender = (renderer, scene, camera, geometry, material, group) => {
+        const frameIdx = this.reflectorFrameIndex++;
+        if (this.reflectorHasRenderedOnce && (frameIdx & 1) === 1) {
+          return;
+        }
+        this.reflectorHasRenderedOnce = true;
+
+        const hidden = this.reflectorHiddenCache;
+        hidden.length = 0;
+
+        const hideIfVisible = (obj: THREE.Object3D | null) => {
+          if (obj && obj.visible) {
+            obj.visible = false;
+            hidden.push(obj);
+          }
+        };
+
+        hideIfVisible(this.grassMesh);
+        hideIfVisible(this.petalMesh);
+        hideIfVisible(this.fireflyMesh);
+        hideIfVisible(this.fireworkSparkMesh);
+        hideIfVisible(this.fireworkRocketMesh);
+        hideIfVisible(this.curbGlowGroup);
+
+        // Strip scene-level tiny/non-essential groups (particles, tire trails, rain, etc.)
+        for (let i = 0; i < scene.children.length; i++) {
+          const child = scene.children[i];
+          if (child.visible && child.userData?.skipReflection) {
+            child.visible = false;
+            hidden.push(child);
+          }
+        }
+
+        try {
+          origOnBeforeRender(renderer, scene, camera, geometry, material, group);
+        } finally {
+          for (let i = 0; i < hidden.length; i++) {
+            hidden[i].visible = true;
+          }
+          hidden.length = 0;
+        }
+      };
 
       const reflMat = reflector.material as THREE.ShaderMaterial;
       reflMat.transparent = true;
@@ -1544,10 +1598,13 @@ export class UltraWorldEnhancer {
       }
     }
 
-    // 4. Distance-culled Planar River Reflection (0 GPU cost outside 260m or on Balanced tier)
+    // 4. Distance-culled Alternate-Frame Planar River Reflection (0 GPU cost outside 90m or on Balanced tier)
     if (this.reflector) {
-      const inRange = cameraPos.distanceTo(this.riverWorldPos) < 260;
+      const inRange = cameraPos.distanceToSquared(this.riverWorldPos) < 90 * 90;
       const shouldShow = inRange && this.qualityTier !== 'balanced';
+      if (!shouldShow && this.reflector.visible) {
+        this.reflectorHasRenderedOnce = false;
+      }
       this.reflector.visible = shouldShow;
       if (shouldShow && this.reflectorUniforms) {
         this.reflectorUniforms.uTime.value = this.weather === 'sunshower' ? time * 1.45 : time;

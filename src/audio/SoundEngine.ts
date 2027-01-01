@@ -4,11 +4,42 @@ import {
   GeneratedVoiceManifest,
   VoiceSpeakerId,
   getEquationClipId,
+  getVoiceClipFallbackText,
+  resolveManifestClipPath,
 } from '../data/voiceManifest';
-import { MathOperator, NumberblockId, ParentSettings } from '../types/game';
+import {
+  ExploreRealmId,
+  MathOperator,
+  NumberblockId,
+  ParentSettings,
+  SurfaceType,
+} from '../types/game';
 import { FamilyVoiceStore } from './FamilyVoiceStore';
 
-export type MusicMode = 'menu' | 'race' | 'podium';
+export type MusicMode = 'menu' | 'race' | 'podium' | 'explore';
+
+export type VoicePriority = 'critical' | 'teaching' | 'gameplay' | 'flavor';
+export type LegacyVoicePriority = 'high' | 'normal';
+export type AnyVoicePriority = VoicePriority | LegacyVoicePriority;
+
+export type MusicLayerName = 'bed' | 'rhythm' | 'melody' | 'sparkle';
+export type MusicLayerMix = Record<MusicLayerName, number>;
+
+export interface Vec3Like {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export type SpatialSourceKind = 'rival-kart' | 'waterfall' | 'fountain' | 'friend';
+
+export interface SpatialAudioSource {
+  id: string;
+  kind: SpatialSourceKind;
+  position: Vec3Like;
+  intensity?: number;
+  pitchFactor?: number;
+}
 
 export interface VoicePackStatus {
   geminiClipsLoaded: number;
@@ -27,6 +58,7 @@ export interface VoiceEventRecord {
   timestamp: number;
   mode?: 'clip' | 'speech';
   kind?: 'prompt' | 'celebration' | 'hint' | 'catchphrase';
+  priority?: VoicePriority;
 }
 
 export function normalizeMathSpeech(text: string): string {
@@ -51,11 +83,67 @@ export function normalizeMathSpeech(text: string): string {
     .trim();
 }
 
+// ===========================================================================
+// Constants: Sidechain Mix Levels & Priority Rules
+// ===========================================================================
+
+const BASE_MUSIC_GAIN = 0.62;
+const BASE_ENGINE_GAIN = 1.0;
+const BASE_SFX_GAIN = 0.95;
+
+// Exact dialogue sidechain attenuation ratios: Music -10 dB, Engine -8 dB, SFX -4 dB
+const DUCK_MUSIC_MULT = Math.pow(10, -10 / 20); // ~0.3162
+const DUCK_ENGINE_MULT = Math.pow(10, -8 / 20); // ~0.3981
+const DUCK_SFX_MULT = Math.pow(10, -4 / 20); // ~0.6310
+const SIDECHAIN_ATTACK_SEC = 0.06; // 60 ms
+const SIDECHAIN_RELEASE_SEC = 0.35; // 350 ms
+
+const VOICE_WAIT_WINDOW_MS = 400;
+const VOICE_FADE_OUT_SEC = 0.08; // 80 ms fade envelope on voice interruption
+const SURFACE_CROSSFADE_SEC = 0.12; // 120 ms surface crossfade
+
+const VOICE_PRIORITY_RANK: Record<VoicePriority, number> = {
+  flavor: 1,
+  gameplay: 2,
+  teaching: 3,
+  critical: 4,
+};
+
+const VOICE_DEFAULT_EXPIRY_MS: Record<VoicePriority, number> = {
+  critical: 2600,
+  teaching: 3200,
+  gameplay: 1200,
+  flavor: 400,
+};
+
+function normalizeVoicePriority(
+  priority: AnyVoicePriority,
+  highMapsTo: VoicePriority = 'teaching',
+  normalMapsTo: VoicePriority = 'flavor'
+): VoicePriority {
+  if (
+    priority === 'critical' ||
+    priority === 'teaching' ||
+    priority === 'gameplay' ||
+    priority === 'flavor'
+  ) {
+    return priority;
+  }
+  return priority === 'high' ? highMapsTo : normalMapsTo;
+}
+
+// ===========================================================================
+// Musical Scales & 16-Bar 4-Layer Adaptive Arrangements
+// ===========================================================================
+
 interface StepNote {
   lead?: number;
   harmony?: number;
   bass?: number;
+  pad?: readonly number[];
+  sparkle?: number;
   kick?: boolean;
+  snare?: boolean;
   shaker?: boolean;
   accent?: boolean;
 }
@@ -65,6 +153,27 @@ interface MusicPattern {
   stepsPerBeat: number;
   steps: StepNote[];
 }
+
+type RealmLeadVoice =
+  | 'marimba'
+  | 'flute'
+  | 'square-pluck'
+  | 'epiano'
+  | 'vibraphone'
+  | 'celesta'
+  | 'brass'
+  | 'kalimba';
+
+const REALM_LEAD_VOICES: Record<string, RealmLeadVoice> = {
+  'realm-one': 'flute',
+  'realm-three': 'marimba',
+  'realm-four': 'square-pluck',
+  'realm-five': 'epiano',
+  'realm-six': 'vibraphone',
+  'realm-seven': 'celesta',
+  'realm-ten': 'brass',
+  'realm-twelve': 'kalimba',
+};
 
 const C_MAJOR_SCALE_HZ: readonly number[] = [
   261.63, // 1: C4
@@ -89,12 +198,10 @@ const C_MAJOR_SCALE_HZ: readonly number[] = [
   1760.00, // 20: A6
 ];
 
-// MIDI note helper for crisp pattern authoring
 function midiToHz(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
-// Note constants (MIDI)
 const N = {
   C3: 48,
   D3: 50,
@@ -118,147 +225,245 @@ const N = {
   F5: 77,
   G5: 79,
   A5: 81,
+  Bb5: 82,
   B5: 83,
   C6: 84,
   D6: 86,
   E6: 88,
+  F6: 89,
   G6: 91,
 } as const;
 
-const MENU_PATTERN: MusicPattern = {
-  bpm: 116,
-  stepsPerBeat: 2, // eighth notes, 32 steps = 4 bars of 4/4
-  steps: [
-    // Bar 1 (C major)
-    { lead: N.E5, bass: N.C3, kick: true },
-    { lead: N.G5, shaker: true },
-    { lead: N.C6, bass: N.G3, kick: true },
-    { lead: N.G5, shaker: true },
-    { lead: N.A5, harmony: N.F5, bass: N.C3, kick: true },
-    { lead: N.G5, shaker: true },
-    { lead: N.E5, bass: N.G3, kick: true },
-    { lead: N.D5, shaker: true },
-    // Bar 2 (F -> G)
-    { lead: N.F5, harmony: N.A4, bass: N.F3, kick: true },
-    { lead: N.A5, shaker: true },
-    { lead: N.G5, bass: N.C4, kick: true },
-    { lead: N.E5, shaker: true },
-    { lead: N.D5, harmony: N.B4, bass: N.G3, kick: true },
-    { lead: N.E5, shaker: true },
-    { lead: N.G5, bass: N.D3, kick: true },
-    { shaker: true },
-    // Bar 3 (C -> Am)
-    { lead: N.C5, bass: N.C3, kick: true },
-    { lead: N.E5, shaker: true },
-    { lead: N.G5, bass: N.G3, kick: true },
-    { lead: N.C6, shaker: true },
-    { lead: N.E6, harmony: N.C6, bass: N.A3, kick: true, accent: true },
-    { lead: N.D6, shaker: true },
-    { lead: N.C6, bass: N.E3, kick: true },
-    { lead: N.A5, shaker: true },
-    // Bar 4 (F -> G -> C turnaround)
-    { lead: N.F5, harmony: N.A5, bass: N.F3, kick: true },
-    { lead: N.G5, shaker: true },
-    { lead: N.A5, bass: N.G3, kick: true },
-    { lead: N.B5, shaker: true },
-    { lead: N.C6, harmony: N.E5, bass: N.C3, kick: true, accent: true },
-    { shaker: true },
-    { lead: N.G5, bass: N.G3, kick: true },
-    { shaker: true },
-  ],
-};
+// Helper to build a rich 16-bar (128-step, ~28-34 s) evolving A-A'-B-C arrangement
+// with dedicated bed (pads + bass), rhythm (kick/snare/shaker), melody (lead/harmony),
+// and sparkle (bell counter-arpeggios) data per step.
+interface BarSpec {
+  pad: readonly number[];
+  bass: readonly (number | undefined)[];
+  lead: readonly (number | undefined)[];
+  harmony?: readonly (number | undefined)[];
+  sparkle?: readonly (number | undefined)[];
+  kick?: readonly boolean[];
+  snare?: readonly boolean[];
+  shaker?: readonly boolean[];
+  accent?: readonly boolean[];
+}
 
-const RACE_PATTERN: MusicPattern = {
-  bpm: 138,
-  stepsPerBeat: 2, // punchy driving eighth notes, 32 steps
-  steps: [
-    // Bar 1 (Energetic C rally riff)
-    { lead: N.C5, harmony: N.E5, bass: N.C3, kick: true, accent: true },
-    { lead: N.C5, bass: N.C4, shaker: true },
-    { lead: N.E5, bass: N.C3, kick: true },
-    { lead: N.G5, bass: N.C4, shaker: true },
-    { lead: N.C6, harmony: N.G5, bass: N.G3, kick: true, accent: true },
-    { lead: N.A5, shaker: true },
-    { lead: N.G5, bass: N.E3, kick: true },
-    { lead: N.E5, bass: N.G3, shaker: true },
-    // Bar 2 (Bb / F Mario-Kart bounce)
-    { lead: N.F5, harmony: N.A5, bass: N.F3, kick: true, accent: true },
-    { lead: N.G5, bass: N.F4, shaker: true },
-    { lead: N.A5, bass: N.F3, kick: true },
-    { lead: N.C6, bass: N.C4, shaker: true },
-    { lead: N.Bb4 + 12, harmony: N.D5, bass: N.Bb3, kick: true },
-    { lead: N.A5, shaker: true },
-    { lead: N.G5, bass: N.G3, kick: true },
-    { lead: N.F5, bass: N.G3, shaker: true },
-    // Bar 3 (Upbeat climb)
-    { lead: N.E5, harmony: N.C5, bass: N.C3, kick: true, accent: true },
-    { lead: N.G5, bass: N.C4, shaker: true },
-    { lead: N.C6, bass: N.E3, kick: true },
-    { lead: N.D6, bass: N.G3, shaker: true },
-    { lead: N.E6, harmony: N.C6, bass: N.A3, kick: true, accent: true },
-    { lead: N.C6, shaker: true },
-    { lead: N.A5, bass: N.E3, kick: true },
-    { lead: N.G5, bass: N.A3, shaker: true },
-    // Bar 4 (Turnaround drive)
-    { lead: N.F5, harmony: N.A5, bass: N.F3, kick: true },
-    { lead: N.A5, bass: N.F3, shaker: true },
-    { lead: N.G5, harmony: N.B5, bass: N.G3, kick: true },
-    { lead: N.B5, bass: N.G3, shaker: true },
-    { lead: N.D6, harmony: N.G5, bass: N.G3, kick: true, accent: true },
-    { lead: N.B5, shaker: true },
-    { lead: N.G5, bass: N.G3, kick: true },
-    { lead: N.D5, bass: N.B3, shaker: true },
-  ],
-};
+function compileBars(bpm: number, bars: BarSpec[]): MusicPattern {
+  const steps: StepNote[] = [];
+  for (const bar of bars) {
+    for (let i = 0; i < 8; i++) {
+      steps.push({
+        pad: i === 0 ? bar.pad : undefined,
+        bass: bar.bass[i],
+        lead: bar.lead[i],
+        harmony: bar.harmony?.[i],
+        sparkle: bar.sparkle?.[i],
+        kick: bar.kick ? bar.kick[i] : i === 0 || i === 4,
+        snare: bar.snare ? bar.snare[i] : i === 2 || i === 6,
+        shaker: bar.shaker ? bar.shaker[i] : i % 2 === 1,
+        accent: bar.accent ? bar.accent[i] : i === 0 || i === 4,
+      });
+    }
+  }
+  return { bpm, stepsPerBeat: 2, steps };
+}
 
-const PODIUM_PATTERN: MusicPattern = {
-  bpm: 124,
-  stepsPerBeat: 2,
-  steps: [
-    // Celebratory fanfare loop
-    { lead: N.C6, harmony: N.E5, bass: N.C3, kick: true, accent: true },
-    { lead: N.G5, shaker: true },
-    { lead: N.E5, bass: N.G3, kick: true },
-    { lead: N.G5, shaker: true },
-    { lead: N.C6, harmony: N.E6, bass: N.C3, kick: true, accent: true },
-    { shaker: true },
-    { lead: N.D6, harmony: N.F5, bass: N.G3, kick: true },
-    { lead: N.E6, shaker: true },
+const CH_C: readonly number[] = [N.C4, N.E4, N.G4];
+const CH_F: readonly number[] = [N.F4, N.A4, N.C5];
+const CH_G: readonly number[] = [N.G4, N.B4, N.D5];
+const CH_AM: readonly number[] = [N.A4, N.C5, N.E5];
+const CH_DM: readonly number[] = [N.D4, N.F4, N.A4];
+const CH_EM: readonly number[] = [N.E4, N.G4, N.B4];
+const CH_BB: readonly number[] = [N.Bb4, N.D5, N.F5];
 
-    { lead: N.F5, harmony: N.A5, bass: N.F3, kick: true, accent: true },
-    { lead: N.A5, shaker: true },
-    { lead: N.C6, bass: N.C4, kick: true },
-    { lead: N.A5, shaker: true },
-    { lead: N.G5, harmony: N.B5, bass: N.G3, kick: true, accent: true },
-    { lead: N.B5, shaker: true },
-    { lead: N.D6, bass: N.G3, kick: true },
-    { lead: N.G5, shaker: true },
+const U = undefined;
 
-    { lead: N.E6, harmony: N.C6, bass: N.C3, kick: true, accent: true },
-    { lead: N.D6, shaker: true },
-    { lead: N.C6, bass: N.A3, kick: true },
-    { lead: N.A5, shaker: true },
-    { lead: N.F5, harmony: N.A5, bass: N.F3, kick: true },
-    { lead: N.G5, shaker: true },
-    { lead: N.A5, bass: N.D3, kick: true },
-    { lead: N.B5, shaker: true },
+// 16-bar cheerful Menu Theme (~33 s before loop)
+const MENU_PATTERN: MusicPattern = compileBars(116, [
+  // Section A (Bars 1-4)
+  { pad: CH_C, bass: [N.C3, U, N.G3, U, N.C3, U, N.G3, U], lead: [N.E5, N.G5, N.C6, N.G5, N.A5, N.G5, N.E5, N.D5], harmony: [U, U, U, U, N.F5, U, U, U], sparkle: [N.C6, U, N.E6, U, N.G6, U, N.E6, U] },
+  { pad: CH_F, bass: [N.F3, U, N.C4, U, N.G3, U, N.D3, U], lead: [N.F5, N.A5, N.G5, N.E5, N.D5, N.E5, N.G5, U], harmony: [N.A4, U, U, U, N.B4, U, U, U], sparkle: [N.A5, U, N.C6, U, N.B5, U, N.D6, U] },
+  { pad: CH_AM, bass: [N.C3, U, N.G3, U, N.A3, U, N.E3, U], lead: [N.C5, N.E5, N.G5, N.C6, N.E6, N.D6, N.C6, N.A5], harmony: [U, U, U, U, N.C6, U, U, U], sparkle: [N.E6, U, N.C6, U, N.A5, U, N.E6, U] },
+  { pad: CH_G, bass: [N.F3, U, N.G3, U, N.C3, U, N.G3, U], lead: [N.F5, N.G5, N.A5, N.B5, N.C6, U, N.G5, U], harmony: [N.A5, U, U, U, N.E5, U, U, U], sparkle: [N.F6, U, N.D6, U, N.C6, N.E6, N.G6, U] },
+  // Section A' (Bars 5-8: brighter variation)
+  { pad: CH_C, bass: [N.C3, N.G3, N.C4, U, N.C3, N.E3, N.G3, U], lead: [N.G5, N.A5, N.C6, N.D6, N.E6, N.C6, N.G5, N.E5], harmony: [N.E5, U, N.G5, U, N.C6, U, U, U], sparkle: [N.E6, U, N.G6, U, N.C6, U, N.E6, U] },
+  { pad: CH_F, bass: [N.F3, N.A3, N.C4, U, N.G3, N.B3, N.D3, U], lead: [N.A5, N.C6, N.B5, N.A5, N.G5, N.F5, N.E5, N.D5], harmony: [N.F5, U, U, U, N.D5, U, U, U], sparkle: [N.C6, U, N.F6, U, N.D6, U, N.B5, U] },
+  { pad: CH_DM, bass: [N.D3, U, N.A3, U, N.G3, U, N.B3, U], lead: [N.F5, N.E5, N.D5, N.F5, N.G5, N.A5, N.B5, N.D6], harmony: [N.A4, U, U, U, N.D5, U, U, U], sparkle: [N.A5, U, N.D6, U, N.B5, U, N.G6, U] },
+  { pad: CH_C, bass: [N.C3, U, N.G3, U, N.C3, U, N.G3, N.B3], lead: [N.C6, N.G5, N.E5, N.G5, N.C6, U, U, U], harmony: [N.E5, U, U, U, N.G5, U, U, U], sparkle: [N.E6, N.C6, N.G5, N.C6, N.E6, U, N.G6, U] },
+  // Section B (Bars 9-12: playful F -> Em -> Dm -> G bridge)
+  { pad: CH_F, bass: [N.F3, U, N.C4, U, N.F3, U, N.A3, U], lead: [N.C6, N.A5, N.F5, N.A5, N.C6, N.D6, N.C6, N.A5], harmony: [N.A5, U, U, U, N.F5, U, U, U], sparkle: [N.F6, U, N.C6, U, N.A5, U, N.C6, U] },
+  { pad: CH_EM, bass: [N.E3, U, N.B3, U, N.A3, U, N.E3, U], lead: [N.B5, N.G5, N.E5, N.G5, N.A5, N.C6, N.E6, N.C6], harmony: [N.G5, U, U, U, N.E5, U, U, U], sparkle: [N.E6, U, N.B5, U, N.C6, U, N.E6, U] },
+  { pad: CH_DM, bass: [N.D3, U, N.A3, U, N.F3, U, N.C4, U], lead: [N.D6, N.C6, N.A5, N.F5, N.A5, N.G5, N.F5, N.A5], harmony: [N.F5, U, U, U, N.C5, U, U, U], sparkle: [N.D6, U, N.A5, U, N.F6, U, N.C6, U] },
+  { pad: CH_G, bass: [N.G3, U, N.D3, U, N.G3, N.A3, N.B3, N.G3], lead: [N.G5, N.B5, N.D6, N.B5, N.G5, N.A5, N.B5, N.G5], harmony: [N.D5, U, N.G5, U, N.B4, U, U, U], sparkle: [N.G6, U, N.D6, U, N.B5, N.D6, N.G6, U] },
+  // Section C (Bars 13-16: joyful return & turnaround)
+  { pad: CH_C, bass: [N.C3, U, N.E3, U, N.G3, U, N.C4, U], lead: [N.E5, N.G5, N.C6, N.E6, N.D6, N.C6, N.A5, N.G5], harmony: [N.C5, U, N.E5, U, N.G5, U, U, U], sparkle: [N.C6, N.E6, N.G6, U, N.E6, U, N.C6, U] },
+  { pad: CH_F, bass: [N.F3, U, N.A3, U, N.D3, U, N.A3, U], lead: [N.A5, N.C6, N.F6, N.E6, N.D6, N.C6, N.A5, N.F5], harmony: [N.F5, U, N.A5, U, N.F5, U, U, U], sparkle: [N.F6, U, N.A5, U, N.D6, U, N.A5, U] },
+  { pad: CH_G, bass: [N.G3, U, N.B3, U, N.D3, U, N.G3, U], lead: [N.G5, N.A5, N.B5, N.C6, N.D6, N.B5, N.G5, N.D5], harmony: [N.B4, U, N.D5, U, N.G5, U, U, U], sparkle: [N.D6, U, N.G6, U, N.B5, U, N.D6, U] },
+  { pad: CH_C, bass: [N.C3, U, N.G3, U, N.C3, U, N.G3, U], lead: [N.E5, N.G5, N.C6, U, N.G5, U, N.E5, U], harmony: [N.C5, U, N.E5, U, U, U, U, U], sparkle: [N.C6, U, N.E6, U, N.G6, U, U, U] },
+]);
 
-    { lead: N.C6, harmony: N.G5, bass: N.C3, kick: true, accent: true },
-    { lead: N.E5, shaker: true },
-    { lead: N.G5, bass: N.G3, kick: true },
-    { lead: N.C6, shaker: true },
-    { lead: N.E6, harmony: N.C6, bass: N.C3, kick: true, accent: true },
-    { shaker: true },
-    { lead: N.G6, harmony: N.E6, bass: N.G3, kick: true, accent: true },
-    { shaker: true },
-  ],
-};
+// 16-bar high-energy Mario-Kart inspired Race Theme (~28 s before loop)
+const RACE_PATTERN: MusicPattern = compileBars(138, [
+  // Section A (Bars 1-4: signature C rally hook)
+  { pad: CH_C, bass: [N.C3, N.C4, N.C3, N.C4, N.G3, U, N.E3, N.G3], lead: [N.C5, N.C5, N.E5, N.G5, N.C6, N.A5, N.G5, N.E5], harmony: [N.E5, U, U, U, N.G5, U, U, U], sparkle: [N.C6, U, N.G6, U, N.E6, U, N.C6, U] },
+  { pad: CH_F, bass: [N.F3, N.F4, N.F3, N.C4, N.Bb3, U, N.G3, N.G3], lead: [N.F5, N.G5, N.A5, N.C6, N.Bb5, N.A5, N.G5, N.F5], harmony: [N.A5, U, U, U, N.D5, U, U, U], sparkle: [N.F6, U, N.C6, U, N.D6, U, N.Bb5, U] },
+  { pad: CH_AM, bass: [N.C3, N.C4, N.E3, N.G3, N.A3, U, N.E3, N.A3], lead: [N.E5, N.G5, N.C6, N.D6, N.E6, N.C6, N.A5, N.G5], harmony: [N.C5, U, U, U, N.C6, U, U, U], sparkle: [N.E6, U, N.G6, U, N.E6, U, N.C6, U] },
+  { pad: CH_G, bass: [N.F3, N.F3, N.G3, N.G3, N.G3, U, N.G3, N.B3], lead: [N.F5, N.A5, N.G5, N.B5, N.D6, N.B5, N.G5, N.D5], harmony: [N.A5, U, N.B5, U, N.G5, U, U, U], sparkle: [N.A5, N.C6, N.B5, N.D6, N.G6, U, N.D6, U] },
+  // Section A' (Bars 5-8: soaring answer phrase)
+  { pad: CH_C, bass: [N.C3, N.G3, N.C4, N.G3, N.E3, U, N.G3, N.C4], lead: [N.E5, N.G5, N.C6, N.G5, N.E6, N.D6, N.C6, N.G5], harmony: [N.C5, U, N.E5, U, N.C6, U, U, U], sparkle: [N.G6, U, N.E6, U, N.C6, N.E6, N.G6, U] },
+  { pad: CH_F, bass: [N.F3, N.C4, N.F3, N.A3, N.D3, U, N.A3, N.F3], lead: [N.A5, N.C6, N.F6, N.D6, N.C6, N.A5, N.G5, N.F5], harmony: [N.F5, U, N.A5, U, N.A5, U, U, U], sparkle: [N.C6, U, N.F6, U, N.D6, U, N.A5, U] },
+  { pad: CH_G, bass: [N.G3, N.D3, N.G3, N.B3, N.G3, N.A3, N.B3, N.D3], lead: [N.G5, N.B5, N.D6, N.E6, N.D6, N.B5, N.A5, N.G5], harmony: [N.D5, U, N.G5, U, N.B5, U, U, U], sparkle: [N.D6, U, N.G6, U, N.F6, U, N.D6, U] },
+  { pad: CH_C, bass: [N.C3, N.C4, N.G3, N.E3, N.C3, U, N.G3, N.B3], lead: [N.C6, N.G5, N.E5, N.C5, N.C6, U, N.G5, N.A5], harmony: [N.E5, U, U, U, N.E6, U, U, U], sparkle: [N.E6, N.C6, N.G5, N.C6, N.E6, N.G6, U, U] },
+  // Section B (Bars 9-12: upbeat Mario-Kart Bb/F key-lift turbo section)
+  { pad: CH_BB, bass: [N.Bb3, N.F3, N.Bb3, N.D3, N.Bb3, N.F3, N.D3, N.F3], lead: [N.Bb5, N.F5, N.D5, N.F5, N.Bb5, N.C6, N.D6, N.Bb5], harmony: [N.D5, U, U, U, N.F5, U, U, U], sparkle: [N.D6, U, N.F6, U, N.D6, U, N.Bb5, U] },
+  { pad: CH_F, bass: [N.F3, N.C4, N.A3, N.F3, N.C3, N.G3, N.C4, N.G3], lead: [N.C6, N.A5, N.F5, N.A5, N.G5, N.C6, N.E6, N.C6], harmony: [N.A5, U, U, U, N.E5, U, U, U], sparkle: [N.F6, U, N.C6, U, N.E6, U, N.G6, U] },
+  { pad: CH_DM, bass: [N.D3, N.A3, N.D3, N.F3, N.A3, N.E3, N.A3, N.C4], lead: [N.D6, N.C6, N.A5, N.F5, N.E6, N.D6, N.C6, N.A5], harmony: [N.F5, U, U, U, N.C6, U, U, U], sparkle: [N.A5, N.D6, N.F6, U, N.E6, N.C6, N.A5, U] },
+  { pad: CH_G, bass: [N.G3, N.G3, N.A3, N.A3, N.B3, N.B3, N.G3, N.D3], lead: [N.G5, N.A5, N.B5, N.C6, N.D6, N.E6, N.F6, N.D6], harmony: [N.B4, U, N.D5, U, N.G5, U, N.B5, U], sparkle: [N.G5, N.B5, N.D6, N.G6, N.D6, N.B5, N.G6, U] },
+  // Section C (Bars 13-16: heroic sprint cadence back to C)
+  { pad: CH_C, bass: [N.C3, N.C4, N.E3, N.G3, N.C3, N.G3, N.E3, N.C3], lead: [N.E6, N.C6, N.G5, N.C6, N.E6, N.G6, N.E6, N.C6], harmony: [N.C6, U, N.E5, U, N.C6, U, N.G5, U], sparkle: [N.G6, U, N.E6, U, N.C6, U, N.G6, U] },
+  { pad: CH_F, bass: [N.F3, N.F4, N.A3, N.C4, N.F3, N.C4, N.A3, N.F3], lead: [N.F6, N.D6, N.C6, N.A5, N.C6, N.D6, N.C6, N.A5], harmony: [N.A5, U, N.F5, U, N.A5, U, U, U], sparkle: [N.F6, U, N.C6, U, N.A5, U, N.F6, U] },
+  { pad: CH_G, bass: [N.G3, N.G3, N.B3, N.D3, N.G3, N.B3, N.D3, N.G3], lead: [N.D6, N.B5, N.G5, N.B5, N.D6, N.G6, N.D6, N.B5], harmony: [N.G5, U, N.D5, U, N.B5, U, U, U], sparkle: [N.G6, U, N.D6, U, N.B5, U, N.G6, U] },
+  { pad: CH_C, bass: [N.C3, N.G3, N.C4, U, N.G3, N.A3, N.B3, N.G3], lead: [N.C6, N.E6, N.G6, U, N.E6, N.D6, N.C6, N.G5], harmony: [N.E5, U, N.C6, U, N.G5, U, U, U], sparkle: [N.C6, N.E6, N.G6, N.E6, N.C6, U, N.G6, U] },
+]);
+
+// 16-bar adventurous Explore Archipelago Theme (~34 s before loop)
+// Shares a warm storybook harmonic progression while each realm swaps lead timbre!
+const EXPLORE_PATTERN: MusicPattern = compileBars(112, [
+  // Section A (Bars 1-4: sunny meadow discovery)
+  { pad: CH_C, bass: [N.C3, U, U, N.G3, N.C3, U, N.E3, U], lead: [N.G5, U, N.E5, N.G5, N.C6, U, N.B5, N.A5], harmony: [N.E5, U, U, U, N.G5, U, U, U], sparkle: [N.E6, U, U, N.C6, U, N.G6, U, N.E6], kick: [true, false, false, false, true, false, false, false], snare: [false, false, false, false, false, false, true, false] },
+  { pad: CH_F, bass: [N.F3, U, U, N.C4, N.F3, U, N.A3, U], lead: [N.A5, U, N.F5, N.A5, N.C6, N.A5, N.G5, U], harmony: [N.F5, U, U, U, N.A5, U, U, U], sparkle: [N.C6, U, N.A5, U, N.F6, U, N.C6, U], kick: [true, false, false, false, true, false, false, false], snare: [false, false, false, false, false, false, true, false] },
+  { pad: CH_DM, bass: [N.D3, U, U, N.A3, N.G3, U, N.D3, U], lead: [N.F5, N.G5, N.A5, N.F5, N.G5, U, N.B5, N.D6], harmony: [N.A4, U, U, U, N.D5, U, U, U], sparkle: [N.D6, U, U, N.A5, N.B5, U, N.G6, U], kick: [true, false, false, false, true, false, false, false], snare: [false, false, false, false, false, false, true, false] },
+  { pad: CH_C, bass: [N.C3, U, N.G3, U, N.C3, U, N.G3, U], lead: [N.C6, U, N.G5, N.E5, N.G5, U, U, U], harmony: [N.E5, U, U, U, N.C5, U, U, U], sparkle: [N.E6, U, N.C6, U, N.G6, U, N.E6, U], kick: [true, false, false, false, true, false, false, false], snare: [false, false, false, false, false, false, true, false] },
+  // Section A' (Bars 5-8: soaring hilltop vista)
+  { pad: CH_C, bass: [N.C3, U, N.G3, U, N.E3, U, N.C4, U], lead: [N.E5, N.G5, N.C6, N.D6, N.E6, U, N.D6, N.C6], harmony: [N.C5, U, N.E5, U, N.C6, U, U, U], sparkle: [N.G6, U, N.E6, U, N.C6, U, N.G6, U], kick: [true, false, false, false, true, false, false, false], snare: [false, false, false, false, false, false, true, false] },
+  { pad: CH_AM, bass: [N.A3, U, N.E3, U, N.F3, U, N.C4, U], lead: [N.A5, U, N.C6, N.E6, N.F6, N.E6, N.D6, N.C6], harmony: [N.E5, U, U, U, N.A5, U, U, U], sparkle: [N.E6, U, N.C6, U, N.A5, U, N.F6, U], kick: [true, false, false, false, true, false, false, false], snare: [false, false, false, false, false, false, true, false] },
+  { pad: CH_G, bass: [N.G3, U, N.D3, U, N.G3, U, N.B3, U], lead: [N.B5, N.C6, N.D6, N.B5, N.G5, N.A5, N.B5, N.G5], harmony: [N.G5, U, U, U, N.D5, U, U, U], sparkle: [N.D6, U, N.B5, U, N.G6, U, N.D6, U], kick: [true, false, false, false, true, false, false, false], snare: [false, false, false, false, false, false, true, false] },
+  { pad: CH_C, bass: [N.C3, U, N.G3, U, N.C3, U, U, U], lead: [N.C6, U, N.E6, N.D6, N.C6, U, U, U], harmony: [N.E5, U, N.G5, U, N.E5, U, U, U], sparkle: [N.E6, N.C6, N.G5, N.C6, N.E6, U, N.G6, U], kick: [true, false, false, false, true, false, false, false], snare: [false, false, false, false, false, false, true, false] },
+  // Section B (Bars 9-12: curious Lydian-touched bridge)
+  { pad: CH_F, bass: [N.F3, U, N.C4, U, N.F3, U, N.C4, U], lead: [N.A5, N.B5, N.C6, N.A5, N.F5, N.G5, N.A5, N.C6], harmony: [N.F5, U, U, U, N.C5, U, U, U], sparkle: [N.F6, U, N.C6, U, N.A5, U, N.C6, U], kick: [true, false, false, false, true, false, false, false], snare: [false, false, false, false, false, false, true, false] },
+  { pad: CH_EM, bass: [N.E3, U, N.B3, U, N.E3, U, N.B3, U], lead: [N.B5, U, N.G5, N.B5, N.E6, N.D6, N.B5, N.G5], harmony: [N.G5, U, U, U, N.B5, U, U, U], sparkle: [N.E6, U, N.B5, U, N.G6, U, N.E6, U], kick: [true, false, false, false, true, false, false, false], snare: [false, false, false, false, false, false, true, false] },
+  { pad: CH_DM, bass: [N.D3, U, N.A3, U, N.F3, U, N.A3, U], lead: [N.A5, N.G5, N.F5, N.A5, N.D6, N.C6, N.A5, N.F5], harmony: [N.F5, U, U, U, N.A5, U, U, U], sparkle: [N.D6, U, N.A5, U, N.F6, U, N.D6, U], kick: [true, false, false, false, true, false, false, false], snare: [false, false, false, false, false, false, true, false] },
+  { pad: CH_G, bass: [N.G3, U, N.D3, U, N.G3, N.A3, N.B3, U], lead: [N.G5, N.A5, N.B5, N.D6, N.G6, U, N.D6, N.B5], harmony: [N.D5, U, N.G5, U, N.B5, U, U, U], sparkle: [N.G6, U, N.D6, U, N.B5, N.D6, N.G6, U], kick: [true, false, false, false, true, false, false, false], snare: [false, false, false, false, false, false, true, false] },
+  // Section C (Bars 13-16: warm homecoming cadence)
+  { pad: CH_AM, bass: [N.A3, U, N.E3, U, N.A3, U, N.C4, U], lead: [N.C6, N.B5, N.A5, N.E5, N.A5, N.B5, N.C6, N.E6], harmony: [N.E5, U, U, U, N.E5, U, N.A5, U], sparkle: [N.E6, U, N.C6, U, N.A5, U, N.E6, U], kick: [true, false, false, false, true, false, false, false], snare: [false, false, false, false, false, false, true, false] },
+  { pad: CH_F, bass: [N.F3, U, N.C4, U, N.F3, U, N.A3, U], lead: [N.F6, N.E6, N.D6, N.C6, N.A5, U, N.F5, N.A5], harmony: [N.A5, U, U, U, N.F5, U, U, U], sparkle: [N.C6, U, N.F6, U, N.C6, U, N.A5, U], kick: [true, false, false, false, true, false, false, false], snare: [false, false, false, false, false, false, true, false] },
+  { pad: CH_G, bass: [N.G3, U, N.D3, U, N.G3, U, N.B3, U], lead: [N.G5, N.B5, N.D6, N.C6, N.B5, N.A5, N.G5, N.D5], harmony: [N.D5, U, N.G5, U, N.G5, U, U, U], sparkle: [N.D6, U, N.B5, U, N.G6, U, N.D6, U], kick: [true, false, false, false, true, false, false, false], snare: [false, false, false, false, false, false, true, false] },
+  { pad: CH_C, bass: [N.C3, U, N.G3, U, N.C3, U, N.G3, U], lead: [N.E5, N.G5, N.C6, U, N.G5, U, N.E5, U], harmony: [N.C5, U, N.E5, U, N.E5, U, U, U], sparkle: [N.C6, U, N.E6, U, N.G6, U, N.C6, U], kick: [true, false, false, false, true, false, false, false], snare: [false, false, false, false, false, false, true, false] },
+]);
+
+// 16-bar celebratory Podium Fanfare (~31 s before loop)
+const PODIUM_PATTERN: MusicPattern = compileBars(124, [
+  // Section A (Bars 1-4)
+  { pad: CH_C, bass: [N.C3, U, N.G3, U, N.C3, U, N.G3, U], lead: [N.C6, N.G5, N.E5, N.G5, N.C6, U, N.D6, N.E6], harmony: [N.E5, U, U, U, N.E6, U, N.F5, U], sparkle: [N.C6, N.E6, N.G6, U, N.E6, U, N.G6, U] },
+  { pad: CH_F, bass: [N.F3, U, N.C4, U, N.G3, U, N.G3, U], lead: [N.F5, N.A5, N.C6, N.A5, N.G5, N.B5, N.D6, N.G5], harmony: [N.A5, U, U, U, N.B5, U, U, U], sparkle: [N.F6, U, N.C6, U, N.G6, U, N.D6, U] },
+  { pad: CH_AM, bass: [N.C3, U, N.A3, U, N.F3, U, N.D3, U], lead: [N.E6, N.D6, N.C6, N.A5, N.F5, N.G5, N.A5, N.B5], harmony: [N.C6, U, U, U, N.A5, U, U, U], sparkle: [N.E6, U, N.C6, U, N.F6, U, N.D6, U] },
+  { pad: CH_C, bass: [N.C3, U, N.G3, U, N.C3, U, N.G3, U], lead: [N.C6, N.E5, N.G5, N.C6, N.E6, U, N.G6, U], harmony: [N.G5, U, U, U, N.C6, U, N.E6, U], sparkle: [N.C6, N.E6, N.G6, N.E6, N.G6, U, N.C6, U] },
+  // Section A' (Bars 5-8)
+  { pad: CH_C, bass: [N.C3, N.G3, N.C4, U, N.E3, U, N.G3, U], lead: [N.G5, N.C6, N.E6, N.D6, N.C6, N.G5, N.A5, N.C6], harmony: [N.E5, U, N.C6, U, N.G5, U, U, U], sparkle: [N.G6, U, N.E6, U, N.C6, U, N.E6, U] },
+  { pad: CH_F, bass: [N.F3, N.C4, N.A3, U, N.G3, U, N.B3, U], lead: [N.F6, N.E6, N.D6, N.C6, N.D6, N.B5, N.G5, N.B5], harmony: [N.A5, U, U, U, N.G5, U, U, U], sparkle: [N.F6, U, N.C6, U, N.D6, U, N.G6, U] },
+  { pad: CH_DM, bass: [N.D3, U, N.A3, U, N.G3, U, N.D3, U], lead: [N.A5, N.D6, N.C6, N.A5, N.B5, N.C6, N.D6, N.G6], harmony: [N.F5, U, U, U, N.G5, U, N.B5, U], sparkle: [N.D6, U, N.F6, U, N.G6, U, N.D6, U] },
+  { pad: CH_C, bass: [N.C3, U, N.G3, U, N.C3, N.E3, N.G3, U], lead: [N.E6, N.C6, N.G5, N.C6, N.C6, U, U, U], harmony: [N.C6, U, U, U, N.E5, U, U, U], sparkle: [N.E6, N.G6, N.C6, N.E6, N.G6, U, U, U] },
+  // Section B (Bars 9-12: regal trophy march)
+  { pad: CH_F, bass: [N.F3, U, N.C4, U, N.F3, U, N.A3, U], lead: [N.C6, N.C6, N.A5, N.C6, N.F6, U, N.E6, N.D6], harmony: [N.A5, U, U, U, N.C6, U, U, U], sparkle: [N.F6, U, N.C6, U, N.A5, U, N.F6, U] },
+  { pad: CH_C, bass: [N.C3, U, N.G3, U, N.E3, U, N.C3, U], lead: [N.E6, N.E6, N.C6, N.E6, N.G6, U, N.E6, N.C6], harmony: [N.C6, U, U, U, N.E6, U, U, U], sparkle: [N.G6, U, N.E6, U, N.C6, U, N.G6, U] },
+  { pad: CH_DM, bass: [N.D3, U, N.A3, U, N.F3, U, N.D3, U], lead: [N.D6, N.E6, N.F6, N.D6, N.C6, N.B5, N.A5, N.F5], harmony: [N.A5, U, U, U, N.A5, U, U, U], sparkle: [N.F6, U, N.D6, U, N.A5, U, N.D6, U] },
+  { pad: CH_G, bass: [N.G3, U, N.D3, U, N.G3, N.A3, N.B3, N.G3], lead: [N.G5, N.B5, N.D6, N.G6, N.F6, N.D6, N.B5, N.G5], harmony: [N.D5, U, N.G5, U, N.B5, U, U, U], sparkle: [N.G6, N.D6, N.B5, N.G6, N.D6, U, N.B5, U] },
+  // Section C (Bars 13-16: grand finale)
+  { pad: CH_C, bass: [N.C3, U, N.G3, U, N.C3, U, N.E3, U], lead: [N.C6, N.E6, N.G6, N.E6, N.C6, N.G5, N.C6, N.E6], harmony: [N.E5, U, N.C6, U, N.G5, U, U, U], sparkle: [N.E6, U, N.G6, U, N.C6, U, N.E6, U] },
+  { pad: CH_F, bass: [N.F3, U, N.C4, U, N.D3, U, N.A3, U], lead: [N.F6, N.D6, N.C6, N.A5, N.D6, N.C6, N.A5, N.F5], harmony: [N.A5, U, N.F5, U, N.A5, U, U, U], sparkle: [N.F6, U, N.A5, U, N.D6, U, N.C6, U] },
+  { pad: CH_G, bass: [N.G3, U, N.B3, U, N.G3, U, N.D3, U], lead: [N.G5, N.A5, N.B5, N.C6, N.D6, N.E6, N.D6, N.B5], harmony: [N.D5, U, N.G5, U, N.B5, U, U, U], sparkle: [N.D6, U, N.G6, U, N.B5, U, N.G6, U] },
+  { pad: CH_C, bass: [N.C3, U, N.G3, U, N.C3, U, N.G3, U], lead: [N.C6, U, N.E6, U, N.G6, U, N.C6, U], harmony: [N.E5, U, N.C6, U, N.E6, U, N.G5, U], sparkle: [N.C6, N.E6, N.G6, U, N.G6, N.E6, N.C6, U] },
+]);
 
 const PATTERNS: Record<MusicMode, MusicPattern> = {
   menu: MENU_PATTERN,
   race: RACE_PATTERN,
   podium: PODIUM_PATTERN,
+  explore: EXPLORE_PATTERN,
 };
+
+// ===========================================================================
+// Surface Acoustic Profiles
+// ===========================================================================
+
+interface SurfaceAcousticProfile {
+  filterType: BiquadFilterType;
+  baseFreq: number;
+  speedFreqSpan: number;
+  q: number;
+  gainScale: number;
+  rumbleFreq: number;
+  rumbleGain: number;
+}
+
+const SURFACE_PROFILES: Record<SurfaceType, SurfaceAcousticProfile> = {
+  asphalt: {
+    filterType: 'bandpass',
+    baseFreq: 420,
+    speedFreqSpan: 380,
+    q: 1.1,
+    gainScale: 0.028,
+    rumbleFreq: 68,
+    rumbleGain: 0.012,
+  },
+  grass: {
+    filterType: 'bandpass',
+    baseFreq: 1650,
+    speedFreqSpan: 850,
+    q: 0.9,
+    gainScale: 0.042,
+    rumbleFreq: 54,
+    rumbleGain: 0.008,
+  },
+  mud: {
+    filterType: 'bandpass',
+    baseFreq: 310,
+    speedFreqSpan: 240,
+    q: 2.3,
+    gainScale: 0.056,
+    rumbleFreq: 46,
+    rumbleGain: 0.024,
+  },
+  wood: {
+    filterType: 'bandpass',
+    baseFreq: 260,
+    speedFreqSpan: 190,
+    q: 3.1,
+    gainScale: 0.048,
+    rumbleFreq: 92,
+    rumbleGain: 0.022,
+  },
+  stone: {
+    filterType: 'bandpass',
+    baseFreq: 1120,
+    speedFreqSpan: 720,
+    q: 1.65,
+    gainScale: 0.044,
+    rumbleFreq: 82,
+    rumbleGain: 0.018,
+  },
+  water: {
+    filterType: 'bandpass',
+    baseFreq: 2150,
+    speedFreqSpan: 1200,
+    q: 0.78,
+    gainScale: 0.062,
+    rumbleFreq: 115,
+    rumbleGain: 0.014,
+  },
+};
+
+// ===========================================================================
+// Internal Node Interfaces
+// ===========================================================================
+
+interface SurfaceFoleySlot {
+  noise: AudioBufferSourceNode;
+  filter: BiquadFilterNode;
+  gain: GainNode;
+  surface: SurfaceType;
+}
 
 interface KartMotionRig {
   purrOsc: OscillatorNode;
@@ -278,7 +483,68 @@ interface KartMotionRig {
   chirpNoise: AudioBufferSourceNode;
   chirpFilter: BiquadFilterNode;
   chirpGain: GainNode;
+  surfaceSlots: [SurfaceFoleySlot, SurfaceFoleySlot];
+  activeSurfaceSlot: 0 | 1;
+  currentSurface: SurfaceType;
+  surfaceRumbleOsc: OscillatorNode;
+  surfaceRumbleGain: GainNode;
 }
+
+interface MusicLayerBuses {
+  sessionGain: GainNode;
+  bedGain: GainNode;
+  rhythmGain: GainNode;
+  melodyGain: GainNode;
+  sparkleGain: GainNode;
+}
+
+interface SpatialRivalSlot {
+  osc: OscillatorNode;
+  filter: BiquadFilterNode;
+  gain: GainNode;
+  panner: PannerNode;
+}
+
+interface SpatialAmbientSlot {
+  noise: AudioBufferSourceNode;
+  filter: BiquadFilterNode;
+  gain: GainNode;
+  panner: PannerNode;
+}
+
+interface SpatialFriendSlot {
+  osc: OscillatorNode;
+  lfo: OscillatorNode;
+  lfoGain: GainNode;
+  gain: GainNode;
+  panner: PannerNode;
+}
+
+interface SpatialAudioPool {
+  rivals: SpatialRivalSlot[];
+  waterfall: SpatialAmbientSlot;
+  fountain: SpatialAmbientSlot;
+  friend: SpatialFriendSlot;
+}
+
+interface ActiveVoicePlaybackGroup {
+  fadeGain: GainNode;
+  sources: Set<AudioBufferSourceNode>;
+  priority: VoicePriority;
+  gen: number;
+}
+
+interface QueuedVoiceEntry {
+  id: number;
+  priority: VoicePriority;
+  createdAt: number;
+  expiresAt: number;
+  execute: () => void;
+}
+
+// ===========================================================================
+// SoundEngine
+// ===========================================================================
 
 export class SoundEngine {
   private settings: ParentSettings;
@@ -286,26 +552,55 @@ export class SoundEngine {
   private masterGain: GainNode | null = null;
   private musicBus: GainNode | null = null;
   private musicFilter: BiquadFilterNode | null = null;
+  private engineBus: GainNode | null = null;
   private sfxBus: GainNode | null = null;
+  private reverbSendGain: GainNode | null = null;
+  private reverbConvolver: ConvolverNode | null = null;
   private voiceBus: GainNode | null = null;
+  private voiceAnalyser: AnalyserNode | null = null;
+  private voiceAnalyserData: Uint8Array | null = null;
   private noiseBuffer: AudioBuffer | null = null;
 
+  // Adaptive 4-layer music state
   private musicTimerId: number | null = null;
-  private musicSessionGain: GainNode | null = null;
+  private musicLayers: MusicLayerBuses | null = null;
   private currentMusicMode: MusicMode = 'menu';
+  private activeMusicRealm: string | null = null;
   private musicShouldPlay = false;
   private finalStretchActive = false;
   private boostIntensityActive = false;
   private dramaSlowMoActive = false;
+  private musicPuzzleFocus = false;
+  private customLayerTargets: Partial<MusicLayerMix> | null = null;
+  private appliedLayerMix: MusicLayerMix = {
+    bed: 0.9,
+    rhythm: 0.78,
+    melody: 0.95,
+    sparkle: 0.55,
+  };
+  private layerMixDirty = true;
   private lastPassByWhooshTime = -10;
   private nextStepTime = 0;
   private currentStepIndex = 0;
   private musicSessionCounter = 0;
+  private tunnelReverbActive = false;
 
-  // Continuous pedal-kart motion synth
+  // Optional streamed .opus stems cache & live sources
+  private stemBaseUrl: string | null = null;
+  private loadedStems = new Map<string, Partial<Record<MusicLayerName, AudioBuffer>>>();
+  private activeStemSources = new Map<MusicLayerName, AudioBufferSourceNode>();
+  private activeStemThemeKey: string | null = null;
+
+  // Continuous pedal-kart motion synth + surface foley
   private kartRig: KartMotionRig | null = null;
 
-  // 3-Tier Voice Pipeline state
+  // Spatial 3D audio pool
+  private spatialPool: SpatialAudioPool | null = null;
+
+  // Background suspend state (B17)
+  private backgroundSuspended = false;
+
+  // 3-Tier Voice Pipeline + 4-Priority Voice Queue
   private readonly familyStore = new FamilyVoiceStore();
   private geminiBuffers = new Map<string, AudioBuffer>();
   private geminiRawClips = new Map<string, ArrayBuffer>();
@@ -316,7 +611,21 @@ export class SoundEngine {
   private manifestReadyPromise: Promise<void> | null = null;
   private decodingPromises = new Map<string, Promise<AudioBuffer | undefined>>();
   private activeVoiceSources = new Set<AudioBufferSourceNode>();
+  private activeVoiceGroups = new Set<ActiveVoicePlaybackGroup>();
 
+  private activeVoicePriority: VoicePriority | null = null;
+  private activeVoiceStartedAt = 0;
+  private readonly voiceQueue: QueuedVoiceEntry[] = [];
+  private nextVoiceQueueId = 1;
+  private voiceQueueTimer: number | null = null;
+
+  // Lip-sync telemetry
+  private smoothedVoiceAmp = 0;
+  private lastSpeechBoundaryAt = 0;
+  private speechBoundaryKick = 0;
+  private lastAmpReadAt = 0;
+
+  // Web Speech state + B16 watchdog
   private preferredVoice: SpeechSynthesisVoice | null = null;
   private britishFemaleVoices: SpeechSynthesisVoice[] = [];
   private britishMaleVoices: SpeechSynthesisVoice[] = [];
@@ -331,6 +640,7 @@ export class SoundEngine {
   private speechDeferTimer: number | null = null;
   private followUpSpeechTimer: number | null = null;
   private speechDuckReleaseTimer: number | null = null;
+  private speechDuckStartedAt = 0;
   private speechDuckActive = false;
   private lastVoiceEvent: VoiceEventRecord | null = null;
   private readonly handleVoicesChanged = (): void => {
@@ -383,11 +693,11 @@ export class SoundEngine {
     if (!ctx) return;
 
     const onReady = (): void => {
-      if (this.disposed) return;
+      if (this.disposed || this.backgroundSuspended) return;
       this.notifyAudioState();
       void this.preloadVoiceManifest();
       void this.decodePendingBuffers();
-      if (this.musicShouldPlay && this.settings.musicEnabled && this.musicTimerId === null) {
+      if (this.musicShouldPlay && this.settings.musicEnabled && this.musicTimerId === null && this.activeStemSources.size === 0) {
         this.beginScheduler(this.currentMusicMode);
       }
     };
@@ -410,6 +720,78 @@ export class SoundEngine {
     }
   }
 
+  // =========================================================================
+  // Background Tab Suspend / Resume (B17)
+  // =========================================================================
+
+  public isSuspendedForBackground(): boolean {
+    return this.backgroundSuspended;
+  }
+
+  public suspendForBackground(): void {
+    if (this.disposed || this.backgroundSuspended) return;
+    this.backgroundSuspended = true;
+
+    this.silenceKartMotion();
+    this.silenceSpatialSources();
+    this.teardownScheduler();
+    this.clearVoiceQueue();
+    this.stopActiveVoiceBuffers(0.02);
+
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        if (window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
+          window.speechSynthesis.pause();
+        }
+      } catch {
+        // Ignore speech pause errors
+      }
+    }
+
+    if (this.ctx && this.ctx.state === 'running') {
+      this.ctx.suspend().catch(() => {
+        // Ignore suspend errors
+      });
+    }
+  }
+
+  public resumeFromBackground(): void {
+    if (this.disposed || !this.backgroundSuspended) return;
+    this.backgroundSuspended = false;
+
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        if (window.speechSynthesis.paused) {
+          window.speechSynthesis.resume();
+        }
+      } catch {
+        // Ignore speech resume errors
+      }
+    }
+
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx
+        .resume()
+        .then(() => {
+          if (this.disposed || this.backgroundSuspended) return;
+          this.notifyAudioState();
+          if (this.musicShouldPlay && this.settings.musicEnabled) {
+            this.beginScheduler(this.currentMusicMode);
+          }
+        })
+        .catch(() => {
+          this.notifyAudioState();
+        });
+    } else if (
+      this.ctx &&
+      this.ctx.state === 'running' &&
+      this.musicShouldPlay &&
+      this.settings.musicEnabled
+    ) {
+      this.beginScheduler(this.currentMusicMode);
+    }
+  }
+
   public playTestChime(): void {
     if (this.disposed) return;
     this.unlock();
@@ -428,7 +810,7 @@ export class SoundEngine {
         this.playGlockenspielNote(ctx, dest, hz * 2, t + 0.008, 0.32, 0.16);
       });
       if (this.settings.voiceEnabled) {
-        this.playClip('cheer_hooray', 'Sound is ready! Let us race!', 'announcer', 'high');
+        this.playClip('cheer_hooray', 'Sound is ready! Let us race!', 'announcer', 'critical');
       }
       this.notifyAudioState();
     };
@@ -453,12 +835,18 @@ export class SoundEngine {
 
     if (!settings.musicEnabled && prevMusic) {
       this.teardownScheduler();
-    } else if (settings.musicEnabled && !prevMusic && this.musicShouldPlay) {
+    } else if (
+      settings.musicEnabled &&
+      !prevMusic &&
+      this.musicShouldPlay &&
+      !this.backgroundSuspended
+    ) {
       this.startMusic(this.currentMusicMode);
     }
 
     if (!settings.sfxEnabled) {
       this.silenceKartMotion();
+      this.silenceSpatialSources();
     }
 
     if (!settings.voiceEnabled && prevVoice) {
@@ -468,6 +856,10 @@ export class SoundEngine {
     this.notifyAudioState();
   }
 
+  // =========================================================================
+  // 4-Layer Adaptive Music Controls & Optional .opus Stems
+  // =========================================================================
+
   public startMusic(mode: MusicMode = 'menu'): void {
     if (this.disposed) return;
 
@@ -475,21 +867,21 @@ export class SoundEngine {
     if (modeChanged) {
       this.finalStretchActive = false;
       this.boostIntensityActive = false;
+      this.musicPuzzleFocus = false;
+      this.layerMixDirty = true;
     }
     this.currentMusicMode = mode;
     this.musicShouldPlay = true;
 
-    if (!this.settings.musicEnabled) {
+    if (!this.settings.musicEnabled || this.backgroundSuspended) {
       this.teardownScheduler();
       return;
     }
 
-    // Already playing this exact mode cleanly
-    if (!modeChanged && this.musicTimerId !== null) {
+    if (!modeChanged && (this.musicTimerId !== null || this.activeStemSources.size > 0)) {
       return;
     }
 
-    // Wait for first user gesture before constructing AudioContext so browsers don't trap it in suspended state
     const ctx = this.ctx;
     if (!ctx) {
       this.notifyAudioState();
@@ -501,7 +893,12 @@ export class SoundEngine {
         .resume()
         .then(() => {
           this.notifyAudioState();
-          if (!this.disposed && this.musicShouldPlay && this.settings.musicEnabled) {
+          if (
+            !this.disposed &&
+            !this.backgroundSuspended &&
+            this.musicShouldPlay &&
+            this.settings.musicEnabled
+          ) {
             this.beginScheduler(this.currentMusicMode);
           }
         })
@@ -518,13 +915,120 @@ export class SoundEngine {
     this.musicShouldPlay = false;
     this.finalStretchActive = false;
     this.boostIntensityActive = false;
+    this.musicPuzzleFocus = false;
     this.teardownScheduler();
+  }
+
+  public setMusicRealm(realmId: ExploreRealmId | string | null): void {
+    if (this.disposed) return;
+    if (this.activeMusicRealm === realmId) return;
+    this.activeMusicRealm = realmId;
+    this.layerMixDirty = true;
+
+    if (this.stemBaseUrl && realmId) {
+      const themeKey = `explore_${realmId}`;
+      if (!this.loadedStems.has(themeKey)) {
+        const base = this.stemBaseUrl.replace(/\/+$/, '');
+        void this.loadMusicStems(themeKey, {
+          bed: `${base}/${themeKey}/bed.opus`,
+          rhythm: `${base}/${themeKey}/rhythm.opus`,
+          melody: `${base}/${themeKey}/melody.opus`,
+          sparkle: `${base}/${themeKey}/sparkle.opus`,
+        });
+      }
+    }
+  }
+
+  public setMusicPuzzleFocus(active: boolean): void {
+    if (this.disposed || this.musicPuzzleFocus === active) return;
+    this.musicPuzzleFocus = active;
+    this.layerMixDirty = true;
+    // If playing streamed stems (no step timer), crossfade smoothly right away
+    if (this.activeStemSources.size > 0 && this.ctx) {
+      this.applyMusicLayerTargetsAt(this.ctx.currentTime + 0.02, 0.35);
+    }
+  }
+
+  public setMusicLayerTargets(targets: Partial<MusicLayerMix> | null): void {
+    if (this.disposed) return;
+    this.customLayerTargets = targets ? { ...targets } : null;
+    this.layerMixDirty = true;
+    if (this.activeStemSources.size > 0 && this.ctx) {
+      this.applyMusicLayerTargetsAt(this.ctx.currentTime + 0.02, 0.35);
+    }
+  }
+
+  public registerMusicStemBaseUrl(baseUrl: string | null): void {
+    this.stemBaseUrl = baseUrl;
+  }
+
+  /**
+   * Optional streamed `.opus` stem loader. When stems are loaded for the active
+   * theme key (e.g. `'race'`, `'explore'`, `'explore_realm-four'`), synchronized
+   * looping stem buffers seamlessly feed the exact same 4 adaptive layer buses.
+   */
+  public async loadMusicStems(
+    themeKey: string,
+    stemUrls: Partial<Record<MusicLayerName, string>>
+  ): Promise<boolean> {
+    if (this.disposed || typeof fetch !== 'function') return false;
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+
+    const layers: MusicLayerName[] = ['bed', 'rhythm', 'melody', 'sparkle'];
+    const decoded: Partial<Record<MusicLayerName, AudioBuffer>> = {};
+
+    await Promise.allSettled(
+      layers.map(async (layer) => {
+        const url = stemUrls[layer];
+        if (!url) return;
+        const resp = await fetch(url);
+        if (!resp.ok) return;
+        const raw = await resp.arrayBuffer();
+        if (this.disposed || raw.byteLength === 0) return;
+        const audioBuf = await ctx.decodeAudioData(raw);
+        if (!this.disposed) {
+          decoded[layer] = audioBuf;
+        }
+      })
+    );
+
+    if (Object.keys(decoded).length === 0) {
+      return false;
+    }
+
+    this.loadedStems.set(themeKey, decoded);
+
+    // If this stem set matches the currently playing theme, hot-swap seamlessly
+    if (
+      !this.disposed &&
+      !this.backgroundSuspended &&
+      this.musicShouldPlay &&
+      this.settings.musicEnabled &&
+      this.resolveCurrentStemThemeKey() === themeKey &&
+      ctx.state === 'running'
+    ) {
+      this.beginScheduler(this.currentMusicMode);
+    }
+    return true;
+  }
+
+  public setTunnelReverb(active: boolean): void {
+    if (this.disposed || this.tunnelReverbActive === active) return;
+    this.tunnelReverbActive = active;
+    if (!this.ctx || !this.reverbSendGain) return;
+    const now = this.ctx.currentTime;
+    const target = active ? 0.42 : 0.12;
+    this.reverbSendGain.gain.cancelScheduledValues(now);
+    this.reverbSendGain.gain.setValueAtTime(this.reverbSendGain.gain.value, now);
+    this.reverbSendGain.gain.setTargetAtTime(target, now, 0.12);
   }
 
   public setFinalStretch(active: boolean): void {
     if (this.disposed) return;
     if (this.finalStretchActive === active) return;
     this.finalStretchActive = active;
+    this.layerMixDirty = true;
 
     if (
       active &&
@@ -548,10 +1052,10 @@ export class SoundEngine {
 
     const now = ctx.currentTime;
     const targetGain = active
-      ? 0.62 * 0.24
+      ? BASE_MUSIC_GAIN * 0.24
       : this.speechDuckActive
-        ? 0.24
-        : 0.62;
+        ? BASE_MUSIC_GAIN * DUCK_MUSIC_MULT
+        : BASE_MUSIC_GAIN;
     const targetFreq = active ? 420 : 18000;
     const timeConst = active ? 0.08 : 0.14;
 
@@ -565,9 +1069,157 @@ export class SoundEngine {
   }
 
   public setBoostIntensity(active: boolean): void {
-    if (this.disposed) return;
+    if (this.disposed || this.boostIntensityActive === active) return;
     this.boostIntensityActive = active;
+    this.layerMixDirty = true;
+    if (this.activeStemSources.size > 0 && this.ctx) {
+      this.applyMusicLayerTargetsAt(this.ctx.currentTime + 0.02, 0.28);
+    }
   }
+
+  // =========================================================================
+  // Spatial 3D Audio (PannerNode Pool)
+  // =========================================================================
+
+  public updateSpatialSources(
+    listenerPos: Vec3Like,
+    listenerForward: Vec3Like,
+    sources: SpatialAudioSource[]
+  ): void {
+    if (this.disposed || this.backgroundSuspended || !this.settings.sfxEnabled) {
+      this.silenceSpatialSources();
+      return;
+    }
+
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running' || !this.engineBus || !this.sfxBus) {
+      return;
+    }
+
+    const pool = this.ensureSpatialPool(ctx);
+    if (!pool) return;
+
+    const now = ctx.currentTime;
+    this.updateAudioListener(ctx, listenerPos, listenerForward, now);
+
+    // Bucket & sort by squared distance
+    const rivals: Array<{ src: SpatialAudioSource; distSq: number }> = [];
+    let bestWaterfall: { src: SpatialAudioSource; distSq: number } | null = null;
+    let bestFountain: { src: SpatialAudioSource; distSq: number } | null = null;
+    let bestFriend: { src: SpatialAudioSource; distSq: number } | null = null;
+
+    for (let i = 0; i < sources.length; i++) {
+      const s = sources[i];
+      const dx = s.position.x - listenerPos.x;
+      const dy = s.position.y - listenerPos.y;
+      const dz = s.position.z - listenerPos.z;
+      const distSq = dx * dx + dy * dy + dz * dz;
+
+      switch (s.kind) {
+        case 'rival-kart':
+          if (distSq <= 65 * 65) {
+            rivals.push({ src: s, distSq });
+          }
+          break;
+        case 'waterfall':
+          if (distSq <= 95 * 95 && (!bestWaterfall || distSq < bestWaterfall.distSq)) {
+            bestWaterfall = { src: s, distSq };
+          }
+          break;
+        case 'fountain':
+          if (distSq <= 55 * 55 && (!bestFountain || distSq < bestFountain.distSq)) {
+            bestFountain = { src: s, distSq };
+          }
+          break;
+        case 'friend':
+          if (distSq <= 36 * 36 && (!bestFriend || distSq < bestFriend.distSq)) {
+            bestFriend = { src: s, distSq };
+          }
+          break;
+      }
+    }
+
+    if (rivals.length > 1) {
+      rivals.sort((a, b) => a.distSq - b.distSq);
+    }
+
+    // Update up to 4 nearest rival kart spatial emitters
+    for (let i = 0; i < pool.rivals.length; i++) {
+      const slot = pool.rivals[i];
+      const hit = rivals[i];
+      if (!hit) {
+        slot.gain.gain.setTargetAtTime(0, now, 0.08);
+        continue;
+      }
+      this.setPannerPosition(slot.panner, hit.src.position, now);
+      const speed = Math.max(0, Math.min(1.5, hit.src.intensity ?? 0.7));
+      const pitchMult = Math.max(0.6, Math.min(1.6, hit.src.pitchFactor ?? 1.0));
+      const baseHz = (52 + speed * 44) * pitchMult;
+      const dist = Math.sqrt(hit.distSq);
+      const prox = Math.max(0, 1 - dist / 65);
+      const vol = speed < 0.05 ? 0 : Math.min(0.11, 0.02 + prox * speed * 0.08);
+
+      slot.osc.frequency.setTargetAtTime(baseHz, now, 0.06);
+      slot.filter.frequency.setTargetAtTime(220 + speed * 320, now, 0.06);
+      slot.gain.gain.setTargetAtTime(vol, now, 0.06);
+    }
+
+    // Update waterfall ambient emitter
+    if (bestWaterfall) {
+      this.setPannerPosition(pool.waterfall.panner, bestWaterfall.src.position, now);
+      const dist = Math.sqrt(bestWaterfall.distSq);
+      const prox = Math.max(0, 1 - dist / 95);
+      const intensity = Math.max(0.2, Math.min(1.5, bestWaterfall.src.intensity ?? 1.0));
+      pool.waterfall.filter.frequency.setTargetAtTime(520 + prox * 620, now, 0.1);
+      pool.waterfall.gain.gain.setTargetAtTime(prox * 0.14 * intensity, now, 0.1);
+    } else {
+      pool.waterfall.gain.gain.setTargetAtTime(0, now, 0.12);
+    }
+
+    // Update fountain ambient emitter
+    if (bestFountain) {
+      this.setPannerPosition(pool.fountain.panner, bestFountain.src.position, now);
+      const dist = Math.sqrt(bestFountain.distSq);
+      const prox = Math.max(0, 1 - dist / 55);
+      const intensity = Math.max(0.2, Math.min(1.5, bestFountain.src.intensity ?? 1.0));
+      pool.fountain.filter.frequency.setTargetAtTime(1900 + prox * 900, now, 0.1);
+      pool.fountain.gain.gain.setTargetAtTime(prox * 0.085 * intensity, now, 0.1);
+    } else {
+      pool.fountain.gain.gain.setTargetAtTime(0, now, 0.12);
+    }
+
+    // Update nearest waving friend spatial sparkle presence
+    if (bestFriend) {
+      this.setPannerPosition(pool.friend.panner, bestFriend.src.position, now);
+      const dist = Math.sqrt(bestFriend.distSq);
+      const prox = Math.max(0, 1 - dist / 36);
+      const intensity = Math.max(0.2, Math.min(1.5, bestFriend.src.intensity ?? 1.0));
+      const pitchMult = Math.max(0.75, Math.min(1.6, bestFriend.src.pitchFactor ?? 1.0));
+      pool.friend.osc.frequency.setTargetAtTime(659.25 * pitchMult, now, 0.08);
+      pool.friend.gain.gain.setTargetAtTime(prox * 0.028 * intensity, now, 0.1);
+    } else {
+      pool.friend.gain.gain.setTargetAtTime(0, now, 0.1);
+    }
+  }
+
+  public silenceSpatialSources(): void {
+    if (!this.spatialPool || !this.ctx) return;
+    try {
+      const now = this.ctx.currentTime;
+      for (const slot of this.spatialPool.rivals) {
+        slot.gain.gain.setTargetAtTime(0, now, 0.05);
+      }
+      this.spatialPool.waterfall.gain.gain.setTargetAtTime(0, now, 0.05);
+      this.spatialPool.fountain.gain.gain.setTargetAtTime(0, now, 0.05);
+      this.spatialPool.friend.gain.gain.setTargetAtTime(0, now, 0.05);
+    } catch {
+      // Ignore
+    }
+  }
+
+  // =========================================================================
+  // Kart Motion, Surface-Dependent Foley & Footsteps
+  // =========================================================================
 
   public playPassByWhoosh(pan: number, intensity = 1.0): void {
     if (this.disposed || !this.settings.sfxEnabled) return;
@@ -613,20 +1265,21 @@ export class SoundEngine {
     speedRatio: number,
     isAirborne: boolean,
     isBoosting: boolean,
-    lateralSlip = 0
+    lateralSlip = 0,
+    surface: SurfaceType = 'asphalt'
   ): void {
-    if (this.disposed) return;
+    if (this.disposed || this.backgroundSuspended) return;
     if (!this.settings.sfxEnabled) {
       this.silenceKartMotion();
       return;
     }
 
     const ctx = this.ctx;
-    if (!ctx || !this.sfxBus || ctx.state !== 'running') {
+    if (!ctx || !this.engineBus || ctx.state !== 'running') {
       return;
     }
 
-    const rig = this.ensureKartMotionRig(ctx, this.sfxBus);
+    const rig = this.ensureKartMotionRig(ctx, this.engineBus);
     const now = ctx.currentTime;
     const clampedSpeed = Math.max(0, Math.min(1.35, speedRatio));
     const isMoving = clampedSpeed >= 0.05;
@@ -637,10 +1290,13 @@ export class SoundEngine {
       rig.subGain.gain.setTargetAtTime(0, now, 0.055);
       rig.boostGain.gain.setTargetAtTime(0, now, 0.055);
       rig.chirpGain.gain.setTargetAtTime(0, now, 0.045);
+      rig.surfaceSlots[0].gain.gain.setTargetAtTime(0, now, 0.045);
+      rig.surfaceSlots[1].gain.gain.setTargetAtTime(0, now, 0.045);
+      rig.surfaceRumbleGain.gain.setTargetAtTime(0, now, 0.045);
       return;
     }
 
-    // 3-layer harmonic pedal-kart engine: warm triangle fundamental + filtered sawtooth 2nd harmonic + gentle sub-octave rumble
+    // 3-layer harmonic pedal-kart engine routed through sidechained engineBus
     const airPitchLift = isAirborne ? 1.18 : 1.0;
     const airVolScale = isAirborne ? 0.56 : 1.0;
     const baseFreq = (48 + clampedSpeed * 46 + (isBoosting ? 18 : 0)) * airPitchLift;
@@ -653,23 +1309,76 @@ export class SoundEngine {
     rig.purrFilter.frequency.setTargetAtTime(filterHz, now, 0.06);
     rig.purrGain.gain.setTargetAtTime(targetPurr, now, 0.06);
 
-    // Layer 2: Soft sawtooth 2nd harmonic through dynamic lowpass
     const harmCutoff = 195 + clampedSpeed * 460 + (isBoosting ? 240 : 0);
     const targetHarm = (0.012 + Math.min(1, clampedSpeed) * 0.026 + (isBoosting ? 0.008 : 0)) * airVolScale;
     rig.harmonicOsc.frequency.setTargetAtTime(baseFreq * 2.0, now, 0.06);
     rig.harmonicFilter.frequency.setTargetAtTime(harmCutoff, now, 0.06);
     rig.harmonicGain.gain.setTargetAtTime(targetHarm, now, 0.06);
 
-    // Layer 3: Gentle sub-octave warmth (softened while airborne)
     const targetSub = (0.018 + Math.min(1, clampedSpeed) * 0.026) * (isAirborne ? 0.35 : 1.0);
     rig.subOsc.frequency.setTargetAtTime(baseFreq * 0.5, now, 0.06);
     rig.subGain.gain.setTargetAtTime(targetSub, now, 0.06);
 
-    // Bandpass-filtered rubber tire chirp modulated smoothly by cornering lateralSlip (capped <= 0.045)
+    // Surface-dependent foley with 120 ms crossfade between dual noise slots
+    const validSurface: SurfaceType = SURFACE_PROFILES[surface] ? surface : 'asphalt';
+    if (rig.currentSurface !== validSurface) {
+      const oldSlot = rig.surfaceSlots[rig.activeSurfaceSlot];
+      const nextIdx: 0 | 1 = rig.activeSurfaceSlot === 0 ? 1 : 0;
+      const newSlot = rig.surfaceSlots[nextIdx];
+      const prof = SURFACE_PROFILES[validSurface];
+
+      // Fade out previous surface slot cleanly over 120 ms
+      oldSlot.gain.gain.cancelScheduledValues(now);
+      oldSlot.gain.gain.setValueAtTime(oldSlot.gain.gain.value, now);
+      oldSlot.gain.gain.linearRampToValueAtTime(0, now + SURFACE_CROSSFADE_SEC);
+
+      // Prepare new surface slot filter and flip active index
+      newSlot.surface = validSurface;
+      newSlot.filter.type = prof.filterType;
+      newSlot.filter.Q.setValueAtTime(prof.q, now);
+      newSlot.filter.frequency.setValueAtTime(
+        prof.baseFreq + Math.min(1, clampedSpeed) * prof.speedFreqSpan,
+        now
+      );
+      newSlot.gain.gain.cancelScheduledValues(now);
+      newSlot.gain.gain.setValueAtTime(newSlot.gain.gain.value, now);
+
+      rig.activeSurfaceSlot = nextIdx;
+      rig.currentSurface = validSurface;
+    }
+
+    const activeSlot = rig.surfaceSlots[rig.activeSurfaceSlot];
+    const inactiveSlot = rig.surfaceSlots[rig.activeSurfaceSlot === 0 ? 1 : 0];
+    const surfProfile = SURFACE_PROFILES[rig.currentSurface];
+
+    if (isAirborne) {
+      activeSlot.gain.gain.setTargetAtTime(0, now, 0.045);
+      inactiveSlot.gain.gain.setTargetAtTime(0, now, 0.045);
+      rig.surfaceRumbleGain.gain.setTargetAtTime(0, now, 0.045);
+    } else {
+      const speedNorm = Math.min(1.2, clampedSpeed);
+      const targetSurfHz = surfProfile.baseFreq + speedNorm * surfProfile.speedFreqSpan;
+      const targetSurfGain = surfProfile.gainScale * (0.25 + speedNorm * 0.75);
+      activeSlot.filter.frequency.setTargetAtTime(targetSurfHz, now, 0.05);
+      activeSlot.gain.gain.setTargetAtTime(targetSurfGain, now, SURFACE_CROSSFADE_SEC / 3);
+
+      const rumbleHz = surfProfile.rumbleFreq * (0.85 + speedNorm * 0.45);
+      rig.surfaceRumbleOsc.frequency.setTargetAtTime(rumbleHz, now, 0.06);
+      rig.surfaceRumbleGain.gain.setTargetAtTime(
+        surfProfile.rumbleGain * speedNorm,
+        now,
+        0.05
+      );
+    }
+
+    // Rubber tire chirp modulated by cornering lateralSlip
     const clampedSlip = Math.max(0, Math.min(1.5, lateralSlip));
     if (!isAirborne && clampedSpeed >= 0.14 && clampedSlip > 0.28) {
       const slipNorm = Math.min(1, (clampedSlip - 0.28) / 0.68);
-      const chirpHz = 1120 + slipNorm * 680 + clampedSpeed * 160;
+      const chirpHz =
+        validSurface === 'mud' || validSurface === 'water'
+          ? 640 + slipNorm * 340
+          : 1120 + slipNorm * 680 + clampedSpeed * 160;
       const chirpVol = Math.min(0.045, slipNorm * 0.045);
       rig.chirpFilter.frequency.setTargetAtTime(chirpHz, now, 0.05);
       rig.chirpGain.gain.setTargetAtTime(chirpVol, now, 0.05);
@@ -689,6 +1398,173 @@ export class SoundEngine {
     }
   }
 
+  /**
+   * Plays an organic, surface-matched footstep foley burst for Explore walking.
+   */
+  public playFootstep(surface: SurfaceType = 'grass', intensity = 1.0): void {
+    if (this.disposed || this.backgroundSuspended || !this.settings.sfxEnabled) return;
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.sfxBus) return;
+
+    const now = ctx.currentTime;
+    const vol = Math.max(0.15, Math.min(1.4, intensity));
+    const jitter = 0.92 + Math.random() * 0.16;
+
+    switch (surface) {
+      case 'wood': {
+        // Warm hollow wooden plank knock
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(240 * jitter, now);
+        osc.frequency.exponentialRampToValueAtTime(105 * jitter, now + 0.065);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(0.14 * vol, now + 0.006);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+        osc.connect(gain);
+        gain.connect(this.sfxBus);
+        osc.start(now);
+        osc.stop(now + 0.085);
+        break;
+      }
+
+      case 'stone':
+      case 'asphalt': {
+        // Crisp rubber/cobblestone tap
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        const startHz = (surface === 'stone' ? 320 : 195) * jitter;
+        osc.frequency.setValueAtTime(startHz, now);
+        osc.frequency.exponentialRampToValueAtTime(startHz * 0.42, now + 0.048);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(0.11 * vol, now + 0.004);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+        osc.connect(gain);
+        gain.connect(this.sfxBus);
+        osc.start(now);
+        osc.stop(now + 0.062);
+
+        const noise = ctx.createBufferSource();
+        noise.buffer = this.getNoiseBuffer(ctx);
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime((surface === 'stone' ? 2100 : 1200) * jitter, now);
+        bp.Q.setValueAtTime(2.0, now);
+        const nGain = ctx.createGain();
+        nGain.gain.setValueAtTime(0.001, now);
+        nGain.gain.linearRampToValueAtTime(0.065 * vol, now + 0.005);
+        nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+        noise.connect(bp);
+        bp.connect(nGain);
+        nGain.connect(this.sfxBus);
+        noise.start(now);
+        noise.stop(now + 0.055);
+        break;
+      }
+
+      case 'mud': {
+        // Playful soft wet squelch
+        const noise = ctx.createBufferSource();
+        noise.buffer = this.getNoiseBuffer(ctx);
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'bandpass';
+        lp.Q.setValueAtTime(3.2, now);
+        lp.frequency.setValueAtTime(980 * jitter, now);
+        lp.frequency.exponentialRampToValueAtTime(260 * jitter, now + 0.09);
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(0.15 * vol, now + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+        noise.connect(lp);
+        lp.connect(gain);
+        gain.connect(this.sfxBus);
+        noise.start(now);
+        noise.stop(now + 0.11);
+        break;
+      }
+
+      case 'water': {
+        // Frothy splash step + tiny bubble bloop
+        const noise = ctx.createBufferSource();
+        noise.buffer = this.getNoiseBuffer(ctx);
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(2600 * jitter, now);
+        bp.Q.setValueAtTime(0.9, now);
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(0.14 * vol, now + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+        noise.connect(bp);
+        bp.connect(gain);
+        gain.connect(this.sfxBus);
+        noise.start(now);
+        noise.stop(now + 0.13);
+
+        const bloop = ctx.createOscillator();
+        const bGain = ctx.createGain();
+        bloop.type = 'sine';
+        bloop.frequency.setValueAtTime(340 * jitter, now + 0.01);
+        bloop.frequency.exponentialRampToValueAtTime(640 * jitter, now + 0.07);
+        bGain.gain.setValueAtTime(0.001, now + 0.01);
+        bGain.gain.linearRampToValueAtTime(0.07 * vol, now + 0.02);
+        bGain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+        bloop.connect(bGain);
+        bGain.connect(this.sfxBus);
+        bloop.start(now + 0.01);
+        bloop.stop(now + 0.085);
+        break;
+      }
+
+      case 'grass':
+      default: {
+        // Soft leafy brush step
+        const noise = ctx.createBufferSource();
+        noise.buffer = this.getNoiseBuffer(ctx);
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(1950 * jitter, now);
+        bp.Q.setValueAtTime(1.1, now);
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(0.095 * vol, now + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+        noise.connect(bp);
+        bp.connect(gain);
+        gain.connect(this.sfxBus);
+        noise.start(now);
+        noise.stop(now + 0.085);
+        break;
+      }
+    }
+  }
+
+  /**
+   * Distinct rising harmonic chime for Drift Mini-Turbo charge tiers 1, 2, and 3.
+   */
+  public playDriftTierChime(tier: 1 | 2 | 3): void {
+    if (this.disposed || !this.settings.sfxEnabled) return;
+    const ctx = this.getReadyContext();
+    if (!ctx || !this.sfxBus) return;
+
+    const now = ctx.currentTime;
+    const chords: Record<1 | 2 | 3, number[]> = {
+      1: [523.25, 659.25], // Blue spark: C5-E5
+      2: [659.25, 783.99, 987.77], // Orange spark: E5-G5-B5
+      3: [783.99, 1046.5, 1318.51, 1567.98], // Rainbow ultra spark: G5-C6-E6-G6
+    };
+    const notes = chords[tier] ?? chords[1];
+    notes.forEach((hz, idx) => {
+      const t = now + idx * 0.032;
+      this.playGlockenspielNote(ctx, this.sfxBus!, hz, t, 0.24 + tier * 0.06, 0.16 + tier * 0.025);
+    });
+  }
+
+  // =========================================================================
+  // Core Gameplay Sound Effects
+  // =========================================================================
+
   public playCountNote(num: number): void {
     if (this.disposed || !this.settings.sfxEnabled) return;
     const ctx = this.getReadyContext();
@@ -698,39 +1574,17 @@ export class SoundEngine {
     const freq = C_MAJOR_SCALE_HZ[clamped - 1] ?? C_MAJOR_SCALE_HZ[0];
     const now = ctx.currentTime;
 
-    // Warm marimba body + resonant sub-octave anchor on 11..20 (never shrill dog-whistles)
     const highNoteScale = clamped > 10 ? 0.75 : 1.0;
     this.playMarimbaNote(ctx, this.sfxBus, freq, now, 0.42, 0.28 * highNoteScale);
 
     if (clamped > 10) {
-      this.playMarimbaNote(
-        ctx,
-        this.sfxBus,
-        freq * 0.5,
-        now + 0.008,
-        0.44,
-        0.18
-      );
+      this.playMarimbaNote(ctx, this.sfxBus, freq * 0.5, now + 0.008, 0.44, 0.18);
     } else {
-      this.playGlockenspielNote(
-        ctx,
-        this.sfxBus,
-        freq * 2,
-        now + 0.008,
-        0.38,
-        0.16 * highNoteScale
-      );
+      this.playGlockenspielNote(ctx, this.sfxBus, freq * 2, now + 0.008, 0.38, 0.16 * highNoteScale);
     }
 
     const fifthFreq = freq * 1.5 <= 2200 ? freq * 1.5 : freq * 0.75;
-    this.playGlockenspielNote(
-      ctx,
-      this.sfxBus,
-      fifthFreq,
-      now + 0.014,
-      0.28,
-      0.08 * highNoteScale
-    );
+    this.playGlockenspielNote(ctx, this.sfxBus, fifthFreq, now + 0.014, 0.28, 0.08 * highNoteScale);
   }
 
   public playDramaWhoosh(): void {
@@ -740,7 +1594,6 @@ export class SoundEngine {
 
     const now = ctx.currentTime;
 
-    // 1. Deep cinematic sub-bass bullet-time drop
     const sub = ctx.createOscillator();
     const subGain = ctx.createGain();
     sub.type = 'sine';
@@ -756,7 +1609,6 @@ export class SoundEngine {
     sub.start(now);
     sub.stop(now + 0.58);
 
-    // 2. Soft lowpass-swept air whoosh
     const noise = ctx.createBufferSource();
     noise.buffer = this.getNoiseBuffer(ctx);
     noise.loop = true;
@@ -778,7 +1630,6 @@ export class SoundEngine {
     noise.start(now);
     noise.stop(now + 0.5);
 
-    // 3. Rising crystalline chime shimmer
     const chimes = [1046.5, 1318.51, 1567.98, 1975.53, 2349.32];
     chimes.forEach((hz, idx) => {
       const t = now + 0.04 + idx * 0.055;
@@ -793,7 +1644,6 @@ export class SoundEngine {
 
     const now = ctx.currentTime;
 
-    // 1. Punchy triumphant bass anchor (C3)
     const bass = ctx.createOscillator();
     const bassGain = ctx.createGain();
     bass.type = 'triangle';
@@ -806,7 +1656,6 @@ export class SoundEngine {
     bass.start(now);
     bass.stop(now + 0.68);
 
-    // 2. Radiant major-9th warm brass swell (C4, G4, E5, B5, D6)
     const brassChord = [261.63, 392.0, 659.25, 987.77, 1174.66];
     brassChord.forEach((hz, idx) => {
       const osc = ctx.createOscillator();
@@ -834,7 +1683,6 @@ export class SoundEngine {
       osc.stop(now + 0.78);
     });
 
-    // 3. Sparkling major-9th harp cascade
     const harp = [523.25, 659.25, 783.99, 987.77, 1174.66, 1567.98, 2093.0];
     harp.forEach((hz, idx) => {
       const t = now + idx * 0.038;
@@ -886,7 +1734,6 @@ export class SoundEngine {
 
     const now = ctx.currentTime;
 
-    // 1. Filtered rainbow noise whoosh
     const noiseBuf = this.getNoiseBuffer(ctx);
     const noise = ctx.createBufferSource();
     noise.buffer = noiseBuf;
@@ -909,7 +1756,6 @@ export class SoundEngine {
     noise.start(now);
     noise.stop(now + 0.46);
 
-    // 2. Exhilarating rising rainbow chord sweep
     const chord = [523.25, 659.25, 783.99, 1046.5, 1318.51];
     chord.forEach((hz, idx) => {
       const start = now + idx * 0.04;
@@ -936,7 +1782,6 @@ export class SoundEngine {
     if (!ctx || !this.sfxBus) return;
 
     const now = ctx.currentTime;
-    // Bright happy coin/marimba double-chime (B5 -> E6)
     this.playGlockenspielNote(ctx, this.sfxBus, 987.77, now, 0.14, 0.24);
     this.playGlockenspielNote(ctx, this.sfxBus, 1318.51, now + 0.065, 0.26, 0.28);
   }
@@ -948,7 +1793,6 @@ export class SoundEngine {
 
     const now = ctx.currentTime;
 
-    // 1. Silly non-scary cartoon bonk
     const bonk = ctx.createOscillator();
     const bonkGain = ctx.createGain();
     bonk.type = 'triangle';
@@ -964,7 +1808,6 @@ export class SoundEngine {
     bonk.start(now);
     bonk.stop(now + 0.21);
 
-    // 2. Bouncy cartoon wheel-pop blip
     const pop = ctx.createOscillator();
     const popGain = ctx.createGain();
     pop.type = 'sine';
@@ -987,7 +1830,6 @@ export class SoundEngine {
     if (!ctx || !this.sfxBus) return;
 
     const now = ctx.currentTime;
-    // Radiant magical harp/bell ascending arpeggio
     const arp = [523.25, 659.25, 783.99, 987.77, 1046.5, 1318.51, 1567.98];
     arp.forEach((hz, i) => {
       const t = now + i * 0.052;
@@ -1002,7 +1844,6 @@ export class SoundEngine {
 
     const now = ctx.currentTime;
 
-    // 1. Squishy comical lowpass noise splat
     const noise = ctx.createBufferSource();
     noise.buffer = this.getNoiseBuffer(ctx);
     noise.loop = true;
@@ -1024,7 +1865,6 @@ export class SoundEngine {
     noise.start(now);
     noise.stop(now + 0.28);
 
-    // 2. Three bubbly rising sine bloop pops
     const bloops = [
       { delay: 0.03, f0: 210, f1: 480, dur: 0.09 },
       { delay: 0.1, f0: 270, f1: 620, dur: 0.09 },
@@ -1056,7 +1896,6 @@ export class SoundEngine {
 
     const now = ctx.currentTime;
 
-    // 1. Warm bandpass-filtered stadium applause swell
     const applause = ctx.createBufferSource();
     applause.buffer = this.getNoiseBuffer(ctx);
     applause.loop = true;
@@ -1083,7 +1922,6 @@ export class SoundEngine {
     applause.start(now);
     applause.stop(now + 1.18);
 
-    // 2. Joyful celebration whistle & chime sparkle
     const whistle = ctx.createOscillator();
     const wGain = ctx.createGain();
     whistle.type = 'sine';
@@ -1113,7 +1951,6 @@ export class SoundEngine {
 
     const now = ctx.currentTime;
 
-    // 1. Playful hollow rubber boink-pop
     const boink = ctx.createOscillator();
     const boinkGain = ctx.createGain();
     boink.type = 'sine';
@@ -1130,7 +1967,6 @@ export class SoundEngine {
     boink.start(now);
     boink.stop(now + 0.21);
 
-    // 2. Crisp hollow plastic pop accent
     const pop = ctx.createOscillator();
     const popGain = ctx.createGain();
     pop.type = 'triangle';
@@ -1154,7 +1990,6 @@ export class SoundEngine {
 
     const now = ctx.currentTime;
 
-    // 1. Chunky wooden plank thump
     const thump = ctx.createOscillator();
     const thumpGain = ctx.createGain();
     thump.type = 'triangle';
@@ -1170,7 +2005,6 @@ export class SoundEngine {
     thump.start(now);
     thump.stop(now + 0.15);
 
-    // 2. Soaring upward whoosh
     const noise = ctx.createBufferSource();
     noise.buffer = this.getNoiseBuffer(ctx);
     noise.loop = true;
@@ -1192,7 +2026,6 @@ export class SoundEngine {
     noise.start(now + 0.02);
     noise.stop(now + 0.42);
 
-    // 3. Sparkle launch chime
     const sparkle = [783.99, 987.77, 1174.66, 1567.98];
     sparkle.forEach((hz, idx) => {
       this.playGlockenspielNote(ctx, this.sfxBus!, hz, now + 0.04 + idx * 0.045, 0.3, 0.15);
@@ -1207,7 +2040,6 @@ export class SoundEngine {
     const now = ctx.currentTime;
 
     if (!go) {
-      // Crisp Mario-Kart 3-2-1 medium tone (G4 + subtle G5)
       const osc = ctx.createOscillator();
       const overtone = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -1235,7 +2067,6 @@ export class SoundEngine {
       osc.stop(now + 0.28);
       overtone.stop(now + 0.28);
     } else {
-      // Bright triumphant double-tone for GO!
       const notes = [
         { hz: 783.99, delay: 0, dur: 0.14 },
         { hz: 1046.5, delay: 0.06, dur: 0.48 },
@@ -1267,7 +2098,6 @@ export class SoundEngine {
     if (!ctx || !this.sfxBus) return;
 
     const now = ctx.currentTime;
-    // Joyful celebratory finish melody: C5 E5 G5 C6 (bounce) G5 C6! + sparkle chord
     const melody: Array<{ hz: number; t: number; dur: number; vol: number }> = [
       { hz: 523.25, t: 0.0, dur: 0.13, vol: 0.24 },
       { hz: 659.25, t: 0.1, dur: 0.13, vol: 0.24 },
@@ -1316,7 +2146,6 @@ export class SoundEngine {
 
     const now = ctx.currentTime;
 
-    // 1. "Ah..." comedic rising inhale tone
     const inhale = ctx.createOscillator();
     const inhaleGain = ctx.createGain();
     inhale.type = 'triangle';
@@ -1332,7 +2161,6 @@ export class SoundEngine {
     inhale.start(now);
     inhale.stop(now + 0.16);
 
-    // 2. "CHOO!" filter-swept playful burst
     const chooTime = now + 0.18;
     const noise = ctx.createBufferSource();
     noise.buffer = this.getNoiseBuffer(ctx);
@@ -1355,7 +2183,6 @@ export class SoundEngine {
     noise.start(chooTime);
     noise.stop(chooTime + 0.26);
 
-    // 3. Cute cartoon "oo!" pitch-drop squeak
     const squeak = ctx.createOscillator();
     const squeakGain = ctx.createGain();
     squeak.type = 'sine';
@@ -1373,7 +2200,85 @@ export class SoundEngine {
   }
 
   // =========================================================================
-  // 3-Tier Voice Pipeline
+  // Real-Time Voice Lip-Sync Amplitude (AnalyserNode + Speech Fallback)
+  // =========================================================================
+
+  /**
+   * Returns normalized voice amplitude in `0..1` suitable for driving character
+   * mouth shapes every frame. Uses zero-allocation `AnalyserNode` RMS when studio
+   * or family voice clips play, and `onboundary` syllable pulses + natural cadence
+   * fallback when Web Speech synthesis is active.
+   */
+  public getVoiceAmplitude(): number {
+    if (this.disposed || this.backgroundSuspended) {
+      this.smoothedVoiceAmp = 0;
+      return 0;
+    }
+
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const dtMs = this.lastAmpReadAt > 0 ? Math.max(1, Math.min(100, nowMs - this.lastAmpReadAt)) : 16;
+    this.lastAmpReadAt = nowMs;
+
+    // 1) WebAudio studio/family clips via shared voice AnalyserNode
+    if (this.activeVoiceSources.size > 0 && this.voiceAnalyser && this.voiceAnalyserData) {
+      this.voiceAnalyser.getByteTimeDomainData(this.voiceAnalyserData as Uint8Array<ArrayBuffer>);
+      let sumSq = 0;
+      const len = this.voiceAnalyserData.length;
+      for (let i = 0; i < len; i++) {
+        const centered = (this.voiceAnalyserData[i] - 128) / 128;
+        sumSq += centered * centered;
+      }
+      const rms = Math.sqrt(sumSq / len);
+      const rawAmp = Math.min(1, rms * 4.6);
+      this.smoothedVoiceAmp = this.smoothedVoiceAmp * 0.42 + rawAmp * 0.58;
+      return this.smoothedVoiceAmp;
+    }
+
+    // 2) Web Speech synthesis via onboundary syllable pulses + rhythmic fallback
+    const synthSpeaking =
+      this.activeUtterances.size > 0 ||
+      (typeof window !== 'undefined' &&
+        'speechSynthesis' in window &&
+        Boolean(window.speechSynthesis?.speaking));
+
+    if (synthSpeaking) {
+      // Exponential decay on boundary kick (~150 ms)
+      this.speechBoundaryKick *= Math.exp(-dtMs / 135);
+
+      const msSinceBoundary = nowMs - this.lastSpeechBoundaryAt;
+      let targetAmp: number;
+      if (this.lastSpeechBoundaryAt > 0 && msSinceBoundary < 320) {
+        targetAmp = Math.min(1, 0.16 + this.speechBoundaryKick * 0.84);
+      } else {
+        // Organic syllable-flap fallback when browser doesn't emit onboundary
+        const tSec = nowMs * 0.001;
+        const primary = Math.abs(Math.sin(tSec * 12.2));
+        const mod = 0.62 + 0.38 * Math.sin(tSec * 4.7 + 0.8);
+        targetAmp = Math.min(0.88, 0.18 + primary * mod * 0.68);
+      }
+      this.smoothedVoiceAmp = this.smoothedVoiceAmp * 0.4 + targetAmp * 0.6;
+      return this.smoothedVoiceAmp;
+    }
+
+    // Smooth decay back to resting mouth
+    if (this.smoothedVoiceAmp > 0.005) {
+      this.smoothedVoiceAmp *= Math.exp(-dtMs / 55);
+      if (this.smoothedVoiceAmp < 0.005) this.smoothedVoiceAmp = 0;
+    }
+    return this.smoothedVoiceAmp;
+  }
+
+  public getActiveVoicePriority(): VoicePriority | null {
+    return this.isVoiceBusy() ? this.activeVoicePriority : null;
+  }
+
+  public getQueuedVoiceCount(): number {
+    this.purgeExpiredVoiceQueue();
+    return this.voiceQueue.length;
+  }
+
+  // =========================================================================
+  // 3-Tier Voice Pipeline + 4-Priority Voice Queue
   // =========================================================================
 
   public async reloadFamilyVoices(): Promise<void> {
@@ -1419,9 +2324,11 @@ export class SoundEngine {
 
   public stopVoice(): void {
     this.voiceSeqGen++;
+    this.clearVoiceQueue();
     this.clearFollowUpSpeechTimer();
-    this.stopActiveVoiceBuffers();
+    this.stopActiveVoiceBuffers(0.02);
     this.cancelSpeech();
+    this.activeVoicePriority = null;
   }
 
   public hasClipAvailable(clipId: string): boolean {
@@ -1441,6 +2348,147 @@ export class SoundEngine {
     }
   }
 
+  private clearVoiceQueue(): void {
+    this.voiceQueue.length = 0;
+    if (this.voiceQueueTimer !== null) {
+      window.clearTimeout(this.voiceQueueTimer);
+      this.voiceQueueTimer = null;
+    }
+  }
+
+  private purgeExpiredVoiceQueue(): void {
+    const now = Date.now();
+    for (let i = this.voiceQueue.length - 1; i >= 0; i--) {
+      if (this.voiceQueue[i].expiresAt <= now) {
+        this.voiceQueue.splice(i, 1);
+      }
+    }
+  }
+
+  private scheduleVoiceQueueCheck(): void {
+    if (this.disposed || this.voiceQueue.length === 0) return;
+    if (this.voiceQueueTimer !== null) return;
+    this.voiceQueueTimer = window.setTimeout(() => {
+      this.voiceQueueTimer = null;
+      this.drainVoiceQueue();
+    }, VOICE_WAIT_WINDOW_MS);
+  }
+
+  private drainVoiceQueue(): void {
+    if (this.disposed || !this.settings.voiceEnabled || this.backgroundSuspended) {
+      this.clearVoiceQueue();
+      return;
+    }
+    this.purgeExpiredVoiceQueue();
+    if (this.voiceQueue.length === 0) {
+      if (!this.isVoiceBusy()) {
+        this.activeVoicePriority = null;
+        this.setSpeechDuck(false);
+      }
+      return;
+    }
+
+    if (this.isVoiceBusy()) {
+      this.scheduleVoiceQueueCheck();
+      return;
+    }
+
+    // Pop highest-priority, earliest non-expired item
+    this.voiceQueue.sort(
+      (a, b) => VOICE_PRIORITY_RANK[b.priority] - VOICE_PRIORITY_RANK[a.priority] || a.id - b.id
+    );
+    const next = this.voiceQueue.shift();
+    if (next) {
+      next.execute();
+    }
+    if (this.voiceQueue.length > 0) {
+      this.scheduleVoiceQueueCheck();
+    }
+  }
+
+  /**
+   * 4-priority voice scheduler implementing:
+   * - Strict rule: `flavor` NEVER interrupts `teaching` or `critical` (nor `gameplay`)
+   * - `critical` interrupts anything with an 80 ms fade-out
+   * - `teaching` interrupts `flavor`/`gameplay` (80 ms fade), queues behind `critical`
+   * - `gameplay` interrupts `flavor` (80 ms fade), waits up to 400 ms window behind `teaching`/`critical`
+   * - `flavor` waits up to 400 ms window & expires cleanly if bus stays busy
+   */
+  private submitVoiceRequest(
+    priority: VoicePriority,
+    execute: () => void,
+    expiryMs?: number
+  ): void {
+    if (this.disposed || !this.settings.voiceEnabled || this.backgroundSuspended) return;
+
+    const busy = this.isVoiceBusy();
+    const curPri = this.activeVoicePriority;
+
+    if (!busy || curPri === null) {
+      this.activeVoicePriority = priority;
+      this.activeVoiceStartedAt = Date.now();
+      execute();
+      return;
+    }
+
+    const inRank = VOICE_PRIORITY_RANK[priority];
+    const curRank = VOICE_PRIORITY_RANK[curPri];
+
+    // STRICT: Flavor NEVER interrupts teaching, critical, gameplay, or active flavor!
+    const shouldInterrupt =
+      priority === 'critical' ||
+      (priority === 'teaching' && curRank < VOICE_PRIORITY_RANK.critical) ||
+      (priority === 'gameplay' && curPri === 'flavor');
+
+    if (shouldInterrupt) {
+      // Drop queued items of strictly lower priority than the interrupting request
+      for (let i = this.voiceQueue.length - 1; i >= 0; i--) {
+        if (VOICE_PRIORITY_RANK[this.voiceQueue[i].priority] < inRank) {
+          this.voiceQueue.splice(i, 1);
+        }
+      }
+      this.voiceSeqGen++;
+      this.clearFollowUpSpeechTimer();
+      this.stopActiveVoiceBuffers(VOICE_FADE_OUT_SEC);
+      this.cancelSpeech(true);
+      this.activeVoicePriority = priority;
+      this.activeVoiceStartedAt = Date.now();
+      execute();
+      return;
+    }
+
+    // Cannot interrupt -> enqueue with expiry timestamp & 400 ms wait window
+    const now = Date.now();
+    const ttl = expiryMs ?? VOICE_DEFAULT_EXPIRY_MS[priority];
+
+    // Keep queue compact: replace any older queued item of the same low priority
+    if (priority === 'flavor' || priority === 'gameplay') {
+      const existingIdx = this.voiceQueue.findIndex((item) => item.priority === priority);
+      if (existingIdx >= 0) {
+        this.voiceQueue.splice(existingIdx, 1);
+      }
+    }
+    if (this.voiceQueue.length >= 6) {
+      this.purgeExpiredVoiceQueue();
+      if (this.voiceQueue.length >= 6) {
+        this.voiceQueue.shift();
+      }
+    }
+
+    this.voiceQueue.push({
+      id: this.nextVoiceQueueId++,
+      priority,
+      createdAt: now,
+      expiresAt: now + ttl,
+      execute: () => {
+        this.activeVoicePriority = priority;
+        this.activeVoiceStartedAt = Date.now();
+        execute();
+      },
+    });
+    this.scheduleVoiceQueueCheck();
+  }
+
   private recordVoiceEvent(
     clipIds: string[],
     speaker: VoiceSpeakerId,
@@ -1449,7 +2497,8 @@ export class SoundEngine {
     voiceName?: string,
     pitch?: number,
     mode?: 'clip' | 'speech',
-    kind?: 'prompt' | 'celebration' | 'hint' | 'catchphrase'
+    kind?: 'prompt' | 'celebration' | 'hint' | 'catchphrase',
+    priority?: VoicePriority
   ): void {
     const profile =
       CHARACTER_VOICE_PROFILES[speaker] ?? CHARACTER_VOICE_PROFILES.announcer;
@@ -1464,6 +2513,7 @@ export class SoundEngine {
       timestamp: Date.now(),
       mode: mode ?? (usedStudioClip ? 'clip' : 'speech'),
       kind,
+      priority: priority ?? this.activeVoicePriority ?? undefined,
     };
   }
 
@@ -1538,11 +2588,16 @@ export class SoundEngine {
   }
 
   private isVoiceBusy(): boolean {
+    const synthSpeaking =
+      typeof window !== 'undefined' &&
+      'speechSynthesis' in window &&
+      Boolean(window.speechSynthesis?.speaking);
     return (
       this.activeVoiceSources.size > 0 ||
       this.activeUtterances.size > 0 ||
       this.speechDeferTimer !== null ||
-      this.followUpSpeechTimer !== null
+      this.followUpSpeechTimer !== null ||
+      (this.speechDuckActive && synthSpeaking)
     );
   }
 
@@ -1550,48 +2605,41 @@ export class SoundEngine {
     clipId: string,
     fallbackText?: string,
     speaker: VoiceSpeakerId = 'announcer',
-    priority: 'high' | 'normal' = 'normal'
+    priority: AnyVoicePriority = 'flavor'
   ): void {
     if (this.disposed || !this.settings.voiceEnabled) return;
+    const resolvedText = fallbackText ?? getVoiceClipFallbackText(clipId);
+    const normPri = normalizeVoicePriority(priority, 'teaching', 'flavor');
 
-    if (priority === 'normal' && this.isVoiceBusy()) {
-      return;
-    }
-
-    const seqGen = priority === 'high' ? ++this.voiceSeqGen : this.voiceSeqGen;
-    if (priority === 'high') {
-      this.clearFollowUpSpeechTimer();
-      this.stopActiveVoiceBuffers();
-      this.cancelSpeech();
-    }
-
-    const cached = this.getCachedClipBuffer(clipId);
-    if (cached) {
-      this.recordVoiceEvent([clipId], speaker, fallbackText, true);
-      const played = this.playVoiceBufferSequence([cached], priority);
-      if (!played && fallbackText && fallbackText.trim()) {
-        this.speakWithCharacterProfileInternal(
-          speaker,
-          fallbackText,
-          priority,
-          false,
-          [clipId]
-        );
+    this.submitVoiceRequest(normPri, () => {
+      const seqGen = this.voiceSeqGen;
+      const cached = this.getCachedClipBuffer(clipId);
+      if (cached) {
+        this.recordVoiceEvent([clipId], speaker, resolvedText, true, undefined, undefined, 'clip', undefined, normPri);
+        const played = this.playVoiceBufferSequence([cached], normPri);
+        if (!played && resolvedText && resolvedText.trim()) {
+          this.speakWithCharacterProfileImmediate(
+            speaker,
+            resolvedText,
+            normPri,
+            [clipId]
+          );
+        }
+        return;
       }
-      return;
-    }
 
-    if (this.hasClipAvailable(clipId)) {
-      this.recordVoiceEvent([clipId], speaker, fallbackText, true);
-    }
-    void this.playClipAsync(clipId, fallbackText, speaker, priority, seqGen);
+      if (this.hasClipAvailable(clipId)) {
+        this.recordVoiceEvent([clipId], speaker, resolvedText, true, undefined, undefined, 'clip', undefined, normPri);
+      }
+      void this.playClipAsync(clipId, resolvedText, speaker, normPri, seqGen);
+    });
   }
 
   private async playClipAsync(
     clipId: string,
     fallbackText: string | undefined,
     speaker: VoiceSpeakerId,
-    priority: 'high' | 'normal',
+    priority: VoicePriority,
     seqGen: number
   ): Promise<void> {
     const buf = await this.resolveClipBuffer(clipId);
@@ -1599,26 +2647,17 @@ export class SoundEngine {
       return;
     }
     if (buf) {
-      this.recordVoiceEvent([clipId], speaker, fallbackText, true);
+      this.recordVoiceEvent([clipId], speaker, fallbackText, true, undefined, undefined, 'clip', undefined, priority);
       const played = this.playVoiceBufferSequence([buf], priority);
       if (!played && fallbackText && fallbackText.trim()) {
-        this.speakWithCharacterProfileInternal(
-          speaker,
-          fallbackText,
-          priority,
-          false,
-          [clipId]
-        );
+        this.speakWithCharacterProfileImmediate(speaker, fallbackText, priority, [clipId]);
       }
       return;
     }
     if (fallbackText && fallbackText.trim()) {
-      this.speakWithCharacterProfileInternal(
-        speaker,
-        fallbackText,
-        priority,
-        false
-      );
+      this.speakWithCharacterProfileImmediate(speaker, fallbackText, priority);
+    } else {
+      this.onVoicePlaybackFinished();
     }
   }
 
@@ -1626,102 +2665,67 @@ export class SoundEngine {
     clipIds: string[],
     fallbackText?: string,
     speaker: VoiceSpeakerId = 'announcer',
-    priority: 'high' | 'normal' = 'high',
+    priority: AnyVoicePriority = 'teaching',
     overlapSec = 0.04
   ): void {
     if (this.disposed || !this.settings.voiceEnabled || clipIds.length === 0) return;
+    const normPri = normalizeVoicePriority(priority, 'teaching', 'gameplay');
 
-    if (priority === 'normal' && this.isVoiceBusy()) {
-      return;
-    }
-
-    const seqGen = priority === 'high' ? ++this.voiceSeqGen : this.voiceSeqGen;
-    if (priority === 'high') {
-      this.clearFollowUpSpeechTimer();
-      this.stopActiveVoiceBuffers();
-      this.cancelSpeech();
-    }
-
-    const cachedBuffers: AudioBuffer[] = [];
-    for (const id of clipIds) {
-      const buf = this.getCachedClipBuffer(id);
-      if (!buf) {
-        cachedBuffers.length = 0;
-        break;
+    this.submitVoiceRequest(normPri, () => {
+      const seqGen = this.voiceSeqGen;
+      const cachedBuffers: AudioBuffer[] = [];
+      for (const id of clipIds) {
+        const buf = this.getCachedClipBuffer(id);
+        if (!buf) {
+          cachedBuffers.length = 0;
+          break;
+        }
+        cachedBuffers.push(buf);
       }
-      cachedBuffers.push(buf);
-    }
 
-    if (cachedBuffers.length === clipIds.length) {
-      this.recordVoiceEvent(clipIds, speaker, fallbackText, true);
-      const played = this.playVoiceBufferSequence(cachedBuffers, priority, overlapSec);
-      if (!played && fallbackText && fallbackText.trim()) {
-        this.speakWithCharacterProfileInternal(
-          speaker,
-          fallbackText,
-          priority,
-          false,
-          clipIds
-        );
+      if (cachedBuffers.length === clipIds.length) {
+        this.recordVoiceEvent(clipIds, speaker, fallbackText, true, undefined, undefined, 'clip', undefined, normPri);
+        const played = this.playVoiceBufferSequence(cachedBuffers, normPri, overlapSec);
+        if (!played && fallbackText && fallbackText.trim()) {
+          this.speakWithCharacterProfileImmediate(speaker, fallbackText, normPri, clipIds);
+        }
+        return;
       }
-      return;
-    }
 
-    if (clipIds.every((id) => this.hasClipAvailable(id))) {
-      this.recordVoiceEvent(clipIds, speaker, fallbackText, true);
-    }
-    void this.playClipSequenceAsync(
-      clipIds,
-      fallbackText,
-      speaker,
-      priority,
-      overlapSec,
-      seqGen
-    );
+      if (clipIds.every((id) => this.hasClipAvailable(id))) {
+        this.recordVoiceEvent(clipIds, speaker, fallbackText, true, undefined, undefined, 'clip', undefined, normPri);
+      }
+      void this.playClipSequenceAsync(clipIds, fallbackText, speaker, normPri, overlapSec, seqGen);
+    });
   }
 
   private async playClipSequenceAsync(
     clipIds: string[],
     fallbackText: string | undefined,
     speaker: VoiceSpeakerId,
-    priority: 'high' | 'normal',
+    priority: VoicePriority,
     overlapSec: number,
     seqGen: number
   ): Promise<void> {
-    const resolved = await Promise.all(
-      clipIds.map((id) => this.resolveClipBuffer(id))
-    );
+    const resolved = await Promise.all(clipIds.map((id) => this.resolveClipBuffer(id)));
     if (this.disposed || !this.settings.voiceEnabled || seqGen !== this.voiceSeqGen) {
       return;
     }
 
     const readyBuffers = resolved.filter((b): b is AudioBuffer => Boolean(b));
     if (readyBuffers.length === clipIds.length) {
-      this.recordVoiceEvent(clipIds, speaker, fallbackText, true);
-      const played = this.playVoiceBufferSequence(
-        readyBuffers,
-        priority,
-        overlapSec
-      );
+      this.recordVoiceEvent(clipIds, speaker, fallbackText, true, undefined, undefined, 'clip', undefined, priority);
+      const played = this.playVoiceBufferSequence(readyBuffers, priority, overlapSec);
       if (!played && fallbackText && fallbackText.trim()) {
-        this.speakWithCharacterProfileInternal(
-          speaker,
-          fallbackText,
-          priority,
-          false,
-          clipIds
-        );
+        this.speakWithCharacterProfileImmediate(speaker, fallbackText, priority, clipIds);
       }
       return;
     }
 
     if (fallbackText && fallbackText.trim()) {
-      this.speakWithCharacterProfileInternal(
-        speaker,
-        fallbackText,
-        priority,
-        false
-      );
+      this.speakWithCharacterProfileImmediate(speaker, fallbackText, priority);
+    } else {
+      this.onVoicePlaybackFinished();
     }
   }
 
@@ -1729,52 +2733,34 @@ export class SoundEngine {
     clipId: string,
     speaker: VoiceSpeakerId,
     text: string,
-    priority: 'high' | 'normal' = 'high',
+    priority: AnyVoicePriority = 'teaching',
     clipSpokenText?: string
   ): void {
     if (this.disposed || !this.settings.voiceEnabled) return;
+    const normPri = normalizeVoicePriority(priority, 'teaching', 'gameplay');
 
-    if (priority === 'normal' && this.isVoiceBusy()) {
-      return;
-    }
+    this.submitVoiceRequest(normPri, () => {
+      const seqGen = this.voiceSeqGen;
+      const trimmedText = text.trim();
+      const skipFollowUp =
+        !trimmedText ||
+        (clipSpokenText !== undefined &&
+          clipSpokenText.trim().toLowerCase() === trimmedText.toLowerCase());
 
-    const seqGen = priority === 'high' ? ++this.voiceSeqGen : this.voiceSeqGen;
-    if (priority === 'high') {
-      this.clearFollowUpSpeechTimer();
-      this.stopActiveVoiceBuffers();
-      this.cancelSpeech();
-    }
+      if (this.hasClipAvailable(clipId)) {
+        this.recordVoiceEvent([clipId], speaker, trimmedText, true, undefined, undefined, 'clip', undefined, normPri);
+      }
 
-    const trimmedText = text.trim();
-    const skipFollowUp =
-      !trimmedText ||
-      (clipSpokenText !== undefined &&
-        clipSpokenText.trim().toLowerCase() === trimmedText.toLowerCase());
-
-    if (this.hasClipAvailable(clipId)) {
-      this.recordVoiceEvent([clipId], speaker, trimmedText, true);
-    }
-
-    const cached = this.getCachedClipBuffer(clipId);
-    if (cached) {
-      this.recordVoiceEvent([clipId], speaker, trimmedText, true);
-      const played = this.playVoiceBufferSequence(
-        [cached],
-        priority,
-        0,
-        skipFollowUp
-          ? undefined
-          : () => {
-              if (
-                this.disposed ||
-                !this.settings.voiceEnabled ||
-                seqGen !== this.voiceSeqGen
-              ) {
-                return;
-              }
-              this.clearFollowUpSpeechTimer();
-              this.followUpSpeechTimer = window.setTimeout(() => {
-                this.followUpSpeechTimer = null;
+      const cached = this.getCachedClipBuffer(clipId);
+      if (cached) {
+        this.recordVoiceEvent([clipId], speaker, trimmedText, true, undefined, undefined, 'clip', undefined, normPri);
+        const played = this.playVoiceBufferSequence(
+          [cached],
+          normPri,
+          0,
+          skipFollowUp
+            ? undefined
+            : () => {
                 if (
                   this.disposed ||
                   !this.settings.voiceEnabled ||
@@ -1782,36 +2768,28 @@ export class SoundEngine {
                 ) {
                   return;
                 }
-                this.speakWithCharacterProfileInternal(
-                  speaker,
-                  trimmedText,
-                  'high',
-                  false,
-                  [clipId]
-                );
-              }, 60);
-            }
-      );
-      if (!played && trimmedText) {
-        this.speakWithCharacterProfileInternal(
-          speaker,
-          trimmedText,
-          priority,
-          false,
-          [clipId]
+                this.clearFollowUpSpeechTimer();
+                this.followUpSpeechTimer = window.setTimeout(() => {
+                  this.followUpSpeechTimer = null;
+                  if (
+                    this.disposed ||
+                    !this.settings.voiceEnabled ||
+                    seqGen !== this.voiceSeqGen
+                  ) {
+                    return;
+                  }
+                  this.speakWithCharacterProfileImmediate(speaker, trimmedText, normPri, [clipId]);
+                }, 60);
+              }
         );
+        if (!played && trimmedText) {
+          this.speakWithCharacterProfileImmediate(speaker, trimmedText, normPri, [clipId]);
+        }
+        return;
       }
-      return;
-    }
 
-    void this.playClipThenSpeakAsync(
-      clipId,
-      speaker,
-      trimmedText,
-      skipFollowUp,
-      priority,
-      seqGen
-    );
+      void this.playClipThenSpeakAsync(clipId, speaker, trimmedText, skipFollowUp, normPri, seqGen);
+    });
   }
 
   private async playClipThenSpeakAsync(
@@ -1819,7 +2797,7 @@ export class SoundEngine {
     speaker: VoiceSpeakerId,
     trimmedText: string,
     skipFollowUp: boolean,
-    priority: 'high' | 'normal',
+    priority: VoicePriority,
     seqGen: number
   ): Promise<void> {
     const buf = await this.resolveClipBuffer(clipId);
@@ -1828,7 +2806,7 @@ export class SoundEngine {
     }
 
     if (buf) {
-      this.recordVoiceEvent([clipId], speaker, trimmedText, true);
+      this.recordVoiceEvent([clipId], speaker, trimmedText, true, undefined, undefined, 'clip', undefined, priority);
       const played = this.playVoiceBufferSequence(
         [buf],
         priority,
@@ -1853,181 +2831,141 @@ export class SoundEngine {
                 ) {
                   return;
                 }
-                this.speakWithCharacterProfileInternal(
-                  speaker,
-                  trimmedText,
-                  'high',
-                  false,
-                  [clipId]
-                );
+                this.speakWithCharacterProfileImmediate(speaker, trimmedText, priority, [clipId]);
               }, 60);
             }
       );
       if (!played && trimmedText) {
-        this.speakWithCharacterProfileInternal(
-          speaker,
-          trimmedText,
-          priority,
-          false,
-          [clipId]
-        );
+        this.speakWithCharacterProfileImmediate(speaker, trimmedText, priority, [clipId]);
       }
       return;
     }
 
     if (trimmedText) {
-      this.speakWithCharacterProfileInternal(speaker, trimmedText, priority, false);
+      this.speakWithCharacterProfileImmediate(speaker, trimmedText, priority);
+    } else {
+      this.onVoicePlaybackFinished();
     }
   }
 
   public playCharacterCatchphrase(
     id: NumberblockId,
-    priority: 'high' | 'normal' = 'high'
+    priority: AnyVoicePriority = 'gameplay'
   ): void {
     if (this.disposed || !this.settings.voiceEnabled) return;
     const spec = NUMBERBLOCK_SPECS[id];
     const clipId = `char_${id}_catchphrase`;
+    const normPri = normalizeVoicePriority(priority, 'gameplay', 'flavor');
     if (id <= 10 || this.hasClipAvailable(clipId)) {
-      this.playClip(clipId, spec.catchphrase, id, priority);
+      this.playClip(clipId, spec.catchphrase, id, normPri);
       return;
     }
-    this.speakWithCharacterProfileInternal(
-      id,
-      spec.catchphrase,
-      priority,
-      true,
-      undefined,
-      'catchphrase'
-    );
+    this.submitVoiceRequest(normPri, () => {
+      this.speakWithCharacterProfileImmediate(
+        id,
+        spec.catchphrase,
+        normPri,
+        undefined,
+        'catchphrase'
+      );
+    });
   }
 
   public speakCharacterPrompt(
     speaker: VoiceSpeakerId,
     text: string,
-    priority: 'high' | 'normal' = 'high'
+    priority: AnyVoicePriority = 'teaching'
   ): void {
     if (this.disposed || !this.settings.voiceEnabled) return;
     const normalized = normalizeMathSpeech(text);
     if (!normalized) return;
+    const normPri = normalizeVoicePriority(priority, 'teaching', 'teaching');
 
-    if (priority === 'normal' && this.isVoiceBusy()) {
-      return;
-    }
-
-    if (priority === 'high') {
-      this.voiceSeqGen++;
-      this.clearFollowUpSpeechTimer();
-      this.stopActiveVoiceBuffers();
-      this.cancelSpeech();
-    }
-
-    this.speakWithCharacterProfileInternal(
-      speaker,
-      normalized,
-      priority,
-      false,
-      [],
-      'prompt'
-    );
+    this.submitVoiceRequest(normPri, () => {
+      this.speakWithCharacterProfileImmediate(speaker, normalized, normPri, [], 'prompt');
+    });
   }
 
   public speakCharacterCelebration(
     speaker: VoiceSpeakerId,
     text: string,
-    priority: 'high' | 'normal' = 'high'
+    priority: AnyVoicePriority = 'gameplay'
   ): void {
     if (this.disposed || !this.settings.voiceEnabled) return;
     const normalized = normalizeMathSpeech(text);
     if (!normalized) return;
+    const normPri = normalizeVoicePriority(priority, 'gameplay', 'flavor');
 
-    if (priority === 'normal' && this.isVoiceBusy()) {
-      return;
-    }
-
-    if (priority === 'high') {
-      this.voiceSeqGen++;
-      this.clearFollowUpSpeechTimer();
-      this.stopActiveVoiceBuffers();
-      this.cancelSpeech();
-    }
-
-    this.speakWithCharacterProfileInternal(
-      speaker,
-      normalized,
-      priority,
-      false,
-      [],
-      'celebration'
-    );
+    this.submitVoiceRequest(normPri, () => {
+      this.speakWithCharacterProfileImmediate(speaker, normalized, normPri, [], 'celebration');
+    });
   }
 
-  public speakCharacterHint(
-    speaker: VoiceSpeakerId,
-    text: string
-  ): void {
+  public speakCharacterHint(speaker: VoiceSpeakerId, text: string): void {
     if (this.disposed || !this.settings.voiceEnabled) return;
     const normalized = normalizeMathSpeech(text);
     if (!normalized) return;
 
-    this.voiceSeqGen++;
-    this.clearFollowUpSpeechTimer();
-    this.stopActiveVoiceBuffers();
-    this.cancelSpeech();
-
-    this.speakWithCharacterProfileInternal(
-      speaker,
-      normalized,
-      'high',
-      false,
-      [],
-      'hint'
-    );
+    this.submitVoiceRequest('teaching', () => {
+      this.speakWithCharacterProfileImmediate(speaker, normalized, 'teaching', [], 'hint');
+    });
   }
 
   public playCharacterCelebration(
     speaker: VoiceSpeakerId,
     text: string,
-    priority: 'high' | 'normal' = 'high'
+    priority: AnyVoicePriority = 'gameplay'
   ): void {
     if (this.disposed || !this.settings.voiceEnabled) return;
+    const normPri = normalizeVoicePriority(priority, 'gameplay', 'flavor');
     if (speaker === 1) {
-      this.playClip('one_wins_trophy', text, 1, priority);
+      this.playClip('one_wins_trophy', text, 1, normPri);
       return;
     }
-    if (typeof speaker === 'number' && speaker >= 2 && speaker <= 10) {
+    if (
+      typeof speaker === 'number' &&
+      speaker >= 2 &&
+      (speaker <= 10 || this.hasClipAvailable(`num_${speaker}`))
+    ) {
       this.playClipSequence(
         [`num_${speaker}`, 'cheer_hooray'],
         text,
         speaker,
-        priority,
+        normPri,
         0.04
       );
       return;
     }
     if (typeof speaker === 'number' && speaker > 10) {
-      this.playClipThenSpeak('cheer_hooray', speaker, text, priority);
+      this.playClipThenSpeak('cheer_hooray', speaker, text, normPri);
       return;
     }
-    this.playClip('cheer_hooray', text, speaker, priority);
+    this.playClip('cheer_hooray', text, speaker, normPri);
   }
 
   public speakCharacter(
     speaker: VoiceSpeakerId,
     text: string,
     clipId?: string,
-    priority: 'high' | 'normal' = 'normal'
+    priority: AnyVoicePriority = 'flavor'
   ): void {
     if (this.disposed || !this.settings.voiceEnabled) return;
+    const normPri = normalizeVoicePriority(priority, 'teaching', 'flavor');
     if (clipId) {
-      this.playClip(clipId, text, speaker, priority);
+      this.playClip(clipId, text, speaker, normPri);
       return;
     }
-    this.speakWithCharacterProfileInternal(speaker, text, priority, true);
+    this.submitVoiceRequest(normPri, () => {
+      this.speakWithCharacterProfileImmediate(speaker, text, normPri);
+    });
   }
 
-  public speak(text: string, priority: 'high' | 'normal' = 'normal'): void {
+  public speak(text: string, priority: AnyVoicePriority = 'flavor'): void {
     if (this.disposed || !this.settings.voiceEnabled) return;
-    this.speakWithCharacterProfileInternal('announcer', text, priority, true);
+    const normPri = normalizeVoicePriority(priority, 'teaching', 'flavor');
+    this.submitVoiceRequest(normPri, () => {
+      this.speakWithCharacterProfileImmediate('announcer', text, normPri);
+    });
   }
 
   public speakNumber(num: number, speaker?: VoiceSpeakerId): void {
@@ -2038,7 +2976,7 @@ export class SoundEngine {
       `num_${clamped}`,
       `${NUMBER_WORDS[clamped]}!`,
       speaker ?? clamped,
-      'high'
+      'teaching'
     );
   }
 
@@ -2050,90 +2988,75 @@ export class SoundEngine {
   ): void {
     if (this.disposed || !this.settings.voiceEnabled) return;
 
-    const seqGen = ++this.voiceSeqGen;
-    this.clearFollowUpSpeechTimer();
-    this.stopActiveVoiceBuffers();
-    this.cancelSpeech();
+    this.submitVoiceRequest('teaching', () => {
+      const seqGen = this.voiceSeqGen;
 
-    const leftWord = this.numberToWord(left);
-    const rightWord = this.numberToWord(right);
-    const resultWord = this.numberToWord(result);
-    const opWord =
-      op === '+'
-        ? 'plus'
-        : op === '-'
-          ? 'minus'
-          : op === '×'
-            ? 'times'
-            : 'divided by';
-    const fallbackText = `${leftWord}... ${opWord} ${rightWord}... equals ${resultWord}!`;
+      const leftWord = this.numberToWord(left);
+      const rightWord = this.numberToWord(right);
+      const resultWord = this.numberToWord(result);
+      const opWord =
+        op === '+'
+          ? 'plus'
+          : op === '-'
+            ? 'minus'
+            : op === '×'
+              ? 'times'
+              : 'divided by';
+      const fallbackText = `${leftWord}... ${opWord} ${rightWord}... equals ${resultWord}!`;
 
-    // 1. Check iconic hero equation clip in Gemini/Family cache
-    const heroClipId = getEquationClipId(left, op, right, result);
-    const cachedHero = this.getCachedClipBuffer(heroClipId);
-    if (cachedHero) {
-      this.recordVoiceEvent([heroClipId], 'announcer', fallbackText, true);
-      const played = this.playVoiceBufferSequence([cachedHero], 'high');
-      if (!played) {
-        this.speakWithCharacterProfileInternal(
-          'announcer',
-          fallbackText,
-          'high',
-          false,
-          [heroClipId]
-        );
+      const heroClipId = getEquationClipId(left, op, right, result);
+      const cachedHero = this.getCachedClipBuffer(heroClipId);
+      if (cachedHero) {
+        this.recordVoiceEvent([heroClipId], 'announcer', fallbackText, true, undefined, undefined, 'clip', undefined, 'teaching');
+        const played = this.playVoiceBufferSequence([cachedHero], 'teaching');
+        if (!played) {
+          this.speakWithCharacterProfileImmediate('announcer', fallbackText, 'teaching', [heroClipId]);
+        }
+        return;
       }
-      return;
-    }
 
-    // 2. Check modular stitched clips (num_L + op + num_R + equals + num_Result)
-    const opClipId =
-      op === '+'
-        ? 'op_plus'
-        : op === '-'
-          ? 'op_minus'
-          : op === '×'
-            ? 'op_times'
-            : 'op_divided_by';
-    const modularIds = [
-      `num_${Math.round(left)}`,
-      opClipId,
-      `num_${Math.round(right)}`,
-      'op_equals',
-      `num_${Math.round(result)}`,
-    ];
-    const cachedModular: AudioBuffer[] = [];
-    for (const id of modularIds) {
-      const buf = this.getCachedClipBuffer(id);
-      if (!buf) {
-        cachedModular.length = 0;
-        break;
+      const opClipId =
+        op === '+'
+          ? 'op_plus'
+          : op === '-'
+            ? 'op_minus'
+            : op === '×'
+              ? 'op_times'
+              : 'op_divided_by';
+      const modularIds = [
+        `num_${Math.round(left)}`,
+        opClipId,
+        `num_${Math.round(right)}`,
+        'op_equals',
+        `num_${Math.round(result)}`,
+      ];
+      const cachedModular: AudioBuffer[] = [];
+      for (const id of modularIds) {
+        const buf = this.getCachedClipBuffer(id);
+        if (!buf) {
+          cachedModular.length = 0;
+          break;
+        }
+        cachedModular.push(buf);
       }
-      cachedModular.push(buf);
-    }
 
-    if (cachedModular.length === modularIds.length) {
-      this.recordVoiceEvent(modularIds, 'announcer', fallbackText, true);
-      const played = this.playVoiceBufferSequence(cachedModular, 'high', 0.06);
-      if (!played) {
-        this.speakWithCharacterProfileInternal(
-          'announcer',
-          fallbackText,
-          'high',
-          false,
-          modularIds
-        );
+      if (cachedModular.length === modularIds.length) {
+        this.recordVoiceEvent(modularIds, 'announcer', fallbackText, true, undefined, undefined, 'clip', undefined, 'teaching');
+        const played = this.playVoiceBufferSequence(cachedModular, 'teaching', 0.06);
+        if (!played) {
+          this.speakWithCharacterProfileImmediate('announcer', fallbackText, 'teaching', modularIds);
+        }
+        return;
       }
-      return;
-    }
 
-    if (this.hasClipAvailable(heroClipId)) {
-      this.recordVoiceEvent([heroClipId], 'announcer', fallbackText, true);
-    } else if (modularIds.every((id) => this.hasClipAvailable(id))) {
-      this.recordVoiceEvent(modularIds, 'announcer', fallbackText, true);
-    }
+      if (this.hasClipAvailable(heroClipId)) {
+        this.recordVoiceEvent([heroClipId], 'announcer', fallbackText, true, undefined, undefined, 'clip', undefined, 'teaching');
+      } else if (modularIds.every((id) => this.hasClipAvailable(id))) {
+        this.recordVoiceEvent(modularIds, 'announcer', fallbackText, true, undefined, undefined, 'clip', undefined, 'teaching');
+      }
 
-    void this.speakEquationAsync(heroClipId, modularIds, fallbackText, seqGen);
+      void this.speakEquationAsync(heroClipId, modularIds, fallbackText, seqGen);
+    });
   }
 
   private async speakEquationAsync(
@@ -2147,16 +3070,10 @@ export class SoundEngine {
       return;
     }
     if (heroBuf) {
-      this.recordVoiceEvent([heroClipId], 'announcer', fallbackText, true);
-      const played = this.playVoiceBufferSequence([heroBuf], 'high');
+      this.recordVoiceEvent([heroClipId], 'announcer', fallbackText, true, undefined, undefined, 'clip', undefined, 'teaching');
+      const played = this.playVoiceBufferSequence([heroBuf], 'teaching');
       if (!played) {
-        this.speakWithCharacterProfileInternal(
-          'announcer',
-          fallbackText,
-          'high',
-          false,
-          [heroClipId]
-        );
+        this.speakWithCharacterProfileImmediate('announcer', fallbackText, 'teaching', [heroClipId]);
       }
       return;
     }
@@ -2169,27 +3086,15 @@ export class SoundEngine {
     }
     const readyModular = resolvedModular.filter((b): b is AudioBuffer => Boolean(b));
     if (readyModular.length === modularIds.length) {
-      this.recordVoiceEvent(modularIds, 'announcer', fallbackText, true);
-      const played = this.playVoiceBufferSequence(readyModular, 'high', 0.06);
+      this.recordVoiceEvent(modularIds, 'announcer', fallbackText, true, undefined, undefined, 'clip', undefined, 'teaching');
+      const played = this.playVoiceBufferSequence(readyModular, 'teaching', 0.06);
       if (!played) {
-        this.speakWithCharacterProfileInternal(
-          'announcer',
-          fallbackText,
-          'high',
-          false,
-          modularIds
-        );
+        this.speakWithCharacterProfileImmediate('announcer', fallbackText, 'teaching', modularIds);
       }
       return;
     }
 
-    // 3. Cheerful announcer Web Speech fallback with crisp slow-mo friendly spacing
-    this.speakWithCharacterProfileInternal(
-      'announcer',
-      fallbackText,
-      'high',
-      false
-    );
+    this.speakWithCharacterProfileImmediate('announcer', fallbackText, 'teaching');
   }
 
   public dispose(): void {
@@ -2199,10 +3104,13 @@ export class SoundEngine {
     this.musicShouldPlay = false;
     this.finalStretchActive = false;
     this.boostIntensityActive = false;
+    this.musicPuzzleFocus = false;
+    this.clearVoiceQueue();
     this.teardownScheduler();
     this.teardownKartMotionRig();
+    this.teardownSpatialPool();
     this.clearFollowUpSpeechTimer();
-    this.stopActiveVoiceBuffers();
+    this.stopActiveVoiceBuffers(0);
     this.cancelSpeech();
     this.unbindSpeechVoices();
 
@@ -2211,6 +3119,7 @@ export class SoundEngine {
     this.familyBuffers.clear();
     this.familyBlobs.clear();
     this.decodingPromises.clear();
+    this.loadedStems.clear();
     this.audioStateListeners.clear();
 
     if (this.ctx) {
@@ -2226,13 +3135,18 @@ export class SoundEngine {
     this.masterGain = null;
     this.musicBus = null;
     this.musicFilter = null;
+    this.engineBus = null;
     this.sfxBus = null;
+    this.reverbSendGain = null;
+    this.reverbConvolver = null;
     this.voiceBus = null;
+    this.voiceAnalyser = null;
+    this.voiceAnalyserData = null;
     this.noiseBuffer = null;
   }
 
   // =========================================================================
-  // Internal Audio Context & Routing
+  // Internal Audio Context & Routing (Full Sidechain + Reverb + AnalyserNode)
   // =========================================================================
 
   private ensureContext(): AudioContext | null {
@@ -2247,44 +3161,85 @@ export class SoundEngine {
 
     try {
       const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+
       const compressor = ctx.createDynamicsCompressor();
-      compressor.threshold.setValueAtTime(-12, ctx.currentTime);
-      compressor.knee.setValueAtTime(16, ctx.currentTime);
-      compressor.ratio.setValueAtTime(3.5, ctx.currentTime);
-      compressor.attack.setValueAtTime(0.005, ctx.currentTime);
-      compressor.release.setValueAtTime(0.15, ctx.currentTime);
+      compressor.threshold.setValueAtTime(-12, now);
+      compressor.knee.setValueAtTime(16, now);
+      compressor.ratio.setValueAtTime(3.5, now);
+      compressor.attack.setValueAtTime(0.005, now);
+      compressor.release.setValueAtTime(0.15, now);
 
       const masterGain = ctx.createGain();
-      masterGain.gain.setValueAtTime(0.95, ctx.currentTime);
+      masterGain.gain.setValueAtTime(0.95, now);
 
+      // Music bus (-10 dB sidechain)
       const musicBus = ctx.createGain();
       musicBus.gain.setValueAtTime(
         this.dramaSlowMoActive
-          ? 0.62 * 0.24
+          ? BASE_MUSIC_GAIN * 0.24
           : this.speechDuckActive
-            ? 0.24
-            : 0.62,
-        ctx.currentTime
+            ? BASE_MUSIC_GAIN * DUCK_MUSIC_MULT
+            : BASE_MUSIC_GAIN,
+        now
       );
 
       const musicFilter = ctx.createBiquadFilter();
       musicFilter.type = 'lowpass';
-      musicFilter.frequency.setValueAtTime(
-        this.dramaSlowMoActive ? 420 : 18000,
-        ctx.currentTime
+      musicFilter.frequency.setValueAtTime(this.dramaSlowMoActive ? 420 : 18000, now);
+      musicFilter.Q.setValueAtTime(0.85, now);
+
+      // Engine bus (-8 dB sidechain: kart purr, surface foley, spatial rival karts)
+      const engineBus = ctx.createGain();
+      engineBus.gain.setValueAtTime(
+        this.speechDuckActive ? BASE_ENGINE_GAIN * DUCK_ENGINE_MULT : BASE_ENGINE_GAIN,
+        now
       );
-      musicFilter.Q.setValueAtTime(0.85, ctx.currentTime);
 
+      // SFX bus (-4 dB sidechain + shared short reverb/tunnel send)
       const sfxBus = ctx.createGain();
-      sfxBus.gain.setValueAtTime(0.95, ctx.currentTime);
+      sfxBus.gain.setValueAtTime(
+        this.speechDuckActive ? BASE_SFX_GAIN * DUCK_SFX_MULT : BASE_SFX_GAIN,
+        now
+      );
 
+      let reverbSendGain: GainNode | null = null;
+      let reverbConvolver: ConvolverNode | null = null;
+      if (typeof ctx.createConvolver === 'function') {
+        try {
+          reverbSendGain = ctx.createGain();
+          reverbSendGain.gain.setValueAtTime(this.tunnelReverbActive ? 0.42 : 0.12, now);
+          reverbConvolver = ctx.createConvolver();
+          reverbConvolver.buffer = this.createShortReverbImpulse(ctx, 0.42, 2.4);
+          sfxBus.connect(reverbSendGain);
+          reverbSendGain.connect(reverbConvolver);
+          reverbConvolver.connect(masterGain);
+        } catch {
+          reverbSendGain = null;
+          reverbConvolver = null;
+        }
+      }
+
+      // Voice bus -> shared AnalyserNode for real-time lip-sync -> masterGain
       const voiceBus = ctx.createGain();
-      voiceBus.gain.setValueAtTime(1.18, ctx.currentTime);
+      voiceBus.gain.setValueAtTime(1.18, now);
+
+      let voiceAnalyser: AnalyserNode | null = null;
+      if (typeof ctx.createAnalyser === 'function') {
+        voiceAnalyser = ctx.createAnalyser();
+        voiceAnalyser.fftSize = 256;
+        voiceAnalyser.smoothingTimeConstant = 0.55;
+        this.voiceAnalyserData = new Uint8Array(voiceAnalyser.fftSize);
+        voiceBus.connect(voiceAnalyser);
+        voiceAnalyser.connect(masterGain);
+      } else {
+        voiceBus.connect(masterGain);
+      }
 
       musicBus.connect(musicFilter);
       musicFilter.connect(masterGain);
+      engineBus.connect(masterGain);
       sfxBus.connect(masterGain);
-      voiceBus.connect(masterGain);
       masterGain.connect(compressor);
       compressor.connect(ctx.destination);
 
@@ -2292,17 +3247,23 @@ export class SoundEngine {
       this.masterGain = masterGain;
       this.musicBus = musicBus;
       this.musicFilter = musicFilter;
+      this.engineBus = engineBus;
       this.sfxBus = sfxBus;
+      this.reverbSendGain = reverbSendGain;
+      this.reverbConvolver = reverbConvolver;
       this.voiceBus = voiceBus;
+      this.voiceAnalyser = voiceAnalyser;
 
       ctx.onstatechange = (): void => {
         if (this.disposed) return;
         this.notifyAudioState();
         if (
           ctx.state === 'running' &&
+          !this.backgroundSuspended &&
           this.musicShouldPlay &&
           this.settings.musicEnabled &&
-          this.musicTimerId === null
+          this.musicTimerId === null &&
+          this.activeStemSources.size === 0
         ) {
           this.beginScheduler(this.currentMusicMode);
         }
@@ -2316,7 +3277,25 @@ export class SoundEngine {
     }
   }
 
+  private createShortReverbImpulse(
+    ctx: AudioContext,
+    durationSec: number,
+    decay: number
+  ): AudioBuffer {
+    const length = Math.max(1, Math.floor(ctx.sampleRate * durationSec));
+    const impulse = ctx.createBuffer(2, length, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = impulse.getChannelData(ch);
+      for (let i = 0; i < length; i++) {
+        const env = Math.pow(1 - i / length, decay);
+        data[i] = (Math.random() * 2 - 1) * env * 0.55;
+      }
+    }
+    return impulse;
+  }
+
   private getReadyContext(): AudioContext | null {
+    if (this.backgroundSuspended) return null;
     const ctx = this.ensureContext();
     if (!ctx) return null;
     if (ctx.state !== 'running') {
@@ -2353,15 +3332,233 @@ export class SoundEngine {
   }
 
   // =========================================================================
-  // Continuous Pedal-Kart Motion Rig
+  // Spatial Pool Helpers
   // =========================================================================
+
+  private createPanner(ctx: AudioContext, refDistance: number, maxDistance: number): PannerNode {
+    const p = ctx.createPanner();
+    p.panningModel = 'HRTF';
+    p.distanceModel = 'inverse';
+    p.refDistance = refDistance;
+    p.maxDistance = maxDistance;
+    p.rolloffFactor = 1.3;
+    return p;
+  }
+
+  private setPannerPosition(panner: PannerNode, pos: Vec3Like, now: number): void {
+    if (panner.positionX) {
+      panner.positionX.setTargetAtTime(pos.x, now, 0.04);
+      panner.positionY.setTargetAtTime(pos.y, now, 0.04);
+      panner.positionZ.setTargetAtTime(pos.z, now, 0.04);
+    } else if (typeof panner.setPosition === 'function') {
+      panner.setPosition(pos.x, pos.y, pos.z);
+    }
+  }
+
+  private updateAudioListener(
+    ctx: AudioContext,
+    pos: Vec3Like,
+    fwd: Vec3Like,
+    now: number
+  ): void {
+    const listener = ctx.listener;
+    if (!listener) return;
+    const len = Math.hypot(fwd.x, fwd.y, fwd.z) || 1;
+    const fx = fwd.x / len;
+    const fy = fwd.y / len;
+    const fz = fwd.z / len;
+
+    try {
+      if (listener.positionX && listener.forwardX && listener.upX) {
+        listener.positionX.setTargetAtTime(pos.x, now, 0.03);
+        listener.positionY.setTargetAtTime(pos.y, now, 0.03);
+        listener.positionZ.setTargetAtTime(pos.z, now, 0.03);
+        listener.forwardX.setTargetAtTime(fx, now, 0.03);
+        listener.forwardY.setTargetAtTime(fy, now, 0.03);
+        listener.forwardZ.setTargetAtTime(fz, now, 0.03);
+        listener.upX.setValueAtTime(0, now);
+        listener.upY.setValueAtTime(1, now);
+        listener.upZ.setValueAtTime(0, now);
+      } else {
+        listener.setPosition?.(pos.x, pos.y, pos.z);
+        listener.setOrientation?.(fx, fy, fz, 0, 1, 0);
+      }
+    } catch {
+      // Ignore listener scheduling quirks
+    }
+  }
+
+  private ensureSpatialPool(ctx: AudioContext): SpatialAudioPool | null {
+    if (this.spatialPool) return this.spatialPool;
+    if (typeof ctx.createPanner !== 'function' || !this.engineBus || !this.sfxBus) {
+      return null;
+    }
+
+    const now = ctx.currentTime;
+    const noiseBuf = this.getNoiseBuffer(ctx);
+
+    // 4 pooled rival kart spatial emitters
+    const rivals: SpatialRivalSlot[] = [];
+    for (let i = 0; i < 4; i++) {
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(60 + i * 3, now);
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(280, now);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0, now);
+
+      const panner = this.createPanner(ctx, 6, 65);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(panner);
+      panner.connect(this.engineBus);
+      osc.start(now);
+
+      rivals.push({ osc, filter, gain, panner });
+    }
+
+    // Waterfall spatial ambient slot
+    const wfNoise = ctx.createBufferSource();
+    wfNoise.buffer = noiseBuf;
+    wfNoise.loop = true;
+    const wfFilter = ctx.createBiquadFilter();
+    wfFilter.type = 'lowpass';
+    wfFilter.frequency.setValueAtTime(850, now);
+    const wfGain = ctx.createGain();
+    wfGain.gain.setValueAtTime(0, now);
+    const wfPanner = this.createPanner(ctx, 10, 95);
+    wfNoise.connect(wfFilter);
+    wfFilter.connect(wfGain);
+    wfGain.connect(wfPanner);
+    wfPanner.connect(this.sfxBus);
+    wfNoise.start(now);
+
+    // Fountain spatial ambient slot
+    const ftNoise = ctx.createBufferSource();
+    ftNoise.buffer = noiseBuf;
+    ftNoise.loop = true;
+    const ftFilter = ctx.createBiquadFilter();
+    ftFilter.type = 'bandpass';
+    ftFilter.frequency.setValueAtTime(2300, now);
+    ftFilter.Q.setValueAtTime(1.6, now);
+    const ftGain = ctx.createGain();
+    ftGain.gain.setValueAtTime(0, now);
+    const ftPanner = this.createPanner(ctx, 5, 55);
+    ftNoise.connect(ftFilter);
+    ftFilter.connect(ftGain);
+    ftGain.connect(ftPanner);
+    ftPanner.connect(this.sfxBus);
+    ftNoise.start(now);
+
+    // Waving friend gentle spatial sparkle slot
+    const frOsc = ctx.createOscillator();
+    frOsc.type = 'sine';
+    frOsc.frequency.setValueAtTime(659.25, now);
+    const frLfo = ctx.createOscillator();
+    frLfo.type = 'sine';
+    frLfo.frequency.setValueAtTime(2.6, now);
+    const frLfoGain = ctx.createGain();
+    frLfoGain.gain.setValueAtTime(14, now);
+    frLfo.connect(frLfoGain);
+    frLfoGain.connect(frOsc.frequency);
+
+    const frGain = ctx.createGain();
+    frGain.gain.setValueAtTime(0, now);
+    const frPanner = this.createPanner(ctx, 4, 36);
+    frOsc.connect(frGain);
+    frGain.connect(frPanner);
+    frPanner.connect(this.sfxBus);
+    frOsc.start(now);
+    frLfo.start(now);
+
+    this.spatialPool = {
+      rivals,
+      waterfall: { noise: wfNoise, filter: wfFilter, gain: wfGain, panner: wfPanner },
+      fountain: { noise: ftNoise, filter: ftFilter, gain: ftGain, panner: ftPanner },
+      friend: { osc: frOsc, lfo: frLfo, lfoGain: frLfoGain, gain: frGain, panner: frPanner },
+    };
+    return this.spatialPool;
+  }
+
+  private teardownSpatialPool(): void {
+    if (!this.spatialPool) return;
+    const pool = this.spatialPool;
+    this.spatialPool = null;
+    const nodes: AudioNode[] = [];
+    for (const r of pool.rivals) {
+      nodes.push(r.osc, r.filter, r.gain, r.panner);
+    }
+    nodes.push(
+      pool.waterfall.noise,
+      pool.waterfall.filter,
+      pool.waterfall.gain,
+      pool.waterfall.panner,
+      pool.fountain.noise,
+      pool.fountain.filter,
+      pool.fountain.gain,
+      pool.fountain.panner,
+      pool.friend.osc,
+      pool.friend.lfo,
+      pool.friend.lfoGain,
+      pool.friend.gain,
+      pool.friend.panner
+    );
+    for (const node of nodes) {
+      try {
+        if ('stop' in node && typeof (node as OscillatorNode).stop === 'function') {
+          (node as OscillatorNode).stop();
+        }
+      } catch {
+        // Ignore
+      }
+      try {
+        node.disconnect();
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  // =========================================================================
+  // Continuous Pedal-Kart Motion & Dual-Slot Surface Foley Rig
+  // =========================================================================
+
+  private createSurfaceSlot(
+    ctx: AudioContext,
+    dest: AudioNode,
+    surface: SurfaceType
+  ): SurfaceFoleySlot {
+    const now = ctx.currentTime;
+    const prof = SURFACE_PROFILES[surface];
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.getNoiseBuffer(ctx);
+    noise.loop = true;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = prof.filterType;
+    filter.frequency.setValueAtTime(prof.baseFreq, now);
+    filter.Q.setValueAtTime(prof.q, now);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, now);
+
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(dest);
+    noise.start(now);
+
+    return { noise, filter, gain, surface };
+  }
 
   private ensureKartMotionRig(ctx: AudioContext, dest: AudioNode): KartMotionRig {
     if (this.kartRig) return this.kartRig;
 
     const now = ctx.currentTime;
 
-    // Layer 1: Warm triangle fundamental
     const purrOsc = ctx.createOscillator();
     purrOsc.type = 'triangle';
     purrOsc.frequency.setValueAtTime(52, now);
@@ -2374,7 +3571,6 @@ export class SoundEngine {
     const purrGain = ctx.createGain();
     purrGain.gain.setValueAtTime(0, now);
 
-    // Soft rhythmic pedal cadence LFO modulating filter frequency gently
     const chugLfo = ctx.createOscillator();
     chugLfo.type = 'sine';
     chugLfo.frequency.setValueAtTime(7, now);
@@ -2389,7 +3585,6 @@ export class SoundEngine {
     purrFilter.connect(purrGain);
     purrGain.connect(dest);
 
-    // Layer 2: Soft sawtooth 2nd harmonic filtered through dynamic lowpass
     const harmonicOsc = ctx.createOscillator();
     harmonicOsc.type = 'sawtooth';
     harmonicOsc.frequency.setValueAtTime(104, now);
@@ -2406,7 +3601,6 @@ export class SoundEngine {
     harmonicFilter.connect(harmonicGain);
     harmonicGain.connect(dest);
 
-    // Layer 3: Gentle sub-octave rumble
     const subOsc = ctx.createOscillator();
     subOsc.type = 'sine';
     subOsc.frequency.setValueAtTime(26, now);
@@ -2417,7 +3611,6 @@ export class SoundEngine {
     subOsc.connect(subGain);
     subGain.connect(dest);
 
-    // Boost shimmer layer (warm fifth harmonic)
     const boostOscA = ctx.createOscillator();
     boostOscA.type = 'sine';
     boostOscA.frequency.setValueAtTime(523.25, now);
@@ -2439,7 +3632,6 @@ export class SoundEngine {
     boostFilter.connect(boostGain);
     boostGain.connect(dest);
 
-    // Bandpass-filtered rubber tire chirp noise channel
     const chirpNoise = ctx.createBufferSource();
     chirpNoise.buffer = this.getNoiseBuffer(ctx);
     chirpNoise.loop = true;
@@ -2456,6 +3648,18 @@ export class SoundEngine {
     chirpFilter.connect(chirpGain);
     chirpGain.connect(dest);
 
+    // Dual crossfading surface foley loops + tactile road/plank rumble
+    const slotA = this.createSurfaceSlot(ctx, dest, 'asphalt');
+    const slotB = this.createSurfaceSlot(ctx, dest, 'grass');
+
+    const surfaceRumbleOsc = ctx.createOscillator();
+    surfaceRumbleOsc.type = 'triangle';
+    surfaceRumbleOsc.frequency.setValueAtTime(68, now);
+    const surfaceRumbleGain = ctx.createGain();
+    surfaceRumbleGain.gain.setValueAtTime(0, now);
+    surfaceRumbleOsc.connect(surfaceRumbleGain);
+    surfaceRumbleGain.connect(dest);
+
     purrOsc.start(now);
     harmonicOsc.start(now);
     subOsc.start(now);
@@ -2463,6 +3667,7 @@ export class SoundEngine {
     boostOscA.start(now);
     boostOscB.start(now);
     chirpNoise.start(now);
+    surfaceRumbleOsc.start(now);
 
     this.kartRig = {
       purrOsc,
@@ -2482,6 +3687,11 @@ export class SoundEngine {
       chirpNoise,
       chirpFilter,
       chirpGain,
+      surfaceSlots: [slotA, slotB],
+      activeSurfaceSlot: 0,
+      currentSurface: 'asphalt',
+      surfaceRumbleOsc,
+      surfaceRumbleGain,
     };
 
     return this.kartRig;
@@ -2496,6 +3706,9 @@ export class SoundEngine {
       this.kartRig.subGain.gain.setTargetAtTime(0, now, 0.04);
       this.kartRig.boostGain.gain.setTargetAtTime(0, now, 0.04);
       this.kartRig.chirpGain.gain.setTargetAtTime(0, now, 0.04);
+      this.kartRig.surfaceSlots[0].gain.gain.setTargetAtTime(0, now, 0.04);
+      this.kartRig.surfaceSlots[1].gain.gain.setTargetAtTime(0, now, 0.04);
+      this.kartRig.surfaceRumbleGain.gain.setTargetAtTime(0, now, 0.04);
     } catch {
       // Ignore
     }
@@ -2523,6 +3736,14 @@ export class SoundEngine {
       rig.chirpNoise,
       rig.chirpFilter,
       rig.chirpGain,
+      rig.surfaceSlots[0].noise,
+      rig.surfaceSlots[0].filter,
+      rig.surfaceSlots[0].gain,
+      rig.surfaceSlots[1].noise,
+      rig.surfaceSlots[1].filter,
+      rig.surfaceSlots[1].gain,
+      rig.surfaceRumbleOsc,
+      rig.surfaceRumbleGain,
     ];
     for (const node of nodes) {
       try {
@@ -2569,10 +3790,13 @@ export class SoundEngine {
         return;
       }
 
-      const entries = Object.entries(manifest.clips).filter(
-        (pair): pair is [string, string] =>
-          typeof pair[0] === 'string' && typeof pair[1] === 'string' && pair[1].length > 0
-      );
+      const entries: Array<[string, string]> = [];
+      for (const clipId of Object.keys(manifest.clips)) {
+        const rawPath = resolveManifestClipPath(manifest, clipId);
+        if (rawPath) {
+          entries.push([clipId, rawPath]);
+        }
+      }
       if (entries.length === 0) return;
 
       await Promise.allSettled(
@@ -2627,7 +3851,6 @@ export class SoundEngine {
           batch.map(async ([clipId, rawBuf]) => {
             if (this.disposed || this.geminiBuffers.has(clipId)) return;
             try {
-              // Copy buffer before decodeAudioData detaches it
               const copy = rawBuf.slice(0);
               const decoded = await ctx.decodeAudioData(copy);
               if (!this.disposed) {
@@ -2662,48 +3885,115 @@ export class SoundEngine {
     }
   }
 
-  private stopActiveVoiceBuffers(): void {
+  private stopActiveVoiceBuffers(fadeOutSec = VOICE_FADE_OUT_SEC): void {
     this.voicePlaybackGen++;
-    for (const src of this.activeVoiceSources) {
-      try {
-        src.onended = null;
-        src.stop();
-      } catch {
-        // Ignore already-stopped nodes
-      }
-      try {
-        src.disconnect();
-      } catch {
-        // Ignore
+    const groups = Array.from(this.activeVoiceGroups);
+    this.activeVoiceGroups.clear();
+    this.activeVoiceSources.clear();
+
+    const ctx = this.ctx;
+    const useFade = Boolean(ctx && ctx.state === 'running' && fadeOutSec > 0.005);
+
+    for (const group of groups) {
+      if (useFade && ctx) {
+        const now = ctx.currentTime;
+        try {
+          group.fadeGain.gain.cancelScheduledValues(now);
+          group.fadeGain.gain.setValueAtTime(group.fadeGain.gain.value, now);
+          group.fadeGain.gain.linearRampToValueAtTime(0.0001, now + fadeOutSec);
+        } catch {
+          // Ignore gain schedule errors
+        }
+        for (const src of group.sources) {
+          src.onended = null;
+          try {
+            src.stop(now + fadeOutSec + 0.01);
+          } catch {
+            // Ignore
+          }
+        }
+        const stopDelayMs = Math.ceil((fadeOutSec + 0.025) * 1000);
+        window.setTimeout(() => {
+          for (const src of group.sources) {
+            try {
+              src.disconnect();
+            } catch {
+              // Ignore
+            }
+          }
+          try {
+            group.fadeGain.disconnect();
+          } catch {
+            // Ignore
+          }
+        }, stopDelayMs);
+      } else {
+        for (const src of group.sources) {
+          try {
+            src.onended = null;
+            src.stop();
+          } catch {
+            // Ignore
+          }
+          try {
+            src.disconnect();
+          } catch {
+            // Ignore
+          }
+        }
+        try {
+          group.fadeGain.disconnect();
+        } catch {
+          // Ignore
+        }
       }
     }
-    this.activeVoiceSources.clear();
-    this.setSpeechDuck(false);
+  }
+
+  private onVoicePlaybackFinished(): void {
+    if (this.disposed) return;
+    if (!this.isVoiceBusy()) {
+      this.activeVoicePriority = null;
+      this.purgeExpiredVoiceQueue();
+      if (this.voiceQueue.length > 0) {
+        this.drainVoiceQueue();
+      } else {
+        this.setSpeechDuck(false);
+      }
+    }
   }
 
   private playVoiceBufferSequence(
     buffers: AudioBuffer[],
-    priority: 'high' | 'normal',
+    priority: VoicePriority,
     overlapSec = 0,
     onComplete?: () => void
   ): boolean {
-    if (this.disposed || buffers.length === 0) return false;
-
-    if (priority === 'high') {
-      this.stopActiveVoiceBuffers();
-      this.cancelSpeech();
-    } else if (this.activeVoiceSources.size > 0) {
-      // Never talk over an active voice clip on normal priority
-      return false;
-    }
+    if (this.disposed || this.backgroundSuspended || buffers.length === 0) return false;
 
     const ctx = this.getReadyContext();
     if (!ctx || !this.voiceBus) return false;
 
     const playbackGen = ++this.voicePlaybackGen;
+    const now = ctx.currentTime;
+
+    // Dedicated fade-in/fade-out envelope gain so interruptions never click
+    const fadeGain = ctx.createGain();
+    fadeGain.gain.setValueAtTime(0.001, now);
+    fadeGain.gain.linearRampToValueAtTime(1.0, now + 0.014);
+    fadeGain.connect(this.voiceBus);
+
+    const group: ActiveVoicePlaybackGroup = {
+      fadeGain,
+      sources: new Set<AudioBufferSourceNode>(),
+      priority,
+      gen: playbackGen,
+    };
+    this.activeVoiceGroups.add(group);
+    this.activeVoicePriority = priority;
     this.setSpeechDuck(true);
 
-    let cursorTime = ctx.currentTime + 0.01;
+    let cursorTime = now + 0.012;
     let remaining = buffers.length;
     let completed = false;
 
@@ -2711,11 +4001,14 @@ export class SoundEngine {
       const buffer = buffers[i];
       const src = ctx.createBufferSource();
       src.buffer = buffer;
-      src.connect(this.voiceBus);
+      src.connect(fadeGain);
 
       this.activeVoiceSources.add(src);
+      group.sources.add(src);
+
       src.onended = () => {
         this.activeVoiceSources.delete(src);
+        group.sources.delete(src);
         try {
           src.disconnect();
         } catch {
@@ -2724,9 +4017,18 @@ export class SoundEngine {
         remaining--;
         if (!completed && remaining <= 0) {
           completed = true;
+          this.activeVoiceGroups.delete(group);
+          try {
+            fadeGain.disconnect();
+          } catch {
+            // Ignore
+          }
           if (!this.disposed && playbackGen === this.voicePlaybackGen) {
-            this.setSpeechDuck(false);
-            onComplete?.();
+            if (onComplete) {
+              onComplete();
+            } else {
+              this.onVoicePlaybackFinished();
+            }
           }
         }
       };
@@ -2742,34 +4044,147 @@ export class SoundEngine {
   }
 
   // =========================================================================
-  // Procedural Music Lookahead Scheduler
+  // 4-Layer Adaptive Music Lookahead Scheduler + Stem Playback
   // =========================================================================
+
+  private resolveCurrentStemThemeKey(): string {
+    if (this.currentMusicMode === 'explore' && this.activeMusicRealm) {
+      const realmKey = `explore_${this.activeMusicRealm}`;
+      if (this.loadedStems.has(realmKey)) {
+        return realmKey;
+      }
+    }
+    return this.currentMusicMode;
+  }
+
+  private computeDesiredLayerMix(): MusicLayerMix {
+    let base: MusicLayerMix;
+    if (this.musicPuzzleFocus) {
+      // Strip down cleanly to calm harmonic bed + gentle sparkle on puzzles!
+      base = { bed: 0.92, rhythm: 0.08, melody: 0.14, sparkle: 0.88 };
+    } else if (this.currentMusicMode === 'race') {
+      if (this.boostIntensityActive || this.finalStretchActive) {
+        base = { bed: 0.95, rhythm: 1.15, melody: 1.12, sparkle: 1.15 };
+      } else {
+        base = { bed: 0.88, rhythm: 0.94, melody: 1.0, sparkle: 0.52 };
+      }
+    } else if (this.currentMusicMode === 'explore') {
+      base = { bed: 0.92, rhythm: 0.62, melody: 0.96, sparkle: 0.68 };
+    } else if (this.currentMusicMode === 'podium') {
+      base = { bed: 0.92, rhythm: 0.82, melody: 1.0, sparkle: 0.95 };
+    } else {
+      base = { bed: 0.9, rhythm: 0.72, melody: 0.95, sparkle: 0.72 };
+    }
+
+    if (this.customLayerTargets) {
+      return {
+        bed: this.customLayerTargets.bed ?? base.bed,
+        rhythm: this.customLayerTargets.rhythm ?? base.rhythm,
+        melody: this.customLayerTargets.melody ?? base.melody,
+        sparkle: this.customLayerTargets.sparkle ?? base.sparkle,
+      };
+    }
+    return base;
+  }
+
+  private applyMusicLayerTargetsAt(when: number, fadeDur = 0.34): void {
+    if (!this.musicLayers) return;
+    const target = this.computeDesiredLayerMix();
+    const layers = this.musicLayers;
+
+    const ramp = (g: GainNode, val: number): void => {
+      try {
+        g.gain.cancelScheduledValues(when);
+        g.gain.setValueAtTime(g.gain.value, when);
+        g.gain.linearRampToValueAtTime(Math.max(0.0001, val), when + fadeDur);
+      } catch {
+        // Ignore
+      }
+    };
+
+    ramp(layers.bedGain, target.bed);
+    ramp(layers.rhythmGain, target.rhythm);
+    ramp(layers.melodyGain, target.melody);
+    ramp(layers.sparkleGain, target.sparkle);
+
+    this.appliedLayerMix = target;
+    this.layerMixDirty = false;
+  }
 
   private beginScheduler(mode: MusicMode): void {
     const ctx = this.ctx;
-    if (!ctx || !this.musicBus || this.disposed) return;
+    if (!ctx || !this.musicBus || this.disposed || this.backgroundSuspended) return;
 
     this.teardownScheduler();
 
     const sessionId = ++this.musicSessionCounter;
+    const now = ctx.currentTime;
+    const initMix = this.computeDesiredLayerMix();
+
     const sessionGain = ctx.createGain();
-    sessionGain.gain.setValueAtTime(0.001, ctx.currentTime);
-    sessionGain.gain.linearRampToValueAtTime(1.0, ctx.currentTime + 0.08);
+    sessionGain.gain.setValueAtTime(0.001, now);
+    sessionGain.gain.linearRampToValueAtTime(1.0, now + 0.1);
     sessionGain.connect(this.musicBus);
-    this.musicSessionGain = sessionGain;
 
+    const bedGain = ctx.createGain();
+    bedGain.gain.setValueAtTime(Math.max(0.0001, initMix.bed), now);
+    bedGain.connect(sessionGain);
+
+    const rhythmGain = ctx.createGain();
+    rhythmGain.gain.setValueAtTime(Math.max(0.0001, initMix.rhythm), now);
+    rhythmGain.connect(sessionGain);
+
+    const melodyGain = ctx.createGain();
+    melodyGain.gain.setValueAtTime(Math.max(0.0001, initMix.melody), now);
+    melodyGain.connect(sessionGain);
+
+    const sparkleGain = ctx.createGain();
+    sparkleGain.gain.setValueAtTime(Math.max(0.0001, initMix.sparkle), now);
+    sparkleGain.connect(sessionGain);
+
+    this.musicLayers = { sessionGain, bedGain, rhythmGain, melodyGain, sparkleGain };
+    this.appliedLayerMix = initMix;
+    this.layerMixDirty = false;
+
+    // Optional streamed .opus stems path when stems are loaded for this theme
+    const stemKey = this.resolveCurrentStemThemeKey();
+    const stems = this.loadedStems.get(stemKey);
+    if (stems && Object.keys(stems).length > 0) {
+      const startAt = now + 0.04;
+      const layerMap: Record<MusicLayerName, GainNode> = {
+        bed: bedGain,
+        rhythm: rhythmGain,
+        melody: melodyGain,
+        sparkle: sparkleGain,
+      };
+      for (const layerName of ['bed', 'rhythm', 'melody', 'sparkle'] as const) {
+        const buf = stems[layerName];
+        if (!buf) continue;
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.loop = true;
+        src.connect(layerMap[layerName]);
+        src.start(startAt);
+        this.activeStemSources.set(layerName, src);
+      }
+      this.activeStemThemeKey = stemKey;
+      return;
+    }
+
+    // Procedural 16-bar 4-layer adaptive lookahead scheduler
     this.currentStepIndex = 0;
-    this.nextStepTime = ctx.currentTime + 0.04;
+    this.nextStepTime = now + 0.04;
 
-    const pattern = PATTERNS[mode];
-    const scheduleAheadTime = 0.26;
+    const pattern = PATTERNS[mode] ?? MENU_PATTERN;
+    const scheduleAheadTime = 0.28;
 
     const tick = (): void => {
       if (
         this.disposed ||
+        this.backgroundSuspended ||
         sessionId !== this.musicSessionCounter ||
         !this.ctx ||
-        !this.musicSessionGain ||
+        !this.musicLayers ||
         !this.settings.musicEnabled ||
         !this.musicShouldPlay
       ) {
@@ -2780,7 +4195,6 @@ export class SoundEngine {
         return;
       }
 
-      // Catch up gracefully if tab was backgrounded
       if (this.nextStepTime < this.ctx.currentTime - 0.25) {
         this.nextStepTime = this.ctx.currentTime + 0.03;
       }
@@ -2791,10 +4205,17 @@ export class SoundEngine {
       const secondsPerStep = 60 / (pattern.bpm * tempoMult) / pattern.stepsPerBeat;
 
       while (this.nextStepTime < this.ctx.currentTime + scheduleAheadTime) {
-        const step = pattern.steps[this.currentStepIndex % pattern.steps.length];
+        const stepIdx = this.currentStepIndex % pattern.steps.length;
+
+        // Bar-synced layer crossfade (every 8 eighth-note steps = 1 bar of 4/4)
+        if (this.layerMixDirty && stepIdx % 8 === 0) {
+          this.applyMusicLayerTargetsAt(this.nextStepTime, 0.36);
+        }
+
+        const step = pattern.steps[stepIdx];
         this.scheduleMusicStep(
           this.ctx,
-          this.musicSessionGain,
+          this.musicLayers,
           step,
           this.nextStepTime,
           secondsPerStep,
@@ -2818,75 +4239,145 @@ export class SoundEngine {
       this.musicTimerId = null;
     }
 
-    if (this.musicSessionGain && this.ctx) {
-      const oldGain = this.musicSessionGain;
-      this.musicSessionGain = null;
+    if (this.activeStemSources.size > 0) {
+      for (const src of this.activeStemSources.values()) {
+        try {
+          src.stop();
+        } catch {
+          // Ignore
+        }
+        try {
+          src.disconnect();
+        } catch {
+          // Ignore
+        }
+      }
+      this.activeStemSources.clear();
+      this.activeStemThemeKey = null;
+    }
+
+    if (this.musicLayers && this.ctx) {
+      const oldLayers = this.musicLayers;
+      this.musicLayers = null;
       try {
         const now = this.ctx.currentTime;
-        oldGain.gain.cancelScheduledValues(now);
-        oldGain.gain.setValueAtTime(oldGain.gain.value, now);
-        oldGain.gain.linearRampToValueAtTime(0.0001, now + 0.06);
+        oldLayers.sessionGain.gain.cancelScheduledValues(now);
+        oldLayers.sessionGain.gain.setValueAtTime(oldLayers.sessionGain.gain.value, now);
+        oldLayers.sessionGain.gain.linearRampToValueAtTime(0.0001, now + 0.08);
         window.setTimeout(() => {
           try {
-            oldGain.disconnect();
+            oldLayers.bedGain.disconnect();
+            oldLayers.rhythmGain.disconnect();
+            oldLayers.melodyGain.disconnect();
+            oldLayers.sparkleGain.disconnect();
+            oldLayers.sessionGain.disconnect();
           } catch {
             // Ignore
           }
-        }, 90);
+        }, 110);
       } catch {
         // Ignore
       }
+    } else {
+      this.musicLayers = null;
     }
+  }
+
+  private resolveLeadVoice(mode: MusicMode): RealmLeadVoice {
+    if (mode === 'explore' && this.activeMusicRealm) {
+      return REALM_LEAD_VOICES[this.activeMusicRealm] ?? 'marimba';
+    }
+    if (mode === 'podium') return 'celesta';
+    if (mode === 'race') return 'marimba';
+    return 'marimba';
   }
 
   private scheduleMusicStep(
     ctx: AudioContext,
-    dest: AudioNode,
+    layers: MusicLayerBuses,
     step: StepNote,
     time: number,
     stepDur: number,
     mode: MusicMode,
     semitoneShift = 0
   ): void {
-    const accentMult = step.accent ? 1.18 : 1.0;
+    const accentMult = step.accent ? 1.16 : 1.0;
 
-    if (step.lead !== undefined) {
-      const hz = midiToHz(step.lead + semitoneShift);
-      if (mode === 'race') {
-        this.playMarimbaNote(ctx, dest, hz, time, stepDur * 1.15, 0.24 * accentMult);
-        if (this.boostIntensityActive) {
-          this.playGlockenspielNote(ctx, dest, hz * 2, time, stepDur * 0.9, 0.13 * accentMult);
-        }
-      } else if (mode === 'podium') {
-        this.playGlockenspielNote(ctx, dest, hz, time, stepDur * 1.5, 0.2 * accentMult);
-      } else {
-        this.playMarimbaNote(ctx, dest, hz, time, stepDur * 1.35, 0.22 * accentMult);
-      }
-    }
-
-    if (step.harmony !== undefined) {
-      const hz = midiToHz(step.harmony + semitoneShift);
-      this.playWarmLeadNote(ctx, dest, hz, time, stepDur * 1.25, 0.11 * accentMult);
+    // 1) BED LAYER: warm chord pad on downbeats + grounded bass
+    if (step.pad && step.pad.length > 0) {
+      this.playWarmPadChord(
+        ctx,
+        layers.bedGain,
+        step.pad.map((m) => midiToHz(m + semitoneShift)),
+        time,
+        stepDur * 7.6,
+        mode === 'explore' ? 0.065 : 0.052
+      );
     }
 
     if (step.bass !== undefined) {
       const hz = midiToHz(step.bass + semitoneShift);
-      this.playBouncyBassNote(ctx, dest, hz, time, stepDur * 0.9, 0.26);
+      this.playBouncyBassNote(ctx, layers.bedGain, hz, time, stepDur * 0.92, 0.24);
     }
 
+    // 2) RHYTHM LAYER: soft kick, brush rim/snare, gentle shaker
     if (step.kick) {
-      this.playSoftKick(ctx, dest, time, mode === 'race' ? 0.26 : 0.18);
+      this.playSoftKick(ctx, layers.rhythmGain, time, mode === 'race' ? 0.26 : 0.17);
+    }
+    if (step.snare) {
+      this.playSoftBrushSnare(ctx, layers.rhythmGain, time, mode === 'race' ? 0.095 : 0.055);
+    }
+    if (step.shaker) {
+      const shakerBoost = mode === 'race' && this.boostIntensityActive ? 1.28 : 1.0;
+      this.playGentleShaker(
+        ctx,
+        layers.rhythmGain,
+        time,
+        (mode === 'race' ? 0.08 : 0.048) * shakerBoost
+      );
     }
 
-    if (step.shaker) {
-      const shakerBoost = mode === 'race' && this.boostIntensityActive ? 1.32 : 1.0;
-      this.playGentleShaker(ctx, dest, time, (mode === 'race' ? 0.085 : 0.055) * shakerBoost);
+    // 3) MELODY LAYER: realm-distinct / mode-distinct lead voice + harmony
+    if (step.lead !== undefined) {
+      const hz = midiToHz(step.lead + semitoneShift);
+      const voice = this.resolveLeadVoice(mode);
+      this.playRealmLeadNote(
+        ctx,
+        layers.melodyGain,
+        voice,
+        hz,
+        time,
+        stepDur * (mode === 'race' ? 1.15 : 1.45),
+        0.22 * accentMult
+      );
+    }
+
+    if (step.harmony !== undefined) {
+      const hz = midiToHz(step.harmony + semitoneShift);
+      this.playWarmLeadNote(ctx, layers.melodyGain, hz, time, stepDur * 1.25, 0.1 * accentMult);
+    }
+
+    // 4) SPARKLE LAYER: celesta/glockenspiel counter-arpeggio & boost shimmer
+    if (step.sparkle !== undefined) {
+      const hz = midiToHz(step.sparkle + semitoneShift);
+      this.playGlockenspielNote(
+        ctx,
+        layers.sparkleGain,
+        hz,
+        time,
+        stepDur * 1.45,
+        0.11 * accentMult
+      );
+    } else if (mode === 'race' && this.boostIntensityActive && step.lead !== undefined) {
+      const hz = midiToHz(step.lead + semitoneShift) * 2;
+      if (hz <= 3200) {
+        this.playGlockenspielNote(ctx, layers.sparkleGain, hz, time, stepDur * 0.85, 0.11 * accentMult);
+      }
     }
   }
 
   private playFinalStretchStinger(ctx: AudioContext, dest: AudioNode): void {
     const now = ctx.currentTime;
-    // Brief 3-note upbeat final-stretch stinger (G5 -> A5 -> Db6 to match +1 semitone key!)
     const stinger = [
       { hz: midiToHz(N.G5), delay: 0.0, dur: 0.11 },
       { hz: midiToHz(N.A5), delay: 0.09, dur: 0.11 },
@@ -2900,8 +4391,191 @@ export class SoundEngine {
   }
 
   // =========================================================================
-  // Instrument Voice Primitives
+  // Instrument Voice Primitives (including Realm-Distinct Lead Timbres)
   // =========================================================================
+
+  private playWarmPadChord(
+    ctx: AudioContext,
+    dest: AudioNode,
+    freqs: number[],
+    time: number,
+    dur: number,
+    volume: number
+  ): void {
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1150, time);
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0005, time);
+    env.gain.linearRampToValueAtTime(volume, time + Math.min(0.24, dur * 0.2));
+    env.gain.setValueAtTime(volume * 0.85, time + dur * 0.65);
+    env.gain.exponentialRampToValueAtTime(0.0005, time + dur);
+
+    filter.connect(env);
+    env.connect(dest);
+
+    for (let i = 0; i < freqs.length; i++) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freqs[i], time);
+      osc.connect(filter);
+      osc.start(time);
+      osc.stop(time + dur + 0.03);
+    }
+  }
+
+  private playRealmLeadNote(
+    ctx: AudioContext,
+    dest: AudioNode,
+    voice: RealmLeadVoice,
+    freq: number,
+    time: number,
+    dur: number,
+    volume: number
+  ): void {
+    switch (voice) {
+      case 'flute': {
+        const osc = ctx.createOscillator();
+        const vib = ctx.createOscillator();
+        const vibGain = ctx.createGain();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, time);
+        vib.type = 'sine';
+        vib.frequency.setValueAtTime(5.2, time);
+        vibGain.gain.setValueAtTime(freq * 0.008, time);
+        vib.connect(vibGain);
+        vibGain.connect(osc.frequency);
+        gain.gain.setValueAtTime(0.001, time);
+        gain.gain.linearRampToValueAtTime(volume * 0.85, time + 0.035);
+        gain.gain.exponentialRampToValueAtTime(0.001, time + Math.max(0.12, dur));
+        osc.connect(gain);
+        gain.connect(dest);
+        osc.start(time);
+        vib.start(time);
+        osc.stop(time + dur + 0.03);
+        vib.stop(time + dur + 0.03);
+        break;
+      }
+
+      case 'square-pluck': {
+        const osc = ctx.createOscillator();
+        const filter = ctx.createBiquadFilter();
+        const gain = ctx.createGain();
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(freq, time);
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(Math.min(freq * 4, 2800), time);
+        filter.frequency.exponentialRampToValueAtTime(Math.max(420, freq * 1.4), time + dur * 0.8);
+        gain.gain.setValueAtTime(0.001, time);
+        gain.gain.linearRampToValueAtTime(volume * 0.55, time + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.001, time + Math.max(0.09, dur * 0.85));
+        osc.connect(filter);
+        filter.connect(gain);
+        gain.connect(dest);
+        osc.start(time);
+        osc.stop(time + dur + 0.03);
+        break;
+      }
+
+      case 'epiano': {
+        this.playWarmLeadNote(ctx, dest, freq, time, dur * 1.1, volume * 0.82);
+        if (freq * 2 <= 3200) {
+          this.playGlockenspielNote(ctx, dest, freq * 2, time, dur * 0.55, volume * 0.25);
+        }
+        break;
+      }
+
+      case 'vibraphone': {
+        const osc = ctx.createOscillator();
+        const trem = ctx.createOscillator();
+        const tremGain = ctx.createGain();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, time);
+        trem.type = 'sine';
+        trem.frequency.setValueAtTime(6.0, time);
+        tremGain.gain.setValueAtTime(volume * 0.18, time);
+        gain.gain.setValueAtTime(0.001, time);
+        gain.gain.linearRampToValueAtTime(volume * 0.88, time + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.001, time + Math.max(0.16, dur * 1.25));
+        trem.connect(tremGain);
+        tremGain.connect(gain.gain);
+        osc.connect(gain);
+        gain.connect(dest);
+        osc.start(time);
+        trem.start(time);
+        osc.stop(time + dur * 1.3 + 0.03);
+        trem.stop(time + dur * 1.3 + 0.03);
+        break;
+      }
+
+      case 'celesta':
+        this.playGlockenspielNote(ctx, dest, freq, time, dur * 1.25, volume * 0.88);
+        break;
+
+      case 'brass': {
+        const osc = ctx.createOscillator();
+        const filter = ctx.createBiquadFilter();
+        const gain = ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(freq, time);
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(800, time);
+        filter.frequency.exponentialRampToValueAtTime(Math.min(3000, freq * 3.8), time + 0.045);
+        filter.frequency.exponentialRampToValueAtTime(Math.max(600, freq * 1.6), time + dur);
+        gain.gain.setValueAtTime(0.001, time);
+        gain.gain.linearRampToValueAtTime(volume * 0.56, time + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, time + Math.max(0.12, dur));
+        osc.connect(filter);
+        filter.connect(gain);
+        gain.connect(dest);
+        osc.start(time);
+        osc.stop(time + dur + 0.03);
+        break;
+      }
+
+      case 'kalimba': {
+        this.playMarimbaNote(ctx, dest, freq, time, dur * 0.85, volume * 0.85);
+        if (freq * 3 <= 3400) {
+          this.playGlockenspielNote(ctx, dest, freq * 3, time, 0.09, volume * 0.22);
+        }
+        break;
+      }
+
+      case 'marimba':
+      default:
+        this.playMarimbaNote(ctx, dest, freq, time, dur, volume);
+        break;
+    }
+  }
+
+  private playSoftBrushSnare(
+    ctx: AudioContext,
+    dest: AudioNode,
+    time: number,
+    volume: number
+  ): void {
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.getNoiseBuffer(ctx);
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(2400, time);
+    bp.Q.setValueAtTime(1.1, time);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, time);
+    gain.gain.linearRampToValueAtTime(volume, time + 0.005);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.085);
+
+    noise.connect(bp);
+    bp.connect(gain);
+    gain.connect(dest);
+    noise.start(time);
+    noise.stop(time + 0.095);
+  }
 
   private playMarimbaNote(
     ctx: AudioContext,
@@ -2924,7 +4598,7 @@ export class SoundEngine {
       overtone = ctx.createOscillator();
       const overGain = ctx.createGain();
       overtone.type = 'sine';
-      overtone.frequency.setValueAtTime(overtoneFreq, time); // bright wooden marimba strike
+      overtone.frequency.setValueAtTime(overtoneFreq, time);
       overGain.gain.setValueAtTime(0.16, time);
       overGain.gain.exponentialRampToValueAtTime(0.005, time + 0.045);
       overtone.connect(overGain);
@@ -3115,7 +4789,7 @@ export class SoundEngine {
   }
 
   // =========================================================================
-  // Expressive Character Web Speech API Helpers
+  // Dialogue Sidechain + B16 Adaptive Speech Watchdog
   // =========================================================================
 
   private unlockSpeechSynthesis(): void {
@@ -3146,6 +4820,16 @@ export class SoundEngine {
     }
   }
 
+  /**
+   * Full 3-bus dialogue sidechain:
+   * - Music:  -10 dB
+   * - Engine: -8 dB
+   * - SFX:    -4 dB
+   * Attack: 60 ms, Release: 350 ms.
+   *
+   * Also fixes B16 by extending the watchdog timer whenever
+   * `speechSynthesis.speaking` (or active audio buffers) are still playing.
+   */
   private setSpeechDuck(active: boolean): void {
     if (this.speechDuckReleaseTimer !== null) {
       window.clearTimeout(this.speechDuckReleaseTimer);
@@ -3155,77 +4839,104 @@ export class SoundEngine {
     this.speechDuckActive = active;
 
     if (active && !this.disposed) {
-      this.speechDuckReleaseTimer = window.setTimeout(() => {
-        this.speechDuckReleaseTimer = null;
-        this.activeUtterances.clear();
-        this.setSpeechDuck(false);
-      }, 4200);
+      this.speechDuckStartedAt = Date.now();
+      this.armSpeechWatchdog(4200);
     }
 
     const ctx = this.ctx;
-    if (!ctx || !this.musicBus) return;
+    if (!ctx) return;
 
     try {
       const now = ctx.currentTime;
-      if (active) {
-        if (this.dramaSlowMoActive) return;
+      const rampSec = active ? SIDECHAIN_ATTACK_SEC : SIDECHAIN_RELEASE_SEC;
+
+      if (this.musicBus) {
+        const musicTarget = this.dramaSlowMoActive
+          ? BASE_MUSIC_GAIN * 0.24
+          : active
+            ? BASE_MUSIC_GAIN * DUCK_MUSIC_MULT
+            : BASE_MUSIC_GAIN;
         this.musicBus.gain.cancelScheduledValues(now);
         this.musicBus.gain.setValueAtTime(this.musicBus.gain.value, now);
-        this.musicBus.gain.setTargetAtTime(0.24, now, 0.06);
-      } else {
-        const targetGain = this.dramaSlowMoActive ? 0.62 * 0.24 : 0.62;
-        this.musicBus.gain.cancelScheduledValues(now);
-        this.musicBus.gain.setValueAtTime(this.musicBus.gain.value, now);
-        this.musicBus.gain.setTargetAtTime(targetGain, now, 0.12);
+        this.musicBus.gain.linearRampToValueAtTime(musicTarget, now + rampSec);
+      }
+
+      if (this.engineBus) {
+        const engineTarget = active
+          ? BASE_ENGINE_GAIN * DUCK_ENGINE_MULT
+          : BASE_ENGINE_GAIN;
+        this.engineBus.gain.cancelScheduledValues(now);
+        this.engineBus.gain.setValueAtTime(this.engineBus.gain.value, now);
+        this.engineBus.gain.linearRampToValueAtTime(engineTarget, now + rampSec);
+      }
+
+      if (this.sfxBus) {
+        const sfxTarget = active ? BASE_SFX_GAIN * DUCK_SFX_MULT : BASE_SFX_GAIN;
+        this.sfxBus.gain.cancelScheduledValues(now);
+        this.sfxBus.gain.setValueAtTime(this.sfxBus.gain.value, now);
+        this.sfxBus.gain.linearRampToValueAtTime(sfxTarget, now + rampSec);
       }
     } catch {
       // Ignore WebAudio scheduling errors during teardown
     }
   }
 
-  private speakWithCharacterProfile(
-    speaker: VoiceSpeakerId,
-    text: string,
-    priority: 'high' | 'normal'
-  ): void {
-    this.speakWithCharacterProfileInternal(speaker, text, priority, true);
+  private armSpeechWatchdog(delayMs: number): void {
+    if (this.speechDuckReleaseTimer !== null) {
+      window.clearTimeout(this.speechDuckReleaseTimer);
+      this.speechDuckReleaseTimer = null;
+    }
+    if (this.disposed || !this.speechDuckActive) return;
+
+    this.speechDuckReleaseTimer = window.setTimeout(() => {
+      this.speechDuckReleaseTimer = null;
+      if (this.disposed || !this.speechDuckActive) return;
+
+      const elapsedMs = Date.now() - this.speechDuckStartedAt;
+      const synthActive =
+        typeof window !== 'undefined' &&
+        'speechSynthesis' in window &&
+        Boolean(window.speechSynthesis?.speaking || window.speechSynthesis?.pending);
+      const buffersActive = this.activeVoiceSources.size > 0;
+
+      // B16 fix: keep extending while Web Speech or studio clips are genuinely still talking!
+      // Only force-release after a generous 30 s safety ceiling in case an OS speech engine hangs.
+      if ((synthActive || buffersActive) && elapsedMs < 30_000) {
+        this.armSpeechWatchdog(1500);
+        return;
+      }
+
+      this.activeUtterances.clear();
+      this.activeVoicePriority = null;
+      this.setSpeechDuck(false);
+      this.drainVoiceQueue();
+    }, delayMs);
   }
 
-  private speakWithCharacterProfileInternal(
+  // =========================================================================
+  // Expressive Character Web Speech API Helpers
+  // =========================================================================
+
+  private speakWithCharacterProfileImmediate(
     speaker: VoiceSpeakerId,
     text: string,
-    priority: 'high' | 'normal',
-    bumpSeq: boolean,
+    priority: VoicePriority,
     studioOverrideClipIds?: string[],
     eventKind?: VoiceEventRecord['kind']
   ): void {
-    if (this.disposed || !this.settings.voiceEnabled) return;
+    if (this.disposed || !this.settings.voiceEnabled || this.backgroundSuspended) {
+      this.onVoicePlaybackFinished();
+      return;
+    }
     const normalized = normalizeMathSpeech(text);
-    if (!normalized) return;
-
-    const profile =
-      CHARACTER_VOICE_PROFILES[speaker] ?? CHARACTER_VOICE_PROFILES.announcer;
-    const isBusy =
-      this.activeVoiceSources.size > 0 ||
-      this.activeUtterances.size > 0 ||
-      this.speechDeferTimer !== null ||
-      this.followUpSpeechTimer !== null;
-
-    if (priority === 'normal' && isBusy) {
+    if (!normalized) {
+      this.onVoicePlaybackFinished();
       return;
     }
 
-    if (bumpSeq) {
-      this.voiceSeqGen++;
-    }
-
+    const profile =
+      CHARACTER_VOICE_PROFILES[speaker] ?? CHARACTER_VOICE_PROFILES.announcer;
     const activeSeq = this.voiceSeqGen;
-
-    if (priority === 'high') {
-      this.clearFollowUpSpeechTimer();
-      this.stopActiveVoiceBuffers();
-      this.cancelSpeech();
-    }
 
     if (
       this.britishFemaleVoices.length === 0 &&
@@ -3259,11 +4970,18 @@ export class SoundEngine {
       selectedVoice?.name,
       clampedPitch,
       usedStudio ? 'clip' : 'speech',
-      eventKind
+      eventKind,
+      priority
     );
 
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    if (typeof SpeechSynthesisUtterance === 'undefined') return;
+    if (
+      typeof window === 'undefined' ||
+      !('speechSynthesis' in window) ||
+      typeof SpeechSynthesisUtterance === 'undefined'
+    ) {
+      this.onVoicePlaybackFinished();
+      return;
+    }
 
     try {
       const synth = window.speechSynthesis;
@@ -3274,14 +4992,15 @@ export class SoundEngine {
       }
 
       const gen = ++this.speechGen;
-      if (priority === 'normal') {
-        synth.cancel();
-      }
+      // Note (B16): Only cancel active OS speech if we explicitly preempted via submitVoiceRequest;
+      // never blindly call synth.cancel() when flavor/gameplay arrives while speech is active.
+      this.activeVoicePriority = priority;
 
       this.speechDeferTimer = window.setTimeout(() => {
         this.speechDeferTimer = null;
         if (
           this.disposed ||
+          this.backgroundSuspended ||
           !this.settings.voiceEnabled ||
           gen !== this.speechGen ||
           activeSeq !== this.voiceSeqGen
@@ -3330,13 +5049,26 @@ export class SoundEngine {
           const finish = (): void => {
             this.activeUtterances.delete(utterance);
             if (gen === this.speechGen) {
-              this.setSpeechDuck(false);
+              this.onVoicePlaybackFinished();
             }
           };
 
           utterance.onstart = (): void => {
             if (this.disposed || gen !== this.speechGen) return;
+            this.lastSpeechBoundaryAt =
+              typeof performance !== 'undefined' ? performance.now() : Date.now();
+            this.speechBoundaryKick = 0.85;
             this.setSpeechDuck(true);
+          };
+          utterance.onboundary = (): void => {
+            if (this.disposed || gen !== this.speechGen) return;
+            this.lastSpeechBoundaryAt =
+              typeof performance !== 'undefined' ? performance.now() : Date.now();
+            this.speechBoundaryKick = 0.92;
+            // Extend watchdog whenever speech is actively progressing through words
+            if (this.speechDuckActive) {
+              this.armSpeechWatchdog(3000);
+            }
           };
           utterance.onend = finish;
           utterance.onerror = finish;
@@ -3346,11 +5078,11 @@ export class SoundEngine {
           }
           synth.speak(utterance);
         } catch {
-          this.setSpeechDuck(false);
+          this.onVoicePlaybackFinished();
         }
       }, 35);
     } catch {
-      // Never throw if speechSynthesis is blocked or unavailable
+      this.onVoicePlaybackFinished();
     }
   }
 
@@ -3654,7 +5386,7 @@ export class SoundEngine {
     }
   }
 
-  private cancelSpeech(): void {
+  private cancelSpeech(keepDucking = false): void {
     this.speechGen++;
     this.clearFollowUpSpeechTimer();
     if (this.speechDeferTimer !== null) {
@@ -3662,7 +5394,9 @@ export class SoundEngine {
       this.speechDeferTimer = null;
     }
     this.activeUtterances.clear();
-    this.setSpeechDuck(false);
+    if (!keepDucking) {
+      this.setSpeechDuck(false);
+    }
 
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     try {

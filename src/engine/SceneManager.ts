@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import * as PP from 'postprocessing';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 import {
   AtmosphereTheme,
   DesktopQualityTier,
@@ -10,6 +12,7 @@ import {
 import type { CourseLayoutSetting, WeatherSetting } from '../types/game';
 import { setMaxTextureAnisotropy } from '../utils/textures';
 import { AssetLibrary } from './AssetLibrary';
+import { RallyTrack } from './TrackBuilder';
 import { UltraGraphicsPipeline } from './UltraGraphicsPipeline';
 
 interface CloudEntry {
@@ -112,14 +115,74 @@ export class SceneManager {
 
   private readonly sunOffset = new THREE.Vector3(48, 72, 34);
   private readonly sunScreenTemp = new THREE.Vector3();
+  private readonly shadowLightDir = new THREE.Vector3(0.48, 0.72, 0.34).normalize();
+  private readonly shadowLightRight = new THREE.Vector3(1, 0, 0);
+  private readonly shadowLightUp = new THREE.Vector3(0, 1, 0);
+  private readonly shadowSnappedTarget = new THREE.Vector3();
+
   private readonly desiredCamPos = new THREE.Vector3();
   private readonly desiredLookAt = new THREE.Vector3();
+  // Clean un-shaken smoothed camera follow state (shake is applied strictly as final post-follow offset!)
+  private readonly followCamPos = new THREE.Vector3();
   private readonly currentLookAt = new THREE.Vector3();
+  private readonly finalLookAtTemp = new THREE.Vector3();
   private readonly tempVecA = new THREE.Vector3();
   private readonly tempVecB = new THREE.Vector3();
+  private readonly tempVecC = new THREE.Vector3();
   private readonly worldUp = new THREE.Vector3(0, 1, 0);
   private readonly desiredCamUp = new THREE.Vector3(0, 1, 0);
   private readonly currentCamUp = new THREE.Vector3(0, 1, 0);
+
+  // Race corner look-ahead (4-6m) & Explore manual orbit / collision / Calm Camera state
+  private readonly prevRaceFwd = new THREE.Vector3(0, 0, 1);
+  private hasPrevRaceFwd = false;
+  private smoothedTurnRate = 0;
+  private orbitYawOffset = 0;
+  private orbitPitchOffset = 0;
+  private orbitIdleTimer = 0;
+  private calmCamera = false;
+  private reducedMotionMedia: MediaQueryList | null = null;
+  private readonly handleReducedMotionChange = (e: MediaQueryListEvent): void => {
+    this.calmCamera = e.matches;
+  };
+  private terrainHeightProvider: ((x: number, z: number) => number) | null = null;
+  private cameraCollisionResolver:
+    | ((targetPos: THREE.Vector3, desiredCamPos: THREE.Vector3, outPos: THREE.Vector3) => void)
+    | null = null;
+  private cameraObstacleGroup: THREE.Object3D | null = null;
+  private readonly camRaycaster = new THREE.Raycaster();
+  private readonly camRayOrigin = new THREE.Vector3();
+  private readonly camRayDir = new THREE.Vector3();
+  private readonly camResolvedPos = new THREE.Vector3();
+  private smoothedCamClearDist = 12;
+
+  // WebGL context-loss recovery hooks (B13)
+  private contextLost = false;
+  private readonly contextLostListeners = new Set<() => void>();
+  private readonly contextRestoredListeners = new Set<() => void>();
+  private readonly handleContextLost = (event: Event): void => {
+    event.preventDefault();
+    this.contextLost = true;
+    for (const cb of this.contextLostListeners) {
+      try {
+        cb();
+      } catch {
+        // Isolate listener error
+      }
+    }
+  };
+  private readonly handleContextRestored = (): void => {
+    this.contextLost = false;
+    this.recoverFromContextRestore();
+    for (const cb of this.contextRestoredListeners) {
+      try {
+        cb();
+      } catch {
+        // Isolate listener error
+      }
+    }
+  };
+
   private cameraInitialized = false;
   private disposed = false;
 
@@ -146,8 +209,16 @@ export class SceneManager {
       canvas,
       antialias: !probedSoftware,
       powerPreference: 'high-performance',
-      preserveDrawingBuffer: IS_DESKTOP_EDITION,
+      preserveDrawingBuffer: false,
     });
+    canvas.addEventListener('webglcontextlost', this.handleContextLost, false);
+    canvas.addEventListener('webglcontextrestored', this.handleContextRestored, false);
+
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      this.reducedMotionMedia = window.matchMedia('(prefers-reduced-motion: reduce)');
+      this.calmCamera = this.reducedMotionMedia.matches;
+      this.reducedMotionMedia.addEventListener?.('change', this.handleReducedMotionChange);
+    }
     const gl = this.renderer.getContext();
     this.isSoftwareGpu = detectSoftwareRenderer(gl) || probedSoftware;
     setSoftwareGpuDetected(this.isSoftwareGpu);
@@ -185,20 +256,20 @@ export class SceneManager {
     this.scene.add(this.hemiLight);
 
     const shadowRes = this.getShadowMapSize(this.desktopQuality);
-    const shadowHalf = IS_DESKTOP_EDITION ? 44 : 34;
+    const shadowHalf = this.getShadowFrustumHalf(this.desktopQuality);
     this.sunLight = new THREE.DirectionalLight('#FFF3CC', 2.20);
     this.sunLight.position.copy(this.sunOffset);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.width = shadowRes;
     this.sunLight.shadow.mapSize.height = shadowRes;
     this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = IS_DESKTOP_EDITION ? 260 : 220;
+    this.sunLight.shadow.camera.far = IS_DESKTOP_EDITION ? 240 : 210;
     this.sunLight.shadow.camera.left = -shadowHalf;
     this.sunLight.shadow.camera.right = shadowHalf;
     this.sunLight.shadow.camera.top = shadowHalf;
     this.sunLight.shadow.camera.bottom = -shadowHalf;
-    this.sunLight.shadow.bias = -0.00035;
-    this.sunLight.shadow.normalBias = 0.020;
+    this.sunLight.shadow.bias = -0.0003;
+    this.sunLight.shadow.normalBias = 0.018;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
@@ -331,6 +402,15 @@ export class SceneManager {
     return 1024;
   }
 
+  private getShadowFrustumHalf(tier: DesktopQualityTier): number {
+    if (this.isSoftwareGpu) return 24;
+    if (IS_DESKTOP_EDITION) {
+      // Tight frustum around player gives ~1.3-2.9cm texels with light-space snapping!
+      return tier === 'ultra' ? 28 : 32;
+    }
+    return 26;
+  }
+
   public setDesktopQuality(tier: DesktopQualityTier): void {
     const effectiveTier = this.isSoftwareGpu ? 'balanced' : tier;
     this.desktopQuality = effectiveTier;
@@ -341,6 +421,15 @@ export class SceneManager {
     this.renderer.setSize(width, height, false);
 
     const nextShadowSize = this.getShadowMapSize(effectiveTier);
+    const nextShadowHalf = this.getShadowFrustumHalf(effectiveTier);
+    const shadowCam = this.sunLight.shadow.camera;
+    if (shadowCam.right !== nextShadowHalf) {
+      shadowCam.left = -nextShadowHalf;
+      shadowCam.right = nextShadowHalf;
+      shadowCam.top = nextShadowHalf;
+      shadowCam.bottom = -nextShadowHalf;
+      shadowCam.updateProjectionMatrix();
+    }
     if (this.sunLight.shadow.mapSize.width !== nextShadowSize) {
       this.sunLight.shadow.mapSize.set(nextShadowSize, nextShadowSize);
       this.sunLight.shadow.map?.dispose();
@@ -362,13 +451,215 @@ export class SceneManager {
     return this.isSoftwareGpu;
   }
 
+  public isContextLost(): boolean {
+    return this.contextLost;
+  }
+
+  public onContextLost(cb: () => void): () => void {
+    this.contextLostListeners.add(cb);
+    return () => {
+      this.contextLostListeners.delete(cb);
+    };
+  }
+
+  public onContextRestored(cb: () => void): () => void {
+    this.contextRestoredListeners.add(cb);
+    return () => {
+      this.contextRestoredListeners.delete(cb);
+    };
+  }
+
+  private recoverFromContextRestore(): void {
+    if (this.disposed) return;
+
+    // Dispose stale GPU handles and rebuild PMREM environments, shadow maps, and post-processing
+    if (this.envRT) {
+      this.envRT.dispose();
+      this.envRT = null;
+    }
+    for (const rt of this.hdriEnvCache.values()) {
+      rt.dispose();
+    }
+    this.hdriEnvCache.clear();
+
+    try {
+      this.envRT = this.createStudioEnvironmentMap();
+      this.scene.environment = this.envRT.texture;
+    } catch {
+      this.envRT = null;
+    }
+
+    this.sunLight.shadow.map?.dispose();
+    this.sunLight.shadow.map = null;
+
+    const width = Math.max(window.visualViewport?.width || window.innerWidth, 1);
+    const height = Math.max(window.visualViewport?.height || window.innerHeight, 1);
+
+    if (this.ultraPipeline) {
+      this.ultraPipeline.dispose();
+      this.ultraPipeline = null;
+      try {
+        this.ultraPipeline = new UltraGraphicsPipeline(
+          this.renderer,
+          this.scene,
+          this.camera,
+          width,
+          height,
+          this.desktopQuality
+        );
+      } catch {
+        this.ultraPipeline = null;
+        this.rebuildWebPostProcessing(width, height);
+      }
+    } else {
+      this.rebuildWebPostProcessing(width, height);
+    }
+
+    this.applyAtmosphereVisuals();
+    this.resize();
+  }
+
   public setCinemaParams(boostFactor: number, focusDist: number, bokehAperture: number): void {
     this.ultraPipeline?.setCinemaParams(boostFactor, focusDist, bokehAperture);
   }
 
+  public recordFrameTime(ms: number): void {
+    this.ultraPipeline?.recordFrameTime(ms);
+  }
+
+  public getSunDirection(out?: THREE.Vector3): THREE.Vector3 {
+    const target = out ?? new THREE.Vector3();
+    return target.copy(this.sunOffset).normalize();
+  }
+
   public capturePosterDataUrl(): string {
+    if (this.disposed || this.contextLost) return '';
+    // Synchronous render-before-capture works cleanly without preserveDrawingBuffer: true
     this.render();
     return this.renderer.domElement.toDataURL('image/png');
+  }
+
+  /**
+   * Renders a true offscreen high-resolution poster (default 3840x2160 4K) with AgX tone mapping
+   * and Pixar saturation lift (1.16), independent of live viewport size (fixes B24).
+   */
+  public captureHighResPoster(width = 3840, height = 2160): string {
+    if (this.disposed || this.contextLost) return '';
+
+    const maxDim = Math.max(1024, Math.min(this.renderer.capabilities.maxTextureSize || 4096, 8192));
+    const reqW = Math.max(1, Math.round(width));
+    const reqH = Math.max(1, Math.round(height));
+    const clampScale = Math.min(1, maxDim / Math.max(reqW, reqH));
+    const targetW = Math.max(1, Math.floor(reqW * clampScale));
+    const targetH = Math.max(1, Math.floor(reqH * clampScale));
+
+    const prevAspect = this.camera.aspect;
+    const prevToneMapping = this.renderer.toneMapping;
+    const prevExposure = this.renderer.toneMappingExposure;
+    const prevRenderTarget = this.renderer.getRenderTarget();
+    const isWebGL2 = this.renderer.capabilities.isWebGL2;
+
+    const hdrRT = new THREE.WebGLRenderTarget(targetW, targetH, {
+      type: THREE.HalfFloatType,
+      samples: isWebGL2 && !this.isSoftwareGpu ? 4 : 0,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+    });
+    const tonemappedRT = new THREE.WebGLRenderTarget(targetW, targetH, {
+      type: THREE.UnsignedByteType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+    });
+    const finalRT = new THREE.WebGLRenderTarget(targetW, targetH, {
+      type: THREE.UnsignedByteType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+    });
+    const outputPass = new OutputPass();
+    outputPass.renderToScreen = false;
+
+    const satMat = new THREE.ShaderMaterial({
+      uniforms: {
+        tDiffuse: { value: tonemappedRT.texture },
+        uSaturation: { value: 1.16 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = vec4(position.xy, 0.0, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D tDiffuse;
+        uniform float uSaturation;
+        varying vec2 vUv;
+        void main() {
+          vec4 tex = texture2D(tDiffuse, vUv);
+          float luma = dot(tex.rgb, vec3(0.2126, 0.7152, 0.0722));
+          vec3 col = clamp(mix(vec3(luma), tex.rgb, uSaturation), 0.0, 1.0);
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const satQuad = new FullScreenQuad(satMat);
+
+    try {
+      this.camera.aspect = targetW / targetH;
+      this.camera.updateProjectionMatrix();
+
+      // 1. Render scene linear HDR at true target resolution (up to 3840x2160)
+      this.renderer.toneMapping = THREE.NoToneMapping;
+      this.renderer.setRenderTarget(hdrRT);
+      this.renderer.clear(true, true, true);
+      this.renderer.render(this.scene, this.camera);
+
+      // 2. Apply AgX tone mapping + sRGB transfer
+      this.renderer.toneMapping = THREE.AgXToneMapping;
+      this.renderer.toneMappingExposure = this.getThemeExposure(this.currentTheme);
+      outputPass.render(this.renderer, tonemappedRT, hdrRT, 0, false);
+
+      // 3. Apply subtle Pixar 1.16 chroma lift
+      this.renderer.setRenderTarget(finalRT);
+      satQuad.render(this.renderer);
+
+      // 4. Read RGBA pixels & flip Y onto an offscreen 2D canvas
+      const pixels = new Uint8Array(targetW * targetH * 4);
+      this.renderer.readRenderTargetPixels(finalRT, 0, 0, targetW, targetH, pixels);
+
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = targetW;
+      outCanvas.height = targetH;
+      const ctx = outCanvas.getContext('2d');
+      if (!ctx) {
+        return this.capturePosterDataUrl();
+      }
+      const imgData = ctx.createImageData(targetW, targetH);
+      const rowBytes = targetW * 4;
+      for (let y = 0; y < targetH; y++) {
+        const srcRow = (targetH - 1 - y) * rowBytes;
+        const dstRow = y * rowBytes;
+        imgData.data.set(pixels.subarray(srcRow, srcRow + rowBytes), dstRow);
+      }
+      ctx.putImageData(imgData, 0, 0);
+      return outCanvas.toDataURL('image/png');
+    } catch {
+      return this.capturePosterDataUrl();
+    } finally {
+      this.camera.aspect = prevAspect;
+      this.camera.updateProjectionMatrix();
+      this.renderer.toneMapping = prevToneMapping;
+      this.renderer.toneMappingExposure = prevExposure;
+      this.renderer.setRenderTarget(prevRenderTarget);
+      satQuad.dispose();
+      satMat.dispose();
+      outputPass.dispose();
+      hdrRT.dispose();
+      tonemappedRT.dispose();
+      finalRT.dispose();
+    }
   }
 
   public setCourseBiome(layout: CourseLayoutSetting): void {
@@ -650,6 +941,13 @@ export class SceneManager {
         }
       }
     }
+
+    // Sync real active theme sun direction & sun color to TrackBuilder's wet-road specular shader!
+    this.shadowLightDir.copy(this.sunOffset).normalize();
+    RallyTrack.updateAllThemeSunDirections(
+      this.shadowLightDir,
+      `#${this.sunLight.color.getHexString()}`
+    );
   }
 
   private rebuildWebPostProcessing(width: number, height: number): void {
@@ -686,6 +984,10 @@ export class SceneManager {
       const toneMappingEffect = new PP.ToneMappingEffect({
         mode: PP.ToneMappingMode.AGX,
       });
+      const hueSatEffect = new PP.HueSaturationEffect({
+        hue: 0,
+        saturation: 0.16,
+      });
       const vignetteEffect = new PP.VignetteEffect({
         offset: 0.32,
         darkness: 0.22,
@@ -697,12 +999,14 @@ export class SceneManager {
             new PP.SMAAEffect({ preset: PP.SMAAPreset.LOW }),
             bloomEffect,
             toneMappingEffect,
+            hueSatEffect,
             vignetteEffect
           )
         : new PP.EffectPass(
             this.camera,
             bloomEffect,
             toneMappingEffect,
+            hueSatEffect,
             vignetteEffect
           );
       composer.addPass(effectPass);
@@ -1369,6 +1673,7 @@ export class SceneManager {
     inst.castShadow = false;
     inst.receiveShadow = false;
     inst.userData.skipAO = true;
+    inst.userData.skipReflection = true;
     inst.visible = false;
 
     for (let i = 0; i < count; i++) {
@@ -1706,17 +2011,33 @@ export class SceneManager {
       );
     }
 
-    // Move sun shadow frustum smoothly around focusPos (0.45m texel-snapped on BOTH Web & Desktop to eliminate edge crawl!)
-    const snapStep = 0.45;
-    const targetX = Math.round(focusPos.x / snapStep) * snapStep;
-    const targetY = Math.round(focusPos.y / snapStep) * snapStep;
-    const targetZ = Math.round(focusPos.z / snapStep) * snapStep;
-    this.sunLight.position.set(
-      targetX + this.sunOffset.x,
-      targetY + this.sunOffset.y,
-      targetZ + this.sunOffset.z
-    );
-    this.sunLight.target.position.set(targetX, targetY, targetZ);
+    // True Light-Space Texel Snapping: eliminates directional shadow edge crawling!
+    const shadowCam = this.sunLight.shadow.camera;
+    const frustumWorldWidth = shadowCam.right - shadowCam.left;
+    const shadowMapSize = Math.max(1, this.sunLight.shadow.mapSize.width);
+    const texelSize = frustumWorldWidth / shadowMapSize;
+
+    this.shadowLightDir.copy(this.sunOffset).normalize();
+    this.shadowLightRight.crossVectors(this.worldUp, this.shadowLightDir);
+    if (this.shadowLightRight.lengthSq() < 1e-6) {
+      this.shadowLightRight.set(1, 0, 0);
+    } else {
+      this.shadowLightRight.normalize();
+    }
+    this.shadowLightUp.crossVectors(this.shadowLightDir, this.shadowLightRight).normalize();
+
+    const projX = Math.floor(focusPos.dot(this.shadowLightRight) / texelSize) * texelSize;
+    const projY = Math.floor(focusPos.dot(this.shadowLightUp) / texelSize) * texelSize;
+    const projZ = focusPos.dot(this.shadowLightDir);
+
+    this.shadowSnappedTarget
+      .set(0, 0, 0)
+      .addScaledVector(this.shadowLightRight, projX)
+      .addScaledVector(this.shadowLightUp, projY)
+      .addScaledVector(this.shadowLightDir, projZ);
+
+    this.sunLight.target.position.copy(this.shadowSnappedTarget);
+    this.sunLight.position.copy(this.shadowSnappedTarget).add(this.sunOffset);
     this.sunLight.target.updateMatrixWorld();
 
     // Update falling sunshower rain-streaks around camera position
@@ -1796,9 +2117,55 @@ export class SceneManager {
     return THREE.MathUtils.clamp((1.0 - this.getAspect()) / 0.55, 0, 1);
   }
 
+  public setCalmCamera(enabled: boolean): void {
+    this.calmCamera = Boolean(enabled);
+  }
+
+  public isCalmCamera(): boolean {
+    return this.calmCamera;
+  }
+
+  /**
+   * Right-stick / drag manual camera orbit delta (radians) for Explore mode.
+   * Gently auto-recenters after 2 seconds of inactivity.
+   */
+  public setOrbitInput(yawDelta: number, pitchDelta: number): void {
+    if (this.disposed) return;
+    const dy = Number.isFinite(yawDelta) ? yawDelta : 0;
+    const dp = Number.isFinite(pitchDelta) ? pitchDelta : 0;
+    if (Math.abs(dy) > 0.0004 || Math.abs(dp) > 0.0004) {
+      this.orbitYawOffset = THREE.MathUtils.clamp(this.orbitYawOffset + dy, -Math.PI, Math.PI);
+      this.orbitPitchOffset = THREE.MathUtils.clamp(this.orbitPitchOffset + dp, -0.35, 0.65);
+      this.orbitIdleTimer = 0;
+    }
+  }
+
+  public resetOrbit(): void {
+    this.orbitYawOffset = 0;
+    this.orbitPitchOffset = 0;
+    this.orbitIdleTimer = 0;
+  }
+
+  public setTerrainHeightProvider(fn: ((x: number, z: number) => number) | null): void {
+    this.terrainHeightProvider = fn;
+  }
+
+  public setCameraObstacleGroup(group: THREE.Object3D | null): void {
+    this.cameraObstacleGroup = group;
+  }
+
+  public setCameraCollisionResolver(
+    resolver:
+      | ((targetPos: THREE.Vector3, desiredCamPos: THREE.Vector3, outPos: THREE.Vector3) => void)
+      | null
+  ): void {
+    this.cameraCollisionResolver = resolver;
+  }
+
   public triggerCameraShake(intensity: number, duration = 0.28): void {
     if (this.disposed) return;
-    const safeIntensity = Math.max(0, Math.min(0.85, intensity));
+    const calmScale = this.calmCamera ? 0.22 : 1.0;
+    const safeIntensity = Math.max(0, Math.min(0.85, intensity)) * calmScale;
     const safeDuration = Math.max(0.05, duration);
     if (safeIntensity >= this.shakeIntensity * 0.6 || this.shakeElapsed >= this.shakeDuration) {
       this.shakeIntensity = safeIntensity;
@@ -1807,71 +2174,27 @@ export class SceneManager {
     }
   }
 
-  public setCameraFollow(
-    targetPos: THREE.Vector3,
-    tangent: THREE.Vector3,
-    dt: number,
-    speedRatio: number,
-    isAirborne: boolean,
-    bankUp?: THREE.Vector3
-  ): void {
-    if (this.disposed) return;
+  /**
+   * Applies damped screen-space camera shake strictly as a FINAL post-follow offset
+   * onto `this.camera.position` & look target without ever mutating `this.followCamPos`
+   * or `this.currentLookAt` (prevents shake from contaminating follow smoothing).
+   */
+  private applyPostFollowShake(dt: number, fwd: THREE.Vector3, scaleXY = 1.0): void {
+    this.camera.position.copy(this.followCamPos);
+    this.finalLookAtTemp.copy(this.currentLookAt);
 
-    const clampedSpeed = Math.max(0, Math.min(1.3, speedRatio));
-    const portraitFactor = this.getPortraitFactor();
-    const fwd = this.tempVecA.copy(tangent);
-    if (fwd.lengthSq() < 0.0001) {
-      fwd.set(0, 0, 1);
-    } else {
-      fwd.normalize();
-    }
-
-    const baseDistance = 9.2 + clampedSpeed * 1.4;
-    const baseHeight = 4.5 + (isAirborne ? 1.15 : 0) + clampedSpeed * 0.35;
-    const followDist = baseDistance + portraitFactor * 3.8;
-    const followHeight = baseHeight + portraitFactor * 1.4;
-
-    this.desiredCamPos
-      .copy(targetPos)
-      .addScaledVector(fwd, -followDist);
-    this.desiredCamPos.y += followHeight;
-
-    const lookAhead = 7.5 + clampedSpeed * 3.0 + portraitFactor * 1.5;
-    this.desiredLookAt
-      .copy(targetPos)
-      .addScaledVector(fwd, lookAhead);
-    this.desiredLookAt.y += (isAirborne ? 1.85 : 1.35) + portraitFactor * 0.25;
-
-    if (bankUp) {
-      this.desiredCamUp.copy(this.worldUp).lerp(bankUp, 0.32).normalize();
-    } else {
-      this.desiredCamUp.copy(this.worldUp);
-    }
-
-    const posAlpha = 1 - Math.exp(-Math.min(dt, 0.1) * 9.5);
-    const lookAlpha = 1 - Math.exp(-Math.min(dt, 0.1) * 12.0);
-    const upAlpha = 1 - Math.exp(-Math.min(dt, 0.1) * 7.5);
-
-    if (!this.cameraInitialized) {
-      this.camera.position.copy(this.desiredCamPos);
-      this.currentLookAt.copy(this.desiredLookAt);
-      this.currentCamUp.copy(this.desiredCamUp);
-      this.cameraInitialized = true;
-    } else {
-      this.camera.position.lerp(this.desiredCamPos, posAlpha);
-      this.currentLookAt.lerp(this.desiredLookAt, lookAlpha);
-      this.currentCamUp.lerp(this.desiredCamUp, upAlpha).normalize();
-    }
-
-    // Apply subtle damped sinusoidal camera shake for tactile ramp landings, bumps & boosts
-    if (this.shakeDuration > 0 && this.shakeElapsed < this.shakeDuration && this.shakeIntensity > 0.001) {
+    if (
+      this.shakeDuration > 0 &&
+      this.shakeElapsed < this.shakeDuration &&
+      this.shakeIntensity > 0.001
+    ) {
       this.shakeElapsed += Math.min(dt, 0.05);
       const t = Math.min(1, this.shakeElapsed / this.shakeDuration);
       const decay = (1 - t) * (1 - t);
-      const amp = this.shakeIntensity * decay;
+      const calmMult = this.calmCamera ? 0.22 : 1.0;
+      const amp = this.shakeIntensity * decay * calmMult * scaleXY;
       const phase = this.shakeElapsed * 44;
 
-      // Compute camera-right vector so shake feels crisp in screen space
       const right = this.tempVecB.set(-fwd.z, 0, fwd.x);
       if (right.lengthSq() > 0.0001) {
         right.normalize();
@@ -1884,8 +2207,8 @@ export class SceneManager {
 
       this.camera.position.addScaledVector(right, offsetX);
       this.camera.position.y += offsetY;
-      this.currentLookAt.addScaledVector(right, offsetX * 0.35);
-      this.currentLookAt.y += offsetY * 0.3;
+      this.finalLookAtTemp.addScaledVector(right, offsetX * 0.35);
+      this.finalLookAtTemp.y += offsetY * 0.3;
 
       if (t >= 1) {
         this.shakeIntensity = 0;
@@ -1894,12 +2217,103 @@ export class SceneManager {
     }
 
     this.camera.up.copy(this.currentCamUp);
-    this.camera.lookAt(this.currentLookAt);
+    this.camera.lookAt(this.finalLookAtTemp);
+  }
 
-    // Dynamic Mario-Kart FOV kick scaled for wide road visibility on portrait & foldables
+  public setCameraFollow(
+    targetPos: THREE.Vector3,
+    tangent: THREE.Vector3,
+    dt: number,
+    speedRatio: number,
+    isAirborne: boolean,
+    bankUp?: THREE.Vector3,
+    cornerCurvature?: number
+  ): void {
+    if (this.disposed) return;
+
+    const safeDt = Math.min(Math.max(dt, 0.0001), 0.1);
+    const clampedSpeed = Math.max(0, Math.min(1.3, speedRatio));
+    const portraitFactor = this.getPortraitFactor();
+    const fwd = this.tempVecA.copy(tangent);
+    if (fwd.lengthSq() < 0.0001) {
+      fwd.set(0, 0, 1);
+    } else {
+      fwd.normalize();
+    }
+
+    // Track right vector orthogonal to forward on XZ plane: fwd x worldUp
+    const trackRight = this.tempVecC.set(-fwd.z, 0, fwd.x);
+    if (trackRight.lengthSq() > 0.0001) {
+      trackRight.normalize();
+    } else {
+      trackRight.set(1, 0, 0);
+    }
+
+    // Compute 4-6m corner look-ahead from either explicit curvature or live tangent turn rate
+    let rawTurnSignal = 0;
+    if (cornerCurvature !== undefined && Number.isFinite(cornerCurvature)) {
+      rawTurnSignal = THREE.MathUtils.clamp(-cornerCurvature * 28, -1, 1);
+    } else if (this.hasPrevRaceFwd) {
+      const crossY = this.prevRaceFwd.z * fwd.x - this.prevRaceFwd.x * fwd.z;
+      const yawRate = crossY / safeDt;
+      rawTurnSignal = THREE.MathUtils.clamp(yawRate * 2.2, -1, 1);
+    }
+    this.prevRaceFwd.copy(fwd);
+    this.hasPrevRaceFwd = true;
+
+    const turnSmoothAlpha = 1 - Math.exp(-safeDt * 4.5);
+    this.smoothedTurnRate = THREE.MathUtils.lerp(this.smoothedTurnRate, rawTurnSignal, turnSmoothAlpha);
+    const cornerLookScale = (this.calmCamera ? 0.42 : 1.0) * (0.45 + 0.55 * Math.min(1, clampedSpeed));
+    const lateralLookAhead = THREE.MathUtils.clamp(this.smoothedTurnRate * 5.4 * cornerLookScale, -5.8, 5.8);
+
+    const baseDistance = 9.2 + clampedSpeed * 1.4;
+    const baseHeight = 4.5 + (isAirborne ? 1.15 : 0) + clampedSpeed * 0.35;
+    const followDist = baseDistance + portraitFactor * 3.8;
+    const followHeight = baseHeight + portraitFactor * 1.4;
+
+    this.desiredCamPos
+      .copy(targetPos)
+      .addScaledVector(fwd, -followDist)
+      .addScaledVector(trackRight, -lateralLookAhead * 0.14);
+    this.desiredCamPos.y += followHeight;
+
+    const lookAhead = 7.5 + clampedSpeed * 3.0 + portraitFactor * 1.5;
+    this.desiredLookAt
+      .copy(targetPos)
+      .addScaledVector(fwd, lookAhead)
+      .addScaledVector(trackRight, lateralLookAhead);
+    this.desiredLookAt.y += (isAirborne ? 1.85 : 1.35) + portraitFactor * 0.25;
+
+    if (bankUp) {
+      const bankStrength = this.calmCamera ? 0.08 : 0.32;
+      this.desiredCamUp.copy(this.worldUp).lerp(bankUp, bankStrength).normalize();
+    } else {
+      this.desiredCamUp.copy(this.worldUp);
+    }
+
+    const posAlpha = 1 - Math.exp(-safeDt * 9.5);
+    const lookAlpha = 1 - Math.exp(-safeDt * 12.0);
+    const upAlpha = 1 - Math.exp(-safeDt * 7.5);
+
+    if (!this.cameraInitialized) {
+      this.followCamPos.copy(this.desiredCamPos);
+      this.currentLookAt.copy(this.desiredLookAt);
+      this.currentCamUp.copy(this.desiredCamUp);
+      this.cameraInitialized = true;
+    } else {
+      this.followCamPos.lerp(this.desiredCamPos, posAlpha);
+      this.currentLookAt.lerp(this.desiredLookAt, lookAlpha);
+      this.currentCamUp.lerp(this.desiredCamUp, upAlpha).normalize();
+    }
+
+    // Apply shake strictly AFTER smoothing (never contaminates followCamPos / currentLookAt!)
+    this.applyPostFollowShake(safeDt, fwd, 1.0);
+
+    // Dynamic Mario-Kart FOV kick (dampened under Calm Camera / prefers-reduced-motion)
     const baseFov = 58 + portraitFactor * 14;
-    const targetFov = baseFov + Math.min(1, clampedSpeed) * 9;
-    const fovAlpha = 1 - Math.exp(-Math.min(dt, 0.1) * 7.0);
+    const speedFovBoost = this.calmCamera ? 2.4 : 9.0;
+    const targetFov = baseFov + Math.min(1, clampedSpeed) * speedFovBoost;
+    const fovAlpha = 1 - Math.exp(-safeDt * 7.0);
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, fovAlpha);
       this.camera.updateProjectionMatrix();
@@ -1908,6 +2322,87 @@ export class SceneManager {
 
   public resetCameraFollow(): void {
     this.cameraInitialized = false;
+    this.hasPrevRaceFwd = false;
+    this.smoothedTurnRate = 0;
+    this.orbitYawOffset = 0;
+    this.orbitPitchOffset = 0;
+    this.orbitIdleTimer = 0;
+  }
+
+  private resolveExploreCameraCollision(
+    targetPos: THREE.Vector3,
+    desiredPos: THREE.Vector3,
+    safeDt: number
+  ): void {
+    // 1. Optional custom world collision resolver hook
+    if (this.cameraCollisionResolver) {
+      this.camResolvedPos.copy(desiredPos);
+      this.cameraCollisionResolver(targetPos, desiredPos, this.camResolvedPos);
+      desiredPos.copy(this.camResolvedPos);
+    }
+
+    // 2. Sphere-cast against obstacle group (if registered) with smooth inward snap / gentle return
+    this.camRayOrigin.set(targetPos.x, targetPos.y + 1.35, targetPos.z);
+    this.camRayDir.subVectors(desiredPos, this.camRayOrigin);
+    const fullDist = this.camRayDir.length();
+
+    if (fullDist > 0.25 && this.cameraObstacleGroup) {
+      this.camRayDir.multiplyScalar(1 / fullDist);
+      this.camRaycaster.set(this.camRayOrigin, this.camRayDir);
+      this.camRaycaster.near = 0.25;
+      this.camRaycaster.far = fullDist;
+      const hits = this.camRaycaster.intersectObject(this.cameraObstacleGroup, true);
+      let blockedDist = fullDist;
+      for (let i = 0; i < hits.length; i++) {
+        const obj = hits[i].object;
+        if (!obj.visible || obj.userData?.skipCameraCollision || obj.userData?.skipAO) continue;
+        // Pull camera inward by 0.6m sphere margin so near plane never clips into cliff/building
+        blockedDist = Math.max(2.1, hits[i].distance - 0.6);
+        break;
+      }
+
+      const pullAlpha =
+        blockedDist < this.smoothedCamClearDist
+          ? 1 - Math.exp(-safeDt * 18.0)
+          : 1 - Math.exp(-safeDt * 4.5);
+      this.smoothedCamClearDist = THREE.MathUtils.lerp(
+        this.smoothedCamClearDist,
+        blockedDist,
+        pullAlpha
+      );
+      if (this.smoothedCamClearDist < fullDist - 0.05) {
+        desiredPos
+          .copy(this.camRayOrigin)
+          .addScaledVector(this.camRayDir, this.smoothedCamClearDist);
+      }
+    } else {
+      this.smoothedCamClearDist = fullDist;
+    }
+
+    // 3. Terrain height-clearance sweep (camera + 3 samples along ray) so camera NEVER dips underground
+    let minAllowedY = Math.max(targetPos.y + 0.85, 1.05);
+    if (this.terrainHeightProvider) {
+      const camGround = this.terrainHeightProvider(desiredPos.x, desiredPos.z);
+      if (Number.isFinite(camGround)) {
+        minAllowedY = Math.max(minAllowedY, camGround + 1.25);
+      }
+      // Sample midpoints between player & camera to clear hills/lips smoothly
+      for (let s = 1; s <= 3; s++) {
+        const frac = s * 0.25;
+        const sx = THREE.MathUtils.lerp(targetPos.x, desiredPos.x, frac);
+        const sz = THREE.MathUtils.lerp(targetPos.z, desiredPos.z, frac);
+        const h = this.terrainHeightProvider(sx, sz);
+        if (Number.isFinite(h)) {
+          const rayYAtFrac = THREE.MathUtils.lerp(targetPos.y + 1.35, desiredPos.y, frac);
+          if (rayYAtFrac < h + 0.95) {
+            minAllowedY = Math.max(minAllowedY, h + 1.15);
+          }
+        }
+      }
+    }
+    if (desiredPos.y < minAllowedY) {
+      desiredPos.y = minAllowedY;
+    }
   }
 
   public setExploreCameraFollow(
@@ -1924,7 +2419,21 @@ export class SceneManager {
     const portraitFactor = this.getPortraitFactor();
     const clampedSpeed = THREE.MathUtils.clamp(speedRatio, 0, 1.3);
 
-    const fwd = this.tempVecA.set(Math.sin(headingRad), 0, Math.cos(headingRad));
+    // Gentle auto-recentering of manual right-stick orbit after 2.0s idle
+    if (!dialogueTargetPos) {
+      this.orbitIdleTimer += safeDt;
+      if (this.orbitIdleTimer >= 2.0 && (Math.abs(this.orbitYawOffset) > 0.001 || Math.abs(this.orbitPitchOffset) > 0.001)) {
+        const recenterRate = 1.8 + clampedSpeed * 1.4;
+        const decay = Math.exp(-safeDt * recenterRate);
+        this.orbitYawOffset *= decay;
+        this.orbitPitchOffset *= decay;
+        if (Math.abs(this.orbitYawOffset) < 0.002) this.orbitYawOffset = 0;
+        if (Math.abs(this.orbitPitchOffset) < 0.002) this.orbitPitchOffset = 0;
+      }
+    }
+
+    const effectiveHeading = headingRad + (dialogueTargetPos ? 0 : this.orbitYawOffset);
+    const fwd = this.tempVecA.set(Math.sin(effectiveHeading), 0, Math.cos(effectiveHeading));
     if (fwd.lengthSq() < 0.0001) {
       fwd.set(0, 0, -1);
     } else {
@@ -1961,67 +2470,46 @@ export class SceneManager {
     } else {
       const baseDist = onFoot ? 7.5 : 10.5 + clampedSpeed * 1.4;
       const baseHeight = onFoot ? 3.6 : 4.8 + clampedSpeed * 0.35;
-      const followDist = baseDist + portraitFactor * (onFoot ? 2.6 : 3.6);
-      const followHeight = baseHeight + portraitFactor * 1.15;
+      const followDist = (baseDist + portraitFactor * (onFoot ? 2.6 : 3.6)) * Math.cos(this.orbitPitchOffset * 0.55);
+      const followHeight =
+        baseHeight + portraitFactor * 1.15 + Math.sin(this.orbitPitchOffset) * (baseDist * 0.65);
 
       this.desiredCamPos
         .copy(targetPos)
         .addScaledVector(fwd, -followDist);
-      this.desiredCamPos.y = Math.max(targetPos.y + 1.5, this.desiredCamPos.y + followHeight);
+      this.desiredCamPos.y = Math.max(targetPos.y + 1.35, this.desiredCamPos.y + followHeight);
+
+      // Terrain & obstacle collision clearance so camera never clips underground or into cliffs
+      this.resolveExploreCameraCollision(targetPos, this.desiredCamPos, safeDt);
 
       const lookAhead = onFoot ? 2.6 : 4.8 + clampedSpeed * 2.0;
+      const lookWeight = Math.abs(this.orbitYawOffset) > 0.08 ? 0.35 : 1.0;
       this.desiredLookAt
         .copy(targetPos)
-        .addScaledVector(fwd, lookAhead);
+        .addScaledVector(fwd, lookAhead * lookWeight);
       this.desiredLookAt.y += onFoot ? 1.55 : 1.5;
 
       const baseFov = 58 + portraitFactor * 14;
-      targetFov = baseFov + (onFoot ? 0 : Math.min(1, clampedSpeed) * 6.5);
+      const speedFovBoost = this.calmCamera ? 1.5 : 6.5;
+      targetFov = baseFov + (onFoot ? 0 : Math.min(1, clampedSpeed) * speedFovBoost);
     }
 
     const posAlpha = 1 - Math.exp(-safeDt * 8.5);
     const lookAlpha = 1 - Math.exp(-safeDt * 11.0);
 
     if (!this.cameraInitialized) {
-      this.camera.position.copy(this.desiredCamPos);
+      this.followCamPos.copy(this.desiredCamPos);
       this.currentLookAt.copy(this.desiredLookAt);
       this.currentCamUp.copy(this.worldUp);
       this.cameraInitialized = true;
     } else {
-      this.camera.position.lerp(this.desiredCamPos, posAlpha);
+      this.followCamPos.lerp(this.desiredCamPos, posAlpha);
       this.currentLookAt.lerp(this.desiredLookAt, lookAlpha);
       this.currentCamUp.copy(this.worldUp);
     }
 
-    if (this.shakeDuration > 0 && this.shakeElapsed < this.shakeDuration && this.shakeIntensity > 0.001) {
-      this.shakeElapsed += Math.min(safeDt, 0.05);
-      const t = Math.min(1, this.shakeElapsed / this.shakeDuration);
-      const decay = (1 - t) * (1 - t);
-      const amp = this.shakeIntensity * decay;
-      const phase = this.shakeElapsed * 44;
-
-      const right = this.tempVecB.set(-fwd.z, 0, fwd.x);
-      if (right.lengthSq() > 0.0001) {
-        right.normalize();
-      } else {
-        right.set(1, 0, 0);
-      }
-
-      const offsetX = Math.sin(phase) * amp * 0.75;
-      const offsetY = Math.cos(phase * 1.37) * amp * 0.55;
-      this.camera.position.addScaledVector(right, offsetX);
-      this.camera.position.y += offsetY;
-      this.currentLookAt.addScaledVector(right, offsetX * 0.35);
-      this.currentLookAt.y += offsetY * 0.3;
-
-      if (t >= 1) {
-        this.shakeIntensity = 0;
-        this.shakeDuration = 0;
-      }
-    }
-
-    this.camera.up.copy(this.currentCamUp);
-    this.camera.lookAt(this.currentLookAt);
+    // Apply shake strictly AFTER smoothing (zero follow contamination!)
+    this.applyPostFollowShake(safeDt, fwd, 0.88);
 
     const fovAlpha = 1 - Math.exp(-safeDt * 7.0);
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
@@ -2091,14 +2579,15 @@ export class SceneManager {
     const safeDt = Math.min(Math.max(dt, 0.001), 0.1);
     const blend = !this.cameraInitialized ? 1 : 1 - Math.exp(-safeDt * 14);
     if (!this.cameraInitialized) {
-      this.camera.position.copy(this.desiredCamPos);
+      this.followCamPos.copy(this.desiredCamPos);
       this.currentLookAt.copy(this.desiredLookAt);
       this.cameraInitialized = true;
     } else {
-      this.camera.position.lerp(this.desiredCamPos, blend);
+      this.followCamPos.lerp(this.desiredCamPos, blend);
       this.currentLookAt.lerp(this.desiredLookAt, blend);
     }
 
+    this.camera.position.copy(this.followCamPos);
     this.camera.up.set(0, 1, 0);
     this.currentCamUp.set(0, 1, 0);
     this.camera.lookAt(this.currentLookAt);
@@ -2131,7 +2620,8 @@ export class SceneManager {
     const z = center.z + Math.cos(angle) * effectiveRadius;
     const y = center.y + effectiveHeight;
 
-    this.camera.position.set(x, y, z);
+    this.followCamPos.set(x, y, z);
+    this.camera.position.copy(this.followCamPos);
     this.tempVecB.set(center.x, center.y + lookAtY, center.z);
     this.currentLookAt.copy(this.tempVecB);
     this.camera.up.set(0, 1, 0);
@@ -2173,16 +2663,17 @@ export class SceneManager {
     const lookAlpha = 1 - Math.exp(-safeDt * 5.5);
 
     if (!this.cameraInitialized) {
-      this.camera.position.copy(this.desiredCamPos);
+      this.followCamPos.copy(this.desiredCamPos);
       this.currentLookAt.copy(this.desiredLookAt);
       this.currentCamUp.copy(this.worldUp);
       this.cameraInitialized = true;
     } else {
-      this.camera.position.lerp(this.desiredCamPos, posAlpha);
+      this.followCamPos.lerp(this.desiredCamPos, posAlpha);
       this.currentLookAt.lerp(this.desiredLookAt, lookAlpha);
       this.currentCamUp.copy(this.worldUp);
     }
 
+    this.camera.position.copy(this.followCamPos);
     this.camera.up.copy(this.currentCamUp);
     this.camera.lookAt(this.currentLookAt);
 
@@ -2257,15 +2748,16 @@ export class SceneManager {
     const safeDt = Math.min(Math.max(dt, 0.001), 0.1);
     const posAlpha = 1 - Math.exp(-safeDt * 12);
     const lookAlpha = 1 - Math.exp(-safeDt * 14);
-    this.camera.position.lerp(this.desiredCamPos, posAlpha);
+    this.followCamPos.lerp(this.desiredCamPos, posAlpha);
     this.currentLookAt.lerp(this.desiredLookAt, lookAlpha);
+    this.camera.position.copy(this.followCamPos);
     this.camera.up.set(0, 1, 0);
     this.currentCamUp.set(0, 1, 0);
     this.camera.lookAt(this.currentLookAt);
 
-    // Telephoto cinema FOV zoom-in during peak transformation
+    // Telephoto cinema FOV zoom-in during peak transformation (dampened in Calm Camera)
     const baseFov = 58 + portraitFactor * 14;
-    const heroFov = 46 + portraitFactor * 10;
+    const heroFov = (this.calmCamera ? 53 : 46) + portraitFactor * 10;
     const targetFov = THREE.MathUtils.lerp(baseFov, heroFov, dramaWeight);
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, posAlpha);
@@ -2274,7 +2766,7 @@ export class SceneManager {
   }
 
   public render(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.contextLost) return;
     if (this.ultraPipeline) {
       this.ultraPipeline.render();
     } else if (this.composer) {
@@ -2309,6 +2801,17 @@ export class SceneManager {
     if (this.disposed) return;
     this.disposed = true;
     SceneManager.activeInstances.delete(this);
+
+    const canvas = this.renderer.domElement;
+    canvas.removeEventListener('webglcontextlost', this.handleContextLost, false);
+    canvas.removeEventListener('webglcontextrestored', this.handleContextRestored, false);
+    this.contextLostListeners.clear();
+    this.contextRestoredListeners.clear();
+    this.reducedMotionMedia?.removeEventListener?.('change', this.handleReducedMotionChange);
+    this.reducedMotionMedia = null;
+    this.terrainHeightProvider = null;
+    this.cameraCollisionResolver = null;
+    this.cameraObstacleGroup = null;
 
     if (this.ultraPipeline) {
       this.ultraPipeline.dispose();

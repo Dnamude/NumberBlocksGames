@@ -1,9 +1,19 @@
 class_name AudioDirector
 extends Node
 
-## Manages voice clip playback (manifest.json + MP3s), procedural multi-harmonic
-## kart engine + lateral-slip tire screech, synthesized joyful marimba/chime SFX,
-## and upbeat procedural music with smooth drama ducking.
+## Manages AudioServer bus hierarchy (Master + Limiter, Music, SFX, Engine, Ambience,
+## Voice, UI) with real bus-level voice ducking, all 66 voice clip IDs (manifest.json + MP3s),
+## procedural multi-harmonic player & 4-nearest rival 3D kart engines + lateral-slip tire
+## screech, synthesized joyful marimba/chime SFX, and synchronized music stems.
+
+const BUS_MASTER := &"Master"
+const BUS_MUSIC := &"Music"
+const BUS_SFX := &"SFX"
+const BUS_ENGINE := &"Engine"
+const BUS_AMBIENCE := &"Ambience"
+const BUS_VOICE := &"Voice"
+const BUS_UI := &"UI"
+const RIVAL_ENGINE_SLOTS: int = 4
 
 const CHARACTER_VOICE_PROFILES: Dictionary = {
 	0: {"gender": "female", "slot": 0, "pitch": 1.24, "rate": 1.00}, # Announcer / Major Three
@@ -85,11 +95,24 @@ var _stem_target_voice_duck: float = 1.0
 
 var _sfx_players: Array[AudioStreamPlayer] = []
 var _sfx_pool_idx: int = 0
+var _ui_player: AudioStreamPlayer = null
+var _ambience_player: AudioStreamPlayer = null
 var _sfx_cache: Dictionary = {}
 var _whoosh_pool: Array[AudioStreamPlayer3D] = []
 var _whoosh_idx: int = 0
 var _whoosh_wav: AudioStreamWAV = null
+var _rival_engine_pool: Array[AudioStreamPlayer3D] = []
 var _audio_world_parent: Node3D = null
+
+# Bus indices & smooth bus-level voice ducking state
+var _bus_music_idx: int = -1
+var _bus_sfx_idx: int = -1
+var _bus_engine_idx: int = -1
+var _bus_ambience_idx: int = -1
+var _bus_voice_idx: int = -1
+var _bus_ui_idx: int = -1
+var _bus_duck_env: float = 0.0
+var _drama_duck_active: bool = false
 
 var _eng_speed: float = 0.0
 var _eng_boost: bool = false
@@ -100,6 +123,7 @@ var _eng_active: bool = false
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	_configure_audio_buses()
 	_setup_players()
 	_load_voice_manifest()
 	_init_tts_voices()
@@ -107,6 +131,41 @@ func _ready() -> void:
 	_prebake_engine()
 	_prebake_music()
 	set_music_mode("menu")
+
+
+func _configure_audio_buses() -> void:
+	# Ensure Master bus has a clean safety limiter (-1 dB ceiling) so layered kart/FX peaks never clip
+	var master_idx: int = AudioServer.get_bus_index(BUS_MASTER)
+	if master_idx >= 0:
+		var has_limiter: bool = false
+		for i in range(AudioServer.get_bus_effect_count(master_idx)):
+			if AudioServer.get_bus_effect(master_idx, i) is AudioEffectLimiter:
+				has_limiter = true
+				break
+		if not has_limiter:
+			var limiter := AudioEffectLimiter.new()
+			limiter.ceiling_db = -1.0
+			limiter.threshold_db = -2.0
+			limiter.soft_clip_db = 2.0
+			AudioServer.add_bus_effect(master_idx, limiter)
+
+	_bus_music_idx = _ensure_bus(BUS_MUSIC, BUS_MASTER)
+	_bus_sfx_idx = _ensure_bus(BUS_SFX, BUS_MASTER)
+	_bus_engine_idx = _ensure_bus(BUS_ENGINE, BUS_MASTER)
+	_bus_ambience_idx = _ensure_bus(BUS_AMBIENCE, BUS_MASTER)
+	_bus_voice_idx = _ensure_bus(BUS_VOICE, BUS_MASTER)
+	_bus_ui_idx = _ensure_bus(BUS_UI, BUS_MASTER)
+
+
+func _ensure_bus(bus_name: StringName, send_to: StringName) -> int:
+	var idx: int = AudioServer.get_bus_index(bus_name)
+	if idx == -1:
+		AudioServer.add_bus()
+		idx = AudioServer.bus_count - 1
+		AudioServer.set_bus_name(idx, bus_name)
+		AudioServer.set_bus_send(idx, send_to)
+		AudioServer.set_bus_volume_db(idx, 0.0)
+	return idx
 
 
 func _exit_tree() -> void:
@@ -117,7 +176,7 @@ func shutdown() -> void:
 	set_process(false)
 	if not _tts_en_any.is_empty() and DisplayServer.has_method("tts_stop"):
 		DisplayServer.tts_stop()
-	for player in [_voice_player, _engine_player, _engine_hi_player, _screech_player, _music_player]:
+	for player in [_voice_player, _engine_player, _engine_hi_player, _screech_player, _music_player, _ui_player, _ambience_player]:
 		if is_instance_valid(player):
 			player.stop()
 			player.stream = null
@@ -131,6 +190,16 @@ func shutdown() -> void:
 			wp.stream = null
 			wp.queue_free()
 	_whoosh_pool.clear()
+	for rp in _rival_engine_pool:
+		if is_instance_valid(rp):
+			rp.stop()
+			rp.stream = null
+			rp.queue_free()
+	_rival_engine_pool.clear()
+	# Restore bus volumes cleanly on exit
+	for b_idx in [_bus_music_idx, _bus_sfx_idx, _bus_engine_idx, _bus_ambience_idx]:
+		if b_idx >= 0 and b_idx < AudioServer.bus_count:
+			AudioServer.set_bus_volume_db(b_idx, 0.0)
 	if _race_sync_stream != null:
 		for i in range(_race_sync_stream.stream_count):
 			_race_sync_stream.set_sync_stream(i, null)
@@ -148,18 +217,23 @@ func shutdown() -> void:
 
 
 func attach_3d_audio_parent(world_root: Node3D) -> void:
-	if _audio_world_parent == world_root and not _whoosh_pool.is_empty():
+	if _audio_world_parent == world_root and not _whoosh_pool.is_empty() and not _rival_engine_pool.is_empty():
 		return
 	for wp in _whoosh_pool:
 		if is_instance_valid(wp):
 			wp.queue_free()
 	_whoosh_pool.clear()
+	for rp in _rival_engine_pool:
+		if is_instance_valid(rp):
+			rp.queue_free()
+	_rival_engine_pool.clear()
 	_audio_world_parent = world_root
 	if not is_instance_valid(world_root):
 		return
 	for i in range(4):
 		var p3d := AudioStreamPlayer3D.new()
 		p3d.name = "PassbyWhoosh3D_%d" % i
+		p3d.bus = BUS_SFX
 		p3d.doppler_tracking = AudioStreamPlayer3D.DOPPLER_TRACKING_PHYSICS_STEP
 		p3d.unit_size = 7.0
 		p3d.max_distance = 52.0
@@ -167,54 +241,98 @@ func attach_3d_audio_parent(world_root: Node3D) -> void:
 		world_root.add_child(p3d)
 		_whoosh_pool.append(p3d)
 
+	for i in range(RIVAL_ENGINE_SLOTS):
+		var rp3d := AudioStreamPlayer3D.new()
+		rp3d.name = "RivalEngine3D_%d" % i
+		rp3d.bus = BUS_ENGINE
+		rp3d.doppler_tracking = AudioStreamPlayer3D.DOPPLER_TRACKING_PHYSICS_STEP
+		rp3d.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
+		rp3d.unit_size = 6.5
+		rp3d.max_distance = 46.0
+		rp3d.volume_db = -14.0
+		if _engine_wav != null:
+			rp3d.stream = _engine_wav
+		world_root.add_child(rp3d)
+		_rival_engine_pool.append(rp3d)
 
+
+## Complete 66-clip voice roster synced 1:1 with scripts/generate-voices.mjs
 const FALLBACK_VOICE_KEYS: Array[String] = [
+	# Numbers 1..20 (20)
 	"num_1", "num_2", "num_3", "num_4", "num_5",
 	"num_6", "num_7", "num_8", "num_9", "num_10",
-	"op_plus", "op_minus", "op_equals",
+	"num_11", "num_12", "num_13", "num_14", "num_15",
+	"num_16", "num_17", "num_18", "num_19", "num_20",
+	# Operators (5)
+	"op_plus", "op_minus", "op_times", "op_divided_by", "op_equals",
+	# Character catchphrases 1..20 (20)
 	"char_1_catchphrase", "char_2_catchphrase", "char_3_catchphrase", "char_4_catchphrase", "char_5_catchphrase",
 	"char_6_catchphrase", "char_7_catchphrase", "char_8_catchphrase", "char_9_catchphrase", "char_10_catchphrase",
+	"char_11_catchphrase", "char_12_catchphrase", "char_13_catchphrase", "char_14_catchphrase", "char_15_catchphrase",
+	"char_16_catchphrase", "char_17_catchphrase", "char_18_catchphrase", "char_19_catchphrase", "char_20_catchphrase",
+	# Hero Episode Equations (7)
 	"eq_10_minus_1_9", "eq_8_minus_2_6", "eq_7_minus_3_4", "eq_9_minus_3_6",
 	"eq_6_minus_3_3", "eq_3_plus_3_6", "eq_9_minus_1_8",
+	# Commentary, Countdown, Celebrations & Rebuild Arches (14)
 	"countdown_ready", "countdown_go", "double_dipper_warn", "three_arguing",
 	"sneeze_nine", "mud_splash", "super_jump", "cheer_hooray",
 	"one_wins_trophy", "finish_celebrate", "pitstop_try_again",
+	"rebuild_arch_prompt", "rebuild_perfect_dodge", "rebuild_restored",
 ]
 
 
 func _setup_players() -> void:
 	_voice_player = AudioStreamPlayer.new()
 	_voice_player.name = "VoicePlayer"
-	_voice_player.volume_db = 2.5
+	_voice_player.bus = BUS_VOICE
+	_voice_player.volume_db = 2.0
 	add_child(_voice_player)
 	_voice_player.finished.connect(_on_voice_finished)
 
-	# Dual-layer seamless looping kart engine + bandpass tire screech
+	# Dual-layer seamless looping kart engine + tire screech
 	_engine_player = AudioStreamPlayer.new()
 	_engine_player.name = "EnginePlayer"
+	_engine_player.bus = BUS_ENGINE
 	_engine_player.volume_db = -18.0
 	add_child(_engine_player)
 
 	_engine_hi_player = AudioStreamPlayer.new()
 	_engine_hi_player.name = "EngineHiPlayer"
+	_engine_hi_player.bus = BUS_ENGINE
 	_engine_hi_player.volume_db = -28.0
 	add_child(_engine_hi_player)
 
 	_screech_player = AudioStreamPlayer.new()
 	_screech_player.name = "TireScreechPlayer"
+	_screech_player.bus = BUS_SFX
 	_screech_player.volume_db = -40.0
 	add_child(_screech_player)
 
-	# Pre-baked seamless looping music player (0.0% per-frame GDScript CPU!)
+	# Pre-baked seamless looping music player
 	_music_player = AudioStreamPlayer.new()
 	_music_player.name = "MusicPlayer"
+	_music_player.bus = BUS_MUSIC
 	_music_player.volume_db = -6.0
 	add_child(_music_player)
+
+	# Dedicated UI & Ambience players on their respective buses
+	_ui_player = AudioStreamPlayer.new()
+	_ui_player.name = "UiPlayer"
+	_ui_player.bus = BUS_UI
+	_ui_player.volume_db = -2.0
+	add_child(_ui_player)
+
+	_ambience_player = AudioStreamPlayer.new()
+	_ambience_player.name = "AmbiencePlayer"
+	_ambience_player.bus = BUS_AMBIENCE
+	_ambience_player.volume_db = -14.0
+	add_child(_ambience_player)
 
 	# SFX polyphonic pool
 	for i in range(6):
 		var sp := AudioStreamPlayer.new()
 		sp.name = "SfxPlayer_%d" % i
+		sp.bus = BUS_SFX
 		sp.volume_db = -1.0
 		add_child(sp)
 		_sfx_players.append(sp)
@@ -238,19 +356,33 @@ func _load_voice_manifest() -> void:
 							if stream != null:
 								_voice_clips[str(key)] = stream
 
-	# Direct MP3 fallback guarantees all 41 voice lines load even if JSON is omitted
+	# Direct MP3/WAV fallback gracefully loads all available clips out of the 66-clip roster
 	for k in FALLBACK_VOICE_KEYS:
 		if _voice_clips.has(k):
 			continue
-		var fb_path: String = "res://assets/voices/%s.mp3" % k
-		if ResourceLoader.exists(fb_path):
-			var fb_stream := load(fb_path) as AudioStream
-			if fb_stream != null:
-				_voice_clips[k] = fb_stream
+		for ext in ["mp3", "wav"]:
+			var fb_path: String = "res://assets/voices/%s.%s" % [k, ext]
+			if ResourceLoader.exists(fb_path):
+				var fb_stream := load(fb_path) as AudioStream
+				if fb_stream != null:
+					_voice_clips[k] = fb_stream
+					break
 
 
 func get_loaded_voice_count() -> int:
 	return _voice_clips.size()
+
+
+func get_expected_voice_count() -> int:
+	return FALLBACK_VOICE_KEYS.size()
+
+
+func get_missing_voice_keys() -> Array[String]:
+	var missing: Array[String] = []
+	for k in FALLBACK_VOICE_KEYS:
+		if not _voice_clips.has(k):
+			missing.append(k)
+	return missing
 
 
 func play_test_sound() -> void:
@@ -264,11 +396,19 @@ func play_test_sound() -> void:
 
 
 func _process(dt: float) -> void:
-	var alpha: float = 1.0 - exp(-9.0 * maxf(0.001, dt))
+	var safe_dt: float = clampf(dt, 0.001, 0.05)
+	var alpha: float = 1.0 - exp(-9.0 * safe_dt)
 	_music_duck = lerpf(_music_duck, _music_target_duck, alpha)
 	_stem_boost = lerpf(_stem_boost, _stem_target_boost, alpha)
 	_stem_final = lerpf(_stem_final, _stem_target_final, alpha)
 	_stem_voice_duck = lerpf(_stem_voice_duck, _stem_target_voice_duck, alpha)
+
+	# Real bus-level voice ducking: fast attack (18/s), smooth release (4.5/s)
+	var voice_active: bool = is_voice_playing() or _drama_duck_active
+	var duck_target: float = 1.0 if voice_active else 0.0
+	var duck_speed: float = 18.0 if duck_target > _bus_duck_env else 4.5
+	_bus_duck_env = lerpf(_bus_duck_env, duck_target, 1.0 - exp(-duck_speed * safe_dt))
+	_apply_bus_ducking()
 
 	if is_instance_valid(_music_player):
 		var music_ok: bool = _is_music_enabled() and _music_mode != "silent"
@@ -288,12 +428,108 @@ func _process(dt: float) -> void:
 	_fill_engine_audio()
 
 
+func _apply_bus_ducking() -> void:
+	var env: float = clampf(_bus_duck_env, 0.0, 1.0)
+	if _bus_music_idx >= 0 and _bus_music_idx < AudioServer.bus_count:
+		AudioServer.set_bus_volume_db(_bus_music_idx, -10.0 * env)
+	if _bus_engine_idx >= 0 and _bus_engine_idx < AudioServer.bus_count:
+		AudioServer.set_bus_volume_db(_bus_engine_idx, -8.0 * env)
+	if _bus_sfx_idx >= 0 and _bus_sfx_idx < AudioServer.bus_count:
+		AudioServer.set_bus_volume_db(_bus_sfx_idx, -4.0 * env)
+	if _bus_ambience_idx >= 0 and _bus_ambience_idx < AudioServer.bus_count:
+		AudioServer.set_bus_volume_db(_bus_ambience_idx, -6.0 * env)
+
+
 func set_drama_duck(ducked: bool) -> void:
-	_music_target_duck = 0.22 if ducked else 1.0
+	_drama_duck_active = ducked
+	_music_target_duck = 0.28 if ducked else 1.0
 
 
 func is_voice_playing() -> bool:
-	return is_instance_valid(_voice_player) and _voice_player.playing
+	if is_instance_valid(_voice_player) and _voice_player.playing:
+		return true
+	if DisplayServer.has_method("tts_is_speaking") and DisplayServer.tts_is_speaking():
+		return true
+	return false
+
+
+## Updates the 4 pooled 3D engine AudioStreamPlayer3D voices for the nearest rival karts.
+## Accepts an Array of JoltVehicleController/Node3D instances or Dictionaries ({position, speed, boost, racer_id}).
+func update_rival_engines(rivals_array: Array, listener_pos: Vector3 = Vector3.ZERO) -> void:
+	if _rival_engine_pool.is_empty():
+		return
+	if not _is_sfx_enabled() or not _eng_active or _engine_wav == null or rivals_array.is_empty():
+		for rp in _rival_engine_pool:
+			if is_instance_valid(rp) and rp.playing:
+				rp.stop()
+		return
+
+	var ref_pos: Vector3 = listener_pos
+	if ref_pos == Vector3.ZERO and is_inside_tree():
+		var vp: Viewport = get_viewport()
+		if vp != null:
+			var cam: Camera3D = vp.get_camera_3d()
+			if is_instance_valid(cam):
+				ref_pos = cam.global_position
+
+	var max_dist_sq: float = 46.0 * 46.0
+	var candidates: Array[Dictionary] = []
+	for item in rivals_array:
+		var pos: Vector3 = Vector3.ZERO
+		var spd: float = 12.0
+		var boosting: bool = false
+		var rid: int = 4
+		if item is Node3D:
+			var n3d := item as Node3D
+			if not is_instance_valid(n3d):
+				continue
+			pos = n3d.global_position
+			if "current_speed_mps" in n3d:
+				spd = float(n3d.get("current_speed_mps"))
+			if "boost_timer" in n3d:
+				boosting = float(n3d.get("boost_timer")) > 0.0
+			if "racer_id" in n3d:
+				rid = int(n3d.get("racer_id"))
+		elif item is Dictionary:
+			var d := item as Dictionary
+			pos = d.get("position", Vector3.ZERO) as Vector3
+			spd = float(d.get("speed", 12.0))
+			boosting = bool(d.get("boost", false))
+			rid = int(d.get("racer_id", 4))
+		else:
+			continue
+
+		var d_sq: float = pos.distance_squared_to(ref_pos)
+		if d_sq <= max_dist_sq:
+			candidates.append({"dist_sq": d_sq, "pos": pos, "speed": spd, "boost": boosting, "id": rid})
+
+	candidates.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return float(a["dist_sq"]) < float(b["dist_sq"])
+	)
+
+	var active_count: int = mini(RIVAL_ENGINE_SLOTS, candidates.size())
+	for slot in range(RIVAL_ENGINE_SLOTS):
+		var rp: AudioStreamPlayer3D = _rival_engine_pool[slot]
+		if not is_instance_valid(rp):
+			continue
+		if slot >= active_count:
+			if rp.playing:
+				rp.stop()
+			continue
+		var c: Dictionary = candidates[slot]
+		rp.global_position = c["pos"] as Vector3
+		var spd: float = maxf(0.0, float(c["speed"]))
+		var rid: int = int(c["id"])
+		var harmonic_offset: float = 0.90 + float(rid % 7) * 0.035
+		var target_freq: float = (46.0 + spd * 2.85) * harmonic_offset
+		if bool(c["boost"]):
+			target_freq *= 1.25
+		rp.pitch_scale = clampf(target_freq / 80.0, 0.52, 2.35)
+		var amp: float = clampf(0.11 + (spd / 35.0) * 0.14, 0.06, 0.26)
+		rp.volume_db = linear_to_db(amp)
+		if not rp.playing:
+			rp.stream = _engine_wav
+			rp.play()
 
 
 func set_race_intensity(boost_active: bool, final_stretch: bool, voice_speaking: bool) -> void:
@@ -715,24 +951,46 @@ func play_character_celebration(speaker_id: int) -> void:
 func play_equation_voice(left: int, op: String, right: int, result: int) -> void:
 	if not _is_voice_enabled():
 		return
-	var op_word := "plus" if op == "+" else ("minus" if op == "-" else ("times" if op in ["*", "×"] else op))
+	var norm_op: String = op
+	if norm_op == "−":
+		norm_op = "-"
+	elif norm_op == "*":
+		norm_op = "×"
+	elif norm_op == "/":
+		norm_op = "÷"
+
+	var op_word: String = "plus"
+	var op_key: String = "op_plus"
+	match norm_op:
+		"-":
+			op_word = "minus"
+			op_key = "op_minus"
+		"×":
+			op_word = "times"
+			op_key = "op_times"
+		"÷":
+			op_word = "divided_by"
+			op_key = "op_divided_by"
+		_:
+			op_word = "plus"
+			op_key = "op_plus"
+
 	var eq_key := "eq_%d_%s_%d_%d" % [left, op_word, right, result]
 	if _voice_clips.has(eq_key):
 		play_voice(eq_key, true)
 		return
+
+	# Never drop the operator silently: if op_times / op_divided_by clip is missing on disk,
+	# fall back to clean normalized TTS so children always hear the true spoken equation!
+	if not _voice_clips.has(op_key) or not _voice_clips.has("op_equals"):
+		speak_character_prompt(0, "%d %s %d = %d!" % [left, norm_op, right, result])
+		return
+
 	var seq: Array[String] = []
 	_append_number_voice_keys(seq, left)
-	if op == "+" and _voice_clips.has("op_plus"):
-		seq.append("op_plus")
-	elif op == "-" and _voice_clips.has("op_minus"):
-		seq.append("op_minus")
-	elif op in ["*", "×"] and _voice_clips.has("op_times"):
-		seq.append("op_times")
-	elif op in ["/", "÷"] and _voice_clips.has("op_divided_by"):
-		seq.append("op_divided_by")
+	seq.append(op_key)
 	_append_number_voice_keys(seq, right)
-	if _voice_clips.has("op_equals"):
-		seq.append("op_equals")
+	seq.append("op_equals")
 	_append_number_voice_keys(seq, result)
 	if not seq.is_empty():
 		play_voice_sequence(seq, true)
@@ -756,6 +1014,11 @@ func play_sfx(kind: String) -> void:
 	if not _is_sfx_enabled():
 		return
 	if not _sfx_cache.has(kind):
+		return
+	if kind == "click" and is_instance_valid(_ui_player):
+		_ui_player.stream = _sfx_cache[kind] as AudioStreamWAV
+		_ui_player.pitch_scale = randf_range(0.97, 1.04)
+		_ui_player.play()
 		return
 	if _sfx_players.is_empty():
 		return
@@ -845,6 +1108,9 @@ func _fill_engine_audio() -> void:
 		for pl in [_engine_player, _engine_hi_player, _screech_player]:
 			if is_instance_valid(pl) and pl.playing:
 				pl.stop()
+		for rp in _rival_engine_pool:
+			if is_instance_valid(rp) and rp.playing:
+				rp.stop()
 		return
 	if _engine_wav == null:
 		return
@@ -1057,21 +1323,27 @@ func _make_sweep_wav(f0: float, f1: float, dur: float, amp: float) -> AudioStrea
 
 
 func _is_music_enabled() -> bool:
-	var gd = get_node_or_null("/root/GameData")
+	var gd: Node = get_node_or_null("/root/GameData")
 	if gd != null:
-		return bool(gd.settings.get("music_enabled", true))
+		var s_v: Variant = gd.get("settings")
+		if s_v is Dictionary:
+			return bool((s_v as Dictionary).get("music_enabled", true))
 	return true
 
 
 func _is_sfx_enabled() -> bool:
-	var gd = get_node_or_null("/root/GameData")
+	var gd: Node = get_node_or_null("/root/GameData")
 	if gd != null:
-		return bool(gd.settings.get("sfx_enabled", true))
+		var s_v: Variant = gd.get("settings")
+		if s_v is Dictionary:
+			return bool((s_v as Dictionary).get("sfx_enabled", true))
 	return true
 
 
 func _is_voice_enabled() -> bool:
-	var gd = get_node_or_null("/root/GameData")
+	var gd: Node = get_node_or_null("/root/GameData")
 	if gd != null:
-		return bool(gd.settings.get("voice_enabled", true))
+		var s_v: Variant = gd.get("settings")
+		if s_v is Dictionary:
+			return bool((s_v as Dictionary).get("voice_enabled", true))
 	return true

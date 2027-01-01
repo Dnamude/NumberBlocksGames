@@ -3,6 +3,7 @@ import { getEducationLevelLabel } from '../data/exploreCurriculum';
 import {
   MATH_SKILL_META,
   MATH_SKILL_ORDER,
+  MAX_CHILD_PROFILES,
   mathProgressStore,
 } from '../data/mathProgressStore';
 import {
@@ -11,9 +12,11 @@ import {
   NUMBERBLOCK_SPECS,
   NUMBER_WORDS,
   RACER_ABILITIES,
+  detectPrefersReducedMotion,
 } from '../data/numberblocks';
 import { STICKER_CATALOG, STICKER_MAP, StickerStore } from '../data/stickers';
 import { FAMILY_VOICE_SLOTS, FamilyVoiceSlot } from '../data/voiceManifest';
+import type { InputRouter } from '../engine/InputRouter';
 import { GamepadStatusInfo } from '../input/GamepadController';
 import {
   DESKTOP_RELEASES_URL,
@@ -21,8 +24,10 @@ import {
   IS_ELECTRON_APP,
 } from '../platform/capabilities';
 import {
+  AgeBand,
   AtmosphereTheme,
   CarSpeedSetting,
+  ChildProfile,
   CountArchBehavior,
   CourseLayoutSetting,
   DesktopQualityTier,
@@ -60,6 +65,14 @@ export interface UIHandlers {
   onTapCountComplete?: (total: number) => void;
   onPodiumTapNumber: (id: NumberblockId) => void;
   onSettingsChange: (settings: ParentSettings) => void;
+  onSettingsOpenChange?: (open: boolean) => void;
+  onRacePauseResume?: () => void;
+  onRacePauseRestart?: () => void;
+  onRacePauseExitToMenu?: () => void;
+  onDriftChange?: (active: boolean) => void;
+  onResetMasteryProgress?: () => void;
+  onChildProfileChange?: (profile: ChildProfile) => void;
+  onExplorePauseChange?: (paused: boolean) => void;
   onFamilyVoiceChanged?: () => void;
   onTestSound?: () => void;
   onUnlockAudio?: () => void;
@@ -86,6 +99,183 @@ export interface UIHandlers {
   onExploreTeleport?: (targetId: string) => void;
   onResetIslandProgress?: () => void;
   onGetProgressSummary?: () => MathProgressSummary;
+}
+
+export type NoticeTone = 'info' | 'success' | 'warn' | 'error';
+
+/**
+ * Unified keyboard/gamepad focus manager for Settings drawer, Race Pause card,
+ * Sticker modal, and Title/Garage buttons.
+ */
+class FocusManager {
+  private currentEl: HTMLElement | null = null;
+
+  public getCurrent(): HTMLElement | null {
+    return this.currentEl;
+  }
+
+  public clear(): void {
+    if (this.currentEl) {
+      this.currentEl.classList.remove('gp-focused');
+      this.currentEl = null;
+    }
+  }
+
+  public setFocus(target: HTMLElement | null): void {
+    if (this.currentEl && this.currentEl !== target) {
+      this.currentEl.classList.remove('gp-focused');
+    }
+    this.currentEl = target;
+    if (target) {
+      target.classList.add('gp-focused');
+      try {
+        target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      } catch {
+        // Ignore in non-layout environments
+      }
+      try {
+        target.focus({ preventScroll: true });
+      } catch {
+        // Ignore focus restriction
+      }
+    }
+  }
+
+  public getFocusable(scope: HTMLElement): HTMLElement[] {
+    const selector =
+      'button:not([disabled]):not([hidden]), a[href]:not([hidden]), input:not([disabled]):not([hidden]), select:not([disabled]):not([hidden])';
+    const raw = Array.from(scope.querySelectorAll<HTMLElement>(selector));
+    return raw.filter((node) => {
+      if (node.hidden) return false;
+      if (node.classList.contains('is-hidden')) return false;
+      if (node.getAttribute('aria-disabled') === 'true') return false;
+      if (node.closest('[hidden]')) return false;
+      const panel = node.closest('.nb-settings-panel');
+      if (panel && !panel.classList.contains('is-active')) return false;
+      const style = typeof window !== 'undefined' ? window.getComputedStyle(node) : null;
+      if (style && (style.display === 'none' || style.visibility === 'hidden')) {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  public focusFirst(scope: HTMLElement): boolean {
+    const list = this.getFocusable(scope);
+    if (list.length === 0) {
+      this.clear();
+      return false;
+    }
+    this.setFocus(list[0]);
+    return true;
+  }
+
+  public move(
+    scope: HTMLElement,
+    dir: 'up' | 'down' | 'left' | 'right'
+  ): boolean {
+    const list = this.getFocusable(scope);
+    if (list.length === 0) {
+      this.clear();
+      return false;
+    }
+
+    const curIdx = this.currentEl ? list.indexOf(this.currentEl) : -1;
+    if (curIdx < 0) {
+      this.setFocus(list[0]);
+      return true;
+    }
+
+    const current = list[curIdx];
+
+    // Left/Right adjusts range sliders directly for effortless gamepad tuning
+    if (
+      (dir === 'left' || dir === 'right') &&
+      current instanceof HTMLInputElement &&
+      current.type === 'range'
+    ) {
+      const step = Number(current.step) || 1;
+      const min = Number(current.min) || 0;
+      const max = Number(current.max) || 100;
+      const curVal = Number(current.value) || 0;
+      const nextVal = Math.max(
+        min,
+        Math.min(max, curVal + (dir === 'right' ? step : -step))
+      );
+      if (nextVal !== curVal) {
+        current.value = String(nextVal);
+        current.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      return true;
+    }
+
+    // Horizontal stepping inside grouped bars (segments, tabs, action rows)
+    const groupSelector =
+      '.nb-segment-group, .nb-settings-tabs, .nb-profile-cards, .nb-profile-avatar-stepper, .nb-progress-reset-actions, .nb-title-actions, .nb-mode-grid';
+    const currentGroup = current.closest(groupSelector);
+
+    if (dir === 'left' || dir === 'right') {
+      const delta = dir === 'right' ? 1 : -1;
+      if (currentGroup) {
+        const groupItems = list.filter((item) => item.closest(groupSelector) === currentGroup);
+        if (groupItems.length > 1) {
+          const gIdx = groupItems.indexOf(current);
+          const nextInGroup =
+            groupItems[(gIdx + delta + groupItems.length) % groupItems.length];
+          this.setFocus(nextInGroup);
+          return true;
+        }
+      }
+      const next = list[(curIdx + delta + list.length) % list.length];
+      this.setFocus(next);
+      return true;
+    }
+
+    // Up / Down jumps cleanly between rows instead of trapping inside a 4-button segment group
+    const delta = dir === 'down' ? 1 : -1;
+    let probe = curIdx;
+    for (let stepCount = 0; stepCount < list.length; stepCount += 1) {
+      probe = (probe + delta + list.length) % list.length;
+      const candidate = list[probe];
+      if (!currentGroup || candidate.closest(groupSelector) !== currentGroup) {
+        // When entering a segment group vertically, land on its active button if present
+        const candGroup = candidate.closest(groupSelector);
+        if (candGroup) {
+          const activeInGroup = list.find(
+            (item) =>
+              item.closest(groupSelector) === candGroup &&
+              item.classList.contains('is-active')
+          );
+          if (activeInGroup) {
+            this.setFocus(activeInGroup);
+            return true;
+          }
+        }
+        this.setFocus(candidate);
+        return true;
+      }
+    }
+
+    this.setFocus(list[(curIdx + delta + list.length) % list.length]);
+    return true;
+  }
+
+  public activate(scope: HTMLElement): boolean {
+    const list = this.getFocusable(scope);
+    if (list.length === 0) return false;
+
+    const target =
+      this.currentEl && list.includes(this.currentEl) ? this.currentEl : list[0];
+    this.setFocus(target);
+
+    if (target instanceof HTMLInputElement && target.type === 'text') {
+      target.focus();
+      return true;
+    }
+
+    target.click();
+    return true;
+  }
 }
 
 export type SettingsTabId = 'race' | 'math' | 'world' | 'sound' | 'controls' | 'progress';
@@ -942,8 +1132,54 @@ export class UIManager {
   private hudForkPrompt!: HTMLElement;
   private hudForkVisual!: HTMLElement;
   private hudTouchHint!: HTMLElement;
+  private hudBottomEl!: HTMLElement;
+  private hudCoopBadgeEl!: HTMLElement;
   private jumpTouchBtn!: HTMLButtonElement;
   private jumpBoostSub!: HTMLElement;
+  private driftTouchBtn!: HTMLButtonElement;
+  private driftTierSub!: HTMLElement;
+
+  // Race Pause Overlay Card (B2)
+  private racePauseBackdrop!: HTMLElement;
+  private racePauseCard!: HTMLElement;
+  private racePauseOpen = false;
+  private racePauseCallbacks: {
+    onResume?: () => void;
+    onRestart?: () => void;
+    onSettings?: () => void;
+    onExitToMenu?: () => void;
+  } = {};
+
+  // Global Notice Toast (B18 voice warnings, B24 photo save errors, profile feedback)
+  private noticeToastEl!: HTMLElement;
+  private noticeToastTextEl!: HTMLElement;
+  private noticeToastTimer: number | null = null;
+
+  // InputRouter & Unified FocusManager
+  private inputRouter: InputRouter | null = null;
+  private readonly focusManager = new FocusManager();
+  private settingsPausedFallback = false;
+  private settingsOpenedFromExplorePause = false;
+  private isCoarsePointer = false;
+  private systemReducedMotion = false;
+
+  // Cached HUD state for zero-thrash 20 Hz updates
+  private lastHudNumber: NumberblockId | null = null;
+  private lastHudBlobs = -1;
+  private lastPowerSig = '';
+  private lastSlipSig = '';
+  private lastRebuildGoalSig = '';
+  private lastCountTrackSig = '';
+  private lastRallyPosSig = '';
+  private lastTrackProgressBucket = -1;
+  private lastKartDotColor = '';
+  private lastBoostReady: boolean | null = null;
+  private lastDriftTier: number = -1;
+  private lastDriftCharging: boolean | null = null;
+  private lastSpeedLinesActive: boolean | null = null;
+  private lastIsExploreMode: boolean | null = null;
+  private lastExploreActive: boolean | null = null;
+  private lastRaceCoopActive: boolean | null = null;
 
   // Cinematic Drama Overlay & Turbo Speed Lines
   private speedLinesLayer!: HTMLElement;
@@ -1000,9 +1236,13 @@ export class UIManager {
   private toggleFamilyVoice!: HTMLButtonElement;
   private toggleAutoSteer!: HTMLButtonElement;
   private togglePitStop!: HTMLButtonElement;
+  private toggleDriveThroughQuizzes!: HTMLButtonElement;
   private toggleDramaticSlowMo!: HTMLButtonElement;
   private toggleSplitObstacles!: HTMLButtonElement;
   private toggleRacerAbilities!: HTMLButtonElement;
+  private toggleCalmCamera!: HTMLButtonElement;
+  private toggleLeftHandedTouch!: HTMLButtonElement;
+  private segAgeBandButtons = new Map<AgeBand, HTMLButtonElement>();
   private magnetSlider!: HTMLInputElement;
   private magnetBadgeEl!: HTMLElement;
   private roamingOnesSlider!: HTMLInputElement;
@@ -1025,7 +1265,15 @@ export class UIManager {
   private segCount10!: HTMLButtonElement;
   private segCount20!: HTMLButtonElement;
 
-  // Progress Tab elements
+  // Progress Tab & Child Profile Switcher elements
+  private profileListEl!: HTMLElement;
+  private profileActiveHeaderBadge!: HTMLElement;
+  private profileCreateWrapEl!: HTMLElement;
+  private profileNameInputEl!: HTMLInputElement;
+  private profileAvatarPreviewEl!: HTMLElement;
+  private profileNewAvatar: NumberblockId = 1;
+  private profileNewAgeBand: AgeBand = 'kid';
+  private profileAgeBandBtns = new Map<AgeBand, HTMLButtonElement>();
   private progressSummarySolvedEl!: HTMLElement;
   private progressSummaryStarsEl!: HTMLElement;
   private progressSummaryQuestsEl!: HTMLElement;
@@ -1040,6 +1288,7 @@ export class UIManager {
       fillEl: HTMLElement;
       metaEl: HTMLElement;
       streakEl: HTMLElement;
+      reviewBadgeEl: HTMLElement;
     }
   >();
   private progressResetBtn!: HTMLButtonElement;
@@ -1047,6 +1296,11 @@ export class UIManager {
   private progressResetYesBtn!: HTMLButtonElement;
   private progressResetCancelBtn!: HTMLButtonElement;
   private progressResetStatusEl!: HTMLElement;
+  private masteryResetBtn!: HTMLButtonElement;
+  private masteryResetConfirmWrap!: HTMLElement;
+  private masteryResetYesBtn!: HTMLButtonElement;
+  private masteryResetCancelBtn!: HTMLButtonElement;
+  private masteryResetStatusEl!: HTMLElement;
 
   // Family Voice Studio state & elements
   private readonly voiceStore = new FamilyVoiceStore();
@@ -1082,6 +1336,7 @@ export class UIManager {
   private readonly leftPointers = new Set<number>();
   private readonly rightPointers = new Set<number>();
   private readonly jumpPointers = new Set<number>();
+  private readonly driftPointers = new Set<number>();
   private readonly cleanups: Array<() => void> = [];
 
   constructor(
@@ -1093,6 +1348,18 @@ export class UIManager {
     this.settings = { ...initialSettings };
     this.handlers = handlers;
 
+    this.bindMediaQueries();
+
+    // Wire FamilyVoiceStore storage fallback warnings to visible toast (B18)
+    const offVoiceWarn = this.voiceStore.onStorageWarning((msg) => {
+      if (this.disposed) return;
+      if (this.voiceStudioStatusEl) {
+        this.setVoiceStudioStatus(msg, 'warn');
+      }
+      this.showNotice(msg, 'warn');
+    });
+    this.cleanups.push(offVoiceWarn);
+
     document.body.classList.toggle('nb-desktop-edition', IS_DESKTOP_EDITION);
     this.root.replaceChildren();
 
@@ -1103,9 +1370,11 @@ export class UIManager {
     const podiumScreen = this.buildPodiumScreen();
     const speedLinesLayer = this.buildSpeedLinesLayer();
     const dramaOverlay = this.buildDramaOverlay();
+    const racePauseBackdrop = this.buildRacePauseOverlay();
     const settingsBackdrop = this.buildSettingsDrawer();
     const stickerBackdrop = this.buildStickerModal();
     const audioUnlockPill = this.buildAudioUnlockPill();
+    const noticeToast = this.buildNoticeToast();
 
     // Countdown and Playing share the HUD container
     this.screens = {
@@ -1125,17 +1394,17 @@ export class UIManager {
       dramaOverlay,
       pitStopScreen,
       podiumScreen,
+      racePauseBackdrop,
       stickerBackdrop,
       settingsBackdrop,
-      audioUnlockPill
+      audioUnlockPill,
+      noticeToast
     );
 
     this.exploreUi = new ExploreUI(this.root, {
       ...this.handlers,
       onExploreOpenSettings: (alreadyPaused = false) => {
-        if (!alreadyPaused) {
-          this.handlers.onPauseToggle();
-        }
+        this.settingsOpenedFromExplorePause = alreadyPaused;
         this.openSettingsDrawer();
       },
     });
@@ -1146,6 +1415,350 @@ export class UIManager {
     this.updateStickerBook(Array.from(this.unlockedStickers));
     this.setScreen('title');
     void this.refreshFamilyVoices();
+  }
+
+  private bindMediaQueries(): void {
+    this.systemReducedMotion = detectPrefersReducedMotion();
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    try {
+      const coarseMq = window.matchMedia('(pointer: coarse)');
+      this.isCoarsePointer = coarseMq.matches;
+      const onCoarseChange = (ev: MediaQueryListEvent): void => {
+        this.isCoarsePointer = ev.matches;
+        this.lastPowerSig = '';
+      };
+      if (typeof coarseMq.addEventListener === 'function') {
+        coarseMq.addEventListener('change', onCoarseChange);
+        this.cleanups.push(() => coarseMq.removeEventListener('change', onCoarseChange));
+      }
+
+      const motionMq = window.matchMedia('(prefers-reduced-motion: reduce)');
+      this.systemReducedMotion = motionMq.matches;
+      const onMotionChange = (ev: MediaQueryListEvent): void => {
+        this.systemReducedMotion = ev.matches;
+        this.syncCalmCameraBodyClass();
+      };
+      if (typeof motionMq.addEventListener === 'function') {
+        motionMq.addEventListener('change', onMotionChange);
+        this.cleanups.push(() => motionMq.removeEventListener('change', onMotionChange));
+      }
+    } catch {
+      // Ignore restricted matchMedia contexts
+    }
+  }
+
+  private syncCalmCameraBodyClass(): void {
+    const active = Boolean(this.settings.calmCamera || this.systemReducedMotion);
+    document.body.classList.toggle('calm-camera', active);
+  }
+
+  public setInputRouter(router: InputRouter): void {
+    if (this.disposed) return;
+    this.inputRouter = router;
+    this.exploreUi.attachInputRouter(router);
+
+    // Sync any modals that may already be open onto the ModalStack
+    if (this.racePauseOpen) {
+      this.pushRacePauseModal();
+    }
+    if (this.isStickerModalOpen()) {
+      this.inputRouter.pushModal('sticker-book', () => this.closeStickerModal());
+    }
+    if (this.isSettingsOpen()) {
+      this.pushSettingsModal();
+    }
+  }
+
+  private pushSettingsModal(): void {
+    this.inputRouter?.pushModal(
+      'settings-drawer',
+      () => this.closeSettingsDrawer(),
+      (e) => {
+        if (e.code === 'ArrowUp') {
+          e.preventDefault();
+          return this.moveSettingsFocus('up');
+        }
+        if (e.code === 'ArrowDown') {
+          e.preventDefault();
+          return this.moveSettingsFocus('down');
+        }
+        if (e.code === 'ArrowLeft') {
+          e.preventDefault();
+          return this.moveSettingsFocus('left');
+        }
+        if (e.code === 'ArrowRight') {
+          e.preventDefault();
+          return this.moveSettingsFocus('right');
+        }
+        return false;
+      }
+    );
+  }
+
+  private pushRacePauseModal(): void {
+    this.inputRouter?.pushModal(
+      'race-pause',
+      () => this.triggerRacePauseResume(),
+      (e) => {
+        if (e.code === 'ArrowUp' || e.code === 'ArrowLeft') {
+          e.preventDefault();
+          return this.moveSettingsFocus('up');
+        }
+        if (e.code === 'ArrowDown' || e.code === 'ArrowRight') {
+          e.preventDefault();
+          return this.moveSettingsFocus('down');
+        }
+        return false;
+      }
+    );
+  }
+
+  private triggerRacePauseResume(): void {
+    const resumeCb = this.racePauseCallbacks.onResume ?? this.handlers.onRacePauseResume;
+    this.setRacePaused(false);
+    if (resumeCb) {
+      resumeCb();
+    } else {
+      this.handlers.onPauseToggle();
+    }
+  }
+
+  private buildRacePauseOverlay(): HTMLElement {
+    const backdrop = el('div', 'nb-race-pause-backdrop race-pause-overlay');
+    backdrop.setAttribute('role', 'dialog');
+    backdrop.setAttribute('aria-modal', 'true');
+    backdrop.setAttribute('aria-label', 'Race Paused');
+    backdrop.setAttribute('aria-hidden', 'true');
+    this.racePauseBackdrop = backdrop;
+
+    this.listen(backdrop, 'click', (e) => {
+      if (e.target === backdrop) {
+        this.triggerRacePauseResume();
+      }
+    });
+
+    const card = el('div', 'nb-card nb-race-pause-card');
+    this.racePauseCard = card;
+
+    const head = el('div', 'nb-race-pause-head');
+    const title = el('h2', 'nb-race-pause-title', 'Race Paused!');
+    const closeBtn = el('button', 'nb-icon-btn nb-race-pause-close') as HTMLButtonElement;
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', 'Resume Race');
+    closeBtn.appendChild(createCloseIcon());
+    this.listen(closeBtn, 'click', () => this.triggerRacePauseResume());
+    head.append(title, closeBtn);
+
+    const sub = el(
+      'p',
+      'nb-race-pause-sub',
+      'Take a breather — your Numberblock is ready when you are!'
+    );
+
+    const actions = el('div', 'nb-race-pause-actions');
+
+    const resumeBtn = el(
+      'button',
+      'nb-btn nb-btn--green nb-race-pause-btn',
+      'Resume Race'
+    ) as HTMLButtonElement;
+    resumeBtn.type = 'button';
+    this.listen(resumeBtn, 'click', () => this.triggerRacePauseResume());
+
+    const settingsBtn = el(
+      'button',
+      'nb-btn nb-btn--sun nb-race-pause-btn',
+      'Parent Settings'
+    ) as HTMLButtonElement;
+    settingsBtn.type = 'button';
+    this.listen(settingsBtn, 'click', () => {
+      if (this.racePauseCallbacks.onSettings) {
+        this.racePauseCallbacks.onSettings();
+      } else {
+        this.openSettingsDrawer();
+      }
+    });
+
+    const restartBtn = el(
+      'button',
+      'nb-btn nb-btn--orange nb-race-pause-btn',
+      'Restart Race'
+    ) as HTMLButtonElement;
+    restartBtn.type = 'button';
+    this.listen(restartBtn, 'click', () => {
+      const restartCb =
+        this.racePauseCallbacks.onRestart ??
+        this.handlers.onRacePauseRestart ??
+        this.handlers.onPlayAgain;
+      this.setRacePaused(false);
+      restartCb();
+    });
+
+    const garageBtn = el(
+      'button',
+      'nb-btn nb-btn--white nb-race-pause-btn',
+      'Garage & Menu'
+    ) as HTMLButtonElement;
+    garageBtn.type = 'button';
+    this.listen(garageBtn, 'click', () => {
+      const exitCb =
+        this.racePauseCallbacks.onExitToMenu ??
+        this.handlers.onRacePauseExitToMenu ??
+        this.handlers.onOpenGarage;
+      this.setRacePaused(false);
+      exitCb();
+    });
+
+    actions.append(resumeBtn, settingsBtn, restartBtn, garageBtn);
+    card.append(head, sub, actions);
+    backdrop.appendChild(card);
+    return backdrop;
+  }
+
+  public isRacePaused(): boolean {
+    return this.racePauseOpen;
+  }
+
+  public setRacePaused(
+    paused: boolean,
+    onResume?: () => void,
+    onRestart?: () => void,
+    onSettings?: () => void,
+    onExitToMenu?: () => void
+  ): void {
+    if (this.disposed) return;
+    if (paused) {
+      this.racePauseCallbacks = {
+        onResume: onResume ?? this.racePauseCallbacks.onResume,
+        onRestart: onRestart ?? this.racePauseCallbacks.onRestart,
+        onSettings: onSettings ?? this.racePauseCallbacks.onSettings,
+        onExitToMenu: onExitToMenu ?? this.racePauseCallbacks.onExitToMenu,
+      };
+    } else {
+      this.racePauseCallbacks = {};
+    }
+
+    if (this.racePauseOpen === paused) return;
+    this.racePauseOpen = paused;
+    this.racePauseBackdrop.classList.toggle('is-open', paused);
+    this.racePauseBackdrop.setAttribute('aria-hidden', String(!paused));
+
+    if (paused) {
+      this.clearHeldTouchInputs();
+      this.setSpeedLines(false);
+      this.pushRacePauseModal();
+      if (!this.isSettingsOpen()) {
+        const primaryBtn = this.racePauseCard.querySelector<HTMLElement>(
+          '.nb-race-pause-actions button'
+        );
+        this.focusManager.setFocus(primaryBtn);
+      }
+    } else {
+      this.inputRouter?.popModal('race-pause');
+      if (!this.isSettingsOpen()) {
+        this.focusManager.clear();
+      }
+    }
+  }
+
+  private buildNoticeToast(): HTMLElement {
+    const toast = el('div', 'nb-notice-toast');
+    toast.setAttribute('role', 'status');
+    toast.setAttribute('aria-live', 'polite');
+    toast.hidden = true;
+
+    this.noticeToastTextEl = el('span', 'nb-notice-toast-text', '');
+    const dismissBtn = el('button', 'nb-notice-toast-close') as HTMLButtonElement;
+    dismissBtn.type = 'button';
+    dismissBtn.setAttribute('aria-label', 'Dismiss Notification');
+    dismissBtn.appendChild(createCloseIcon());
+    this.listen(dismissBtn, 'click', () => this.hideNotice());
+
+    toast.append(this.noticeToastTextEl, dismissBtn);
+    this.noticeToastEl = toast;
+    return toast;
+  }
+
+  public showNotice(message: string, tone: NoticeTone = 'info'): void {
+    if (this.disposed || !this.noticeToastEl || !this.noticeToastTextEl) return;
+    if (this.noticeToastTimer !== null) {
+      window.clearTimeout(this.noticeToastTimer);
+      this.noticeToastTimer = null;
+    }
+
+    this.noticeToastTextEl.textContent = message;
+    this.noticeToastEl.setAttribute('role', tone === 'error' ? 'alert' : 'status');
+    this.noticeToastEl.setAttribute(
+      'aria-live',
+      tone === 'error' ? 'assertive' : 'polite'
+    );
+    this.noticeToastEl.hidden = false;
+    this.noticeToastEl.className = `nb-notice-toast is-${tone}`;
+    void this.noticeToastEl.offsetWidth;
+    this.noticeToastEl.classList.add('is-visible');
+
+    const durationMs = tone === 'error' || tone === 'warn' ? 6000 : 3800;
+    this.noticeToastTimer = window.setTimeout(() => {
+      this.hideNotice();
+    }, durationMs);
+  }
+
+  public hideNotice(): void {
+    if (this.noticeToastTimer !== null) {
+      window.clearTimeout(this.noticeToastTimer);
+      this.noticeToastTimer = null;
+    }
+    if (this.noticeToastEl) {
+      this.noticeToastEl.classList.remove('is-visible');
+      this.noticeToastEl.hidden = true;
+    }
+  }
+
+  /** Convenience helper for B24 failed 4K poster saves */
+  public showPhotoSaveError(message?: string): void {
+    this.showNotice(
+      message?.trim() ||
+        'Could not save 4K Poster image. Please check disk space or folder permissions.',
+      'error'
+    );
+  }
+
+  private getActiveFocusScope(): HTMLElement | null {
+    if (this.isSettingsOpen() && !this.settingsMinimized) {
+      return this.settingsDrawerEl;
+    }
+    if (this.racePauseOpen) {
+      return this.racePauseCard;
+    }
+    if (this.isStickerModalOpen()) {
+      return this.stickerBackdrop;
+    }
+    if (
+      this.currentScreen === 'title' ||
+      this.currentScreen === 'garage' ||
+      this.currentScreen === 'podium'
+    ) {
+      return this.screens[this.currentScreen];
+    }
+    return null;
+  }
+
+  public moveSettingsFocus(dir: 'up' | 'down' | 'left' | 'right'): boolean {
+    const scope = this.getActiveFocusScope();
+    if (!scope) return false;
+    return this.focusManager.move(scope, dir);
+  }
+
+  public activateSettingsFocus(): boolean {
+    const scope = this.getActiveFocusScope();
+    if (!scope) return false;
+    return this.focusManager.activate(scope);
+  }
+
+  public clearGamepadFocus(): void {
+    this.focusManager.clear();
   }
 
   // =========================================================================
@@ -1784,10 +2397,13 @@ export class UIManager {
     settingsBtn.setAttribute('aria-label', 'Parent Settings');
     settingsBtn.appendChild(createGearIcon());
     this.listen(settingsBtn, 'click', () => {
-      this.handlers.onPauseToggle();
       this.openSettingsDrawer();
     });
-    right.append(homeBtn, settingsBtn);
+
+    this.hudCoopBadgeEl = el('span', 'coop-p2-badge nb-hud-coop-badge', '🎮 P2 Helper Active!');
+    this.hudCoopBadgeEl.hidden = true;
+
+    right.append(this.hudCoopBadgeEl, homeBtn, settingsBtn);
 
     top.append(left, center, right);
 
@@ -1830,6 +2446,7 @@ export class UIManager {
 
     // Bottom Touch Controls + Desktop Keyboard Hint
     const bottom = el('div', 'nb-hud-bottom');
+    this.hudBottomEl = bottom;
 
     const steerPad = el('div', 'nb-steer-pad');
     const leftBtn = el('button', 'nb-touch-btn') as HTMLButtonElement;
@@ -1853,15 +2470,31 @@ export class UIManager {
     const desktopHint = el(
       'div',
       'nb-desktop-hint nb-kbd-hint',
-      '← → Steer • SPACE Jump'
+      '← → Steer • SPACE Jump • SHIFT Drift • ESC Pause'
     );
     this.hudDesktopHintEl = desktopHint;
 
     this.hudTouchHint = el(
       'div',
       'nb-touch-hint',
-      'Slide road to steer • Tap blobs!'
+      'Slide road to steer • Hold DRIFT in turns!'
     );
+
+    const actionPad = el('div', 'nb-action-pad');
+
+    this.driftTouchBtn = el(
+      'button',
+      'nb-touch-btn nb-drift-btn touch-drift-btn'
+    ) as HTMLButtonElement;
+    this.driftTouchBtn.type = 'button';
+    this.driftTouchBtn.setAttribute('aria-label', 'Drift and Charge Mini-Turbo');
+    const driftLabel = el('span', undefined, 'DRIFT');
+    this.driftTierSub = el('span', 'nb-drift-sub', 'HOLD');
+    this.driftTouchBtn.append(driftLabel, this.driftTierSub);
+    this.bindHoldTouchButton(this.driftTouchBtn, this.driftPointers, (active) => {
+      this.handlers.onTouchInput({ drift: active });
+      this.handlers.onDriftChange?.(active);
+    });
 
     this.jumpTouchBtn = el(
       'button',
@@ -1876,7 +2509,8 @@ export class UIManager {
       this.handlers.onTouchInput({ jump: active, boost: active });
     });
 
-    bottom.append(steerPad, desktopHint, this.jumpTouchBtn);
+    actionPad.append(this.driftTouchBtn, this.jumpTouchBtn);
+    bottom.append(steerPad, desktopHint, actionPad);
     screen.append(top, overlays, this.hudTouchHint, bottom);
 
     return screen;
@@ -1983,7 +2617,7 @@ export class UIManager {
     header.append(tag, title);
 
     this.pitStopPromptEl = el('h2', 'nb-pitstop-prompt', 'Count the blocks!');
-    this.pitStopProgressPillEl = el('div', 'nb-pitstop-progress-pill', '0 / 1');
+    this.pitStopProgressPillEl = el('div', 'nb-pitstop-progress-pill', 'Counted: 0');
     this.pitStopVisualsEl = el('div', 'nb-pitstop-visuals');
     this.pitStopChoicesEl = el('div', 'nb-pitstop-choices');
     this.pitStopFeedbackEl = el('div', 'nb-pitstop-feedback');
@@ -2152,6 +2786,7 @@ export class UIManager {
   private openStickerModal(): void {
     this.renderStickerGrid();
     this.stickerBackdrop.classList.add('is-open');
+    this.inputRouter?.pushModal('sticker-book', () => this.closeStickerModal());
   }
 
   public isStickerModalOpen(): boolean {
@@ -2160,6 +2795,8 @@ export class UIManager {
 
   public closeStickerModal(): void {
     this.stickerBackdrop.classList.remove('is-open');
+    this.inputRouter?.popModal('sticker-book');
+    this.focusManager.clear();
   }
 
   private renderStickerGrid(): void {
@@ -2276,10 +2913,18 @@ export class UIManager {
     }
     if (tab === 'progress') {
       this.setProgressResetConfirmOpen(false);
+      this.setMasteryResetConfirmOpen(false);
+      this.refreshProfilesPanel();
       this.refreshProgressPanel();
     }
     if (this.settingsBodyEl) {
       this.settingsBodyEl.scrollTop = 0;
+    }
+    if (this.isSettingsOpen()) {
+      const activeTabBtn = this.settingsTabButtons.get(tab) ?? null;
+      if (this.focusManager.getCurrent()) {
+        this.focusManager.setFocus(activeTabBtn);
+      }
     }
   }
 
@@ -2305,7 +2950,10 @@ export class UIManager {
     const drawer = el('div', 'nb-card nb-settings-drawer');
     this.settingsDrawerEl = drawer;
     const head = el('div', 'nb-settings-head');
+    const titleGroup = el('div', 'nb-settings-title-group');
     const title = el('h2', 'nb-settings-title', 'Parent Settings');
+    this.profileActiveHeaderBadge = el('span', 'nb-settings-profile-pill', 'Player 1');
+    titleGroup.append(title, this.profileActiveHeaderBadge);
     const headActions = el('div', 'nb-settings-head-actions');
 
     this.settingsMinBtn = el('button', 'nb-icon-btn nb-settings-min-btn') as HTMLButtonElement;
@@ -2335,7 +2983,7 @@ export class UIManager {
     });
 
     headActions.append(this.settingsMinBtn, closeBtn);
-    head.append(title, headActions);
+    head.append(titleGroup, headActions);
     drawer.appendChild(head);
 
     // Sticky 6-tab category selector
@@ -2457,6 +3105,36 @@ export class UIManager {
     // -----------------------------------------------------------------------
     // TAB 2: MATH & LEARNING
     // -----------------------------------------------------------------------
+    const ageBandRow = el('div', 'nb-setting-row nb-setting-row--stacked');
+    const ageBandLabels = el('div', 'nb-setting-label-wrap');
+    ageBandLabels.append(
+      el('span', 'nb-setting-label', 'Age Band & HUD Layout'),
+      el(
+        'span',
+        'nb-setting-hint',
+        'Ages 2–4 shows giant buttons & minimal HUD; Ages 4–6 shows tracked goal & stars'
+      )
+    );
+    const ageBandSeg = el('div', 'nb-segment-group nb-segment-group--2');
+    const ageBandOptions: Array<{ value: AgeBand; label: string }> = [
+      { value: 'toddler', label: 'Ages 2–4 (Toddler)' },
+      { value: 'kid', label: 'Ages 4–6 (Explorer)' },
+    ];
+    for (const opt of ageBandOptions) {
+      const btn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
+      btn.type = 'button';
+      this.listen(btn, 'click', () => {
+        const activeProfile = mathProgressStore.getActiveProfile();
+        mathProgressStore.updateProfile(activeProfile.id, { ageBand: opt.value });
+        this.patchSetting({ ageBand: opt.value });
+        this.refreshProfilesPanel();
+      });
+      this.segAgeBandButtons.set(opt.value, btn);
+      ageBandSeg.appendChild(btn);
+    }
+    ageBandRow.append(ageBandLabels, ageBandSeg);
+    mathPanel.appendChild(ageBandRow);
+
     const eduRow = el('div', 'nb-setting-row nb-setting-row--stacked');
     const eduLabels = el('div', 'nb-setting-label-wrap');
     eduLabels.append(
@@ -2696,6 +3374,16 @@ export class UIManager {
       () => this.patchSetting({ pitStopQuizzes: !this.settings.pitStopQuizzes })
     );
 
+    this.toggleDriveThroughQuizzes = this.addToggleRow(
+      mathPanel,
+      'Drive-Through Race Quizzes',
+      'Answer on glowing road gates instead of full-screen modal stops',
+      () =>
+        this.patchSetting({
+          driveThroughQuizzes: !(this.settings.driveThroughQuizzes !== false),
+        })
+    );
+
     // -----------------------------------------------------------------------
     // TAB 3: TRACK & WORLD
     // -----------------------------------------------------------------------
@@ -2909,6 +3597,26 @@ export class UIManager {
     qualityRow.append(qualityLabels, qualitySegGroup);
     controlsPanel.appendChild(qualityRow);
 
+    this.toggleCalmCamera = this.addToggleRow(
+      controlsPanel,
+      'Calm Camera / Reduced Motion',
+      'Reduces camera shake, speed-line jitter & pulsing animations',
+      () =>
+        this.patchSetting({
+          calmCamera: !Boolean(this.settings.calmCamera),
+        })
+    );
+
+    this.toggleLeftHandedTouch = this.addToggleRow(
+      controlsPanel,
+      'Left-Handed Touch Controls',
+      'Mirrors steering & Jump / Drift buttons on touchscreens',
+      () =>
+        this.patchSetting({
+          leftHandedTouch: !Boolean(this.settings.leftHandedTouch),
+        })
+    );
+
     if (IS_DESKTOP_EDITION) {
       this.toggleDesktopTouchControls = this.addToggleRow(
         controlsPanel,
@@ -2948,8 +3656,10 @@ export class UIManager {
     }
 
     // -----------------------------------------------------------------------
-    // TAB 6: MATH & ISLAND PROGRESS
+    // TAB 6: MATH & ISLAND PROGRESS + MULTI-CHILD PROFILES
     // -----------------------------------------------------------------------
+    progressPanel.appendChild(this.buildProfileSwitcherCard());
+
     const summaryGrid = el('div', 'nb-progress-summary-grid');
     const makeSummaryStat = (
       label: string,
@@ -3027,32 +3737,40 @@ export class UIManager {
 
       const footLine = el('div', 'nb-progress-skill-foot');
       const metaEl = el('span', 'nb-progress-attempts', '0 / 0 correct');
+      const reviewBadgeEl = el('span', 'nb-progress-review-pill', 'Review Due');
+      reviewBadgeEl.hidden = true;
       const streakEl = el('span', 'nb-progress-streak', 'Streak 0');
-      footLine.append(metaEl, streakEl);
+      footLine.append(metaEl, reviewBadgeEl, streakEl);
 
       card.append(topLine, track, footLine);
       skillsList.appendChild(card);
-      this.progressSkillRows.set(skillKey, { pctEl, fillEl, metaEl, streakEl });
+      this.progressSkillRows.set(skillKey, {
+        pctEl,
+        fillEl,
+        metaEl,
+        streakEl,
+        reviewBadgeEl,
+      });
     }
     skillsSection.appendChild(skillsList);
     progressPanel.appendChild(skillsSection);
 
-    // Reset Island Progress Card with inline 2-step confirmation
+    // Split Reset Actions (B19): Separate "Reset Island World" vs. "Reset Math Mastery"
     const resetCard = el('div', 'nb-setting-row nb-setting-row--stacked nb-progress-reset-card');
     const resetHead = el('div', 'nb-setting-label-wrap');
     resetHead.append(
-      el('span', 'nb-setting-label', 'Reset Island Progress'),
+      el('span', 'nb-setting-label', 'Reset Island World'),
       el(
         'span',
         'nb-setting-hint',
-        'Clears saved Island stars, quests, weight pads & skill mastery bars'
+        'Resets ONLY Island stars, quests, chests & weight pads — keeps math mastery safe!'
       )
     );
 
     this.progressResetBtn = el(
       'button',
       'nb-btn nb-btn--orange nb-progress-reset-btn',
-      'Reset Island Progress'
+      'Reset Island World'
     ) as HTMLButtonElement;
     this.progressResetBtn.type = 'button';
     this.listen(this.progressResetBtn, 'click', () => {
@@ -3062,24 +3780,30 @@ export class UIManager {
 
     this.progressResetConfirmWrap = el('div', 'nb-progress-reset-confirm');
     this.progressResetConfirmWrap.hidden = true;
-    const confirmText = el('span', 'nb-progress-reset-warn', 'Clear all saved Island & skill progress?');
+    const confirmText = el(
+      'span',
+      'nb-progress-reset-warn',
+      'Reset Explore Island progress? Math mastery will NOT be erased.'
+    );
     const confirmBtns = el('div', 'nb-progress-reset-actions');
 
     this.progressResetYesBtn = el(
       'button',
       'nb-btn nb-btn--orange nb-progress-reset-yes',
-      'Confirm Reset'
+      'Confirm Reset Island'
     ) as HTMLButtonElement;
     this.progressResetYesBtn.type = 'button';
     this.listen(this.progressResetYesBtn, 'click', () => {
       if (this.handlers.onResetIslandProgress) {
         this.handlers.onResetIslandProgress();
       } else {
-        mathProgressStore.resetIslandSave();
+        mathProgressStore.resetIslandProgress();
       }
       this.setProgressResetConfirmOpen(false);
-      this.progressResetStatusEl.textContent = 'Island & skill progress reset!';
+      this.progressResetStatusEl.textContent =
+        'Island world reset! Math mastery kept safe.';
       this.progressResetStatusEl.hidden = false;
+      this.showNotice('Island world reset! Math mastery kept safe.', 'info');
       this.refreshProgressPanel();
     });
 
@@ -3107,12 +3831,306 @@ export class UIManager {
     );
     progressPanel.appendChild(resetCard);
 
+    // Separate Card 2: Reset Math Mastery (B19)
+    const masteryResetCard = el(
+      'div',
+      'nb-setting-row nb-setting-row--stacked nb-progress-reset-card nb-mastery-reset-card'
+    );
+    const masteryResetHead = el('div', 'nb-setting-label-wrap');
+    masteryResetHead.append(
+      el('span', 'nb-setting-label', 'Reset Math Mastery'),
+      el(
+        'span',
+        'nb-setting-hint',
+        'Resets ONLY skill mastery bars & attempts — keeps Island stars & unlocked realms!'
+      )
+    );
+
+    this.masteryResetBtn = el(
+      'button',
+      'nb-btn nb-btn--white nb-progress-reset-btn nb-mastery-reset-btn',
+      'Reset Math Mastery'
+    ) as HTMLButtonElement;
+    this.masteryResetBtn.type = 'button';
+    this.listen(this.masteryResetBtn, 'click', () => {
+      this.masteryResetStatusEl.hidden = true;
+      this.setMasteryResetConfirmOpen(true);
+    });
+
+    this.masteryResetConfirmWrap = el('div', 'nb-progress-reset-confirm');
+    this.masteryResetConfirmWrap.hidden = true;
+    const masteryConfirmText = el(
+      'span',
+      'nb-progress-reset-warn',
+      'Reset math skill mastery for this child? Island progress will stay intact.'
+    );
+    const masteryConfirmBtns = el('div', 'nb-progress-reset-actions');
+
+    this.masteryResetYesBtn = el(
+      'button',
+      'nb-btn nb-btn--orange nb-progress-reset-yes',
+      'Confirm Reset Mastery'
+    ) as HTMLButtonElement;
+    this.masteryResetYesBtn.type = 'button';
+    this.listen(this.masteryResetYesBtn, 'click', () => {
+      if (this.handlers.onResetMasteryProgress) {
+        this.handlers.onResetMasteryProgress();
+      } else {
+        mathProgressStore.resetMasteryProgress();
+      }
+      this.setMasteryResetConfirmOpen(false);
+      this.masteryResetStatusEl.textContent =
+        'Math mastery reset! Island world kept safe.';
+      this.masteryResetStatusEl.hidden = false;
+      this.showNotice('Math mastery reset! Island world kept safe.', 'info');
+      this.refreshProgressPanel();
+    });
+
+    this.masteryResetCancelBtn = el(
+      'button',
+      'nb-btn nb-btn--white nb-progress-reset-cancel',
+      'Cancel'
+    ) as HTMLButtonElement;
+    this.masteryResetCancelBtn.type = 'button';
+    this.listen(this.masteryResetCancelBtn, 'click', () => {
+      this.setMasteryResetConfirmOpen(false);
+    });
+
+    masteryConfirmBtns.append(this.masteryResetYesBtn, this.masteryResetCancelBtn);
+    this.masteryResetConfirmWrap.append(masteryConfirmText, masteryConfirmBtns);
+
+    this.masteryResetStatusEl = el('div', 'nb-progress-reset-status', '');
+    this.masteryResetStatusEl.hidden = true;
+
+    masteryResetCard.append(
+      masteryResetHead,
+      this.masteryResetBtn,
+      this.masteryResetConfirmWrap,
+      this.masteryResetStatusEl
+    );
+    progressPanel.appendChild(masteryResetCard);
+
     this.setSettingsTab(this.activeSettingsTab);
     this.refreshSoundStatusUi();
+    this.refreshProfilesPanel();
     this.refreshProgressPanel();
 
     this.settingsBackdrop.appendChild(drawer);
     return this.settingsBackdrop;
+  }
+
+  private buildProfileSwitcherCard(): HTMLElement {
+    const card = el(
+      'div',
+      'nb-setting-row nb-setting-row--stacked profile-switcher nb-profile-switcher'
+    );
+
+    const head = el('div', 'nb-setting-label-wrap');
+    head.append(
+      el('span', 'nb-setting-label', 'Child Profiles (Up to 4)'),
+      el(
+        'span',
+        'nb-setting-hint',
+        'Each child gets their own math mastery, island world & age-band HUD'
+      )
+    );
+
+    this.profileListEl = el('div', 'nb-profile-cards');
+    // Delegated click handler on profile list (zero detached listeners!)
+    this.listen(this.profileListEl, 'click', (e) => {
+      const target = e.target as HTMLElement | null;
+      const delBtn = target?.closest<HTMLButtonElement>('button[data-profile-delete]');
+      if (delBtn && this.profileListEl.contains(delBtn)) {
+        const delId = delBtn.dataset.profileDelete;
+        if (delId && mathProgressStore.deleteProfile(delId)) {
+          const nextActive = mathProgressStore.getActiveProfile();
+          this.applyActiveChildProfile(nextActive, true);
+          this.showNotice(`Profile removed. Active: ${nextActive.name}`, 'info');
+        }
+        return;
+      }
+
+      const pickBtn = target?.closest<HTMLButtonElement>('button[data-profile-id]');
+      if (pickBtn && this.profileListEl.contains(pickBtn)) {
+        const id = pickBtn.dataset.profileId;
+        if (id && mathProgressStore.switchProfile(id)) {
+          const switched = mathProgressStore.getActiveProfile();
+          this.applyActiveChildProfile(switched, true);
+          this.showNotice(`Switched to ${switched.name}!`, 'success');
+        }
+      }
+    });
+
+    // Add Child Profile Form (visible when < MAX_CHILD_PROFILES)
+    this.profileCreateWrapEl = el('div', 'nb-profile-create-form');
+    const createHead = el('div', 'nb-profile-create-title', '+ Add Child Profile');
+
+    const nameLabel = el('label', 'nb-profile-field-label', 'Child Name');
+    nameLabel.htmlFor = 'nb-profile-name-input';
+    this.profileNameInputEl = document.createElement('input');
+    this.profileNameInputEl.id = 'nb-profile-name-input';
+    this.profileNameInputEl.type = 'text';
+    this.profileNameInputEl.maxLength = 24;
+    this.profileNameInputEl.placeholder = 'e.g. Maya or Leo';
+    this.profileNameInputEl.className = 'nb-profile-name-input';
+    this.profileNameInputEl.autocomplete = 'off';
+
+    const avatarRow = el('div', 'nb-profile-avatar-row');
+    const avatarLabel = el('span', 'nb-profile-field-label', 'Avatar Numberblock');
+    const avatarStepper = el('div', 'nb-profile-avatar-stepper');
+
+    const prevAvatarBtn = el('button', 'nb-btn nb-btn--white nb-profile-step-btn', '−') as HTMLButtonElement;
+    prevAvatarBtn.type = 'button';
+    prevAvatarBtn.setAttribute('aria-label', 'Previous Numberblock Avatar');
+    this.profileAvatarPreviewEl = el('span', 'nb-profile-avatar-chip', '1');
+    const nextAvatarBtn = el('button', 'nb-btn nb-btn--white nb-profile-step-btn', '+') as HTMLButtonElement;
+    nextAvatarBtn.type = 'button';
+    nextAvatarBtn.setAttribute('aria-label', 'Next Numberblock Avatar');
+
+    const syncNewAvatarChip = (): void => {
+      const spec = getNumberblockSpecSafe(this.profileNewAvatar);
+      this.profileAvatarPreviewEl.textContent = `${this.profileNewAvatar} ${spec.name}`;
+      applyNumberblockBadgeStyle(this.profileAvatarPreviewEl, this.profileNewAvatar);
+    };
+    this.listen(prevAvatarBtn, 'click', () => {
+      this.profileNewAvatar = (((this.profileNewAvatar - 2 + 20) % 20) + 1) as NumberblockId;
+      syncNewAvatarChip();
+    });
+    this.listen(nextAvatarBtn, 'click', () => {
+      this.profileNewAvatar = ((this.profileNewAvatar % 20) + 1) as NumberblockId;
+      syncNewAvatarChip();
+    });
+    syncNewAvatarChip();
+    avatarStepper.append(prevAvatarBtn, this.profileAvatarPreviewEl, nextAvatarBtn);
+    avatarRow.append(avatarLabel, avatarStepper);
+
+    const bandSeg = el('div', 'nb-segment-group nb-segment-group--2');
+    const bandOpts: Array<{ value: AgeBand; label: string }> = [
+      { value: 'toddler', label: 'Ages 2–4' },
+      { value: 'kid', label: 'Ages 4–6' },
+    ];
+    for (const opt of bandOpts) {
+      const bBtn = el('button', 'nb-segment-btn', opt.label) as HTMLButtonElement;
+      bBtn.type = 'button';
+      this.listen(bBtn, 'click', () => {
+        this.profileNewAgeBand = opt.value;
+        for (const [val, node] of this.profileAgeBandBtns.entries()) {
+          node.classList.toggle('is-active', val === opt.value);
+          node.setAttribute('aria-pressed', String(val === opt.value));
+        }
+      });
+      this.profileAgeBandBtns.set(opt.value, bBtn);
+      bandSeg.appendChild(bBtn);
+    }
+    this.profileAgeBandBtns.get('kid')?.classList.add('is-active');
+    this.profileAgeBandBtns.get('kid')?.setAttribute('aria-pressed', 'true');
+
+    const createBtn = el(
+      'button',
+      'nb-btn nb-btn--green nb-profile-create-btn',
+      'Add Child Profile'
+    ) as HTMLButtonElement;
+    createBtn.type = 'button';
+    this.listen(createBtn, 'click', () => {
+      const rawName = this.profileNameInputEl.value.trim();
+      const created = mathProgressStore.createProfile(
+        rawName || `Player ${mathProgressStore.getProfiles().length + 1}`,
+        this.profileNewAvatar,
+        this.profileNewAgeBand
+      );
+      if (!created) {
+        this.showNotice(`Up to ${MAX_CHILD_PROFILES} child profiles are supported.`, 'warn');
+        return;
+      }
+      this.profileNameInputEl.value = '';
+      mathProgressStore.switchProfile(created.id);
+      this.applyActiveChildProfile(created, true);
+      this.showNotice(`Welcome, ${created.name}!`, 'success');
+    });
+
+    this.profileCreateWrapEl.append(
+      createHead,
+      nameLabel,
+      this.profileNameInputEl,
+      avatarRow,
+      bandSeg,
+      createBtn
+    );
+
+    card.append(head, this.profileListEl, this.profileCreateWrapEl);
+    return card;
+  }
+
+  private applyActiveChildProfile(profile: ChildProfile, notifySettings: boolean): void {
+    this.refreshProfilesPanel();
+    this.refreshProgressPanel();
+    if (notifySettings && this.settings.ageBand !== profile.ageBand) {
+      this.patchSetting({ ageBand: profile.ageBand });
+    } else {
+      document.body.classList.toggle('hud-age-toddler', profile.ageBand === 'toddler');
+      this.exploreUi?.setAgeBand(profile.ageBand);
+    }
+    this.handlers.onChildProfileChange?.(profile);
+  }
+
+  public refreshProfilesPanel(): void {
+    if (!this.profileListEl) return;
+    const profiles = mathProgressStore.getProfiles();
+    const active = mathProgressStore.getActiveProfile();
+
+    if (this.profileActiveHeaderBadge) {
+      this.profileActiveHeaderBadge.textContent = `#${active.avatarNumber} ${active.name}`;
+      applyNumberblockBadgeStyle(this.profileActiveHeaderBadge, active.avatarNumber);
+    }
+
+    this.profileListEl.replaceChildren();
+    for (const p of profiles) {
+      const isActive = p.id === active.id;
+      const itemWrap = el(
+        'div',
+        `nb-profile-card-wrap${isActive ? ' is-active' : ''}`
+      );
+
+      const btn = el(
+        'button',
+        `nb-profile-card${isActive ? ' is-active' : ''}`
+      ) as HTMLButtonElement;
+      btn.type = 'button';
+      btn.dataset.profileId = p.id;
+      btn.setAttribute('aria-pressed', String(isActive));
+
+      const avatar = el('span', 'nb-profile-card-avatar', String(p.avatarNumber));
+      applyNumberblockBadgeStyle(avatar, p.avatarNumber);
+
+      const meta = el('span', 'nb-profile-card-meta');
+      const nameEl = el('span', 'nb-profile-card-name', p.name);
+      const subEl = el(
+        'span',
+        'nb-profile-card-band',
+        p.ageBand === 'toddler' ? 'Ages 2–4' : 'Ages 4–6'
+      );
+      meta.append(nameEl, subEl);
+
+      btn.append(avatar, meta);
+      if (isActive) {
+        btn.appendChild(el('span', 'nb-profile-active-check', '✓'));
+      }
+      itemWrap.appendChild(btn);
+
+      if (profiles.length > 1) {
+        const delBtn = el('button', 'nb-profile-del-btn', '✕') as HTMLButtonElement;
+        delBtn.type = 'button';
+        delBtn.dataset.profileDelete = p.id;
+        delBtn.setAttribute('aria-label', `Delete profile ${p.name}`);
+        itemWrap.appendChild(delBtn);
+      }
+
+      this.profileListEl.appendChild(itemWrap);
+    }
+
+    if (this.profileCreateWrapEl) {
+      this.profileCreateWrapEl.hidden = profiles.length >= MAX_CHILD_PROFILES;
+    }
   }
 
   private buildFamilyVoiceStudio(): HTMLElement {
@@ -3368,12 +4386,16 @@ export class UIManager {
     try {
       const blob = await current.stop();
       if (save && !this.disposed && blob.size > 0) {
-        await this.voiceStore.saveRecording(current.slotId, blob);
+        const result = await this.voiceStore.saveRecording(current.slotId, blob);
         this.recordedBlobs.set(current.slotId, blob);
-        this.setVoiceStudioStatus(
-          'Saved! Tap ▶ to preview or race to hear it!',
-          'success'
-        );
+        if (!result.persisted && result.warning) {
+          this.setVoiceStudioStatus(result.warning, 'warn');
+        } else {
+          this.setVoiceStudioStatus(
+            'Saved! Tap ▶ to preview or race to hear it!',
+            'success'
+          );
+        }
         this.handlers.onFamilyVoiceChanged?.();
       } else if (!save) {
         this.setVoiceStudioStatus('Recording cancelled.', 'info');
@@ -3475,11 +4497,34 @@ export class UIManager {
   }
 
   public openSettingsDrawer(): void {
+    const wasOpen = this.settingsBackdrop.classList.contains('is-open');
     this.setSettingsMinimized(false);
     this.settingsBackdrop.classList.add('is-open');
     this.setProgressResetConfirmOpen(false);
+    this.setMasteryResetConfirmOpen(false);
+    this.refreshProfilesPanel();
     this.refreshProgressPanel();
     void this.refreshFamilyVoices();
+
+    if (!wasOpen) {
+      this.pushSettingsModal();
+      if (this.handlers.onSettingsOpenChange) {
+        this.handlers.onSettingsOpenChange(true);
+      } else if (
+        this.currentScreen === 'playing' ||
+        this.currentScreen === 'countdown'
+      ) {
+        if (this.racePauseOpen) {
+          this.settingsPausedFallback = false;
+        } else if (this.settingsOpenedFromExplorePause) {
+          this.settingsPausedFallback = true;
+        } else {
+          this.settingsPausedFallback = true;
+          this.handlers.onPauseToggle();
+        }
+      }
+      this.focusManager.focusFirst(this.settingsDrawerEl);
+    }
   }
 
   public closeSettingsDrawer(): void {
@@ -3487,14 +4532,32 @@ export class UIManager {
     this.setSettingsMinimized(false);
     this.settingsBackdrop.classList.remove('is-open');
     this.setProgressResetConfirmOpen(false);
+    this.setMasteryResetConfirmOpen(false);
+    this.inputRouter?.popModal('settings-drawer');
+    this.focusManager.clear();
+
     if (this.activeRecording) {
       void this.stopActiveRecording(false);
     }
-    if (
-      wasOpen &&
-      (this.currentScreen === 'playing' || this.currentScreen === 'countdown')
-    ) {
-      this.handlers.onPauseToggle();
+
+    if (wasOpen) {
+      if (this.handlers.onSettingsOpenChange) {
+        this.handlers.onSettingsOpenChange(false);
+      } else if (
+        this.settingsPausedFallback &&
+        (this.currentScreen === 'playing' || this.currentScreen === 'countdown')
+      ) {
+        this.handlers.onPauseToggle();
+      }
+      this.settingsPausedFallback = false;
+      this.settingsOpenedFromExplorePause = false;
+    }
+
+    if (this.racePauseOpen) {
+      const primaryBtn = this.racePauseCard.querySelector<HTMLElement>(
+        '.nb-race-pause-actions button'
+      );
+      this.focusManager.setFocus(primaryBtn);
     }
   }
 
@@ -3502,6 +4565,12 @@ export class UIManager {
     if (!this.progressResetBtn || !this.progressResetConfirmWrap) return;
     this.progressResetBtn.hidden = open;
     this.progressResetConfirmWrap.hidden = !open;
+  }
+
+  private setMasteryResetConfirmOpen(open: boolean): void {
+    if (!this.masteryResetBtn || !this.masteryResetConfirmWrap) return;
+    this.masteryResetBtn.hidden = open;
+    this.masteryResetConfirmWrap.hidden = !open;
   }
 
   public refreshProgressPanel(): void {
@@ -3525,6 +4594,8 @@ export class UIManager {
     this.progressRecApplyBtn.disabled = alreadyApplied;
     this.progressRecApplyBtn.textContent = alreadyApplied ? 'Active ✓' : 'Apply Level';
 
+    const dueSet = new Set(summary.dueReviewSkills ?? []);
+
     for (const skillKey of MATH_SKILL_ORDER) {
       const row = this.progressSkillRows.get(skillKey);
       if (!row) continue;
@@ -3533,13 +4604,17 @@ export class UIManager {
       const attempts = entry?.attempts ?? 0;
       const correct = entry?.correct ?? 0;
       const streak = entry?.streak ?? 0;
+      const sessions = entry?.sessionsPassed ?? 0;
 
       row.pctEl.textContent = `${pct}%`;
       row.fillEl.style.width = `${pct}%`;
       row.metaEl.textContent =
-        attempts === 0 ? 'Not practiced yet' : `${correct} / ${attempts} correct`;
+        attempts === 0
+          ? 'Not practiced yet'
+          : `${correct} / ${attempts} correct • ${sessions}/3 sessions`;
       row.streakEl.textContent = `Streak ${streak}`;
       row.streakEl.classList.toggle('is-hot', streak >= 2);
+      row.reviewBadgeEl.hidden = !dueSet.has(skillKey);
     }
   }
 
@@ -3613,7 +4688,10 @@ export class UIManager {
 
   public setPitStopFocusIndex(index: number): void {
     for (let i = 0; i < this.pitStopChoiceButtons.length; i += 1) {
-      this.pitStopChoiceButtons[i].classList.toggle('is-gp-focused', i === index);
+      const focused = i === index;
+      this.pitStopChoiceButtons[i].classList.toggle('is-gp-focused', focused);
+      this.pitStopChoiceButtons[i].classList.toggle('gp-focused', focused);
+      this.pitStopChoiceButtons[i].setAttribute('aria-selected', String(focused));
     }
   }
 
@@ -3666,6 +4744,7 @@ export class UIManager {
       this.setSpeedLines(false);
     }
     if (!isPlayingHud) {
+      this.setRacePaused(false);
       this.clearHeldTouchInputs();
       this.clearCommentaryToast();
       this.hideTouchHint();
@@ -3674,18 +4753,26 @@ export class UIManager {
       this.screens.playing.classList.remove('is-explore-mode');
       document.body.classList.remove('nb-explore-active');
       this.exploreUi.setVisible(false);
+      this.lastIsExploreMode = false;
+      this.lastExploreActive = false;
     } else {
       const isExplore = this.selectedMode === 'explore';
       this.screens.playing.classList.toggle('is-explore-mode', isExplore);
+      this.lastIsExploreMode = isExplore;
       if (isExplore) {
+        this.setRacePaused(false);
         this.hideTouchHint();
       } else {
         this.exploreUi.setVisible(false);
         document.body.classList.remove('nb-explore-active');
+        this.lastExploreActive = false;
         if (screen === 'playing' && prevScreen !== 'playing') {
           this.showTouchHintBriefly();
         }
       }
+    }
+    if (!this.isSettingsOpen() && !this.racePauseOpen) {
+      this.focusManager.clear();
     }
     if (screen !== 'garage') {
       this.updateGarageCountHighlight(null, getNumberblockSpecSafe(this.selectedRacer).id);
@@ -3824,8 +4911,14 @@ export class UIManager {
   public updateHud(hud: HudState): void {
     const isExplore = hud.mode === 'explore';
     const exploreActive = isExplore && Boolean(hud.exploreHud?.active);
-    this.screens.playing.classList.toggle('is-explore-mode', isExplore);
-    document.body.classList.toggle('nb-explore-active', exploreActive);
+    if (isExplore !== this.lastIsExploreMode) {
+      this.lastIsExploreMode = isExplore;
+      this.screens.playing.classList.toggle('is-explore-mode', isExplore);
+    }
+    if (exploreActive !== this.lastExploreActive) {
+      this.lastExploreActive = exploreActive;
+      document.body.classList.toggle('nb-explore-active', exploreActive);
+    }
 
     if (isExplore) {
       this.exploreUi.update(hud.exploreHud, this.settings, hud.activeGamepad);
@@ -3834,20 +4927,34 @@ export class UIManager {
         this.syncEducationButtons(hud.exploreHud.educationLevel);
       }
 
-      // Cleanly hide racing-only overlays in Explore mode
-      this.hudPowerPill.classList.remove(
-        'is-visible',
-        'is-triggered',
-        'has-shield',
-        'is-ready'
-      );
-      this.hudPowerPill.style.setProperty('--power-pct', '0%');
-      this.hudSlipstreamPill.classList.remove('is-visible', 'is-active');
-      this.hudRebuildGoalWrap.classList.remove('is-visible');
-      this.hudCountTrack.style.display = 'none';
-      this.hudRallyWrap.style.display = 'none';
-      this.hudPosPill.style.display = 'none';
-      this.setSpeedLines(false);
+      if (this.lastPowerSig !== 'hidden') {
+        this.lastPowerSig = 'hidden';
+        this.hudPowerPill.classList.remove(
+          'is-visible',
+          'is-triggered',
+          'has-shield',
+          'is-ready'
+        );
+        this.hudPowerPill.style.setProperty('--power-pct', '0%');
+      }
+      if (this.lastSlipSig !== 'hidden') {
+        this.lastSlipSig = 'hidden';
+        this.hudSlipstreamPill.classList.remove('is-visible', 'is-active');
+      }
+      if (this.lastRebuildGoalSig !== 'hidden') {
+        this.lastRebuildGoalSig = 'hidden';
+        this.hudRebuildGoalWrap.classList.remove('is-visible');
+      }
+      if (this.lastCountTrackSig !== 'hidden') {
+        this.lastCountTrackSig = 'hidden';
+        this.hudCountTrack.style.display = 'none';
+        this.hudRallyWrap.style.display = 'none';
+        this.hudPosPill.style.display = 'none';
+      }
+      if (this.lastSpeedLinesActive !== false) {
+        this.lastSpeedLinesActive = false;
+        this.setSpeedLines(false);
+      }
       this.clearHeldTouchInputs();
 
       const nextCommentary = hud.commentary.trim();
@@ -3861,148 +4968,201 @@ export class UIManager {
 
     this.exploreUi.setVisible(false);
 
-    const spec = getNumberblockSpecSafe(hud.currentNumber);
-    renderMiniGrid(this.hudMiniGrid, hud.currentNumber);
-    this.hudRacerNum.textContent = String(hud.currentNumber);
-    this.hudRacerName.textContent = spec.name;
-    this.hudRacerWheelsText.textContent = String(hud.currentNumber);
-    this.hudBlobsValue.textContent = String(hud.blobsCollected);
+    // Sync Race Pause card seamlessly if hud.isPaused is provided (never covers Settings or Photo Mode)
+    if (hud.isPaused === false && this.racePauseOpen) {
+      this.setRacePaused(false);
+    } else if (
+      hud.isPaused === true &&
+      !hud.isPhotoMode &&
+      !this.isSettingsOpen() &&
+      !this.racePauseOpen &&
+      (this.currentScreen === 'playing' || this.currentScreen === 'countdown')
+    ) {
+      this.setRacePaused(true);
+    }
 
+    // 2P Co-Op Helper Badge in Race HUD (diffed)
+    const coopActive = Boolean(hud.coopP2Active);
+    if (coopActive !== this.lastRaceCoopActive) {
+      this.lastRaceCoopActive = coopActive;
+      this.hudCoopBadgeEl.hidden = !coopActive;
+    }
+
+    // 1. Live Racer Badge — ONLY rebuild mini block tower when currentNumber changes!
+    const spec = getNumberblockSpecSafe(hud.currentNumber);
+    if (hud.currentNumber !== this.lastHudNumber) {
+      this.lastHudNumber = hud.currentNumber;
+      renderMiniGrid(this.hudMiniGrid, hud.currentNumber);
+      this.hudRacerNum.textContent = String(hud.currentNumber);
+      this.hudRacerName.textContent = spec.name;
+      this.hudRacerWheelsText.textContent = String(hud.currentNumber);
+    }
+
+    if (hud.blobsCollected !== this.lastHudBlobs) {
+      this.lastHudBlobs = hud.blobsCollected;
+      this.hudBlobsValue.textContent = String(hud.blobsCollected);
+    }
+
+    // 2. Special Power Pill (diffed)
     const abilitiesEnabled = this.settings.racerAbilities !== false;
     const abilityName = hud.abilityName?.trim() ?? '';
     if (!abilitiesEnabled || !abilityName) {
-      this.hudPowerPill.classList.remove(
-        'is-visible',
-        'is-triggered',
-        'has-shield',
-        'is-ready'
-      );
-      this.hudPowerPill.style.setProperty('--power-pct', '0%');
+      if (this.lastPowerSig !== 'off') {
+        this.lastPowerSig = 'off';
+        this.hudPowerPill.classList.remove(
+          'is-visible',
+          'is-triggered',
+          'has-shield',
+          'is-ready'
+        );
+        this.hudPowerPill.style.setProperty('--power-pct', '0%');
+      }
     } else {
       const shieldActive = Boolean(hud.shieldActive);
       const triggered = Boolean(hud.abilityTriggered);
       const powerCharge = Math.max(0, Math.min(1, hud.activePowerCharge ?? 0));
+      const powerPctInt = Math.round(powerCharge * 100);
       const powerReady = Boolean(hud.activePowerReady);
-
-      this.hudPowerPill.classList.add('is-visible');
-      this.hudPowerPill.classList.toggle('is-triggered', triggered);
-      this.hudPowerPill.classList.toggle('has-shield', shieldActive);
-      this.hudPowerPill.classList.toggle('is-ready', powerReady);
-      this.hudPowerPill.setAttribute('aria-disabled', String(!powerReady));
-      this.hudPowerPill.style.setProperty(
-        '--power-pct',
-        `${(powerCharge * 100).toFixed(1)}%`
-      );
-
-      this.hudPowerIconBolt.style.display = shieldActive ? 'none' : 'block';
-      this.hudPowerIconShield.style.display = shieldActive ? 'block' : 'none';
-
       const accent =
         hud.abilityColor && hud.abilityColor.trim().toLowerCase() !== '#ffffff'
           ? hud.abilityColor
           : '#29B6F6';
-      this.hudPowerIconWrap.style.backgroundColor = accent;
-      this.hudPowerIconWrap.style.color = getReadableBadgeTextColor(accent);
-
-      this.hudPowerNameEl.textContent = abilityName;
-      if (powerReady) {
-        const isCoarsePointer =
-          typeof window !== 'undefined' &&
-          Boolean(window.matchMedia?.('(pointer: coarse)').matches);
-        this.hudPowerStatusEl.textContent = hud.activeGamepad
+      const statusText = powerReady
+        ? hud.activeGamepad
           ? 'POWER READY! (LB)'
-          : isCoarsePointer
+          : this.isCoarsePointer
             ? 'TAP POWER!'
-            : 'POWER READY! (E)';
+            : 'POWER READY! (E)'
+        : hud.abilityStatus?.trim() || `${powerPctInt}%`;
+      const powerSig = `${abilityName}|${shieldActive ? 1 : 0}|${triggered ? 1 : 0}|${powerPctInt}|${powerReady ? 1 : 0}|${accent}|${statusText}`;
+
+      if (powerSig !== this.lastPowerSig) {
+        this.lastPowerSig = powerSig;
+        this.hudPowerPill.classList.add('is-visible');
+        this.hudPowerPill.classList.toggle('is-triggered', triggered);
+        this.hudPowerPill.classList.toggle('has-shield', shieldActive);
+        this.hudPowerPill.classList.toggle('is-ready', powerReady);
+        this.hudPowerPill.setAttribute('aria-disabled', String(!powerReady));
+        this.hudPowerPill.style.setProperty('--power-pct', `${powerPctInt}%`);
+
+        this.hudPowerIconBolt.style.display = shieldActive ? 'none' : 'block';
+        this.hudPowerIconShield.style.display = shieldActive ? 'block' : 'none';
+
+        this.hudPowerIconWrap.style.backgroundColor = accent;
+        this.hudPowerIconWrap.style.color = getReadableBadgeTextColor(accent);
+
+        this.hudPowerNameEl.textContent = abilityName;
+        this.hudPowerStatusEl.textContent = statusText;
         this.hudPowerStatusEl.hidden = false;
-      } else {
-        const statusText = hud.abilityStatus?.trim() ?? '';
-        if (statusText) {
-          this.hudPowerStatusEl.textContent = statusText;
-          this.hudPowerStatusEl.hidden = false;
-        } else {
-          this.hudPowerStatusEl.textContent = `${Math.round(powerCharge * 100)}%`;
-          this.hudPowerStatusEl.hidden = false;
-        }
       }
     }
 
+    // 3. Slipstream Pill (diffed)
     const slipCharge = Math.max(0, Math.min(1, hud.slipstreamCharge ?? 0));
+    const slipPctInt = Math.round(slipCharge * 100);
     const showSlipstream = Boolean(hud.isSlipstreaming) || slipCharge > 0.25;
-    this.hudSlipstreamPill.classList.toggle('is-visible', showSlipstream);
-    this.hudSlipstreamPill.classList.toggle('is-active', Boolean(hud.isSlipstreaming));
-    this.hudSlipstreamPill.style.setProperty(
-      '--slip-pct',
-      `${(slipCharge * 100).toFixed(1)}%`
-    );
+    const slipSig = `${showSlipstream ? 1 : 0}|${hud.isSlipstreaming ? 1 : 0}|${slipPctInt}`;
+    if (slipSig !== this.lastSlipSig) {
+      this.lastSlipSig = slipSig;
+      this.hudSlipstreamPill.classList.toggle('is-visible', showSlipstream);
+      this.hudSlipstreamPill.classList.toggle('is-active', Boolean(hud.isSlipstreaming));
+      this.hudSlipstreamPill.style.setProperty('--slip-pct', `${slipPctInt}%`);
+    }
 
+    // 4. Rebuild Goal Pill (diffed)
     const isCruiseWithArches =
       hud.mode === 'count-cruise' && this.settings.countArchBehavior !== 'off';
     const isRebuild = hud.mode === 'rebuild-rally';
     const hasRebuildGoal = Boolean(isRebuild && hud.targetNumber);
-
-    this.hudRebuildGoalWrap.classList.toggle('is-visible', hasRebuildGoal);
-    if (hasRebuildGoal && hud.targetNumber) {
-      const targetNum = hud.targetNumber;
-      this.hudRebuildGoalPill.textContent = `GOAL: ${targetNum}`;
-      if (hud.currentNumber >= targetNum) {
-        this.hudRebuildStatusPill.textContent = 'Full Power! ★';
-        this.hudRebuildStatusPill.className = 'nb-rebuild-status-pill is-ready';
-      } else {
-        const missing = targetNum - hud.currentNumber;
-        this.hudRebuildStatusPill.textContent = `Need +${missing}`;
-        this.hudRebuildStatusPill.className = 'nb-rebuild-status-pill is-missing';
+    const rebuildSig = hasRebuildGoal
+      ? `1|${hud.targetNumber}|${hud.currentNumber}`
+      : '0';
+    if (rebuildSig !== this.lastRebuildGoalSig) {
+      this.lastRebuildGoalSig = rebuildSig;
+      this.hudRebuildGoalWrap.classList.toggle('is-visible', hasRebuildGoal);
+      if (hasRebuildGoal && hud.targetNumber) {
+        const targetNum = hud.targetNumber;
+        this.hudRebuildGoalPill.textContent = `GOAL: ${targetNum}`;
+        if (hud.currentNumber >= targetNum) {
+          this.hudRebuildStatusPill.textContent = 'Full Power! ★';
+          this.hudRebuildStatusPill.className = 'nb-rebuild-status-pill is-ready';
+        } else {
+          const missing = targetNum - hud.currentNumber;
+          this.hudRebuildStatusPill.textContent = `Need +${missing}`;
+          this.hudRebuildStatusPill.className = 'nb-rebuild-status-pill is-missing';
+        }
       }
     }
 
-    this.hudCountTrack.style.display = isCruiseWithArches ? 'flex' : 'none';
-    this.hudRallyWrap.style.display = isCruiseWithArches ? 'none' : 'flex';
-
+    // 5. Count Track vs Rally Progress Bar (diffed)
     if (isCruiseWithArches) {
       const target = Math.max(1, hud.countTarget);
-      const windowStart = target > 10 && hud.countProgress >= 10 ? 11 : 1;
-      if (
-        this.hudCountWindowTarget !== target ||
-        this.hudCountWindowStart !== windowStart
-      ) {
-        this.rebuildCountTrack(target, windowStart);
-      }
-      const clampedDone = Math.max(0, Math.min(target, hud.countProgress));
-      this.hudCountSummary.textContent = `${clampedDone} / ${target}`;
-      for (let i = 0; i < this.hudCountNodes.length; i += 1) {
-        const num = (this.hudCountWindowStart + i) as NumberblockId;
-        const node = this.hudCountNodes[i];
-        const done = num <= hud.countProgress;
-        const next = num === hud.countProgress + 1;
-        node.classList.toggle('is-done', done);
-        node.classList.toggle('is-next', next);
+      const countSig = `cruise|${target}|${hud.countProgress}`;
+      if (countSig !== this.lastCountTrackSig) {
+        this.lastCountTrackSig = countSig;
+        this.hudCountTrack.style.display = 'flex';
+        this.hudRallyWrap.style.display = 'none';
+        const windowStart = target > 10 && hud.countProgress >= 10 ? 11 : 1;
+        if (
+          this.hudCountWindowTarget !== target ||
+          this.hudCountWindowStart !== windowStart
+        ) {
+          this.rebuildCountTrack(target, windowStart);
+        }
+        const clampedDone = Math.max(0, Math.min(target, hud.countProgress));
+        this.hudCountSummary.textContent = `${clampedDone} / ${target}`;
+        for (let i = 0; i < this.hudCountNodes.length; i += 1) {
+          const num = (this.hudCountWindowStart + i) as NumberblockId;
+          const node = this.hudCountNodes[i];
+          const done = num <= hud.countProgress;
+          const next = num === hud.countProgress + 1;
+          node.classList.toggle('is-done', done);
+          node.classList.toggle('is-next', next);
 
-        if (done) {
-          applyNumberblockBadgeStyle(node, num);
-        } else {
-          node.style.background = '';
-          node.style.color = '';
-          node.style.borderColor = '';
-          node.style.textShadow = '';
+          if (done) {
+            applyNumberblockBadgeStyle(node, num);
+          } else {
+            node.style.background = '';
+            node.style.color = '';
+            node.style.borderColor = '';
+            node.style.textShadow = '';
+          }
         }
       }
     } else {
-      const clampedProgress = Math.max(0, Math.min(1, hud.trackProgress));
-      const pct = `${(clampedProgress * 100).toFixed(1)}%`;
+      if (this.lastCountTrackSig !== 'rally') {
+        this.lastCountTrackSig = 'rally';
+        this.hudCountTrack.style.display = 'none';
+        this.hudRallyWrap.style.display = 'flex';
+      }
+
       const showPosPill =
         !isRebuild && !(hud.mode === 'count-cruise' && this.settings.countArchBehavior === 'off');
-      this.hudPosPill.style.display = showPosPill ? '' : 'none';
-      if (showPosPill) {
-        this.hudPosPill.textContent = `${formatOrdinal(hud.racePosition)} / ${hud.totalRacers}`;
+      const posSig = showPosPill ? `1|${hud.racePosition}|${hud.totalRacers}` : '0';
+      if (posSig !== this.lastRallyPosSig) {
+        this.lastRallyPosSig = posSig;
+        this.hudPosPill.style.display = showPosPill ? '' : 'none';
+        if (showPosPill) {
+          this.hudPosPill.textContent = `${formatOrdinal(hud.racePosition)} / ${hud.totalRacers}`;
+        }
       }
-      this.hudTrackFill.style.width = pct;
-      this.hudTrackKartDot.style.left = pct;
-      this.hudTrackKartDot.style.background = isWhiteRedBorderSpec(
-        spec.id,
-        spec.primaryColor
-      )
+
+      const clampedProgress = Math.max(0, Math.min(1, hud.trackProgress));
+      const progressBucket = Math.round(clampedProgress * 200);
+      if (progressBucket !== this.lastTrackProgressBucket) {
+        this.lastTrackProgressBucket = progressBucket;
+        const pct = `${(progressBucket * 0.5).toFixed(1)}%`;
+        this.hudTrackFill.style.width = pct;
+        this.hudTrackKartDot.style.left = pct;
+      }
+
+      const dotColor = isWhiteRedBorderSpec(spec.id, spec.primaryColor)
         ? '#E53935'
         : spec.primaryColor;
+      if (dotColor !== this.lastKartDotColor) {
+        this.lastKartDotColor = dotColor;
+        this.hudTrackKartDot.style.background = dotColor;
+      }
     }
 
     const nextCommentary = hud.commentary.trim();
@@ -4012,11 +5172,43 @@ export class UIManager {
       this.showCommentaryToast(nextCommentary);
     }
 
+    // 6. Jump & Drift Touch Buttons (diffed)
     const boostReady = hud.boostCharge >= 0.85;
-    this.jumpTouchBtn.classList.toggle('is-boost-ready', boostReady);
-    this.jumpBoostSub.textContent = boostReady ? 'BOOST!' : 'HOP';
+    if (boostReady !== this.lastBoostReady) {
+      this.lastBoostReady = boostReady;
+      this.jumpTouchBtn.classList.toggle('is-boost-ready', boostReady);
+      this.jumpBoostSub.textContent = boostReady ? 'BOOST!' : 'HOP';
+    }
 
-    this.setSpeedLines(this.currentScreen === 'playing' && Boolean(hud.isBoosting));
+    const driftTier = hud.driftTier ?? 0;
+    const driftCharging = (hud.driftCharge ?? 0) > 0.04;
+    if (driftTier !== this.lastDriftTier || driftCharging !== this.lastDriftCharging) {
+      this.lastDriftTier = driftTier;
+      this.lastDriftCharging = driftCharging;
+      this.driftTouchBtn.classList.toggle('is-tier-1', driftTier === 1);
+      this.driftTouchBtn.classList.toggle('is-tier-2', driftTier === 2);
+      this.driftTouchBtn.classList.toggle('is-tier-3', driftTier === 3);
+      this.driftTouchBtn.classList.toggle('is-charging', driftCharging || driftTier > 0);
+      this.driftTierSub.textContent =
+        driftTier === 3
+          ? 'GOLD!'
+          : driftTier === 2
+            ? 'SUPER!'
+            : driftTier === 1
+              ? 'MINI!'
+              : driftCharging
+                ? 'CHARGE'
+                : 'HOLD';
+    }
+
+    const speedLinesActive =
+      this.currentScreen === 'playing' &&
+      Boolean(hud.isBoosting) &&
+      !this.racePauseOpen;
+    if (speedLinesActive !== this.lastSpeedLinesActive) {
+      this.lastSpeedLinesActive = speedLinesActive;
+      this.setSpeedLines(speedLinesActive);
+    }
   }
 
   public showDramaCutscene(event: MathEventPayload): void {
@@ -4359,39 +5551,20 @@ export class UIManager {
     this.pitStopCardEl.classList.toggle('is-rebuild-bond', isRebuildBond);
     this.pitStopChoicesEl.style.display = isTapCount ? 'none' : '';
 
+    // B5 — Display ONLY the running count before completion (never leak the target answer!)
     if (isTenFrame) {
-      const targetTotal = Math.max(
-        1,
-        Math.min(20, Math.round(question.targetTotal ?? 10))
-      );
-      const filledCount = Math.max(
-        0,
-        Math.min(targetTotal, Math.round(question.filledCount ?? 0))
-      );
-      const remainingSlots = Math.max(0, targetTotal - filledCount);
       this.pitStopProgressPillEl.className =
         'nb-pitstop-progress-pill is-visible';
-      this.pitStopProgressPillEl.textContent = `Added: 0 / ${remainingSlots}`;
+      this.pitStopProgressPillEl.textContent = 'Added: 0';
     } else if (isRebuildBond) {
-      const targetTotal = Math.max(
-        2,
-        Math.min(20, Math.round(question.targetTotal ?? 10))
-      );
-      const filledCount = Math.max(
-        1,
-        Math.min(targetTotal - 1, Math.round(question.filledCount ?? 1))
-      );
-      const missingSlots = Math.max(1, targetTotal - filledCount);
       this.pitStopProgressPillEl.className =
         'nb-pitstop-progress-pill is-visible is-rebuild';
-      this.pitStopProgressPillEl.textContent = `Tap missing slots: 0 / ${missingSlots}`;
+      this.pitStopProgressPillEl.textContent = 'Slots tapped: 0';
     } else {
       this.pitStopProgressPillEl.className = isTapCount
         ? 'nb-pitstop-progress-pill is-visible'
         : 'nb-pitstop-progress-pill is-visible is-aid';
-      this.pitStopProgressPillEl.textContent = isTapCount
-        ? `0 / ${total}`
-        : `Tap to count: 0 / ${total}`;
+      this.pitStopProgressPillEl.textContent = 'Counted: 0';
     }
 
     const registerTapItem = (
@@ -4407,21 +5580,11 @@ export class UIManager {
         btn.classList.add('is-counted');
         stampEl.textContent = String(countedSoFar);
 
-        if (isTapCount) {
-          if (countedSoFar < total) {
-            this.pitStopProgressPillEl.textContent = `${countedSoFar} / ${total}`;
-          } else {
-            this.pitStopProgressPillEl.textContent = `${total}!`;
-            this.pitStopProgressPillEl.classList.add('is-complete');
-          }
+        if (countedSoFar < total) {
+          this.pitStopProgressPillEl.textContent = `Counted: ${countedSoFar}`;
         } else {
-          this.pitStopProgressPillEl.textContent =
-            countedSoFar >= total
-              ? `Counted: ${countedSoFar}!`
-              : `Tap to count: ${countedSoFar} / ${total}`;
-          if (countedSoFar >= total) {
-            this.pitStopProgressPillEl.classList.add('is-complete');
-          }
+          this.pitStopProgressPillEl.textContent = `Counted: ${total}!`;
+          this.pitStopProgressPillEl.classList.add('is-complete');
         }
 
         this.handlers.onTapCountStep?.(countedSoFar, total);
@@ -4593,11 +5756,12 @@ export class UIManager {
               emptyBtn.style.color = getReadableBadgeTextColor(addedColor);
               stamp.textContent = String(tappedTenFrame);
 
-              this.pitStopProgressPillEl.textContent = `Added: ${tappedTenFrame} / ${remainingSlots}`;
-              this.pitStopProgressPillEl.classList.remove('is-complete');
               if (tappedTenFrame >= remainingSlots) {
-                this.pitStopProgressPillEl.textContent = `${tappedTenFrame}!`;
+                this.pitStopProgressPillEl.textContent = `Added: ${tappedTenFrame} / ${remainingSlots}!`;
                 this.pitStopProgressPillEl.classList.add('is-complete');
+              } else {
+                this.pitStopProgressPillEl.textContent = `Added: ${tappedTenFrame}`;
+                this.pitStopProgressPillEl.classList.remove('is-complete');
               }
 
               this.handlers.onTapCountStep?.(
@@ -4704,10 +5868,12 @@ export class UIManager {
             slotBtn.style.color = getReadableBadgeTextColor(addedColor);
             stampSpan.textContent = String(tappedMissing);
 
-            this.pitStopProgressPillEl.textContent = `Tap missing slots: ${tappedMissing} / ${missingCount}`;
             if (tappedMissing >= missingCount) {
-              this.pitStopProgressPillEl.textContent = `+${tappedMissing}! Rebuilt to ${targetTotal}!`;
+              this.pitStopProgressPillEl.textContent = `+${tappedMissing} / ${missingCount}! Rebuilt to ${targetTotal}!`;
               this.pitStopProgressPillEl.classList.add('is-complete');
+            } else {
+              this.pitStopProgressPillEl.textContent = `Slots tapped: ${tappedMissing}`;
+              this.pitStopProgressPillEl.classList.remove('is-complete');
             }
 
             this.handlers.onTapCountStep?.(tappedMissing, missingCount);
@@ -4987,6 +6153,12 @@ export class UIManager {
     this.setToggleState(this.toggleFamilyVoice, settings.useFamilyVoice);
     this.setToggleState(this.toggleAutoSteer, settings.autoSteerAssist);
     this.setToggleState(this.togglePitStop, settings.pitStopQuizzes);
+    if (this.toggleDriveThroughQuizzes) {
+      this.setToggleState(
+        this.toggleDriveThroughQuizzes,
+        settings.driveThroughQuizzes !== false
+      );
+    }
     this.setToggleState(
       this.toggleDramaticSlowMo,
       Boolean(settings.dramaticSlowMo)
@@ -4999,6 +6171,29 @@ export class UIManager {
       this.toggleRacerAbilities,
       settings.racerAbilities !== false
     );
+    if (this.toggleCalmCamera) {
+      this.setToggleState(this.toggleCalmCamera, Boolean(settings.calmCamera));
+    }
+    this.syncCalmCameraBodyClass();
+
+    const leftHanded = Boolean(settings.leftHandedTouch);
+    if (this.toggleLeftHandedTouch) {
+      this.setToggleState(this.toggleLeftHandedTouch, leftHanded);
+    }
+    this.hudBottomEl?.classList.toggle('touch-left-handed', leftHanded);
+    this.screens.playing?.classList.toggle('touch-left-handed', leftHanded);
+    this.exploreUi?.setLeftHandedTouch(leftHanded);
+
+    const activeAgeBand: AgeBand =
+      settings.ageBand ??
+      (settings.educationLevel === 'explorer-2-4' ? 'toddler' : 'kid');
+    for (const [bandVal, btn] of this.segAgeBandButtons.entries()) {
+      const isAct = activeAgeBand === bandVal;
+      btn.classList.toggle('is-active', isAct);
+      btn.setAttribute('aria-pressed', String(isAct));
+    }
+    document.body.classList.toggle('hud-age-toddler', activeAgeBand === 'toddler');
+    this.exploreUi?.setAgeBand(activeAgeBand);
 
     const magnetStrength = Math.max(
       0,
@@ -5273,18 +6468,27 @@ export class UIManager {
       this.countPopupTimer = null;
     }
     this.hideTouchHint();
+    this.hideNotice();
     this.clearCommentaryToast();
     this.hideDramaCutscene();
     this.hideForkBanner();
     this.setSpeedLines(false);
+    this.setRacePaused(false);
+    this.inputRouter?.popModal('settings-drawer');
+    this.inputRouter?.popModal('sticker-book');
+    this.inputRouter?.popModal('race-pause');
+    this.inputRouter = null;
+    this.focusManager.clear();
     this.clearPitStopListeners();
     this.clearHeldTouchInputs();
-    document.body.classList.remove('nb-explore-active');
+    document.body.classList.remove('nb-explore-active', 'calm-camera', 'hud-age-toddler');
     this.exploreUi?.dispose();
     for (const off of this.cleanups) {
       off();
     }
     this.cleanups.length = 0;
+    this.segAgeBandButtons.clear();
+    this.profileAgeBandBtns.clear();
     this.racerTiles.clear();
     this.podiumNumberButtons.clear();
     this.voiceSlotControls.clear();
@@ -5372,15 +6576,29 @@ export class UIManager {
   }
 
   private clearHeldTouchInputs(): void {
+    const hadDrift = this.driftPointers.size > 0;
     if (
       this.leftPointers.size > 0 ||
       this.rightPointers.size > 0 ||
-      this.jumpPointers.size > 0
+      this.jumpPointers.size > 0 ||
+      hadDrift
     ) {
       this.leftPointers.clear();
       this.rightPointers.clear();
       this.jumpPointers.clear();
-      this.handlers.onTouchInput({ left: false, right: false, jump: false, boost: false });
+      this.driftPointers.clear();
+      this.driftTouchBtn?.classList.remove('is-pressed');
+      this.jumpTouchBtn?.classList.remove('is-pressed');
+      this.handlers.onTouchInput({
+        left: false,
+        right: false,
+        jump: false,
+        boost: false,
+        drift: false,
+      });
+      if (hadDrift) {
+        this.handlers.onDriftChange?.(false);
+      }
     }
   }
 

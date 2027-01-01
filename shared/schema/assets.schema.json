@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://numberblockrally.app/schemas/assets.schema.json",
+  "title": "Numberblock Rally Asset Pipeline Manifest Contract",
+  "description": "Single source of truth for all 47 3D GLB models (triangle budgets & LODs), PBR texture sets (Godot .import presets & CC0 metadata), HDRIs, and all 66 voice clips.",
+  "type": "object",
+  "required": ["schemaVersion", "appVersion", "models", "pbrTextures", "hdris", "voices"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "schemaVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "appVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "models": {
+      "type": "array",
+      "minItems": 47,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "file",
+          "category",
+          "builderScript",
+          "currentTriangles",
+          "triBudget",
+          "lods",
+          "preservePivots",
+          "webCompression",
+          "godotFormat",
+          "license"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9_]+$" },
+          "file": { "type": "string", "pattern": "^public/models/[a-z0-9_]+\\.glb$" },
+          "category": {
+            "type": "string",
+            "enum": [
+              "wheel",
+              "chassis",
+              "kart-part",
+              "track-prop",
+              "realm-prop",
+              "hero-prop",
+              "horizon"
+            ]
+          },
+          "builderScript": {
+            "type": "string",
+            "enum": [
+              "scripts/blender/build_aaa_models.py",
+              "scripts/blender/build_realm_assets.py",
+              "scripts/blender/build_v370_maximalist_assets.py"
+            ]
+          },
+          "currentTriangles": { "type": "integer", "minimum": 1 },
+          "triBudget": { "type": "integer", "minimum": 1 },
+          "lods": {
+            "type": "object",
+            "required": ["lod0Ratio", "lod1Ratio", "lod2Ratio", "lod1MaxTris", "lod2MaxTris"],
+            "additionalProperties": false,
+            "properties": {
+              "lod0Ratio": { "type": "number", "const": 1.0 },
+              "lod1Ratio": { "type": "number", "const": 0.5 },
+              "lod2Ratio": { "type": "number", "const": 0.2 },
+              "lod1MaxTris": { "type": "integer", "minimum": 1 },
+              "lod2MaxTris": { "type": "integer", "minimum": 1 }
+            }
+          },
+          "preservePivots": { "type": "boolean" },
+          "webCompression": {
+            "type": "string",
+            "enum": ["meshopt", "quantize", "hinged-non-position-quantize"]
+          },
+          "godotFormat": { "type": "string", "const": "uncompressed-glb" },
+          "license": { "type": "string" }
+        }
+      }
+    },
+    "pbrTextures": {
+      "type": "array",
+      "minItems": 5,
+      "items": {
+        "type": "object",
+        "required": ["surface", "polyhavenAssetId", "license", "sourceUrl", "resolution", "maps"],
+        "additionalProperties": false,
+        "properties": {
+          "surface": { "type": "string" },
+          "polyhavenAssetId": { "type": "string" },
+          "license": { "type": "string", "const": "CC0-1.0" },
+          "sourceUrl": { "type": "string", "format": "uri" },
+          "resolution": { "type": "integer", "minimum": 512 },
+          "maps": {
+            "type": "array",
+            "minItems": 3,
+            "items": {
+              "type": "object",
+              "required": ["kind", "file", "preferredFormat", "optional", "godotImportPreset"],
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": ["albedo", "normal", "roughness", "ao", "height"]
+                },
+                "file": { "type": "string" },
+                "preferredFormat": { "type": "string", "enum": ["png", "jpg", "ktx2"] },
+                "optional": { "type": "boolean" },
+                "godotImportPreset": {
+                  "type": "object",
+                  "required": ["compressMode", "mipmaps", "normalMap", "detect3dCompressTo"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "compressMode": { "type": "integer", "const": 2 },
+                    "mipmaps": { "type": "boolean", "const": true },
+                    "normalMap": { "type": "integer", "enum": [0, 1, 2] },
+                    "detect3dCompressTo": { "type": "integer", "const": 0 }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "hdris": {
+      "type": "array",
+      "minItems": 3,
+      "items": {
+        "type": "object",
+        "required": ["theme", "file", "polyhavenAssetId", "license", "syncToGodot", "godotSkipReason"],
+        "additionalProperties": false,
+        "properties": {
+          "theme": { "type": "string" },
+          "file": { "type": "string" },
+          "polyhavenAssetId": { "type": "string" },
+          "license": { "type": "string", "const": "CC0-1.0" },
+          "syncToGodot": { "type": "boolean" },
+          "godotSkipReason": { "type": "string" }
+        }
+      }
+    },
+    "voices": {
+      "type": "object",
+      "required": ["totalExpected", "masterSpec", "clips"],
+      "additionalProperties": false,
+      "properties": {
+        "totalExpected": { "type": "integer", "const": 66 },
+        "masterSpec": {
+          "type": "object",
+          "required": ["sampleRateHz", "targetLufs", "truePeakDbtp", "silenceTrim"],
+          "additionalProperties": false,
+          "properties": {
+            "sampleRateHz": { "type": "integer", "const": 48000 },
+            "targetLufs": { "type": "number", "const": -18 },
+            "truePeakDbtp": { "type": "number", "const": -1 },
+            "silenceTrim": { "type": "boolean", "const": true }
+          }
+        },
+        "clips": {
+          "type": "array",
+          "minItems": 66,
+          "maxItems": 66,
+          "items": {
+            "type": "object",
+            "required": ["id", "speaker", "category", "text"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z0-9_]+$" },
+              "speaker": { "type": ["integer", "string"] },
+              "category": {
+                "type": "string",
+                "enum": ["number", "operator", "catchphrase", "equation", "commentary", "rebuild"]
+              },
+              "text": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    }
+  }
+}

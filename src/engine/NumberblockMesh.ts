@@ -78,23 +78,23 @@ function getBlockSeamAoTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Injects a subtle Pixar studio Fresnel rim + warm ground bounce highlight into
- * MeshPhysicalMaterial at `#include <dithering_fragment>`, strictly capped below
- * the HDR bloom threshold (1.28) so silhouettes pop cleanly without glowing white.
+ * Injects a subtle Pixar studio Fresnel rim highlight into MeshPhysicalMaterial
+ * BEFORE `#include <tonemapping_fragment>` (linear HDR space) so Balanced and Ultra
+ * tiers tone-map character rims consistently without blowing out past bloom threshold.
  */
 export function applyPixarRimShader(mat: THREE.MeshPhysicalMaterial): void {
-  mat.customProgramCacheKey = () => 'nb-pixar-rim-v1';
+  mat.customProgramCacheKey = () => 'nb-pixar-rim-v2';
   mat.onBeforeCompile = (shader) => {
     shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <dithering_fragment>',
+      '#include <tonemapping_fragment>',
       `
-      #include <dithering_fragment>
       {
         vec3 nbViewDir = normalize(vViewPosition);
         vec3 nbN = normalize(normal);
         float nbFresnel = pow(1.0 - clamp(abs(dot(nbN, nbViewDir)), 0.0, 1.0), 3.0);
-        gl_FragColor.rgb += vec3(1.0, 0.97, 0.88) * nbFresnel * 0.24;
+        gl_FragColor.rgb += vec3(1.0, 0.96, 0.86) * nbFresnel * 0.22;
       }
+      #include <tonemapping_fragment>
       `
     );
   };
@@ -199,6 +199,14 @@ export class NumberblockRig {
   private currentLookYaw = 0;
   private leftArm: THREE.Group;
   private rightArm: THREE.Group;
+  private leftElbow: THREE.Group | null = null;
+  private rightElbow: THREE.Group | null = null;
+  private armUpperLen = 0.2;
+  private armLowerLen = 0.2;
+  private readonly leftRestUpperDir = new THREE.Vector3(1, -0.15, 0.1).normalize();
+  private readonly rightRestUpperDir = new THREE.Vector3(-1, -0.15, 0.1).normalize();
+  private readonly leftRestLowerDir = new THREE.Vector3(1, -0.2, 0.2).normalize();
+  private readonly rightRestLowerDir = new THREE.Vector3(-1, -0.2, 0.2).normalize();
   private leftLegGroup: THREE.Group;
   private rightLegGroup: THREE.Group;
   private readonly tentacles: Array<{ pivot: THREE.Group; side: number; index: number }> = [];
@@ -208,8 +216,47 @@ export class NumberblockRig {
   private readonly phaseOffset: number;
   private readonly disposableTextures: THREE.Texture[] = [];
   private readonly blockBaseColors: number[] = [];
+  private readonly blockRestPositions: THREE.Vector3[] = [];
   private highlightedIndex: number | null = null;
   private readonly detailLevel: 'hero' | 'grid';
+
+  // Randomized natural blink state (2.0..6.0s intervals + ~18% double-blink)
+  private blinkCooldown: number;
+  private blinkTimer = 0;
+  private readonly blinkDuration = 0.14;
+  private doubleBlinkPending = false;
+
+  // Voice amplitude lip-sync state
+  private targetVoiceAmp = 0;
+  private smoothedVoiceAmp = 0;
+
+  // 2-bone steering wheel IK & pedal-sync rig target state
+  private steeringRigActive = false;
+  private steeringWheelAngle = 0;
+  private steeringPedalAngle = 0;
+  private steeringIsHandlebar = false;
+  private steeringWheelRadius = 0.185;
+  private steeringWheelTiltX = 0.54;
+  private readonly steeringWheelLocalCenter = new THREE.Vector3(0, 0.36, 0.42);
+  private readonly ikVecTarget = new THREE.Vector3();
+  private readonly ikVecDir = new THREE.Vector3();
+  private readonly ikVecPole = new THREE.Vector3();
+  private readonly ikVecBend = new THREE.Vector3();
+  private readonly ikVecElbow = new THREE.Vector3();
+  private readonly ikVecUpperDir = new THREE.Vector3();
+  private readonly ikVecLowerDir = new THREE.Vector3();
+  private readonly ikQuatInv = new THREE.Quaternion();
+
+  // Reusable cube-by-cube combine stacking choreography (face arrives last!)
+  private combineChoreo: {
+    elapsed: number;
+    startIndex: number;
+    perCubeDelay: number;
+    cubePopDur: number;
+    faceDelay: number;
+    facePopDur: number;
+    totalDuration: number;
+  } | null = null;
 
   private usePhysical(): boolean {
     return this.detailLevel === 'hero' && !isSoftwareGpuDetected();
@@ -230,6 +277,7 @@ export class NumberblockRig {
     this.blockSize = blockSize;
     this.phaseOffset = id * 0.93;
     this.detailLevel = detailLevel;
+    this.blinkCooldown = 1.6 + Math.random() * 3.6;
 
     this.group = new THREE.Group();
     this.group.name = `numberblock-${id}`;
@@ -291,6 +339,80 @@ export class NumberblockRig {
   public setLookTargetYaw(relYawRad: number): void {
     const safe = Number.isFinite(relYawRad) ? relYawRad : 0;
     this.targetLookYaw = THREE.MathUtils.clamp(safe, -0.55, 0.55);
+  }
+
+  /**
+   * Drives expressive real-time mouth lip-sync during voice playback (0 = silent, 1 = loud vowel peak).
+   */
+  public setVoiceAmplitude(amp: number): void {
+    this.targetVoiceAmp = Number.isFinite(amp) ? THREE.MathUtils.clamp(amp, 0, 1) : 0;
+  }
+
+  /**
+   * Targets 2-bone arm-to-wheel hand placement and pedal-synchronized leg cycling when seated in a kart.
+   */
+  public setSteeringRigTarget(
+    wheelWorldAngle: number,
+    pedalAngle: number,
+    wheelLocalCenter?: THREE.Vector3,
+    wheelRadius?: number,
+    isHandlebar?: boolean,
+    wheelTiltX?: number
+  ): void {
+    this.steeringRigActive = true;
+    this.steeringWheelAngle = Number.isFinite(wheelWorldAngle) ? wheelWorldAngle : 0;
+    this.steeringPedalAngle = Number.isFinite(pedalAngle) ? pedalAngle : 0;
+    if (wheelLocalCenter) {
+      this.steeringWheelLocalCenter.copy(wheelLocalCenter);
+    }
+    if (wheelRadius !== undefined && Number.isFinite(wheelRadius)) {
+      this.steeringWheelRadius = Math.max(0.1, wheelRadius);
+    }
+    if (isHandlebar !== undefined) {
+      this.steeringIsHandlebar = isHandlebar;
+    }
+    if (wheelTiltX !== undefined && Number.isFinite(wheelTiltX)) {
+      this.steeringWheelTiltX = wheelTiltX;
+    }
+  }
+
+  public clearSteeringRigTarget(): void {
+    this.steeringRigActive = false;
+  }
+
+  /**
+   * Triggers a reusable cube-by-cube stacking animation where newly added cubes
+   * arc and pop into place sequentially and the character's face arrives last!
+   */
+  public triggerCombineChoreography(fromCount: number, toCount: number): void {
+    const blockCount = this.blockMeshes.length;
+    if (blockCount === 0) return;
+
+    const safeFrom = Math.max(0, Math.floor(fromCount));
+    const safeTo = Math.max(1, Math.floor(toCount));
+    const startIndex = safeFrom > 0 && safeFrom < blockCount && safeTo > safeFrom ? safeFrom : 0;
+    const animatedCount = Math.max(1, blockCount - startIndex);
+
+    const perCubeDelay = Math.min(0.075, 0.44 / animatedCount);
+    const cubePopDur = 0.22;
+    const faceDelay = (animatedCount - 1) * perCubeDelay + cubePopDur * 0.72;
+    const facePopDur = 0.18;
+
+    this.combineChoreo = {
+      elapsed: 0,
+      startIndex,
+      perCubeDelay,
+      cubePopDur,
+      faceDelay,
+      facePopDur,
+      totalDuration: faceDelay + facePopDur,
+    };
+
+    // Hide incoming blocks & face immediately on frame 0 so there is zero 1-frame rebuild pop
+    for (let i = startIndex; i < blockCount; i++) {
+      this.blockMeshes[i].scale.setScalar(0.001);
+    }
+    this.faceGroup.scale.setScalar(0.001);
   }
 
   private resolveBlocksForLayout(override?: NumberblockLayoutOverride): BlockOffset[] {
@@ -481,6 +603,7 @@ export class NumberblockRig {
       mesh.receiveShadow = true;
       this.bodyGroup.add(mesh);
       this.blockMeshes.push(mesh);
+      this.blockRestPositions.push(mesh.position.clone());
       this.blockBaseColors.push(new THREE.Color(block.color).getHex());
     }
 
@@ -608,7 +731,11 @@ export class NumberblockRig {
 
     this.bodyGroup.clear();
     this.blockMeshes.length = 0;
+    this.blockRestPositions.length = 0;
     this.blockBaseColors.length = 0;
+    this.leftElbow = null;
+    this.rightElbow = null;
+    this.combineChoreo = null;
     this.eyeGroups.length = 0;
     this.eyelids.length = 0;
     this.eyebrows.length = 0;
@@ -1938,23 +2065,67 @@ export class NumberblockRig {
       this.totalHeight <= s * 1.1 ? s * 0.42 : Math.min(this.totalHeight * 0.55, s * 2.5);
     const sideOffset = columns * 0.5 * s + s * 0.02;
 
-    const makeArm = (side: -1 | 1): THREE.Group => {
+    // 2-bone arm segment dimensions (preserves classic Pixar chunky silhouette while enabling 2-bone IK!)
+    const upperOffsetX = s * 0.175;
+    const upperOffsetY = -s * 0.055;
+    const upperOffsetZ = s * 0.035;
+    const lowerOffsetX = s * 0.16;
+    const lowerOffsetY = -s * 0.075;
+    const lowerOffsetZ = s * 0.05;
+
+    this.armUpperLen = Math.hypot(upperOffsetX, upperOffsetY, upperOffsetZ);
+    this.armLowerLen = Math.hypot(lowerOffsetX, lowerOffsetY, lowerOffsetZ);
+    this.leftRestUpperDir.set(upperOffsetX, upperOffsetY, upperOffsetZ).normalize();
+    this.rightRestUpperDir.set(-upperOffsetX, upperOffsetY, upperOffsetZ).normalize();
+    this.leftRestLowerDir.set(lowerOffsetX, lowerOffsetY, lowerOffsetZ).normalize();
+    this.rightRestLowerDir.set(-lowerOffsetX, lowerOffsetY, lowerOffsetZ).normalize();
+
+    const upAxis = new THREE.Vector3(0, 1, 0);
+    const segDir = new THREE.Vector3();
+
+    const makeArm = (side: -1 | 1): { shoulder: THREE.Group; elbow: THREE.Group | null } => {
       const pivot = new THREE.Group();
       pivot.position.set(side * sideOffset, mountY, 0);
 
       // For Octoblock (8), tentacles act as his side arms; keep invisible helper pivots or small hero arms
       if (id === 8) {
-        return pivot;
+        this.bodyGroup.add(pivot);
+        return { shoulder: pivot, elbow: null };
       }
 
-      const limb = new THREE.Mesh(
-        new THREE.CapsuleGeometry(s * 0.085, s * 0.26, 6, 10),
+      const ex = side * upperOffsetX;
+      const ey = upperOffsetY;
+      const ez = upperOffsetZ;
+      segDir.set(ex, ey, ez).normalize();
+
+      // Upper arm bone (shoulder -> elbow)
+      const upperMesh = new THREE.Mesh(
+        new THREE.CapsuleGeometry(s * 0.084, Math.max(s * 0.04, this.armUpperLen - s * 0.08), 5, 10),
         armMat
       );
-      limb.rotation.z = side * (Math.PI / 2.6);
-      limb.position.set(side * s * 0.16, -s * 0.06, s * 0.04);
-      limb.castShadow = true;
-      pivot.add(limb);
+      upperMesh.position.set(ex * 0.5, ey * 0.5, ez * 0.5);
+      upperMesh.quaternion.setFromUnitVectors(upAxis, segDir);
+      upperMesh.castShadow = true;
+      pivot.add(upperMesh);
+
+      // Elbow joint pivot (2nd bone for steering wheel IK!)
+      const elbowPivot = new THREE.Group();
+      elbowPivot.position.set(ex, ey, ez);
+
+      const hx = side * lowerOffsetX;
+      const hy = lowerOffsetY;
+      const hz = lowerOffsetZ;
+      segDir.set(hx, hy, hz).normalize();
+
+      // Forearm bone (elbow -> wrist/hand)
+      const forearmMesh = new THREE.Mesh(
+        new THREE.CapsuleGeometry(s * 0.078, Math.max(s * 0.03, this.armLowerLen - s * 0.07), 5, 10),
+        armMat
+      );
+      forearmMesh.position.set(hx * 0.5, hy * 0.5, hz * 0.5);
+      forearmMesh.quaternion.setFromUnitVectors(upAxis, segDir);
+      forearmMesh.castShadow = true;
+      elbowPivot.add(forearmMesh);
 
       // Five wears a bright blue hero glove on her right hand (side === -1 when facing +Z)
       const isFiveGlove = id === 5 && side === -1;
@@ -1963,26 +2134,103 @@ export class NumberblockRig {
           new THREE.CylinderGeometry(s * 0.105, s * 0.105, s * 0.06, 12),
           cuffMat
         );
-        cuff.rotation.z = side * (Math.PI / 2.6);
-        cuff.position.set(side * s * 0.26, -s * 0.1, s * 0.06);
-        pivot.add(cuff);
+        cuff.position.set(hx * 0.72, hy * 0.72, hz * 0.72);
+        cuff.quaternion.setFromUnitVectors(upAxis, segDir);
+        elbowPivot.add(cuff);
       }
 
       const hand = new THREE.Mesh(
         new THREE.SphereGeometry(isFiveGlove ? s * 0.135 : s * 0.11, 12, 12),
         isFiveGlove ? fiveGloveMat : handMat
       );
-      hand.position.set(side * s * 0.33, -s * 0.13, s * 0.08);
+      hand.position.set(hx, hy, hz);
       hand.castShadow = true;
-      pivot.add(hand);
+      elbowPivot.add(hand);
 
+      pivot.add(elbowPivot);
       this.bodyGroup.add(pivot);
-      return pivot;
+      return { shoulder: pivot, elbow: elbowPivot };
     };
 
-    const rightArm = makeArm(-1); // Character's right
-    const leftArm = makeArm(1); // Character's left
-    return { leftArm, rightArm };
+    const rightBuilt = makeArm(-1); // Character's right
+    const leftBuilt = makeArm(1); // Character's left
+    this.rightElbow = rightBuilt.elbow;
+    this.leftElbow = leftBuilt.elbow;
+    return { leftArm: leftBuilt.shoulder, rightArm: rightBuilt.shoulder };
+  }
+
+  /**
+   * Zero-allocation analytical 2-bone arm IK solver placing a seated Numberblock's hand
+   * accurately onto the rotating steering wheel rim or handlebar grip.
+   */
+  private solveTwoBoneArmIK(
+    shoulder: THREE.Group,
+    elbow: THREE.Group,
+    side: -1 | 1,
+    restUpperDir: THREE.Vector3,
+    restLowerDir: THREE.Vector3,
+    targetX: number,
+    targetY: number,
+    targetZ: number
+  ): void {
+    const sx = shoulder.position.x;
+    const sy = shoulder.position.y;
+    const sz = shoulder.position.z;
+
+    this.ikVecTarget.set(targetX - sx, targetY - sy, targetZ - sz);
+    const rawDist = this.ikVecTarget.length();
+    if (rawDist < 0.001) return;
+
+    const restReach = this.armUpperLen + this.armLowerLen;
+    // Allow playful Pixar cartoon arm stretch (up to 1.65x) so small Numberblocks still grip the wheel cleanly
+    const stretch = THREE.MathUtils.clamp(rawDist / Math.max(0.05, restReach * 0.94), 1.0, 1.65);
+    shoulder.scale.setScalar(stretch);
+
+    const l1 = this.armUpperLen * stretch;
+    const l2 = this.armLowerLen * stretch;
+    const minDist = Math.abs(l1 - l2) + 0.015;
+    const maxDist = (l1 + l2) * 0.992;
+    const d = THREE.MathUtils.clamp(rawDist, minDist, maxDist);
+
+    this.ikVecDir.copy(this.ikVecTarget).multiplyScalar(1 / rawDist);
+
+    // Outward-and-slightly-downward elbow pole vector so driver's elbows flare naturally
+    this.ikVecPole.set(side * 0.86, -0.46, -0.22);
+    const poleDot = this.ikVecPole.dot(this.ikVecDir);
+    this.ikVecBend.copy(this.ikVecPole).addScaledVector(this.ikVecDir, -poleDot);
+    if (this.ikVecBend.lengthSq() < 1e-5) {
+      this.ikVecBend.set(side, 0, 0);
+    } else {
+      this.ikVecBend.normalize();
+    }
+
+    const cosShoulder = THREE.MathUtils.clamp((l1 * l1 + d * d - l2 * l2) / (2 * l1 * d), -1, 1);
+    const sinShoulder = Math.sqrt(Math.max(0, 1 - cosShoulder * cosShoulder));
+
+    // Elbow position relative to shoulder in bodyGroup space
+    this.ikVecElbow
+      .copy(this.ikVecDir)
+      .multiplyScalar(cosShoulder * l1)
+      .addScaledVector(this.ikVecBend, sinShoulder * l1);
+
+    this.ikVecUpperDir.copy(this.ikVecElbow).normalize();
+    shoulder.quaternion.setFromUnitVectors(restUpperDir, this.ikVecUpperDir);
+
+    // Lower arm direction in bodyGroup space (elbow -> clamped hand target)
+    this.ikVecLowerDir
+      .copy(this.ikVecDir)
+      .multiplyScalar(d)
+      .sub(this.ikVecElbow);
+    if (this.ikVecLowerDir.lengthSq() < 1e-6) {
+      elbow.quaternion.identity();
+      return;
+    }
+    this.ikVecLowerDir.normalize();
+
+    // Transform desired lower arm direction into shoulder local space
+    this.ikQuatInv.copy(shoulder.quaternion).invert();
+    this.ikVecLowerDir.applyQuaternion(this.ikQuatInv).normalize();
+    elbow.quaternion.setFromUnitVectors(restLowerDir, this.ikVecLowerDir);
   }
 
   private buildLegs(
@@ -2110,12 +2358,41 @@ export class NumberblockRig {
       entry.mesh.position.x = entry.baseX + pupilShiftX;
     }
 
-    // Periodic blinking (~3.2s cycle) + expressive face states (keep eyes flush with front block face)
-    const blinkCycle = (t % 3.2) / 3.2;
-    const isBlinking = blinkCycle > 0.94;
-    const blinkAmount = isBlinking
-      ? Math.sin(((blinkCycle - 0.94) / 0.06) * Math.PI)
-      : 0;
+    // Randomized natural blinking (2.0..6.0s intervals with ~18% double-blink chance!)
+    let blinkAmount = 0;
+    if (clampedDt > 0) {
+      if (this.blinkTimer > 0) {
+        this.blinkTimer = Math.max(0, this.blinkTimer - clampedDt);
+        const blinkProgress = 1 - this.blinkTimer / this.blinkDuration;
+        blinkAmount = Math.sin(blinkProgress * Math.PI);
+        if (this.blinkTimer === 0) {
+          if (this.doubleBlinkPending) {
+            this.doubleBlinkPending = false;
+            this.blinkCooldown = 0.11; // crisp quick double-blink gap
+          } else {
+            this.blinkCooldown = 2.0 + Math.random() * 4.0;
+            this.doubleBlinkPending = Math.random() < 0.18;
+          }
+        }
+      } else {
+        this.blinkCooldown -= clampedDt;
+        if (this.blinkCooldown <= 0) {
+          this.blinkTimer = this.blinkDuration;
+        }
+      }
+    }
+
+    // Smooth voice lip-sync amplitude (fast attack, natural decay)
+    if (clampedDt > 0) {
+      const voiceRate = this.targetVoiceAmp > this.smoothedVoiceAmp ? 26 : 14;
+      const voiceAlpha = 1 - Math.exp(-voiceRate * clampedDt);
+      this.smoothedVoiceAmp += (this.targetVoiceAmp - this.smoothedVoiceAmp) * voiceAlpha;
+      if (this.smoothedVoiceAmp < 0.004 && this.targetVoiceAmp === 0) {
+        this.smoothedVoiceAmp = 0;
+      }
+    } else {
+      this.smoothedVoiceAmp = this.targetVoiceAmp;
+    }
 
     if (animState === 'sneeze') {
       for (const eyeGrp of this.eyeGroups) {
@@ -2189,11 +2466,12 @@ export class NumberblockRig {
         yOff = s * 0.062 + Math.sin(t * 8.5) * s * 0.014;
         rotZ = brow.side === 0 ? 0.12 : brow.baseRotZ + brow.side * 0.2;
       }
-      brow.mesh.position.y = brow.baseY + yOff;
+      const voiceBrowLift = this.smoothedVoiceAmp > 0.08 ? this.smoothedVoiceAmp * s * 0.024 : 0;
+      brow.mesh.position.y = brow.baseY + yOff + voiceBrowLift;
       brow.mesh.rotation.z = rotZ;
     }
 
-    // Expressive Mouth scaling & shape ("O" mouth on bump/sneeze, eager grin on racing/drift, cheer on airborne/boost/celebrate)
+    // Expressive Mouth scaling & shape + Voice Amplitude Lip-Sync!
     if (this.mouthGroup && this.smileMesh && this.oMouthMesh && this.tongueMesh) {
       if (animState === 'bump') {
         this.smileMesh.visible = false;
@@ -2206,6 +2484,25 @@ export class NumberblockRig {
         this.tongueMesh.visible = false;
         this.oMouthMesh.visible = true;
         this.mouthGroup.scale.set(0.75, 0.65 + Math.abs(Math.sin(t * 18)) * 0.45, 1);
+      } else if (this.smoothedVoiceAmp > 0.04) {
+        // Real-time Pixar voice lip-sync: blends joyful smile chatter into open vowel 'O' on vocal peaks
+        const amp = this.smoothedVoiceAmp;
+        const cadence = 0.88 + Math.sin(t * 22) * 0.12;
+        if (amp > 0.56) {
+          this.smileMesh.visible = false;
+          this.tongueMesh.visible = false;
+          this.oMouthMesh.visible = true;
+          const openX = (0.85 + amp * 0.48) * cadence;
+          const openY = (0.78 + amp * 0.72) * cadence;
+          this.mouthGroup.scale.set(openX, openY, 1);
+        } else {
+          this.smileMesh.visible = true;
+          this.tongueMesh.visible = true;
+          this.oMouthMesh.visible = false;
+          const talkX = (1.06 + amp * 0.34) * cadence;
+          const talkY = (1.04 + amp * 0.72) * cadence;
+          this.mouthGroup.scale.set(talkX, talkY, 1);
+        }
       } else if (animState === 'celebrate') {
         this.smileMesh.visible = true;
         this.tongueMesh.visible = true;
@@ -2271,8 +2568,12 @@ export class NumberblockRig {
     let rightLegRotX = 0;
     let leftLegY = this.blockSize * 0.08;
     let rightLegY = this.blockSize * 0.08;
+    this.leftArm.scale.setScalar(1);
+    this.rightArm.scale.setScalar(1);
     this.leftArm.rotation.y = 0;
     this.rightArm.rotation.y = 0;
+    if (this.leftElbow) this.leftElbow.quaternion.identity();
+    if (this.rightElbow) this.rightElbow.quaternion.identity();
 
     if (animState === 'idle') {
       bobY = Math.sin(t * 3.1) * 0.025 * this.blockSize;
@@ -2438,6 +2739,92 @@ export class NumberblockRig {
       rightLegRotX = 0.15;
     }
 
+    // Seated Kart Driving: 2-bone arm-to-wheel IK + pedal-synchronized leg cycling!
+    const isSeatedDrivingState =
+      this.steeringRigActive &&
+      (animState === 'racing' ||
+        animState === 'drift' ||
+        animState === 'boost' ||
+        animState === 'idle');
+    if (isSeatedDrivingState) {
+      // Drive knees/boots smoothly in sync with the kart's live crank pedalAngle
+      const pedalSin = Math.sin(this.steeringPedalAngle);
+      const pedalCos = Math.cos(this.steeringPedalAngle);
+      leftLegRotX = -0.32 + pedalSin * 0.36;
+      rightLegRotX = -0.32 - pedalSin * 0.36;
+      leftLegY = this.blockSize * 0.1 + Math.max(0, pedalCos) * this.blockSize * 0.045;
+      rightLegY = this.blockSize * 0.1 + Math.max(0, -pedalCos) * this.blockSize * 0.045;
+
+      // 2-Bone Arm IK to Left (+1) and Right (-1) grips on the steering wheel / handlebars
+      if (this.leftElbow && this.rightElbow) {
+        const cx = this.steeringWheelLocalCenter.x;
+        const cy = this.steeringWheelLocalCenter.y - bobY;
+        const cz = this.steeringWheelLocalCenter.z;
+        const r = this.steeringWheelRadius;
+        const ang = this.steeringWheelAngle;
+
+        let lx: number;
+        let ly: number;
+        let lz: number;
+        let rx: number;
+        let ry: number;
+        let rz: number;
+
+        if (this.steeringIsHandlebar) {
+          // Handlebar rotates around Y axis
+          const cosA = Math.cos(ang);
+          const sinA = Math.sin(ang);
+          lx = cx + r * cosA;
+          ly = cy;
+          lz = cz - r * sinA;
+          rx = cx - r * cosA;
+          ry = cy;
+          rz = cz + r * sinA;
+        } else {
+          // Round wheel spins around local Z and tilts backward around X by steeringWheelTiltX
+          const cosA = Math.cos(ang);
+          const sinA = Math.sin(ang);
+          const cosTilt = Math.cos(this.steeringWheelTiltX);
+          const sinTilt = Math.sin(this.steeringWheelTiltX);
+
+          // Left grip starts at (+r, 0, 0) rotated by ang around Z -> (r*cosA, r*sinA, 0), then tiltX around X
+          const lLocalX = r * cosA;
+          const lLocalY = r * sinA;
+          lx = cx + lLocalX;
+          ly = cy + lLocalY * cosTilt;
+          lz = cz + lLocalY * sinTilt;
+
+          // Right grip at (-r*cosA, -r*sinA, 0)
+          const rLocalX = -r * cosA;
+          const rLocalY = -r * sinA;
+          rx = cx + rLocalX;
+          ry = cy + rLocalY * cosTilt;
+          rz = cz + rLocalY * sinTilt;
+        }
+
+        this.solveTwoBoneArmIK(
+          this.leftArm,
+          this.leftElbow,
+          1,
+          this.leftRestUpperDir,
+          this.leftRestLowerDir,
+          lx,
+          ly,
+          lz
+        );
+        this.solveTwoBoneArmIK(
+          this.rightArm,
+          this.rightElbow,
+          -1,
+          this.rightRestUpperDir,
+          this.rightRestLowerDir,
+          rx,
+          ry,
+          rz
+        );
+      }
+    }
+
     this.leftLegGroup.rotation.x = leftLegRotX;
     this.rightLegGroup.rotation.x = rightLegRotX;
     this.leftLegGroup.position.y = leftLegY;
@@ -2446,6 +2833,74 @@ export class NumberblockRig {
     this.bodyGroup.position.y = bobY;
     this.bodyGroup.scale.set(squashX, squashY, squashX);
     this.bodyGroup.rotation.set(rotX, this.currentLookYaw * 0.28, rotZ);
+
+    // Reusable cube-by-cube combine stacking choreography (face arrives last!)
+    if (this.combineChoreo) {
+      const ch = this.combineChoreo;
+      ch.elapsed += clampedDt;
+
+      if (ch.elapsed >= ch.totalDuration) {
+        for (let i = 0; i < this.blockMeshes.length; i++) {
+          if (this.blockRestPositions[i]) {
+            this.blockMeshes[i].position.copy(this.blockRestPositions[i]);
+          }
+          this.blockMeshes[i].scale.setScalar(1);
+        }
+        this.faceGroup.scale.setScalar(1);
+        this.combineChoreo = null;
+      } else {
+        for (let i = 0; i < this.blockMeshes.length; i++) {
+          const mesh = this.blockMeshes[i];
+          const rest = this.blockRestPositions[i];
+          if (!rest) continue;
+
+          if (i < ch.startIndex) {
+            // Existing blocks give a subtle joyful anticipation bounce
+            const baseWave = Math.sin(Math.min(1, ch.elapsed / Math.max(0.1, ch.faceDelay)) * Math.PI);
+            const sqY = 1 - baseWave * 0.06;
+            const sqXZ = 1 + baseWave * 0.03;
+            mesh.position.copy(rest);
+            mesh.scale.set(sqXZ, sqY, sqXZ);
+          } else {
+            const idxOffset = i - ch.startIndex;
+            const p = THREE.MathUtils.clamp(
+              (ch.elapsed - idxOffset * ch.perCubeDelay) / ch.cubePopDur,
+              0,
+              1
+            );
+            if (p <= 0) {
+              mesh.position.set(rest.x, rest.y + this.blockSize * 1.15, rest.z);
+              mesh.scale.setScalar(0.001);
+            } else {
+              // Smooth back-out elastic pop + arc drop into exact rest slot
+              const inv = 1 - p;
+              const dropEase = 1 - inv * inv * inv;
+              const overshoot = 1 + Math.sin(p * Math.PI) * 0.18 * (1 - p * 0.35);
+              const popScale = p < 0.72 ? THREE.MathUtils.lerp(0.15, 1.16, p / 0.72) : THREE.MathUtils.lerp(1.16, 1.0, (p - 0.72) / 0.28);
+              const sideArc = (idxOffset % 2 === 0 ? -1 : 1) * this.blockSize * 0.45 * (1 - dropEase);
+              mesh.position.set(
+                rest.x + sideArc,
+                rest.y + this.blockSize * 1.1 * (1 - dropEase),
+                rest.z
+              );
+              mesh.scale.setScalar(Math.max(0.01, popScale * (p >= 1 ? 1 : overshoot * 0.96 + 0.04)));
+            }
+          }
+        }
+
+        // Face arrives last with a crisp Pixar pop!
+        const faceP = THREE.MathUtils.clamp((ch.elapsed - ch.faceDelay) / ch.facePopDur, 0, 1);
+        if (faceP <= 0) {
+          this.faceGroup.scale.setScalar(0.001);
+        } else {
+          const faceScale =
+            faceP < 0.65
+              ? THREE.MathUtils.lerp(0.05, 1.16, faceP / 0.65)
+              : THREE.MathUtils.lerp(1.16, 1.0, (faceP - 0.65) / 0.35);
+          this.faceGroup.scale.setScalar(faceScale);
+        }
+      }
+    }
 
     // Octoblock tentacle wiggle
     for (const tent of this.tentacles) {

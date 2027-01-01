@@ -1,0 +1,234 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://numberblockrally.app/schemas/racers.schema.json",
+  "title": "Numberblock Rally Racers & Gameplay Tuning Contract",
+  "description": "Canonical single source of truth for track lengths, mode speed tables, course layouts, all 20 Numberblock racer specs/abilities, and explicit edition overrides.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "appVersion",
+    "trackLengths",
+    "speedPresets",
+    "courseLayouts",
+    "mathSkills",
+    "racers",
+    "overrides"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "schemaVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "appVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "trackLengths": {
+      "type": "object",
+      "required": ["short", "medium", "long"],
+      "additionalProperties": false,
+      "properties": {
+        "short": { "type": "number", "exclusiveMinimum": 0 },
+        "medium": { "type": "number", "exclusiveMinimum": 0 },
+        "long": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "speedPresets": {
+      "type": "object",
+      "required": ["slow", "normal", "fast"],
+      "additionalProperties": false,
+      "properties": {
+        "slow": { "$ref": "#/$defs/speedPreset" },
+        "normal": { "$ref": "#/$defs/speedPreset" },
+        "fast": { "$ref": "#/$defs/speedPreset" }
+      }
+    },
+    "courseLayouts": {
+      "type": "object",
+      "required": ["classic", "grand-prix", "coaster"],
+      "additionalProperties": false,
+      "properties": {
+        "classic": { "$ref": "#/$defs/courseLayout" },
+        "grand-prix": { "$ref": "#/$defs/courseLayout" },
+        "coaster": { "$ref": "#/$defs/courseLayout" }
+      }
+    },
+    "mathSkills": {
+      "type": "object",
+      "required": ["order", "levelPriority"],
+      "additionalProperties": false,
+      "properties": {
+        "order": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 8,
+          "uniqueItems": true
+        },
+        "levelPriority": {
+          "type": "object",
+          "required": ["explorer-2-4", "builder-4-6", "master-6-8"],
+          "additionalProperties": false,
+          "properties": {
+            "explorer-2-4": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+            "builder-4-6": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+            "master-6-8": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+          }
+        }
+      }
+    },
+    "racers": {
+      "type": "array",
+      "minItems": 20,
+      "maxItems": 20,
+      "items": { "$ref": "#/$defs/racer" }
+    },
+    "overrides": {
+      "type": "object",
+      "required": ["godot"],
+      "additionalProperties": false,
+      "properties": {
+        "godot": {
+          "type": "object",
+          "required": ["rationale", "trackLengths", "speedPresets", "joltVehicle"],
+          "additionalProperties": true,
+          "properties": {
+            "rationale": { "type": "string" },
+            "trackLengths": {
+              "type": "object",
+              "required": ["short", "medium", "long"],
+              "additionalProperties": false,
+              "properties": {
+                "short": { "type": "number", "exclusiveMinimum": 0 },
+                "medium": { "type": "number", "exclusiveMinimum": 0 },
+                "long": { "type": "number", "exclusiveMinimum": 0 }
+              }
+            },
+            "speedPresets": {
+              "type": "object",
+              "required": ["slow", "normal", "fast"],
+              "additionalProperties": true
+            },
+            "joltVehicle": {
+              "type": "object",
+              "required": ["springStiffness", "damper", "maxForce", "targetSagMeters"],
+              "additionalProperties": true,
+              "properties": {
+                "springStiffness": { "type": "number", "exclusiveMinimum": 0 },
+                "damper": { "type": "number", "exclusiveMinimum": 0 },
+                "maxForce": { "type": "number", "exclusiveMinimum": 0 },
+                "targetSagMeters": { "type": "number", "exclusiveMinimum": 0 }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "hexColor": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
+    "speedPreset": {
+      "type": "object",
+      "required": ["cruiseSpeed", "rallySpeed", "boostBonus", "label"],
+      "additionalProperties": false,
+      "properties": {
+        "cruiseSpeed": { "type": "number", "exclusiveMinimum": 0 },
+        "rallySpeed": { "type": "number", "exclusiveMinimum": 0 },
+        "boostBonus": { "type": "number", "exclusiveMinimum": 0 },
+        "label": { "type": "string" }
+      }
+    },
+    "courseLayout": {
+      "type": "object",
+      "required": ["id", "name", "shortLabel", "subtitle", "roadHalfWidth", "biome"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "shortLabel": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "tagline": { "type": "string" },
+        "minimapTitle": { "type": "string" },
+        "roadHalfWidth": { "type": "number", "exclusiveMinimum": 0 },
+        "biome": { "type": "string" }
+      }
+    },
+    "racer": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "primaryColor",
+        "accentColor",
+        "kartColor",
+        "kartStripeColor",
+        "baseSpeed",
+        "wheels",
+        "chassisKey",
+        "wheelKey",
+        "carStyleName",
+        "catchphrase",
+        "ability",
+        "aiTraits"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "integer", "minimum": 1, "maximum": 20 },
+        "name": { "type": "string", "minLength": 1 },
+        "primaryColor": { "$ref": "#/$defs/hexColor" },
+        "accentColor": { "$ref": "#/$defs/hexColor" },
+        "kartColor": { "$ref": "#/$defs/hexColor" },
+        "kartStripeColor": { "$ref": "#/$defs/hexColor" },
+        "baseSpeed": { "type": "number", "minimum": 0.9, "maximum": 1.25 },
+        "wheels": { "type": "integer", "minimum": 1, "maximum": 20 },
+        "chassisKey": { "type": "string" },
+        "wheelKey": { "type": "string" },
+        "carStyleName": { "type": "string" },
+        "catchphrase": { "type": "string" },
+        "ability": {
+          "type": "object",
+          "required": ["kind", "name", "shortTag", "description", "badgeColor", "params"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "slipstream",
+                "air-ace",
+                "boost-charge",
+                "terrain-armor",
+                "blob-surge",
+                "lucky-dice",
+                "rainbow-shield",
+                "apex-master",
+                "sneeze-jet",
+                "rocket-start",
+                "overtake-sprint"
+              ]
+            },
+            "name": { "type": "string" },
+            "shortTag": { "type": "string" },
+            "description": { "type": "string" },
+            "badgeColor": { "$ref": "#/$defs/hexColor" },
+            "params": { "type": "object" }
+          }
+        },
+        "aiTraits": {
+          "type": "object",
+          "required": ["personality", "lineAccuracy", "aggression", "driftSkill"],
+          "additionalProperties": false,
+          "properties": {
+            "personality": { "type": "string" },
+            "lineAccuracy": { "type": "number", "minimum": 0, "maximum": 1 },
+            "aggression": { "type": "number", "minimum": 0, "maximum": 1 },
+            "driftSkill": { "type": "number", "minimum": 0, "maximum": 1 }
+          }
+        }
+      }
+    }
+  }
+}

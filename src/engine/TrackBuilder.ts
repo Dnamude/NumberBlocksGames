@@ -43,6 +43,27 @@ export interface TrackSample {
   dipHeight: number;
 }
 
+export interface TrackSampleLUT {
+  minS: number;
+  maxS: number;
+  step: number;
+  invStep: number;
+  count: number;
+  positions: Float32Array;
+  tangents: Float32Array;
+  rights: Float32Array;
+  ups: Float32Array;
+  bankAngles: Float32Array;
+  curvatures: Float32Array;
+  widths: Float32Array;
+  dipHeights: Float32Array;
+}
+
+export interface TrackProjectionResult {
+  s: number;
+  laneX: number;
+}
+
 export interface BlobPickup {
   id: string;
   mesh: THREE.Group;
@@ -228,12 +249,17 @@ export class RallyTrack {
   public blobPickups: BlobPickup[] = [];
   public finishTrophy: THREE.Group;
   public readonly cones: ReadonlyArray<TrackConeEntry>;
+  public readonly sampleLUT: TrackSampleLUT;
 
   private readonly conesMutable: TrackConeEntry[] = [];
   private coneMesh: THREE.InstancedMesh | null = null;
   private readonly zeroScaleMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
   private roadWetnessUniform = { value: 0.0 };
   private roadTimeUniform = { value: 0.0 };
+  private roadSunDirUniform = { value: new THREE.Vector3(0.48, 0.72, 0.34).normalize() };
+  private roadSunColorUniform = { value: new THREE.Color('#FFF3CC') };
+  private static activeThemeSunDir = new THREE.Vector3(0.48, 0.72, 0.34).normalize();
+  private static activeThemeSunColor = new THREE.Color('#FFF3CC');
 
   private windmills: THREE.Object3D[] = [];
   private animatedBadges: AnimatedBadge[] = [];
@@ -330,6 +356,11 @@ export class RallyTrack {
       this.centerYTable[i] = tmpCenter.y;
     }
 
+    // Precompute 0.5m arc-length lookup table (TrackSampleLUT) for zero-allocation hot-loop queries
+    this.sampleLUT = this.buildSampleLUT();
+    this.roadSunDirUniform.value.copy(RallyTrack.activeThemeSunDir);
+    this.roadSunColorUniform.value.copy(RallyTrack.activeThemeSunColor);
+
     this.buildTerrainAndRoad();
     this.buildStartGantry(66);
     this.buildFinishArea(this.length - 44);
@@ -355,6 +386,34 @@ export class RallyTrack {
   public static refreshAllActivePbrAndProps(): void {
     for (const track of RallyTrack.activeTracks) {
       track.refreshPbrAndProps();
+    }
+  }
+
+  public static updateAllThemeSunDirections(dir: THREE.Vector3, sunColorHex?: string): void {
+    RallyTrack.activeThemeSunDir.copy(dir);
+    if (RallyTrack.activeThemeSunDir.lengthSq() > 1e-6) {
+      RallyTrack.activeThemeSunDir.normalize();
+    } else {
+      RallyTrack.activeThemeSunDir.set(0.48, 0.72, 0.34).normalize();
+    }
+    if (sunColorHex) {
+      RallyTrack.activeThemeSunColor.set(sunColorHex);
+    }
+    for (const track of RallyTrack.activeTracks) {
+      track.updateThemeSunDirection(RallyTrack.activeThemeSunDir, sunColorHex);
+    }
+  }
+
+  public updateThemeSunDirection(dir: THREE.Vector3, sunColorHex?: string): void {
+    if (this.disposed) return;
+    this.roadSunDirUniform.value.copy(dir);
+    if (this.roadSunDirUniform.value.lengthSq() > 1e-6) {
+      this.roadSunDirUniform.value.normalize();
+    } else {
+      this.roadSunDirUniform.value.set(0.48, 0.72, 0.34).normalize();
+    }
+    if (sunColorHex) {
+      this.roadSunColorUniform.value.set(sunColorHex);
     }
   }
 
@@ -684,7 +743,7 @@ export class RallyTrack {
     return dipHeight;
   }
 
-  public getCurvatureAt(s: number): number {
+  private computeCurvatureRaw(s: number): number {
     const eps = 0.6;
     this.computeTrackPoint(s - eps, this.scratchCurvMinus);
     this.computeTrackPoint(s, this.scratchCurvMid);
@@ -695,19 +754,22 @@ export class RallyTrack {
     );
   }
 
-  public sampleAt(s: number): TrackSample {
-    const clampedS = THREE.MathUtils.clamp(s, -30, this.length + 50);
-    const position = new THREE.Vector3();
-    const dipHeight = this.computeTrackPoint(clampedS, position);
+  private buildSampleLUT(): TrackSampleLUT {
+    const minS = -30;
+    const maxS = Math.ceil(this.length + 50);
+    const step = 0.5;
+    const invStep = 2.0;
+    const count = Math.round((maxS - minS) * invStep) + 1;
 
-    this.computeTrackPoint(clampedS - 0.5, this.scratchPrev);
-    this.computeTrackPoint(clampedS + 0.5, this.scratchNext);
+    const positions = new Float32Array(count * 3);
+    const tangents = new Float32Array(count * 3);
+    const rights = new Float32Array(count * 3);
+    const ups = new Float32Array(count * 3);
+    const bankAngles = new Float32Array(count);
+    const curvatures = new Float32Array(count);
+    const widths = new Float32Array(count);
+    const dipHeights = new Float32Array(count);
 
-    const tangent = new THREE.Vector3().subVectors(this.scratchNext, this.scratchPrev).normalize();
-    // Right-handed: tangent (+Z) x up (+Y) = -X (screen-right from chase cam)
-    this.scratchFlatRight.crossVectors(tangent, WORLD_UP).normalize();
-
-    const ddx = this.getCurvatureAt(clampedS);
     const bankGain =
       this.courseLayout === 'grand-prix'
         ? 24.0
@@ -720,24 +782,273 @@ export class RallyTrack {
         : this.courseLayout === 'coaster'
           ? Math.PI / 22.5
           : Math.PI / 30;
-    const bank = THREE.MathUtils.clamp(ddx * bankGain, -maxBank, maxBank);
+    const fullWidth = this.roadHalfWidth * 2;
 
-    // When turning left (ddx > 0), bank upward on +right
-    const rightBanked = new THREE.Vector3()
-      .copy(this.scratchFlatRight)
-      .multiplyScalar(Math.cos(bank))
-      .addScaledVector(WORLD_UP, Math.sin(bank))
-      .normalize();
-    const upBanked = new THREE.Vector3().crossVectors(rightBanked, tangent).normalize();
+    const pos = new THREE.Vector3();
+    const tan = new THREE.Vector3();
+    const rightBanked = new THREE.Vector3();
+    const upBanked = new THREE.Vector3();
+
+    for (let i = 0; i < count; i++) {
+      const s = minS + i * step;
+      const dipHeight = this.computeTrackPoint(s, pos);
+
+      this.computeTrackPoint(s - 0.5, this.scratchPrev);
+      this.computeTrackPoint(s + 0.5, this.scratchNext);
+
+      tan.subVectors(this.scratchNext, this.scratchPrev).normalize();
+      this.scratchFlatRight.crossVectors(tan, WORLD_UP).normalize();
+
+      const ddx = this.computeCurvatureRaw(s);
+      const bank = THREE.MathUtils.clamp(ddx * bankGain, -maxBank, maxBank);
+
+      rightBanked
+        .copy(this.scratchFlatRight)
+        .multiplyScalar(Math.cos(bank))
+        .addScaledVector(WORLD_UP, Math.sin(bank))
+        .normalize();
+      upBanked.crossVectors(rightBanked, tan).normalize();
+
+      const v3 = i * 3;
+      positions[v3] = pos.x;
+      positions[v3 + 1] = pos.y;
+      positions[v3 + 2] = pos.z;
+
+      tangents[v3] = tan.x;
+      tangents[v3 + 1] = tan.y;
+      tangents[v3 + 2] = tan.z;
+
+      rights[v3] = rightBanked.x;
+      rights[v3 + 1] = rightBanked.y;
+      rights[v3 + 2] = rightBanked.z;
+
+      ups[v3] = upBanked.x;
+      ups[v3 + 1] = upBanked.y;
+      ups[v3 + 2] = upBanked.z;
+
+      bankAngles[i] = bank;
+      curvatures[i] = ddx;
+      widths[i] = fullWidth;
+      dipHeights[i] = dipHeight;
+    }
 
     return {
-      position,
-      tangent,
-      right: rightBanked,
-      up: upBanked,
-      width: this.roadHalfWidth * 2,
-      dipHeight,
+      minS,
+      maxS,
+      step,
+      invStep,
+      count,
+      positions,
+      tangents,
+      rights,
+      ups,
+      bankAngles,
+      curvatures,
+      widths,
+      dipHeights,
     };
+  }
+
+  public getCurvatureAt(s: number): number {
+    const lut = this.sampleLUT;
+    const clampedS = THREE.MathUtils.clamp(s, lut.minS, lut.maxS);
+    const fIdx = (clampedS - lut.minS) * lut.invStep;
+    const i0 = Math.min(lut.count - 1, Math.max(0, Math.floor(fIdx)));
+    const i1 = Math.min(lut.count - 1, i0 + 1);
+    const t = fIdx - i0;
+    return lut.curvatures[i0] * (1 - t) + lut.curvatures[i1] * t;
+  }
+
+  /**
+   * Zero-allocation O(1) interpolated spline lookup from the precomputed 0.5m TrackSampleLUT.
+   */
+  public sampleAtInto(s: number, out: TrackSample): TrackSample {
+    const lut = this.sampleLUT;
+    const clampedS = THREE.MathUtils.clamp(s, lut.minS, lut.maxS);
+    const fIdx = (clampedS - lut.minS) * lut.invStep;
+    const i0 = Math.min(lut.count - 1, Math.max(0, Math.floor(fIdx)));
+    const i1 = Math.min(lut.count - 1, i0 + 1);
+    const t = fIdx - i0;
+    const invT = 1 - t;
+
+    const a3 = i0 * 3;
+    const b3 = i1 * 3;
+    const pos = lut.positions;
+    const tan = lut.tangents;
+    const rgt = lut.rights;
+    const up = lut.ups;
+
+    out.position.set(
+      pos[a3] * invT + pos[b3] * t,
+      pos[a3 + 1] * invT + pos[b3 + 1] * t,
+      pos[a3 + 2] * invT + pos[b3 + 2] * t
+    );
+    out.tangent
+      .set(
+        tan[a3] * invT + tan[b3] * t,
+        tan[a3 + 1] * invT + tan[b3 + 1] * t,
+        tan[a3 + 2] * invT + tan[b3 + 2] * t
+      )
+      .normalize();
+    out.right
+      .set(
+        rgt[a3] * invT + rgt[b3] * t,
+        rgt[a3 + 1] * invT + rgt[b3 + 1] * t,
+        rgt[a3 + 2] * invT + rgt[b3 + 2] * t
+      )
+      .normalize();
+    out.up
+      .set(
+        up[a3] * invT + up[b3] * t,
+        up[a3 + 1] * invT + up[b3 + 1] * t,
+        up[a3 + 2] * invT + up[b3 + 2] * t
+      )
+      .normalize();
+    out.width = lut.widths[i0] * invT + lut.widths[i1] * t;
+    out.dipHeight = lut.dipHeights[i0] * invT + lut.dipHeights[i1] * t;
+    return out;
+  }
+
+  public sampleAt(s: number): TrackSample {
+    return this.sampleAtInto(s, {
+      position: new THREE.Vector3(),
+      tangent: new THREE.Vector3(),
+      right: new THREE.Vector3(),
+      up: new THREE.Vector3(),
+      width: this.roadHalfWidth * 2,
+      dipHeight: 0,
+    });
+  }
+
+  /**
+   * Zero-allocation world-to-track projection using the 0.5m TrackSampleLUT.
+   * Searches +-3m around hintS first, automatically widening to +-18m or full LUT fallback
+   * after teleports or big jumps, followed by 2 scalar tangent Newton refinements.
+   */
+  public projectWorldToTrackFast(
+    x: number,
+    z: number,
+    hintS: number,
+    out: TrackProjectionResult,
+    worldY?: number
+  ): TrackProjectionResult {
+    const lut = this.sampleLUT;
+    const pos = lut.positions;
+    const tan = lut.tangents;
+    const rgt = lut.rights;
+    const maxIdx = lut.count - 1;
+    const hasY = worldY !== undefined;
+    const wy = worldY ?? 0;
+
+    const clampedHintS = THREE.MathUtils.clamp(hintS, lut.minS, lut.maxS);
+    const centerIdx = Math.min(maxIdx, Math.max(0, Math.round((clampedHintS - lut.minS) * lut.invStep)));
+
+    const scanRange = (startIdx: number, endIdx: number, stride: number): { idx: number; distSq: number } => {
+      let bestIdx = startIdx;
+      let bestDistSq = Infinity;
+      for (let i = startIdx; i <= endIdx; i += stride) {
+        const i3 = i * 3;
+        const dx = x - pos[i3];
+        const dz = z - pos[i3 + 2];
+        let dSq = dx * dx + dz * dz;
+        if (hasY) {
+          const dy = wy - pos[i3 + 1];
+          dSq += dy * dy;
+        }
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestIdx = i;
+        }
+      }
+      return { idx: bestIdx, distSq: bestDistSq };
+    };
+
+    // 1. Fast local +-3m window around hintS (13 LUT entries at 0.5m spacing)
+    const localHalf = 6;
+    const localStart = Math.max(0, centerIdx - localHalf);
+    const localEnd = Math.min(maxIdx, centerIdx + localHalf);
+    let best = scanRange(localStart, localEnd, 1);
+
+    // 2. Widen to +-18m if hit window edge or distance exceeds road width margin
+    const wideThreshSq = (this.roadHalfWidth + 6) * (this.roadHalfWidth + 6);
+    if (
+      (best.idx === localStart && localStart > 0) ||
+      (best.idx === localEnd && localEnd < maxIdx) ||
+      best.distSq > wideThreshSq
+    ) {
+      const midHalf = 36;
+      const midStart = Math.max(0, centerIdx - midHalf);
+      const midEnd = Math.min(maxIdx, centerIdx + midHalf);
+      best = scanRange(midStart, midEnd, 1);
+
+      // 3. Full LUT coarse+fine fallback if still far (e.g., teleport/reset)
+      const fullThreshSq = (this.roadHalfWidth + 14) * (this.roadHalfWidth + 14);
+      if (
+        (best.idx === midStart && midStart > 0) ||
+        (best.idx === midEnd && midEnd < maxIdx) ||
+        best.distSq > fullThreshSq
+      ) {
+        const coarse = scanRange(0, maxIdx, 8);
+        const fineStart = Math.max(0, coarse.idx - 8);
+        const fineEnd = Math.min(maxIdx, coarse.idx + 8);
+        best = scanRange(fineStart, fineEnd, 1);
+      }
+    }
+
+    let bestS = lut.minS + best.idx * lut.step;
+
+    // 4. Two scalar Newton tangent projection refinements (zero Vector3 allocations!)
+    for (let iter = 0; iter < 2; iter++) {
+      const fIdx = (bestS - lut.minS) * lut.invStep;
+      const i0 = Math.min(maxIdx, Math.max(0, Math.floor(fIdx)));
+      const i1 = Math.min(maxIdx, i0 + 1);
+      const t = fIdx - i0;
+      const invT = 1 - t;
+      const a3 = i0 * 3;
+      const b3 = i1 * 3;
+
+      const px = pos[a3] * invT + pos[b3] * t;
+      const py = pos[a3 + 1] * invT + pos[b3 + 1] * t;
+      const pz = pos[a3 + 2] * invT + pos[b3 + 2] * t;
+
+      let tx = tan[a3] * invT + tan[b3] * t;
+      let ty = tan[a3 + 1] * invT + tan[b3 + 1] * t;
+      let tz = tan[a3 + 2] * invT + tan[b3 + 2] * t;
+      const tLen = Math.hypot(tx, ty, tz) || 1;
+      tx /= tLen;
+      ty /= tLen;
+      tz /= tLen;
+
+      const ds = (x - px) * tx + (z - pz) * tz + (hasY ? (wy - py) * ty : 0);
+      bestS = THREE.MathUtils.clamp(bestS + ds, lut.minS, lut.maxS);
+    }
+
+    // 5. Final height-invariant laneX projection in horizontal XZ track frame
+    const fIdx = (bestS - lut.minS) * lut.invStep;
+    const i0 = Math.min(maxIdx, Math.max(0, Math.floor(fIdx)));
+    const i1 = Math.min(maxIdx, i0 + 1);
+    const t = fIdx - i0;
+    const invT = 1 - t;
+    const a3 = i0 * 3;
+    const b3 = i1 * 3;
+
+    const px = pos[a3] * invT + pos[b3] * t;
+    const pz = pos[a3 + 2] * invT + pos[b3 + 2] * t;
+    const tx = tan[a3] * invT + tan[b3] * t;
+    const tz = tan[a3 + 2] * invT + tan[b3 + 2] * t;
+    const rx = rgt[a3] * invT + rgt[b3] * t;
+    const rz = rgt[a3 + 2] * invT + rgt[b3 + 2] * t;
+
+    const tanXZ = Math.hypot(tx, tz);
+    const flatFwdX = tanXZ > 1e-5 ? tx / tanXZ : 0;
+    const flatFwdZ = tanXZ > 1e-5 ? tz / tanXZ : 1;
+    const flatRightX = -flatFwdZ;
+    const flatRightZ = flatFwdX;
+    const cosBank = Math.max(0.5, rx * flatRightX + rz * flatRightZ);
+
+    out.s = bestS;
+    out.laneX = ((x - px) * flatRightX + (z - pz) * flatRightZ) / cosBank;
+    return out;
   }
 
   public getWorldPosition(s: number, laneOffset: number, yOffset = 0): THREE.Vector3 {
@@ -803,10 +1114,14 @@ export class RallyTrack {
     });
     const wetnessU = this.roadWetnessUniform;
     const timeU = this.roadTimeUniform;
-    roadMat.customProgramCacheKey = () => 'nb-wet-asphalt-v1';
+    const sunDirU = this.roadSunDirUniform;
+    const sunColorU = this.roadSunColorUniform;
+    roadMat.customProgramCacheKey = () => 'nb-wet-asphalt-v2';
     roadMat.onBeforeCompile = (shader) => {
       shader.uniforms.uWetness = wetnessU;
       shader.uniforms.uRoadTime = timeU;
+      shader.uniforms.uSunDir = sunDirU;
+      shader.uniforms.uSunColor = sunColorU;
 
       shader.vertexShader =
         `varying vec3 vWorldPos;\n` +
@@ -819,6 +1134,8 @@ export class RallyTrack {
       shader.fragmentShader =
         `uniform float uWetness;
         uniform float uRoadTime;
+        uniform vec3 uSunDir;
+        uniform vec3 uSunColor;
         varying vec3 vWorldPos;
 
         float nbRoadHash(vec2 p) {
@@ -868,10 +1185,10 @@ export class RallyTrack {
               float nbFres = pow(1.0 - clamp(dot(nbN, nbV), 0.0, 1.0), 3.0);
               float nbReflStrength = mix(0.14 * nbWetMask, 0.66, nbPuddleMask);
               vec3 nbSkyGlint = vec3(0.76, 0.90, 1.05) * (0.28 + 0.72 * nbFres);
-              vec3 nbSunDirView = normalize((viewMatrix * vec4(0.48, 0.72, 0.34, 0.0)).xyz);
+              vec3 nbSunDirView = normalize((viewMatrix * vec4(uSunDir, 0.0)).xyz);
               vec3 nbHalfVec = normalize(nbSunDirView + nbV);
               float nbSunSpec = pow(max(dot(nbN, nbHalfVec), 0.0), 48.0) * nbPuddleMask * 0.52;
-              vec3 nbWetGlare = nbSkyGlint * nbReflStrength + vec3(1.0, 0.95, 0.82) * nbSunSpec;
+              vec3 nbWetGlare = nbSkyGlint * nbReflStrength + uSunColor * nbSunSpec;
               gl_FragColor.rgb = min(gl_FragColor.rgb + nbWetGlare, vec3(1.18));
             }`
           );

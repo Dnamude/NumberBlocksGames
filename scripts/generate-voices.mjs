@@ -1,17 +1,21 @@
 #!/usr/bin/env node
 /**
- * Numberblock Rally — Gemini 3.8 Flash TTS Pre-Generation Pipeline
+ * Numberblock Rally — Gemini 3.8 Flash TTS Pre-Generation & Studio Mastering Pipeline
  *
- * Pre-generates crisp, expressive British cartoon character & commentator
- * voice clips into `public/audio/voices/` and updates `manifest.json` for
- * zero-latency, zero-API-key runtime playback (including static GitHub Pages).
+ * Pre-generates all 66 expressive British cartoon character & commentator
+ * voice clips into `public/audio/voices/`, masters them with ffmpeg
+ * (silence trimming, -18 LUFS / -1 dBTP EBU R128 loudness normalization,
+ * 48 kHz mastering), and updates `manifest.json` for zero-latency,
+ * zero-API-key runtime playback across Web, Electron, and Godot Ultra.
  *
  * Pure Node.js 22 ESM — zero external npm dependencies.
  *
  * Usage:
+ *   node scripts/generate-voices.mjs --check-manifest
  *   GEMINI_API_KEY=your_key npm run generate:voices
  *   GEMINI_API_KEY=your_key node scripts/generate-voices.mjs --design-voices
- *   GEMINI_API_KEY=your_key node scripts/generate-voices.mjs --only=num_1,countdown_go --force
+ *   GEMINI_API_KEY=your_key node scripts/generate-voices.mjs --only=num_11,op_times --force
+ *   node scripts/generate-voices.mjs --master-existing
  */
 
 import fs from 'node:fs/promises';
@@ -24,11 +28,22 @@ const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 const OUTPUT_DIR = path.join(ROOT_DIR, 'public', 'audio', 'voices');
 const MANIFEST_PATH = path.join(OUTPUT_DIR, 'manifest.json');
+const SHARED_ASSET_MANIFEST_PATH = path.join(ROOT_DIR, 'shared', 'assets', 'manifest.json');
 const VOICE_CACHE_PATH = path.join(__dirname, '.voice-cache.json');
 
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const DEFAULT_MODEL = 'gemini-3.8-flash-tts';
 const POLITE_DELAY_MS = 350;
+
+// Broadcast / game-audio mastering standards (audit Section 6)
+export const VOICE_MASTER_SPEC = {
+  sampleRateHz: 48000,
+  targetLufs: -18,
+  truePeakDbtp: -1,
+  loudnessRangeLu: 11,
+  silenceThresholdDb: -45,
+  mp3Bitrate: '96k',
+};
 
 /**
  * Character Voice Profiles — synced cleanly with `src/data/voiceManifest.ts`.
@@ -205,7 +220,13 @@ export const CHARACTER_VOICE_PROFILES = {
 };
 
 /**
- * Studio Voice Clips — synced cleanly with `src/data/voiceManifest.ts`.
+ * All 66 Studio Voice Clips — synced 1:1 with `src/data/voiceManifest.ts`
+ * and `shared/assets/manifest.json`.
+ * Includes all 25 previously-missing clips:
+ *   - num_11 .. num_20 (10)
+ *   - char_11_catchphrase .. char_20_catchphrase (10)
+ *   - op_times, op_divided_by (2)
+ *   - rebuild_arch_prompt, rebuild_perfect_dodge, rebuild_restored (3)
  */
 export const STUDIO_VOICE_CLIPS = [
   // Counting 1-20 (spoken cheerfully by each matching Numberblock!)
@@ -237,7 +258,7 @@ export const STUDIO_VOICE_CLIPS = [
   { id: 'op_divided_by', speaker: 'announcer', text: 'divided by' },
   { id: 'op_equals', speaker: 'announcer', text: 'equals' },
 
-  // Character catchphrases (Garage & selection)
+  // Character catchphrases 1-20 (Garage & selection)
   { id: 'char_1_catchphrase', speaker: 1, text: 'One! Only one can lift the trophy!', geminiText: '<laugh> One! Only one can lift the trophy!' },
   { id: 'char_2_catchphrase', speaker: 2, text: 'Two! Two dancing shoes and cool glasses!' },
   { id: 'char_3_catchphrase', speaker: 3, text: 'Three! Look at me, one two three!' },
@@ -268,7 +289,7 @@ export const STUDIO_VOICE_CLIPS = [
   { id: 'eq_3_plus_3_6', speaker: 'announcer', text: 'Three plus three equals six!', style: 'joyful celebratory British announcer' },
   { id: 'eq_9_minus_1_8', speaker: 8, text: 'Nine minus one equals eight! Octoblock, back in action!', style: 'heroic and delighted' },
 
-  // Rally Commentary, Countdown & Celebrations
+  // Rally Commentary, Countdown, Celebrations & Rebuild Gates
   { id: 'countdown_ready', speaker: 'announcer', text: 'Welcome to the Numberblock Rally! Ready, steady, three!' },
   { id: 'countdown_go', speaker: 'announcer', text: 'GO! Pedal power!' },
   { id: 'double_dipper_warn', speaker: 'announcer', text: 'Mind the Double-Dipper up ahead!' },
@@ -287,18 +308,21 @@ export const STUDIO_VOICE_CLIPS = [
 
 function printUsage() {
   console.log(`
-Numberblock Rally — Gemini 3.8 Flash TTS Voice Generator
+Numberblock Rally — Gemini 3.8 Flash TTS Voice Generator & Mastering Pipeline (66 clips)
 
 Usage:
+  node scripts/generate-voices.mjs --check-manifest
   GEMINI_API_KEY=<key> npm run generate:voices [-- options]
 
 Options:
+  --check-manifest   Verify all 66 expected clips exist in manifest.json and on disk (exits non-zero if incomplete)
+  --master-existing  Re-master existing audio files on disk via ffmpeg (silence trim, -18 LUFS/-1 dBTP, 48 kHz)
   --model=<id>       TTS model: gemini-3.8-flash-tts (default) or gemini-3.8-flash-lite-tts
   --design-voices    Create & cache custom British cartoon voices via Gemini 3.8 Voice Design
   --force            Re-generate clips even if already saved on disk
-  --compress         Convert 24kHz WAV to compact 64kbps mono MP3 via ffmpeg (default if available)
-  --no-compress      Keep raw 24kHz .wav files instead of converting to .mp3
-  --only=<ids>       Comma-separated list of clip IDs to generate (e.g. --only=num_1,countdown_go)
+  --compress         Master & encode to 48kHz 96kbps mono MP3 via ffmpeg (default if ffmpeg available)
+  --no-compress      Master & keep 48kHz 16-bit mono WAV files instead of MP3
+  --only=<ids>       Comma-separated list of clip IDs to generate (e.g. --only=num_11,op_times)
   -h, --help         Show this help message
 `);
 }
@@ -309,22 +333,16 @@ function printMissingApiKeyGuide() {
   GEMINI_API_KEY is not set!
 ========================================================================
 
-To pre-generate studio character voices with Gemini 3.8 Flash TTS:
+To pre-generate all 66 studio character voices with Gemini 3.8 Flash TTS:
 
-  1. Visit Google AI Studio to get a free API key:
+  1. Visit Google AI Studio to get an API key:
      https://aistudio.google.com/apikey
 
   2. Run the generator with your key:
      GEMINI_API_KEY=your_api_key_here npm run generate:voices
 
-  Optional flags:
-     --design-voices              Create persistent custom British cartoon voices
-     --model=gemini-3.8-flash-lite-tts   Use the faster/lighter TTS model
-     --no-compress                Save uncompressed .wav files
-     --only=num_1,countdown_go    Generate only specific clip IDs
-
-Tip: The game already plays smoothly without pre-generated clips using
-     its built-in Web Speech + Family Voice Studio fallback!
+  To inspect current manifest completeness without an API key:
+     npm run check:voices
 ========================================================================
 `);
 }
@@ -336,6 +354,8 @@ function parseArgs(argv) {
     force: false,
     compress: null, // null = auto-detect ffmpeg
     only: null,
+    checkManifest: false,
+    masterExisting: false,
     help: false,
   };
 
@@ -343,6 +363,10 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === '-h' || arg === '--help') {
       options.help = true;
+    } else if (arg === '--check-manifest') {
+      options.checkManifest = true;
+    } else if (arg === '--master-existing') {
+      options.masterExisting = true;
     } else if (arg === '--design-voices') {
       options.designVoices = true;
     } else if (arg === '--force') {
@@ -389,11 +413,28 @@ function sleep(ms) {
 
 async function fileExists(filePath) {
   try {
-    await fs.access(filePath);
-    return true;
+    const stat = await fs.stat(filePath);
+    return stat.isFile() && stat.size > 0;
   } catch {
     return false;
   }
+}
+
+/**
+ * Builds the ffmpeg studio dialogue mastering filter chain:
+ *   1. Trim leading silence (below -45 dB)
+ *   2. Reverse + trim trailing silence + reverse back
+ *   3. Normalize loudness to -18 LUFS / -1 dBTP true peak ceiling (EBU R128 loudnorm)
+ */
+export function buildMasterFilterGraph() {
+  const { targetLufs, truePeakDbtp, loudnessRangeLu, silenceThresholdDb } = VOICE_MASTER_SPEC;
+  return [
+    `silenceremove=start_periods=1:start_duration=0.02:start_threshold=${silenceThresholdDb}dB:detection=peak`,
+    'areverse',
+    `silenceremove=start_periods=1:start_duration=0.04:start_threshold=${silenceThresholdDb}dB:detection=peak`,
+    'areverse',
+    `loudnorm=I=${targetLufs}:TP=${truePeakDbtp}:LRA=${loudnessRangeLu}`,
+  ].join(',');
 }
 
 /**
@@ -433,25 +474,37 @@ function ensureWavBuffer(audioBytes) {
   return Buffer.concat([header, audioBytes]);
 }
 
-function convertWavToMp3(wavPath, mp3Path) {
-  execFileSync(
-    'ffmpeg',
-    [
-      '-y',
-      '-loglevel',
-      'error',
-      '-i',
-      wavPath,
-      '-ac',
-      '1',
-      '-ar',
-      '24000',
-      '-b:a',
-      '64k',
-      mp3Path,
-    ],
-    { stdio: 'inherit' }
-  );
+/**
+ * Masters a voice clip through ffmpeg:
+ *   - Silence trim (start & end)
+ *   - -18 LUFS / -1 dBTP loudness normalization (loudnorm)
+ *   - 48 kHz mono mastering
+ *   - Outputs either compact MP3 (96 kbps) or 16-bit PCM WAV master.
+ */
+function masterAudioWithFfmpeg(inputPath, outputPath, format = 'mp3') {
+  const filterGraph = buildMasterFilterGraph();
+  const args = [
+    '-y',
+    '-loglevel',
+    'error',
+    '-i',
+    inputPath,
+    '-af',
+    filterGraph,
+    '-ac',
+    '1',
+    '-ar',
+    String(VOICE_MASTER_SPEC.sampleRateHz),
+  ];
+
+  if (format === 'mp3') {
+    args.push('-c:a', 'libmp3lame', '-b:a', VOICE_MASTER_SPEC.mp3Bitrate);
+  } else {
+    args.push('-c:a', 'pcm_s16le');
+  }
+
+  args.push(outputPath);
+  execFileSync('ffmpeg', args, { stdio: 'inherit' });
 }
 
 async function readManifest() {
@@ -461,12 +514,14 @@ async function readManifest() {
     return {
       generatedAt: parsed.generatedAt ?? null,
       model: parsed.model ?? DEFAULT_MODEL,
+      masterSpec: parsed.masterSpec ?? VOICE_MASTER_SPEC,
       clips: typeof parsed.clips === 'object' && parsed.clips !== null ? parsed.clips : {},
     };
   } catch {
     return {
       generatedAt: null,
       model: DEFAULT_MODEL,
+      masterSpec: VOICE_MASTER_SPEC,
       clips: {},
     };
   }
@@ -489,9 +544,121 @@ async function writeManifest(manifest) {
   const payload = {
     generatedAt: manifest.generatedAt,
     model: manifest.model,
+    masterSpec: VOICE_MASTER_SPEC,
     clips: orderedClips,
   };
   await fs.writeFile(MANIFEST_PATH, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+}
+
+/**
+ * Verifies voice manifest completeness against STUDIO_VOICE_CLIPS (66/66)
+ * and shared/assets/manifest.json. Exits non-zero if any clip is missing.
+ */
+async function checkManifestCompleteness() {
+  const manifest = await readManifest();
+  const expectedIds = STUDIO_VOICE_CLIPS.map((c) => c.id);
+  const expectedSet = new Set(expectedIds);
+
+  const schemaErrors = [];
+  if (expectedIds.length !== 66 || expectedSet.size !== 66) {
+    schemaErrors.push(`Expected 66 unique scripted voice clips, found ${expectedSet.size}/${expectedIds.length}`);
+  }
+
+  // Cross-check shared/assets/manifest.json if present
+  try {
+    const sharedRaw = await fs.readFile(SHARED_ASSET_MANIFEST_PATH, 'utf8');
+    const shared = JSON.parse(sharedRaw);
+    const sharedVoiceIds = new Set((shared.voices?.clips || []).map((c) => c.id));
+    for (const id of expectedIds) {
+      if (!sharedVoiceIds.has(id)) {
+        schemaErrors.push(`Clip "${id}" present in generate-voices.mjs but missing from shared/assets/manifest.json`);
+      }
+    }
+    for (const id of sharedVoiceIds) {
+      if (!expectedSet.has(id)) {
+        schemaErrors.push(`Clip "${id}" present in shared/assets/manifest.json but missing from generate-voices.mjs`);
+      }
+    }
+  } catch {
+    // shared/assets/manifest.json optional when running standalone
+  }
+
+  const missingInManifest = [];
+  const missingOnDisk = [];
+  const presentIds = [];
+
+  for (const id of expectedIds) {
+    const filename = manifest.clips[id];
+    if (!filename) {
+      missingInManifest.push(id);
+      continue;
+    }
+    const filePath = path.join(OUTPUT_DIR, filename);
+    if (!(await fileExists(filePath))) {
+      missingOnDisk.push(`${id} (${filename})`);
+      continue;
+    }
+    presentIds.push(id);
+  }
+
+  console.log(`[check:voices] Scripted catalog: ${expectedIds.length} clips | Present & valid on disk: ${presentIds.length}/${expectedIds.length}`);
+
+  if (schemaErrors.length > 0) {
+    console.error(`[check:voices] Catalog/contract mismatches (${schemaErrors.length}):`);
+    for (const err of schemaErrors) {
+      console.error(`  - ${err}`);
+    }
+  }
+  if (missingInManifest.length > 0) {
+    console.error(`[check:voices] Missing from manifest.json (${missingInManifest.length}):`);
+    console.error(`  ${missingInManifest.join(', ')}`);
+  }
+  if (missingOnDisk.length > 0) {
+    console.error(`[check:voices] Listed in manifest.json but missing/empty on disk (${missingOnDisk.length}):`);
+    console.error(`  ${missingOnDisk.join(', ')}`);
+  }
+
+  const ok = schemaErrors.length === 0 && missingInManifest.length === 0 && missingOnDisk.length === 0;
+  if (!ok) {
+    console.error(
+      `\n[check:voices] FAILED: ${missingInManifest.length + missingOnDisk.length} voice clip(s) missing. Run:\n  GEMINI_API_KEY=<key> npm run generate:voices`
+    );
+    process.exit(1);
+  }
+
+  console.log('[check:voices] OK — all 66/66 studio voice clips are present and verified.');
+  process.exit(0);
+}
+
+async function masterExistingClips(useCompression) {
+  if (!hasFfmpeg()) {
+    console.error('[generate-voices] Error: --master-existing requires ffmpeg on PATH.');
+    process.exit(1);
+  }
+  const manifest = await readManifest();
+  let processed = 0;
+  for (const clip of STUDIO_VOICE_CLIPS) {
+    const existing = manifest.clips[clip.id] || (await findExistingClipFile(clip.id, useCompression));
+    if (!existing) continue;
+    const srcPath = path.join(OUTPUT_DIR, existing);
+    if (!(await fileExists(srcPath))) continue;
+    const outFormat = useCompression ? 'mp3' : 'wav';
+    const outName = `${clip.id}.${outFormat}`;
+    const tmpOut = path.join(OUTPUT_DIR, `.${clip.id}.mastering.${outFormat}`);
+    const finalPath = path.join(OUTPUT_DIR, outName);
+
+    masterAudioWithFfmpeg(srcPath, tmpOut, outFormat);
+    await fs.rename(tmpOut, finalPath);
+    if (existing !== outName) {
+      await fs.rm(srcPath, { force: true });
+    }
+    manifest.clips[clip.id] = outName;
+    processed++;
+    console.log(`[master] ${clip.id} -> ${outName} (48kHz, -18 LUFS, -1 dBTP, silence-trimmed)`);
+  }
+  manifest.masterSpec = VOICE_MASTER_SPEC;
+  await writeManifest(manifest);
+  console.log(`\n[generate-voices] Mastered ${processed} existing clip(s).`);
 }
 
 async function readVoiceCache() {
@@ -589,7 +756,6 @@ async function createDesignedVoice(apiKey, model, profile) {
     }
 
     lastErrorText = await res.text();
-    // Retry with alternate enum casing only on HTTP 400 validation errors
     if (res.status !== 400) {
       throw new Error(`HTTP ${res.status} designing voice for ${profile.label}: ${lastErrorText}`);
     }
@@ -712,10 +878,9 @@ async function main() {
     process.exit(0);
   }
 
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
-    printMissingApiKeyGuide();
-    process.exit(1);
+  if (options.checkManifest) {
+    await checkManifestCompleteness();
+    return;
   }
 
   const ffmpegAvailable = hasFfmpeg();
@@ -723,6 +888,17 @@ async function main() {
   if (options.compress === true && !ffmpegAvailable) {
     console.warn('Warning: --compress requested, but ffmpeg is not installed on PATH. Falling back to .wav.');
     useCompression = false;
+  }
+
+  if (options.masterExisting) {
+    await masterExistingClips(useCompression);
+    return;
+  }
+
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    printMissingApiKeyGuide();
+    process.exit(1);
   }
 
   await fs.mkdir(OUTPUT_DIR, { recursive: true });
@@ -748,7 +924,10 @@ async function main() {
   console.log(`Numberblock Rally Voice Generator`);
   console.log(`  Model:        ${options.model}`);
   console.log(`  Voice Mode:   ${options.designVoices ? 'Gemini 3.8 Voice Design (custom cached voices)' : 'Prebuilt Studio Voices + speechMetadata.style'}`);
-  console.log(`  Output Format:${useCompression ? ' 64kbps mono MP3 (via ffmpeg)' : ' 24kHz 16-bit mono WAV'}`);
+  console.log(
+    `  Mastering:    ${ffmpegAvailable ? `ffmpeg silenceremove + loudnorm (${VOICE_MASTER_SPEC.targetLufs} LUFS / ${VOICE_MASTER_SPEC.truePeakDbtp} dBTP) @ ${VOICE_MASTER_SPEC.sampleRateHz} Hz` : 'raw 24kHz PCM (ffmpeg not on PATH)'}`
+  );
+  console.log(`  Output Format:${useCompression ? ` ${VOICE_MASTER_SPEC.mp3Bitrate} 48kHz mono MP3` : ` ${ffmpegAvailable ? '48kHz' : '24kHz'} 16-bit mono WAV`}`);
   console.log(`  Clips Queued: ${targetClips.length} / ${STUDIO_VOICE_CLIPS.length}`);
 
   let designedVoiceMap = {};
@@ -800,7 +979,7 @@ async function main() {
         await sleep(waitMs);
         try {
           rawAudio = await synthesizeClip(apiKey, options.model, clip, profile, voiceIdOrPrebuilt);
-        } catch (retryErr) {
+        } catch {
           await writeManifest(manifest);
           console.error(`
 ========================================================================
@@ -823,20 +1002,23 @@ async function main() {
     }
 
     const wavBuffer = ensureWavBuffer(rawAudio);
+    const rawTmpWav = path.join(OUTPUT_DIR, `.${clip.id}.raw.wav`);
     const wavFilename = `${clip.id}.wav`;
     const wavPath = path.join(OUTPUT_DIR, wavFilename);
 
     let finalFilename = wavFilename;
-    if (useCompression) {
-      const mp3Filename = `${clip.id}.mp3`;
-      const mp3Path = path.join(OUTPUT_DIR, mp3Filename);
-      await fs.writeFile(wavPath, wavBuffer);
+    if (ffmpegAvailable) {
+      await fs.writeFile(rawTmpWav, wavBuffer);
+      const outFormat = useCompression ? 'mp3' : 'wav';
+      const targetName = `${clip.id}.${outFormat}`;
+      const targetPath = path.join(OUTPUT_DIR, targetName);
       try {
-        convertWavToMp3(wavPath, mp3Path);
-        await fs.unlink(wavPath);
-        finalFilename = mp3Filename;
+        masterAudioWithFfmpeg(rawTmpWav, targetPath, outFormat);
+        await fs.rm(rawTmpWav, { force: true });
+        finalFilename = targetName;
       } catch (convErr) {
-        console.warn(`  Warning: ffmpeg failed for ${clip.id}, keeping ${wavFilename}: ${convErr.message}`);
+        console.warn(`  Warning: ffmpeg mastering failed for ${clip.id}, keeping raw ${wavFilename}: ${convErr.message}`);
+        await fs.rename(rawTmpWav, wavPath);
         finalFilename = wavFilename;
       }
     } else {
@@ -866,7 +1048,7 @@ async function main() {
   console.log(`  Generated: ${generatedCount}`);
   console.log(`  Skipped:   ${skippedCount}`);
   console.log(`  Failed:    ${failedCount}`);
-  console.log(`  Manifest:  ${path.relative(ROOT_DIR, MANIFEST_PATH)} (${Object.keys(manifest.clips).length} total clips)`);
+  console.log(`  Manifest:  ${path.relative(ROOT_DIR, MANIFEST_PATH)} (${Object.keys(manifest.clips).length}/${STUDIO_VOICE_CLIPS.length} total clips)`);
 }
 
 main().catch((err) => {

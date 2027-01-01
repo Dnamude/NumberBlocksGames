@@ -848,6 +848,17 @@ export const RACER_ABILITIES: Record<NumberblockId, RacerAbilitySpec> = {
   },
 };
 
+export function detectPrefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  try {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch {
+    return false;
+  }
+}
+
 export const DEFAULT_PARENT_SETTINGS: ParentSettings = {
   musicEnabled: true,
   sfxEnabled: true,
@@ -873,4 +884,8 @@ export const DEFAULT_PARENT_SETTINGS: ParentSettings = {
   desktopQuality: IS_DESKTOP_EDITION ? 'ultra' : 'high',
   showTouchControlsOnDesktop: false,
   educationLevel: 'builder-4-6',
+  calmCamera: detectPrefersReducedMotion(),
+  ageBand: 'kid',
+  leftHandedTouch: false,
+  driveThroughQuizzes: true,
 };

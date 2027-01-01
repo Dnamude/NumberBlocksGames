@@ -9,6 +9,11 @@ files:
   - icon.png
   - dist-desktop/**/*
 afterPack: ./afterPack.cjs
+publish:
+  - provider: github
+    owner: Dnamude
+    repo: NumberBlocksGames
+    releaseType: release
 mac:
   icon: icon.png
   category: public.app-category.kids-games
@@ -21,9 +26,11 @@ mac:
       arch:
         - arm64
         - x64
-  identity: null
-  hardenedRuntime: false
+  hardenedRuntime: true
   gatekeeperAssess: false
+  notarize: false
+  extendInfo:
+    NSMicrophoneUsageDescription: Numberblock Rally uses the microphone only when a parent records custom family voices in Family Voice Studio.
 win:
   icon: icon.png
   target:

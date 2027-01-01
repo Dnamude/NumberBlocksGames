@@ -502,6 +502,9 @@ export class RallyKartRig {
   private leftPedalArm: THREE.Group | null = null;
   private rightPedalArm: THREE.Group | null = null;
   private isHandlebarSteer = false;
+  private steeringWheelTiltX = 0.54;
+  private steeringWheelRadius = 0.185;
+  private readonly wheelLocalCenterScratch = new THREE.Vector3();
 
   // Character-specific animated extras
   private jesterTailFin: THREE.Group | null = null;
@@ -526,6 +529,21 @@ export class RallyKartRig {
   private smoothedAirborne = 0;
   private smoothedPhysicsPitch = 0;
   private smoothedPhysicsRoll = 0;
+
+  // Spring-driven landing squash-and-stretch (~0.8 Y squash -> ~1.1 rebound settling in ~280ms)
+  private landingSquashPos = 0;
+  private landingSquashVel = 0;
+  private landingAutoDebounce = 0;
+  private wasAirborneKart = false;
+  private peakAirAltitude = 0;
+
+  // Longitudinal brake / boost weight-transfer pitch state
+  private prevSpeed = 0;
+  private smoothedLongAccel = 0;
+  private usedProceduralFallback = false;
+  private static upgradeHookInstalled = false;
+  private static upgradeDebounceTimer: number | null = null;
+
   private disposed = false;
   private readonly detailLevel: 'hero' | 'grid';
   private strutCount = 0;
@@ -552,6 +570,7 @@ export class RallyKartRig {
     this.currentId = id;
     this.detailLevel = detailLevel;
     RallyKartRig.activeRigs.add(this);
+    RallyKartRig.ensureAssetUpgradeListener();
 
     this.group = new THREE.Group();
     this.group.name = `rally-kart-${id}`;
@@ -669,6 +688,26 @@ export class RallyKartRig {
     this.swapPopTimer = 0.42;
   }
 
+  private static ensureAssetUpgradeListener(): void {
+    if (RallyKartRig.upgradeHookInstalled) return;
+    RallyKartRig.upgradeHookInstalled = true;
+    AssetLibrary.onAssetUpgraded((ev) => {
+      if (ev.kind !== 'model') return;
+      // Debounce rapid back-to-back GLB completions so active fallback karts hot-swap cleanly once
+      if (RallyKartRig.upgradeDebounceTimer !== null) {
+        window.clearTimeout(RallyKartRig.upgradeDebounceTimer);
+      }
+      RallyKartRig.upgradeDebounceTimer = window.setTimeout(() => {
+        RallyKartRig.upgradeDebounceTimer = null;
+        for (const rig of RallyKartRig.activeRigs) {
+          if (rig.usedProceduralFallback) {
+            rig.refreshSculptedGeometry();
+          }
+        }
+      }, 120);
+    });
+  }
+
   public static refreshAllActiveKarts(): void {
     for (const rig of RallyKartRig.activeRigs) {
       rig.refreshSculptedGeometry();
@@ -679,7 +718,9 @@ export class RallyKartRig {
     if (this.disposed || this.detailLevel === 'grid' || this.highlightedWheelIndex !== null) return;
     this.driverMount.remove(this.driverRig.group);
     this.disposeChassisContents();
+    this.usedProceduralFallback = false;
     this.buildVehicleForId(this.currentId);
+    this.driverRig.root.visible = this.driverOccupied;
   }
 
   private createSharedMaterials(id: NumberblockId): SharedCarMaterials {
@@ -891,7 +932,10 @@ export class RallyKartRig {
     const key = this.getChassisModelKey(id);
     const matMap = this.createCarMaterialMap(mats, primaryOverride, stripeOverride, accentOverride);
     const clone = AssetLibrary.getModelClone(key, matMap);
-    if (!clone) return false;
+    if (!clone) {
+      this.usedProceduralFallback = true;
+      return false;
+    }
 
     const bounds = getModelBounds(key);
     if (bounds) {
@@ -1288,6 +1332,9 @@ export class RallyKartRig {
         },
         { castShadow: false, receiveShadow: true }
       );
+      if (!wheelClone && this.detailLevel === 'hero') {
+        this.usedProceduralFallback = true;
+      }
     }
 
     if (wheelClone) {
@@ -1557,6 +1604,8 @@ export class RallyKartRig {
 
     this.steeringWheel.position.copy(pos);
     this.steeringWheel.rotation.set(tiltX, 0, 0);
+    this.steeringWheelTiltX = tiltX;
+    this.steeringWheelRadius = 0.185;
 
     const gtClone =
       this.detailLevel === 'hero'
@@ -1580,6 +1629,9 @@ export class RallyKartRig {
       }
       this.steeringWheel.add(gtClone);
       return;
+    }
+    if (this.detailLevel === 'hero') {
+      this.usedProceduralFallback = true;
     }
 
     const wheelRim = new THREE.Mesh(new THREE.TorusGeometry(0.185, 0.034, 10, 24), rimColorMat);
@@ -1623,6 +1675,8 @@ export class RallyKartRig {
 
     this.steeringWheel.position.copy(pos);
     this.steeringWheel.rotation.set(-tiltX, 0, 0);
+    this.steeringWheelTiltX = -tiltX;
+    this.steeringWheelRadius = 0.30;
 
     const barClone =
       this.detailLevel === 'hero'
@@ -1644,6 +1698,9 @@ export class RallyKartRig {
       }
       this.steeringWheel.add(barClone);
       return;
+    }
+    if (this.detailLevel === 'hero') {
+      this.usedProceduralFallback = true;
     }
 
     const crossBar = new THREE.Mesh(
@@ -4115,6 +4172,18 @@ export class RallyKartRig {
     this.happyHopTimer = 0.55;
   }
 
+  /**
+   * Spring-driven Pixar landing squash-and-stretch kick scaled by impact speed:
+   * compresses Y to ~0.80 (widening XZ to preserve volume), rebounds to ~1.10, and settles in ~280ms.
+   */
+  public triggerLandingSquash(impactSpeed: number): void {
+    const safeSpeed = Number.isFinite(impactSpeed) ? Math.abs(impactSpeed) : 10;
+    const intensity = THREE.MathUtils.clamp(safeSpeed / 14.0, 0.35, 1.25);
+    this.landingSquashPos = Math.min(this.landingSquashPos, -0.20 * intensity);
+    this.landingSquashVel = Math.max(this.landingSquashVel, 2.8 * intensity);
+    this.landingAutoDebounce = 0.25;
+  }
+
   public triggerTransformFlash(colorHex: string): void {
     this.transformFlashTimer = 0.85;
     this.transformBounceTimer = 0.45;
@@ -4313,7 +4382,57 @@ export class RallyKartRig {
     this.smoothedPhysicsRoll += (targetPhysRoll - this.smoothedPhysicsRoll) * physAttitudeLerp;
 
     const leanRoll = (isPhysicsDriven ? rawLeanRoll * 0.25 : rawLeanRoll) + this.smoothedPhysicsRoll;
-    const pitchTilt = (isPhysicsDriven ? rawPitchTilt * 0.2 : rawPitchTilt) + this.smoothedPhysicsPitch;
+
+    // Longitudinal brake / boost weight-transfer pitch (nose lifts on boost/accel, dips on braking)
+    const rawLongAccel = clampedDt > 0.001 ? THREE.MathUtils.clamp((speed - this.prevSpeed) / clampedDt, -28, 28) : 0;
+    this.prevSpeed = speed;
+    const accelLerp = 1 - Math.exp(-9.0 * clampedDt);
+    this.smoothedLongAccel += (rawLongAccel - this.smoothedLongAccel) * accelLerp;
+    const boostPitchPush = animState === 'boost' ? 6.5 : 0;
+    const weightTransferPitch = THREE.MathUtils.clamp(
+      -(this.smoothedLongAccel + boostPitchPush) * 0.0072,
+      -0.095,
+      0.095
+    );
+
+    const pitchTilt =
+      (isPhysicsDriven ? rawPitchTilt * 0.2 : rawPitchTilt) +
+      this.smoothedPhysicsPitch +
+      weightTransferPitch;
+
+    // Automatic landing squash detection fallback when transitioning airborne -> grounded
+    if (this.landingAutoDebounce > 0) {
+      this.landingAutoDebounce = Math.max(0, this.landingAutoDebounce - clampedDt);
+    }
+    const effectiveAirState = isAirborne || altitude > 0.14;
+    if (effectiveAirState) {
+      this.peakAirAltitude = Math.max(this.peakAirAltitude, altitude);
+    } else if (this.wasAirborneKart && this.peakAirAltitude > 0.28 && this.landingAutoDebounce <= 0) {
+      const approxImpactSpeed = Math.sqrt(2 * 24 * this.peakAirAltitude);
+      this.triggerLandingSquash(approxImpactSpeed);
+      this.peakAirAltitude = 0;
+    } else if (!effectiveAirState) {
+      this.peakAirAltitude = 0;
+    }
+    this.wasAirborneKart = effectiveAirState;
+
+    // Integrate damped harmonic spring for landing squash-and-stretch (~0.8 squash -> ~1.1 rebound in ~280ms)
+    if (Math.abs(this.landingSquashPos) > 0.0008 || Math.abs(this.landingSquashVel) > 0.002) {
+      const omega = 24.5;
+      const zeta = 0.44;
+      const subDt = clampedDt * 0.5;
+      for (let sub = 0; sub < 2; sub++) {
+        const accel = -omega * omega * this.landingSquashPos - 2 * zeta * omega * this.landingSquashVel;
+        this.landingSquashVel += accel * subDt;
+        this.landingSquashPos += this.landingSquashVel * subDt;
+      }
+      this.landingSquashPos = THREE.MathUtils.clamp(this.landingSquashPos, -0.26, 0.16);
+    } else {
+      this.landingSquashPos = 0;
+      this.landingSquashVel = 0;
+    }
+    const landScaleY = THREE.MathUtils.clamp(1.0 + this.landingSquashPos, 0.74, 1.16);
+    const landScaleXZ = 1 / Math.sqrt(Math.max(0.7, landScaleY));
 
     // Playful 0.55s Happy Hop in Garage when tapped
     let hopY = 0;
@@ -4458,8 +4577,9 @@ export class RallyKartRig {
       }
     }
 
-    // Springy pop-in scale animation on driver swap + happy hop squash/stretch + transform elastic bounce
-    const hopSquashXZ = 1 / Math.sqrt(Math.max(0.7, hopSquashY));
+    // Springy pop-in scale animation on driver swap + happy hop + landing squash-and-stretch + transform bounce
+    const hopSquashXZ = (1 / Math.sqrt(Math.max(0.7, hopSquashY))) * landScaleXZ;
+    const totalSquashY = hopSquashY * landScaleY;
     if (this.swapPopTimer > 0) {
       this.swapPopTimer = Math.max(0, this.swapPopTimer - clampedDt);
       const progress = 1 - this.swapPopTimer / 0.42;
@@ -4468,13 +4588,13 @@ export class RallyKartRig {
       if (hasTransformBounce) {
         this.chassisGroup.scale.set(
           hopSquashXZ * bounceScaleX,
-          hopSquashY * bounceScaleY,
+          totalSquashY * bounceScaleY,
           hopSquashXZ * bounceScaleZ
         );
       } else {
         this.chassisGroup.scale.set(
           (1 + (overshoot - 1) * 0.25) * hopSquashXZ * flashPopScale,
-          overshoot * hopSquashY * flashPopScale,
+          overshoot * totalSquashY * flashPopScale,
           hopSquashXZ * flashPopScale
         );
       }
@@ -4483,7 +4603,7 @@ export class RallyKartRig {
       const popFactor = hasTransformBounce ? 1 : flashPopScale;
       this.chassisGroup.scale.set(
         hopSquashXZ * bounceScaleX * popFactor,
-        hopSquashY * bounceScaleY * popFactor,
+        totalSquashY * bounceScaleY * popFactor,
         hopSquashXZ * bounceScaleZ * popFactor
       );
     }
@@ -4493,8 +4613,22 @@ export class RallyKartRig {
       this.wheels[this.highlightedWheelIndex].scale.setScalar(1.28);
     }
 
-    // Delegate animation to driver NumberblockRig (forwarding steerAngle so pupils look into turns)
+    // Delegate animation to driver NumberblockRig (with live 2-bone steering wheel IK & pedal-sync!)
     if (this.driverOccupied) {
+      this.wheelLocalCenterScratch
+        .copy(this.steeringWheel.position)
+        .sub(this.driverMount.position);
+      const wheelAngle = this.isHandlebarSteer
+        ? this.steeringWheel.rotation.y
+        : this.steeringWheel.rotation.z;
+      this.driverRig.setSteeringRigTarget(
+        wheelAngle,
+        this.pedalAngle,
+        this.wheelLocalCenterScratch,
+        this.steeringWheelRadius,
+        this.isHandlebarSteer,
+        this.steeringWheelTiltX
+      );
       const resolvedAnim: NumberblockAnimState =
         animState ?? (Math.abs(speed) > 1.5 ? 'racing' : 'idle');
       this.driverRig.update(clampedDt, time, resolvedAnim, -steerAngle * 1.4);

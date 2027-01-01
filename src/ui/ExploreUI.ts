@@ -8,7 +8,9 @@ import {
   NUMBERBLOCK_SPECS,
   NUMBER_WORDS,
 } from '../data/numberblocks';
+import type { InputRouter } from '../engine/InputRouter';
 import {
+  AgeBand,
   EducationLevel,
   ExploreHudState,
   ExploreMinimapMarker,
@@ -24,6 +26,7 @@ import type { UIHandlers } from './UIManager';
 
 export interface ExploreUIHandlers extends UIHandlers {
   onExploreOpenSettings?: (alreadyPaused?: boolean) => void;
+  onExplorePauseChange?: (paused: boolean) => void;
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -655,6 +658,11 @@ export class ExploreUI {
   private profileRankEl!: HTMLElement;
   private profileXpFillEl!: HTMLElement;
   private profileXpTextEl!: HTMLElement;
+  private goalBadgeEl!: HTMLElement;
+  private goalBadgeIconEl!: HTMLElement;
+  private goalBadgeTextEl!: HTMLElement;
+  private coopBadgeEl!: HTMLElement;
+  private coopBadgeTextEl!: HTMLElement;
   private statStarsEl!: HTMLElement;
   private statQuestsEl!: HTMLElement;
   private statChestsEl!: HTMLElement;
@@ -668,6 +676,9 @@ export class ExploreUI {
   private eduToggleButtons = new Map<EducationLevel, HTMLButtonElement>();
   private minimapCanvas!: HTMLCanvasElement;
   private minimapCtx: CanvasRenderingContext2D | null = null;
+  private minimapStaticCanvas: HTMLCanvasElement | null = null;
+  private minimapStaticCtx: CanvasRenderingContext2D | null = null;
+  private minimapStaticKey = '';
   private minimapSizePx = 124;
 
   // Floating Quest Reward Toast & Weight Pad Feedback
@@ -680,6 +691,7 @@ export class ExploreUI {
   private lastPadFeedback = '';
 
   // Bottom Proximity Action Pill, Quick Dock & Virtual Thumbstick
+  private controlsRowEl!: HTMLElement;
   private promptBtn!: HTMLButtonElement;
   private promptKeyEl!: HTMLElement;
   private promptIconWrapEl!: HTMLElement;
@@ -726,12 +738,18 @@ export class ExploreUI {
   private puzzleChoiceBtns: HTMLButtonElement[] = [];
   private puzzleKeepExploringBtn!: HTMLButtonElement;
   private currentSpeakerId: NumberblockId = 4;
+  private activePuzzleData: ExplorePuzzle | null = null;
   private wrongChoicesForPuzzle = new Set<number>();
+  private puzzleSubmittedLocked = false;
+  private lastPuzzleSubmitMs = 0;
+  private lastPuzzleFocusIndex: number | null = null;
+  private exploreKeyboardFocusIndex: number | null = null;
   private manipulativeControls: HTMLButtonElement[] = [];
   private renderedPuzzleSignature = '';
   private lastPuzzleId = '';
   private renderedPuzzleSolved: boolean | null = null;
   private renderedPuzzleFeedback: string | null = null;
+  private lastCountAlongKey = '';
   private puzzleMinimizeBtn!: HTMLButtonElement;
   private puzzleMinSummaryEl!: HTMLElement;
   private puzzleMinimized = false;
@@ -747,10 +765,12 @@ export class ExploreUI {
   private morphLayoutsRowEl!: HTMLElement;
   private morphMinimizeBtn!: HTMLButtonElement;
   private morphMinimized = false;
+  private lastMorphKey = '';
 
   // Pause Quick Overlay
   private pauseBackdrop!: HTMLElement;
   private pauseCard!: HTMLElement;
+  private pauseStatsEl!: HTMLElement;
   private pauseMinimizeBtn!: HTMLButtonElement;
   private pauseMinimized = false;
   private pauseOpen = false;
@@ -765,6 +785,7 @@ export class ExploreUI {
   private worldMapBackdrop!: HTMLElement;
   private worldMapCanvas!: HTMLCanvasElement;
   private worldMapCtx: CanvasRenderingContext2D | null = null;
+  private worldMapPointsCache: ExploreTeleportPoint[] = [];
   private worldMapSubtitleEl!: HTMLElement;
   private worldMapDetailTitleEl!: HTMLElement;
   private worldMapDetailSubEl!: HTMLElement;
@@ -774,6 +795,32 @@ export class ExploreUI {
   private selectedTeleportId: string | null = null;
   private worldMapHitTargets: Array<{ id: string; x: number; y: number; r: number }> = [];
   private lastWorldMapListSig = '';
+
+  // InputRouter, Age Band, Viewport Caching & HUD Diff State
+  private inputRouter: InputRouter | null = null;
+  private unregisterRouterKeyHandler: (() => void) | null = null;
+  private legacyWindowKeyHandler: ((e: KeyboardEvent) => void) | null = null;
+  private ageBand: AgeBand = 'kid';
+  private leftHandedTouch = false;
+  private isCoarsePointer = false;
+  private isCompactViewport = false;
+  private desktopHudEl: HTMLElement | null = null;
+  private lastDesktopActionsVisible: boolean | null = null;
+  private lastShowTouch: boolean | null = null;
+  private lastActiveGamepad: boolean | null = null;
+  private lastPlayerNumberId: NumberblockId | null = null;
+  private lastLevelRankKey = '';
+  private lastXpKey = '';
+  private lastStatsKey = '';
+  private lastGoalKey = '';
+  private lastEduLevel: EducationLevel | null = null;
+  private lastPromptSig = '';
+  private lastPromptKind: ExplorePromptAction['kind'] | null = null;
+  private lastOnFoot: boolean | null = null;
+  private lastSummonText = '';
+  private lastCanSplit: boolean | null = null;
+  private lastReshapeKey = '';
+  private lastCoopKey = '';
 
   private isVisible = false;
   private puzzleOpen = false;
@@ -786,9 +833,92 @@ export class ExploreUI {
     this.root = root;
     this.handlers = handlers;
 
+    this.bindViewportListeners();
     this.buildDom();
     this.bindGlobalKeys();
+    this.setAgeBand('kid');
     this.setVisible(false);
+  }
+
+  private bindViewportListeners(): void {
+    if (typeof window === 'undefined') return;
+    this.isCompactViewport = window.innerWidth <= 640;
+
+    const onResize = (): void => {
+      if (this.disposed) return;
+      const compact = window.innerWidth <= 640;
+      if (compact !== this.isCompactViewport) {
+        this.isCompactViewport = compact;
+        this.minimapStaticKey = '';
+      }
+      if (this.isVisible && this.minimapCanvas) {
+        this.syncMinimapCanvasResolution();
+      }
+    };
+    window.addEventListener('resize', onResize, { passive: true });
+    this.cleanups.push(() => window.removeEventListener('resize', onResize));
+
+    if (typeof window.matchMedia === 'function') {
+      try {
+        const coarseMq = window.matchMedia('(pointer: coarse)');
+        this.isCoarsePointer = coarseMq.matches;
+        const onCoarseChange = (ev: MediaQueryListEvent): void => {
+          this.isCoarsePointer = ev.matches;
+          this.lastPromptSig = '';
+        };
+        if (typeof coarseMq.addEventListener === 'function') {
+          coarseMq.addEventListener('change', onCoarseChange);
+          this.cleanups.push(() => coarseMq.removeEventListener('change', onCoarseChange));
+        }
+      } catch {
+        // Ignore restricted matchMedia contexts
+      }
+    }
+  }
+
+  public setAgeBand(band: AgeBand): void {
+    this.ageBand = band === 'toddler' ? 'toddler' : 'kid';
+    if (this.container) {
+      this.container.classList.toggle('hud-age-toddler', this.ageBand === 'toddler');
+      this.container.classList.toggle('hud-age-kid', this.ageBand === 'kid');
+    }
+  }
+
+  public setLeftHandedTouch(enabled: boolean): void {
+    this.leftHandedTouch = Boolean(enabled);
+    this.container?.classList.toggle('touch-left-handed', this.leftHandedTouch);
+    this.controlsRowEl?.classList.toggle('touch-left-handed', this.leftHandedTouch);
+  }
+
+  public setExplorePuzzleFocusIndex(index: number | null): void {
+    this.exploreKeyboardFocusIndex = index;
+    if (this.lastHud) {
+      this.syncPuzzleFocusHighlight(this.lastHud);
+    }
+  }
+
+  public attachInputRouter(router: InputRouter): void {
+    if (this.disposed) return;
+    if (this.inputRouter === router) return;
+
+    // Detach any legacy direct window keydown listener so only one router owns window keydown (B1 & B3)
+    if (this.legacyWindowKeyHandler && typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this.legacyWindowKeyHandler);
+      this.legacyWindowKeyHandler = null;
+    }
+    this.unregisterRouterKeyHandler?.();
+    this.unregisterRouterKeyHandler = null;
+
+    this.inputRouter = router;
+    this.unregisterRouterKeyHandler = router.registerKeyHandler(45, (e) =>
+      this.handleExploreGlobalKey(e)
+    );
+
+    // Sync any currently open modals onto the router's ModalStack
+    if (this.pauseOpen) this.syncModalRegistration('explore-pause', true);
+    if (this.morphOpen) this.syncModalRegistration('explore-morph', true);
+    if (this.puzzleOpen) this.syncModalRegistration('explore-puzzle', true);
+    if (this.worldMapOpen) this.syncModalRegistration('explore-worldmap', true);
   }
 
   private buildDom(): void {
@@ -824,8 +954,23 @@ export class ExploreUI {
     this.profileXpTextEl = el('span', 'nb-explore-xp-text', '0/50 XP');
     xpRow.append(xpTrack, this.profileXpTextEl);
 
-    profileMeta.append(nameLvRow, xpRow);
+    // Visual Goal Badge (prominent in Toddler & Kid age-adaptive HUD)
+    this.goalBadgeEl = el('div', 'nb-explore-goal-badge');
+    this.goalBadgeIconEl = el('span', 'nb-explore-goal-icon');
+    this.goalBadgeIconEl.appendChild(createStarSvg('nb-explore-goal-svg'));
+    this.goalBadgeTextEl = el('span', 'nb-explore-goal-text', '0 ★ • Find a Friend!');
+    this.goalBadgeEl.append(this.goalBadgeIconEl, this.goalBadgeTextEl);
+
+    profileMeta.append(nameLvRow, xpRow, this.goalBadgeEl);
     profileHead.append(this.profileBadgeEl, profileMeta);
+
+    // 2P Co-Op Helper Badge (visible only when coopP2Active is true)
+    this.coopBadgeEl = el('div', 'coop-p2-badge nb-coop-p2-badge');
+    this.coopBadgeEl.setAttribute('role', 'status');
+    this.coopBadgeEl.setAttribute('aria-live', 'polite');
+    this.coopBadgeEl.hidden = true;
+    this.coopBadgeTextEl = el('span', undefined, 'P2 Helper Active!');
+    this.coopBadgeEl.appendChild(this.coopBadgeTextEl);
 
     const statsRow = el('div', 'nb-explore-stats-row');
 
@@ -989,7 +1134,7 @@ export class ExploreUI {
     });
 
     topRight.append(topRightControls, minimapWrap);
-    topRow.append(profileCard, topRight);
+    topRow.append(profileCard, this.coopBadgeEl, topRight);
 
     // -----------------------------------------------------------------------
     // 2. Floating Quest Reward Toast Banner (Top-Center)
@@ -1030,6 +1175,7 @@ export class ExploreUI {
     });
 
     const controlsRow = el('div', 'nb-explore-controls-row');
+    this.controlsRowEl = controlsRow;
 
     // Touch Virtual Thumbstick (Bottom-Left)
     const stickWrap = el('div', 'nb-explore-stick-wrap');
@@ -1274,6 +1420,17 @@ export class ExploreUI {
     );
 
     this.puzzleChoicesEl = el('div', 'nb-explore-choices');
+    this.puzzleChoicesEl.setAttribute('role', 'listbox');
+    this.puzzleChoicesEl.setAttribute('aria-label', 'Answer Choices');
+    // Single delegated listener on puzzleChoicesEl prevents detached button listener leaks (B12)
+    this.listen(this.puzzleChoicesEl, 'click', (e) => {
+      const target = e.target as HTMLElement | null;
+      const btn = target?.closest<HTMLButtonElement>('button[data-choice-value]');
+      if (!btn || !this.puzzleChoicesEl.contains(btn) || btn.disabled) return;
+      const val = Number(btn.dataset.choiceValue);
+      if (!Number.isFinite(val)) return;
+      this.handlePuzzleChoiceSelection(val, btn);
+    });
 
     this.puzzleCard.append(
       modalHead,
@@ -1427,6 +1584,8 @@ export class ExploreUI {
       pauseHead,
       el('p', 'nb-explore-pause-sub', 'Take a breather or pick a new Numberblock buddy!')
     );
+    this.pauseStatsEl = el('div', 'nb-explore-pause-stats');
+    pauseCard.appendChild(this.pauseStatsEl);
     const pauseActions = el('div', 'nb-explore-pause-actions');
 
     const resumeBtn = el(
@@ -1458,8 +1617,12 @@ export class ExploreUI {
       this.setPauseMinimized(false);
       this.pauseOpen = false;
       this.pauseBackdrop.classList.remove('is-open');
+      this.syncModalRegistration('explore-pause', false);
+      if (this.handlers.onExplorePauseChange) {
+        this.handlers.onExplorePauseChange(false);
+      }
       if (this.handlers.onExploreOpenSettings) {
-        this.handlers.onExploreOpenSettings(true);
+        this.handlers.onExploreOpenSettings(!this.handlers.onExplorePauseChange);
       }
     });
 
@@ -1473,6 +1636,10 @@ export class ExploreUI {
       this.setPauseMinimized(false);
       this.pauseOpen = false;
       this.pauseBackdrop.classList.remove('is-open');
+      this.syncModalRegistration('explore-pause', false);
+      if (this.handlers.onExplorePauseChange) {
+        this.handlers.onExplorePauseChange(false);
+      }
       this.handlers.onBackToTitle();
     });
 
@@ -1582,6 +1749,23 @@ export class ExploreUI {
 
     stageCol.append(canvasWrap, footer);
     this.worldMapListEl = el('div', 'nb-worldmap-list-col');
+    // Single delegated listener prevents detached teleport button leaks on directory rebuilds
+    this.listen(this.worldMapListEl, 'click', (e) => {
+      const target = e.target as HTMLElement | null;
+      const btn = target?.closest<HTMLButtonElement>('button[data-teleport-id]');
+      if (!btn || !this.worldMapListEl.contains(btn)) return;
+      const ptId = btn.dataset.teleportId;
+      if (!ptId) return;
+      this.selectedTeleportId = ptId;
+      const pt = this.worldMapPointsCache.find((p) => p.id === ptId);
+      if (pt && !pt.unlocked) {
+        if (this.lastHud) {
+          this.updateWorldMapModal(this.lastHud);
+        }
+        return;
+      }
+      this.handlers.onExploreTeleport?.(ptId);
+    });
     body.append(stageCol, this.worldMapListEl);
 
     card.append(head, body);
@@ -1650,92 +1834,255 @@ export class ExploreUI {
     }
   }
 
-  private togglePauseOverlay(open: boolean): void {
+  public isPauseOverlayOpen(): boolean {
+    return this.pauseOpen;
+  }
+
+  public togglePauseOverlay(open: boolean): void {
     if (this.disposed || this.pauseOpen === open) return;
     this.setPauseMinimized(false);
     this.pauseOpen = open;
     this.pauseBackdrop.classList.toggle('is-open', open);
+    this.syncModalRegistration('explore-pause', open);
     this.container?.classList.toggle(
       'has-dialogue-open',
-      this.puzzleOpen || this.morphOpen || this.pauseOpen
+      this.puzzleOpen || this.morphOpen || this.pauseOpen || this.worldMapOpen
     );
-    this.handlers.onPauseToggle();
+    if (this.handlers.onExplorePauseChange) {
+      this.handlers.onExplorePauseChange(open);
+    } else {
+      this.handlers.onPauseToggle();
+    }
+  }
+
+  private syncModalRegistration(
+    modalId: 'explore-worldmap' | 'explore-puzzle' | 'explore-morph' | 'explore-pause',
+    open: boolean
+  ): void {
+    if (!this.inputRouter) return;
+    if (!open) {
+      this.inputRouter.popModal(modalId);
+      return;
+    }
+
+    if (modalId === 'explore-worldmap') {
+      this.inputRouter.pushModal(modalId, () => {
+        this.handlers.onExploreToggleWorldMap?.(false);
+      });
+    } else if (modalId === 'explore-puzzle') {
+      this.inputRouter.pushModal(
+        modalId,
+        () => {
+          this.setPuzzleMinimized(false);
+          this.handlers.onExploreClosePuzzle?.();
+        },
+        (e) => this.handleExplorePuzzleModalKey(e)
+      );
+    } else if (modalId === 'explore-morph') {
+      this.inputRouter.pushModal(
+        modalId,
+        () => {
+          this.setMorphMinimized(false);
+          this.handlers.onExploreCloseMorphPad?.();
+        },
+        (e) => {
+          if (e.code === 'KeyM' && !e.repeat) {
+            e.preventDefault();
+            this.setMorphMinimized(!this.morphMinimized);
+            return true;
+          }
+          return false;
+        }
+      );
+    } else if (modalId === 'explore-pause') {
+      this.inputRouter.pushModal(
+        modalId,
+        () => {
+          this.togglePauseOverlay(false);
+        },
+        (e) => {
+          if (e.code === 'KeyM' && !e.repeat) {
+            e.preventDefault();
+            this.setPauseMinimized(!this.pauseMinimized);
+            return true;
+          }
+          return false;
+        }
+      );
+    }
+  }
+
+  private handleExplorePuzzleModalKey(e: KeyboardEvent): boolean {
+    if (this.disposed || !this.isVisible || !this.puzzleOpen) return false;
+    if (e.code === 'KeyM' && !e.repeat) {
+      e.preventDefault();
+      this.setPuzzleMinimized(!this.puzzleMinimized);
+      return true;
+    }
+
+    if (this.puzzleMinimized || this.lastHud?.puzzleSolved || this.puzzleSubmittedLocked) {
+      return false;
+    }
+
+    const digitMap: Record<string, number> = {
+      Digit1: 0,
+      Digit2: 1,
+      Digit3: 2,
+      Digit4: 3,
+    };
+    const idx = digitMap[e.code];
+    if (idx !== undefined && !e.repeat) {
+      const btn = this.puzzleChoiceBtns[idx];
+      if (btn && !btn.disabled) {
+        e.preventDefault();
+        const val = Number(btn.dataset.choiceValue);
+        if (Number.isFinite(val)) {
+          this.handlePuzzleChoiceSelection(val, btn);
+        }
+        return true;
+      }
+    }
+
+    if (
+      (e.code === 'ArrowLeft' ||
+        e.code === 'ArrowRight' ||
+        e.code === 'ArrowUp' ||
+        e.code === 'ArrowDown') &&
+      this.puzzleChoiceBtns.length > 0
+    ) {
+      e.preventDefault();
+      const len = this.puzzleChoiceBtns.length;
+      const base =
+        this.exploreKeyboardFocusIndex ??
+        this.lastHud?.explorePuzzleFocusIndex ??
+        0;
+      const delta = e.code === 'ArrowLeft' || e.code === 'ArrowUp' ? -1 : 1;
+      const next = (base + delta + len) % len;
+      this.exploreKeyboardFocusIndex = next;
+      if (this.lastHud) {
+        this.syncPuzzleFocusHighlight(this.lastHud);
+      }
+      return true;
+    }
+
+    if ((e.code === 'Enter' || e.code === 'Space') && !e.repeat) {
+      const focusedIdx =
+        this.exploreKeyboardFocusIndex ?? this.lastHud?.explorePuzzleFocusIndex ?? null;
+      if (focusedIdx !== null && this.puzzleChoiceBtns[focusedIdx]) {
+        const btn = this.puzzleChoiceBtns[focusedIdx];
+        if (!btn.disabled) {
+          e.preventDefault();
+          const val = Number(btn.dataset.choiceValue);
+          if (Number.isFinite(val)) {
+            this.handlePuzzleChoiceSelection(val, btn);
+          }
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  private handleExploreGlobalKey(e: KeyboardEvent): boolean {
+    if (this.disposed || !this.isVisible) return false;
+
+    const targetEl = e.target as HTMLElement | null;
+    const targetTag = targetEl?.tagName ?? '';
+    const typing =
+      targetTag === 'INPUT' ||
+      targetTag === 'TEXTAREA' ||
+      targetTag === 'SELECT' ||
+      Boolean(targetEl?.isContentEditable);
+
+    if (!typing && e.code === 'KeyM' && !e.repeat) {
+      if (this.puzzleOpen) {
+        e.preventDefault();
+        this.setPuzzleMinimized(!this.puzzleMinimized);
+        return true;
+      }
+      if (this.morphOpen) {
+        e.preventDefault();
+        this.setMorphMinimized(!this.morphMinimized);
+        return true;
+      }
+      if (this.pauseOpen) {
+        e.preventDefault();
+        this.setPauseMinimized(!this.pauseMinimized);
+        return true;
+      }
+    }
+
+    if (!typing && e.code === 'KeyH' && !e.repeat) {
+      e.preventDefault();
+      this.setHudMinimized(!this.hudMinimized);
+      return true;
+    }
+
+    return false;
   }
 
   private bindGlobalKeys(): void {
+    // Fallback listener used ONLY until attachInputRouter(router) is called.
+    // Stops immediate propagation on consumed Esc / digit keys so main.ts never double-fires (B1 & B3).
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (this.disposed || !this.isVisible) return;
+      if (this.disposed || !this.isVisible || this.inputRouter) return;
 
-      const targetTag = (e.target as HTMLElement | null)?.tagName ?? '';
+      const targetEl = e.target as HTMLElement | null;
+      const targetTag = targetEl?.tagName ?? '';
       const typing =
-        targetTag === 'INPUT' || targetTag === 'TEXTAREA' || targetTag === 'SELECT';
+        targetTag === 'INPUT' ||
+        targetTag === 'TEXTAREA' ||
+        targetTag === 'SELECT' ||
+        Boolean(targetEl?.isContentEditable);
 
       if (e.code === 'Escape') {
         if (this.worldMapOpen) {
           e.preventDefault();
+          e.stopImmediatePropagation();
           this.handlers.onExploreToggleWorldMap?.(false);
           return;
         }
         if (this.puzzleOpen) {
           e.preventDefault();
+          e.stopImmediatePropagation();
           this.setPuzzleMinimized(false);
           this.handlers.onExploreClosePuzzle?.();
           return;
         }
         if (this.morphOpen) {
           e.preventDefault();
+          e.stopImmediatePropagation();
           this.setMorphMinimized(false);
           this.handlers.onExploreCloseMorphPad?.();
           return;
         }
         if (this.pauseOpen) {
           e.preventDefault();
+          e.stopImmediatePropagation();
           this.togglePauseOverlay(false);
           return;
         }
       }
 
-      if (!typing && e.code === 'KeyM') {
-        if (this.puzzleOpen) {
-          e.preventDefault();
-          this.setPuzzleMinimized(!this.puzzleMinimized);
-          return;
-        }
-        if (this.morphOpen) {
-          e.preventDefault();
-          this.setMorphMinimized(!this.morphMinimized);
-          return;
-        }
-        if (this.pauseOpen) {
-          e.preventDefault();
-          this.setPauseMinimized(!this.pauseMinimized);
-          return;
-        }
-      }
-
-      if (!typing && e.code === 'KeyH') {
-        e.preventDefault();
-        this.setHudMinimized(!this.hudMinimized);
+      if (!typing && this.handleExploreGlobalKey(e)) {
+        e.stopImmediatePropagation();
         return;
       }
 
-      if (this.puzzleOpen && !this.puzzleMinimized && !this.lastHud?.puzzleSolved) {
-        const digitMap: Record<string, number> = {
-          Digit1: 0,
-          Digit2: 1,
-          Digit3: 2,
-          Digit4: 3,
-        };
-        const idx = digitMap[e.code];
-        if (idx !== undefined && this.puzzleChoiceBtns[idx]) {
-          e.preventDefault();
-          this.puzzleChoiceBtns[idx].click();
-        }
+      if (!typing && this.puzzleOpen && this.handleExplorePuzzleModalKey(e)) {
+        e.stopImmediatePropagation();
       }
     };
 
+    this.legacyWindowKeyHandler = onKeyDown;
     window.addEventListener('keydown', onKeyDown);
-    this.cleanups.push(() => window.removeEventListener('keydown', onKeyDown));
+    this.cleanups.push(() => {
+      if (this.legacyWindowKeyHandler) {
+        window.removeEventListener('keydown', this.legacyWindowKeyHandler);
+        this.legacyWindowKeyHandler = null;
+      }
+    });
   }
 
   private bindVirtualThumbstick(): void {
@@ -1869,7 +2216,15 @@ export class ExploreUI {
       this.morphOpen = false;
       this.pauseOpen = false;
       this.worldMapOpen = false;
+      this.syncModalRegistration('explore-worldmap', false);
+      this.syncModalRegistration('explore-puzzle', false);
+      this.syncModalRegistration('explore-morph', false);
+      this.syncModalRegistration('explore-pause', false);
       this.lastPuzzleId = '';
+      this.activePuzzleData = null;
+      this.puzzleSubmittedLocked = false;
+      this.lastPuzzleFocusIndex = null;
+      this.exploreKeyboardFocusIndex = null;
       this.setPuzzleMinimized(false);
       this.setMorphMinimized(false);
       this.setPauseMinimized(false);
@@ -1896,125 +2251,228 @@ export class ExploreUI {
 
     this.lastHud = exploreHud;
 
-    this.container.classList.toggle(
-      'is-show-touch',
-      Boolean(settings.showTouchControlsOnDesktop)
-    );
-    this.container.classList.toggle('has-gamepad', Boolean(activeGamepad));
-    this.container.classList.toggle(
-      'has-desktop-actions',
-      Boolean(this.root.querySelector('.nb-desktop-hud.is-visible'))
-    );
+    // Sync age-adaptive HUD band & left-handed touch layout (only writes on change)
+    const stateAgeBand = (exploreHud as ExploreHudState & { ageBand?: AgeBand }).ageBand;
+    const effectiveAgeBand: AgeBand =
+      stateAgeBand ??
+      settings.ageBand ??
+      (exploreHud.educationLevel === 'explorer-2-4' ? 'toddler' : this.ageBand);
+    if (effectiveAgeBand !== this.ageBand) {
+      this.setAgeBand(effectiveAgeBand);
+    }
 
-    // 1. Update Top-Left Profile Card
-    const playerSpec = getNbSpecSafe(exploreHud.playerNumberId);
-    renderMiniBlockTower(this.profileMiniTowerEl, exploreHud.playerNumberId, 7);
-    this.profileNumEl.textContent = String(exploreHud.playerNumberId);
-    applyNbBadgeStyle(this.profileBadgeEl, exploreHud.playerNumberId);
-    this.profileNameEl.textContent = playerSpec.name;
-    this.profileLevelEl.textContent = `Lv.${exploreHud.explorerLevel}`;
-    this.profileRankEl.textContent = exploreHud.explorerRankTitle;
+    const wantLeftHanded = Boolean(settings.leftHandedTouch);
+    if (wantLeftHanded !== this.leftHandedTouch) {
+      this.setLeftHandedTouch(wantLeftHanded);
+    }
+
+    const showTouch = Boolean(settings.showTouchControlsOnDesktop);
+    if (showTouch !== this.lastShowTouch) {
+      this.lastShowTouch = showTouch;
+      this.container.classList.toggle('is-show-touch', showTouch);
+    }
+
+    const gpActive = Boolean(activeGamepad);
+    if (gpActive !== this.lastActiveGamepad) {
+      this.lastActiveGamepad = gpActive;
+      this.container.classList.toggle('has-gamepad', gpActive);
+    }
+
+    if (!this.desktopHudEl) {
+      this.desktopHudEl = this.root.querySelector<HTMLElement>('.nb-desktop-hud');
+    }
+    const desktopVisible = Boolean(this.desktopHudEl?.classList.contains('is-visible'));
+    if (desktopVisible !== this.lastDesktopActionsVisible) {
+      this.lastDesktopActionsVisible = desktopVisible;
+      this.container.classList.toggle('has-desktop-actions', desktopVisible);
+    }
+
+    // 1. Update Top-Left Profile Card (diffed so 20 Hz ticks never rebuild unchanged DOM!)
+    if (exploreHud.playerNumberId !== this.lastPlayerNumberId) {
+      this.lastPlayerNumberId = exploreHud.playerNumberId;
+      const playerSpec = getNbSpecSafe(exploreHud.playerNumberId);
+      renderMiniBlockTower(this.profileMiniTowerEl, exploreHud.playerNumberId, 7);
+      this.profileNumEl.textContent = String(exploreHud.playerNumberId);
+      applyNbBadgeStyle(this.profileBadgeEl, exploreHud.playerNumberId);
+      this.profileNameEl.textContent = playerSpec.name;
+    }
+
+    const levelRankKey = `${exploreHud.explorerLevel}|${exploreHud.explorerRankTitle}`;
+    if (levelRankKey !== this.lastLevelRankKey) {
+      this.lastLevelRankKey = levelRankKey;
+      this.profileLevelEl.textContent = `Lv.${exploreHud.explorerLevel}`;
+      this.profileRankEl.textContent = exploreHud.explorerRankTitle;
+    }
 
     const xpReq = Math.max(1, exploreHud.xpForNextLevel);
     const xpCur = Math.max(0, Math.min(xpReq, exploreHud.xpIntoLevel));
-    const xpPct = Math.round((xpCur / xpReq) * 100);
-    this.profileXpFillEl.style.width = `${xpPct}%`;
-    this.profileXpTextEl.textContent = `${xpCur}/${xpReq} XP`;
-
-    this.statStarsEl.textContent = String(exploreHud.stars);
-    this.statQuestsEl.textContent = `${exploreHud.questsCompleted}/${exploreHud.questsTotal}`;
-    this.statChestsEl.textContent = `${exploreHud.chestsOpened}/${exploreHud.chestsTotal}`;
-    this.statBlobsEl.textContent = `${exploreHud.blobsCollected}/${exploreHud.blobsTotal}`;
-    this.statPadsEl.textContent = `Pads ${exploreHud.padsActivated ?? 0}/${exploreHud.padsTotal ?? 4}`;
-    this.statDistrictsEl.textContent = `Districts ${exploreHud.transformedDistrictIds?.length ?? 0}/6`;
-    this.biomeTextEl.textContent = exploreHud.biomeName;
-
-    // 2. Sync Live Education Level Toggle Pills (Top-Right & In-Modal)
-    for (const [lvl, btn] of this.eduToggleButtons.entries()) {
-      const act = exploreHud.educationLevel === lvl;
-      btn.classList.toggle('is-active', act);
-      btn.setAttribute('aria-pressed', String(act));
-    }
-    for (const [lvl, btn] of this.puzzleEduButtons.entries()) {
-      const act = exploreHud.educationLevel === lvl;
-      btn.classList.toggle('is-active', act);
-      btn.setAttribute('aria-pressed', String(act));
+    const xpKey = `${xpCur}|${xpReq}`;
+    if (xpKey !== this.lastXpKey) {
+      this.lastXpKey = xpKey;
+      const xpPct = Math.round((xpCur / xpReq) * 100);
+      this.profileXpFillEl.style.width = `${xpPct}%`;
+      this.profileXpTextEl.textContent = `${xpCur}/${xpReq} XP`;
     }
 
-    // 3. Redraw Island Minimap Radar
-    this.syncMinimapCanvasResolution();
+    const padsDone = exploreHud.padsActivated ?? 0;
+    const padsTotal = exploreHud.padsTotal ?? 4;
+    const districtsDone = exploreHud.transformedDistrictIds?.length ?? 0;
+    const statsKey = `${exploreHud.stars}|${exploreHud.questsCompleted}/${exploreHud.questsTotal}|${exploreHud.chestsOpened}/${exploreHud.chestsTotal}|${exploreHud.blobsCollected}/${exploreHud.blobsTotal}|${padsDone}/${padsTotal}|${districtsDone}|${exploreHud.biomeName}`;
+    if (statsKey !== this.lastStatsKey) {
+      this.lastStatsKey = statsKey;
+      this.statStarsEl.textContent = String(exploreHud.stars);
+      this.statQuestsEl.textContent = `${exploreHud.questsCompleted}/${exploreHud.questsTotal}`;
+      this.statChestsEl.textContent = `${exploreHud.chestsOpened}/${exploreHud.chestsTotal}`;
+      this.statBlobsEl.textContent = `${exploreHud.blobsCollected}/${exploreHud.blobsTotal}`;
+      this.statPadsEl.textContent = `Pads ${padsDone}/${padsTotal}`;
+      this.statDistrictsEl.textContent = `Districts ${districtsDone}/6`;
+      this.biomeTextEl.textContent = exploreHud.biomeName;
+      this.refreshPauseBookStats(exploreHud);
+    }
+
+    // Visual Goal Badge (Toddler: huge star count + joyful cue; Kid: stars + tracked goal)
+    const goalText =
+      this.ageBand === 'toddler'
+        ? `${exploreHud.stars} ★`
+        : exploreHud.questsCompleted < exploreHud.questsTotal
+          ? `★ ${exploreHud.stars} • Friends ${exploreHud.questsCompleted}/${exploreHud.questsTotal}`
+          : `★ ${exploreHud.stars} • Shrines ${exploreHud.shrinesSolved}/${exploreHud.shrinesTotal}`;
+    const goalKey = `${this.ageBand}|${goalText}`;
+    if (goalKey !== this.lastGoalKey) {
+      this.lastGoalKey = goalKey;
+      this.goalBadgeTextEl.textContent = goalText;
+    }
+
+    // 1b. 2P Co-Op Helper Badge (diffed)
+    const coopActive = Boolean(exploreHud.coopP2Active);
+    const coopKey = `${coopActive ? 1 : 0}|${exploreHud.p2NumberId ?? ''}`;
+    if (coopKey !== this.lastCoopKey) {
+      this.lastCoopKey = coopKey;
+      this.coopBadgeEl.hidden = !coopActive;
+      this.coopBadgeEl.classList.toggle('is-active', coopActive);
+      if (coopActive) {
+        const p2Label = exploreHud.p2NumberId
+          ? `🎮 P2 Helper #${exploreHud.p2NumberId} Active!`
+          : '🎮 P2 Helper Active!';
+        this.coopBadgeTextEl.textContent = p2Label;
+      }
+    }
+
+    // 2. Sync Live Education Level Toggle Pills (only on change)
+    if (exploreHud.educationLevel !== this.lastEduLevel) {
+      this.lastEduLevel = exploreHud.educationLevel;
+      for (const [lvl, btn] of this.eduToggleButtons.entries()) {
+        const act = exploreHud.educationLevel === lvl;
+        btn.classList.toggle('is-active', act);
+        btn.setAttribute('aria-pressed', String(act));
+      }
+      for (const [lvl, btn] of this.puzzleEduButtons.entries()) {
+        const act = exploreHud.educationLevel === lvl;
+        btn.classList.toggle('is-active', act);
+        btn.setAttribute('aria-pressed', String(act));
+      }
+    }
+
+    // 3. Redraw Island Minimap Radar (cached static offscreen canvas + dynamic player/P2 dots)
     this.drawIslandMinimap(exploreHud);
 
     // 4. Floating Quest Toast Banner & Weight Pad Feedback
     this.updateToast(exploreHud.recentToast);
 
     const padFeedback = exploreHud.padFeedback?.trim() ?? '';
-    if (padFeedback) {
-      this.padFeedbackEl.textContent = padFeedback;
-      this.padFeedbackEl.hidden = false;
-      if (padFeedback !== this.lastPadFeedback) {
-        this.lastPadFeedback = padFeedback;
+    if (padFeedback !== this.lastPadFeedback) {
+      this.lastPadFeedback = padFeedback;
+      if (padFeedback) {
+        this.padFeedbackEl.textContent = padFeedback;
+        this.padFeedbackEl.hidden = false;
         this.padFeedbackEl.classList.remove('is-pop');
         void this.padFeedbackEl.offsetWidth;
-        this.padFeedbackEl.classList.add('is-pop');
+        this.padFeedbackEl.classList.add('is-pop', 'is-visible');
+      } else {
+        this.padFeedbackEl.hidden = true;
+        this.padFeedbackEl.classList.remove('is-visible');
       }
-      this.padFeedbackEl.classList.add('is-visible');
-    } else {
-      this.lastPadFeedback = '';
-      this.padFeedbackEl.hidden = true;
-      this.padFeedbackEl.classList.remove('is-visible');
     }
 
-    // 5. Contextual Proximity Action Pill & Bottom Quick Dock
-    if (
+    // 5. Contextual Proximity Action Pill & Bottom Quick Dock (diffed — no 20 Hz SVG churn!)
+    const showPrompt = Boolean(
       exploreHud.activePrompt &&
-      !exploreHud.activePuzzle &&
-      !exploreHud.morphPadOpen &&
-      !exploreHud.worldMapOpen
-    ) {
-      this.promptBtn.hidden = false;
-      this.promptBtn.dataset.kind = exploreHud.activePrompt.kind;
-      const isTouch =
-        typeof window !== 'undefined' &&
-        Boolean(window.matchMedia?.('(pointer: coarse)').matches);
-      this.promptKeyEl.textContent = activeGamepad
+        !exploreHud.activePuzzle &&
+        !exploreHud.morphPadOpen &&
+        !exploreHud.worldMapOpen
+    );
+    const promptKeyText = showPrompt
+      ? activeGamepad
         ? 'A'
-        : isTouch
+        : this.isCoarsePointer
           ? 'TAP'
-          : exploreHud.activePrompt.keyHint || 'E';
-      this.promptLabelEl.textContent = exploreHud.activePrompt.label;
-      this.promptIconWrapEl.replaceChildren(
-        createPromptActionSvg(exploreHud.activePrompt.kind)
-      );
-    } else {
-      this.promptBtn.hidden = true;
+          : exploreHud.activePrompt!.keyHint || 'E'
+      : '';
+    const promptSig = showPrompt
+      ? `1|${exploreHud.activePrompt!.kind}|${exploreHud.activePrompt!.label}|${promptKeyText}`
+      : '0';
+    if (promptSig !== this.lastPromptSig) {
+      this.lastPromptSig = promptSig;
+      if (showPrompt && exploreHud.activePrompt) {
+        this.promptBtn.hidden = false;
+        this.promptBtn.dataset.kind = exploreHud.activePrompt.kind;
+        this.promptKeyEl.textContent = promptKeyText;
+        this.promptLabelEl.textContent = exploreHud.activePrompt.label;
+        if (this.lastPromptKind !== exploreHud.activePrompt.kind) {
+          this.lastPromptKind = exploreHud.activePrompt.kind;
+          this.promptIconWrapEl.replaceChildren(
+            createPromptActionSvg(exploreHud.activePrompt.kind)
+          );
+        }
+      } else {
+        this.promptBtn.hidden = true;
+      }
     }
 
-    this.vehicleBtn.classList.toggle('is-on-foot', exploreHud.onFoot);
-    this.vehicleBtn.classList.toggle('is-driving', !exploreHud.onFoot);
-    this.vehicleIconWrapEl.replaceChildren(
-      exploreHud.onFoot
-        ? createWalkSvg('nb-explore-dock-svg')
-        : createKartSvg('nb-explore-dock-svg')
-    );
-    this.vehicleStateEl.textContent = exploreHud.onFoot ? 'On Foot' : 'Driving Kart';
-    this.vehicleActionEl.textContent = exploreHud.onFoot
-      ? 'Hop in Kart'
-      : 'Get Out & Walk';
+    if (exploreHud.onFoot !== this.lastOnFoot) {
+      this.lastOnFoot = exploreHud.onFoot;
+      this.vehicleBtn.classList.toggle('is-on-foot', exploreHud.onFoot);
+      this.vehicleBtn.classList.toggle('is-driving', !exploreHud.onFoot);
+      this.vehicleIconWrapEl.replaceChildren(
+        exploreHud.onFoot
+          ? createWalkSvg('nb-explore-dock-svg')
+          : createKartSvg('nb-explore-dock-svg')
+      );
+      this.vehicleStateEl.textContent = exploreHud.onFoot ? 'On Foot' : 'Driving Kart';
+      this.vehicleActionEl.textContent = exploreHud.onFoot
+        ? 'Hop in Kart'
+        : 'Get Out & Walk';
+      this.summonBtn.hidden = !exploreHud.onFoot;
+    }
 
-    this.summonBtn.hidden = !exploreHud.onFoot;
     if (exploreHud.onFoot) {
       const dist = Math.max(0, Math.round(exploreHud.kartDistanceMeters));
-      this.summonDistEl.textContent = dist <= 2 ? 'Right here!' : `${dist}m away`;
+      const summonTxt = dist <= 2 ? 'Right here!' : `${dist}m away`;
+      if (summonTxt !== this.lastSummonText) {
+        this.lastSummonText = summonTxt;
+        this.summonDistEl.textContent = summonTxt;
+      }
     }
 
-    this.splitBtn.hidden = !Boolean(exploreHud.canSplit);
+    const canSplit = Boolean(exploreHud.canSplit);
+    if (canSplit !== this.lastCanSplit) {
+      this.lastCanSplit = canSplit;
+      this.splitBtn.hidden = !canSplit;
+    }
+
     const layouts = exploreHud.availableLayouts ?? [];
-    this.reshapeBtn.hidden = layouts.length <= 1;
-    if (layouts.length > 1) {
-      const cols = exploreHud.activeLayoutCols ?? layouts[0].cols;
-      const rows = exploreHud.activeLayoutRows ?? layouts[0].rows;
-      this.reshapeStateEl.textContent = `${cols}×${rows}`;
+    const hasLayouts = layouts.length > 1;
+    const reshapeKey = hasLayouts
+      ? `1|${exploreHud.activeLayoutCols ?? layouts[0].cols}×${exploreHud.activeLayoutRows ?? layouts[0].rows}`
+      : '0';
+    if (reshapeKey !== this.lastReshapeKey) {
+      this.lastReshapeKey = reshapeKey;
+      this.reshapeBtn.hidden = !hasLayouts;
+      if (hasLayouts) {
+        const cols = exploreHud.activeLayoutCols ?? layouts[0].cols;
+        const rows = exploreHud.activeLayoutRows ?? layouts[0].rows;
+        this.reshapeStateEl.textContent = `${cols}×${rows}`;
+      }
     }
 
     // 6. Dialogue & Puzzle Dock
@@ -2025,8 +2483,14 @@ export class ExploreUI {
 
     // 7b. Overhead World Map Overlay
     const wantMapOpen = Boolean(exploreHud.worldMapOpen);
-    this.worldMapOpen = wantMapOpen;
-    this.worldMapBackdrop.classList.toggle('is-open', wantMapOpen);
+    if (wantMapOpen !== this.worldMapOpen) {
+      this.worldMapOpen = wantMapOpen;
+      this.worldMapBackdrop.classList.toggle('is-open', wantMapOpen);
+      this.syncModalRegistration('explore-worldmap', wantMapOpen);
+      if (wantMapOpen) {
+        this.clearTouchHold();
+      }
+    }
     if (wantMapOpen) {
       this.updateWorldMapModal(exploreHud);
     }
@@ -2037,13 +2501,43 @@ export class ExploreUI {
     );
   }
 
+  private refreshPauseBookStats(hud: ExploreHudState): void {
+    if (!this.pauseStatsEl) return;
+    const items: Array<[string, string]> = [
+      ['Level', `Lv.${hud.explorerLevel} ${hud.explorerRankTitle}`],
+      ['Stars', `${hud.stars} ★`],
+      ['Friends', `${hud.questsCompleted}/${hud.questsTotal}`],
+      ['Shrines', `${hud.shrinesSolved ?? 0}/${hud.shrinesTotal ?? 24}`],
+      ['Chests', `${hud.chestsOpened}/${hud.chestsTotal}`],
+      ['Blobs', `${hud.blobsCollected}/${hud.blobsTotal}`],
+      ['Pads', `${hud.padsActivated ?? 0}/${hud.padsTotal ?? 4}`],
+      ['Place', hud.biomeName],
+    ];
+    this.pauseStatsEl.replaceChildren();
+    for (const [label, value] of items) {
+      const cell = el('div', 'nb-explore-pause-stat');
+      cell.append(
+        el('span', 'nb-explore-pause-stat-lbl', label),
+        el('span', 'nb-explore-pause-stat-val', value)
+      );
+      this.pauseStatsEl.appendChild(cell);
+    }
+  }
+
   private updateToast(toast: ExploreQuestToast | null): void {
     if (!toast) {
-      this.toastEl.classList.remove('is-visible');
-      this.lastToastId = '';
+      if (this.lastToastId) {
+        this.toastEl.classList.remove('is-visible');
+        this.lastToastId = '';
+      }
       return;
     }
 
+    if (toast.id === this.lastToastId) {
+      return;
+    }
+
+    this.lastToastId = toast.id;
     this.toastTitleEl.textContent = toast.title;
     this.toastSubtitleEl.textContent = toast.subtitle;
     this.toastEl.style.borderColor =
@@ -2063,12 +2557,95 @@ export class ExploreUI {
       );
     }
 
-    if (toast.id !== this.lastToastId) {
-      this.lastToastId = toast.id;
-      this.toastEl.classList.remove('is-visible');
-      void this.toastEl.offsetWidth;
-    }
+    this.toastEl.classList.remove('is-visible');
+    void this.toastEl.offsetWidth;
     this.toastEl.classList.add('is-visible');
+  }
+
+  private handlePuzzleChoiceSelection(choice: number, btn?: HTMLButtonElement): void {
+    const puzzle = this.activePuzzleData;
+    if (
+      this.disposed ||
+      !puzzle ||
+      this.puzzleSubmittedLocked ||
+      this.lastHud?.puzzleSolved
+    ) {
+      return;
+    }
+    if (this.wrongChoicesForPuzzle.has(choice)) {
+      return;
+    }
+
+    const now = performance.now();
+    if (now - this.lastPuzzleSubmitMs < 240) {
+      return;
+    }
+    this.lastPuzzleSubmitMs = now;
+
+    if (choice === puzzle.correctChoice) {
+      // Lock all choices immediately until the next question renders (B3)
+      this.puzzleSubmittedLocked = true;
+      for (const choiceBtn of this.puzzleChoiceBtns) {
+        choiceBtn.disabled = true;
+      }
+    } else {
+      // Lock this wrong choice button so double-clicks / duplicate keystrokes never double-count (B3)
+      this.wrongChoicesForPuzzle.add(choice);
+      if (btn) {
+        btn.disabled = true;
+        btn.classList.add('is-hint-dim');
+      }
+    }
+
+    this.handlers.onExploreAnswerPuzzle?.(choice);
+  }
+
+  private syncPuzzleFocusHighlight(hud: ExploreHudState): void {
+    const btns = this.puzzleChoiceBtns;
+    if (btns.length === 0) {
+      this.lastPuzzleFocusIndex = null;
+      return;
+    }
+
+    if (!hud.activePuzzle || hud.puzzleSolved) {
+      if (this.lastPuzzleFocusIndex !== null) {
+        this.lastPuzzleFocusIndex = null;
+        for (const btn of btns) {
+          btn.classList.remove('gp-focused', 'is-gp-focused');
+          btn.setAttribute('aria-selected', 'false');
+        }
+      }
+      return;
+    }
+
+    const rawIdx =
+      typeof hud.explorePuzzleFocusIndex === 'number'
+        ? hud.explorePuzzleFocusIndex
+        : this.exploreKeyboardFocusIndex;
+    const focusIdx =
+      rawIdx !== null && Number.isFinite(rawIdx)
+        ? Math.max(0, Math.min(btns.length - 1, Math.round(rawIdx)))
+        : null;
+
+    if (focusIdx === this.lastPuzzleFocusIndex) {
+      return;
+    }
+    this.lastPuzzleFocusIndex = focusIdx;
+
+    for (let i = 0; i < btns.length; i += 1) {
+      const focused = focusIdx !== null && i === focusIdx;
+      btns[i].classList.toggle('gp-focused', focused);
+      btns[i].classList.toggle('is-gp-focused', focused);
+      btns[i].setAttribute('aria-selected', String(focused));
+    }
+
+    if (focusIdx !== null && btns[focusIdx]) {
+      try {
+        btns[focusIdx].scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      } catch {
+        // Ignore in headless/non-layout environments
+      }
+    }
   }
 
   private updatePuzzleModal(hud: ExploreHudState): void {
@@ -2077,8 +2654,14 @@ export class ExploreUI {
       if (this.puzzleOpen || this.puzzleMinimized || this.lastPuzzleId) {
         this.puzzleOpen = false;
         this.lastPuzzleId = '';
+        this.activePuzzleData = null;
+        this.puzzleSubmittedLocked = false;
+        this.lastPuzzleFocusIndex = null;
+        this.exploreKeyboardFocusIndex = null;
+        this.lastCountAlongKey = '';
         this.setPuzzleMinimized(false);
         this.puzzleBackdrop.classList.remove('is-open');
+        this.syncModalRegistration('explore-puzzle', false);
         this.renderedPuzzleSignature = '';
         this.renderedPuzzleSolved = null;
         this.renderedPuzzleFeedback = null;
@@ -2092,6 +2675,7 @@ export class ExploreUI {
       this.puzzleOpen = true;
       this.clearTouchHold();
       this.puzzleBackdrop.classList.add('is-open');
+      this.syncModalRegistration('explore-puzzle', true);
     }
 
     if (puzzle.id !== this.lastPuzzleId) {
@@ -2102,6 +2686,11 @@ export class ExploreUI {
     const sig = `${puzzle.id}|${puzzle.educationLevel}|${puzzle.prompt}|${puzzle.choices.join(',')}|${puzzle.interactiveMode ?? ''}`;
     if (sig !== this.renderedPuzzleSignature) {
       this.renderedPuzzleSignature = sig;
+      this.activePuzzleData = puzzle;
+      this.puzzleSubmittedLocked = false;
+      this.lastPuzzleFocusIndex = null;
+      this.exploreKeyboardFocusIndex = null;
+      this.lastCountAlongKey = '';
       this.renderedPuzzleSolved = null;
       this.renderedPuzzleFeedback = null;
       this.wrongChoicesForPuzzle.clear();
@@ -2109,27 +2698,31 @@ export class ExploreUI {
       this.renderPuzzleContent(puzzle);
     }
 
-    // Update Count-Along Scaffolding Button & Visual Sequential Highlights
+    // Update Count-Along Scaffolding Button & Visual Sequential Highlights (diffed!)
     const countActive = Boolean(hud.countAlongActive && !hud.puzzleSolved);
     const countStep = Math.max(0, Math.round(hud.countAlongStep ?? 0));
     const countTotal = Math.max(0, Math.round(hud.countAlongTotal ?? 0));
-    this.puzzleCountAlongBtn.hidden = Boolean(hud.puzzleSolved);
-    this.puzzleCountAlongBtn.classList.toggle('is-active', countActive);
-    this.puzzleCountAlongBtn.textContent =
-      countActive && countTotal > 0
-        ? `Counting ${countStep}/${countTotal}... 🔊`
-        : 'Count With Me! 🔊';
-    this.puzzleCountAlongPill.hidden = !countActive;
-    if (countActive && countTotal > 0) {
-      this.puzzleCountAlongPill.textContent = `${countStep} of ${countTotal}`;
+    const countAlongKey = `${hud.puzzleSolved ? 1 : 0}|${countActive ? 1 : 0}|${countStep}|${countTotal}`;
+    if (countAlongKey !== this.lastCountAlongKey) {
+      this.lastCountAlongKey = countAlongKey;
+      this.puzzleCountAlongBtn.hidden = Boolean(hud.puzzleSolved);
+      this.puzzleCountAlongBtn.classList.toggle('is-active', countActive);
+      this.puzzleCountAlongBtn.textContent =
+        countActive && countTotal > 0
+          ? `Counting ${countStep}/${countTotal}... 🔊`
+          : 'Count With Me! 🔊';
+      this.puzzleCountAlongPill.hidden = !countActive;
+      if (countActive && countTotal > 0) {
+        this.puzzleCountAlongPill.textContent = `${countStep} of ${countTotal}`;
+      }
+      this.syncCountAlongVisualHighlights(puzzle, countActive, countStep, countTotal);
     }
-
-    this.syncCountAlongVisualHighlights(puzzle, countActive, countStep, countTotal);
 
     // Update attempt feedback / celebration banner
     if (hud.puzzleSolved) {
       if (this.renderedPuzzleSolved !== true) {
         this.renderedPuzzleSolved = true;
+        this.puzzleSubmittedLocked = true;
         this.puzzleFeedbackEl.hidden = true;
         this.puzzleCelebBannerEl.hidden = false;
         this.puzzleCelebTextEl.textContent = puzzle.celebration;
@@ -2154,7 +2747,8 @@ export class ExploreUI {
           const btn = this.puzzleChoiceBtns[i];
           const val = puzzle.choices[i];
           btn.disabled = true;
-          btn.classList.remove('is-hint-dim');
+          btn.classList.remove('is-hint-dim', 'gp-focused', 'is-gp-focused');
+          btn.setAttribute('aria-selected', 'false');
           btn.classList.toggle('is-correct', val === puzzle.correctChoice);
           btn.classList.toggle('is-dimmed', val !== puzzle.correctChoice);
         }
@@ -2163,13 +2757,19 @@ export class ExploreUI {
         }
       }
     } else {
-      this.renderedPuzzleSolved = false;
-      this.puzzleCelebBannerEl.hidden = true;
+      if (this.renderedPuzzleSolved !== false) {
+        this.renderedPuzzleSolved = false;
+        this.puzzleCelebBannerEl.hidden = true;
+      }
 
       for (let i = 0; i < this.puzzleChoiceBtns.length; i += 1) {
         const btn = this.puzzleChoiceBtns[i];
         const val = puzzle.choices[i];
-        btn.classList.toggle('is-hint-dim', this.wrongChoicesForPuzzle.has(val));
+        const isWrong = this.wrongChoicesForPuzzle.has(val);
+        btn.classList.toggle('is-hint-dim', isWrong);
+        if (isWrong || this.puzzleSubmittedLocked) {
+          btn.disabled = true;
+        }
       }
 
       const feedbackMsg =
@@ -2188,6 +2788,9 @@ export class ExploreUI {
         }
       }
     }
+
+    // Visible Gamepad / Keyboard Focus on Explore Puzzle Choices (B9)
+    this.syncPuzzleFocusHighlight(hud);
   }
 
   private syncCountAlongVisualHighlights(
@@ -2281,6 +2884,10 @@ export class ExploreUI {
     puzzle.choices.forEach((choice, idx) => {
       const btn = el('button', 'nb-btn nb-explore-choice-btn') as HTMLButtonElement;
       btn.type = 'button';
+      btn.setAttribute('role', 'option');
+      btn.setAttribute('aria-selected', 'false');
+      btn.dataset.choiceIndex = String(idx);
+      btn.dataset.choiceValue = String(choice);
       const choiceId = clampNbId(choice);
       applyNbBadgeStyle(btn, choiceId);
 
@@ -2288,14 +2895,7 @@ export class ExploreUI {
       const valSpan = el('span', 'nb-explore-choice-val', String(choice));
       btn.append(keyHint, valSpan);
 
-      this.listen(btn, 'click', () => {
-        if (this.lastHud?.puzzleSolved) return;
-        if (choice !== puzzle.correctChoice) {
-          this.wrongChoicesForPuzzle.add(choice);
-          btn.classList.add('is-hint-dim');
-        }
-        this.handlers.onExploreAnswerPuzzle?.(choice);
-      });
+      // Handled via single event delegation on this.puzzleChoicesEl (fixes B12 detached listener leak!)
       this.puzzleChoiceBtns.push(btn);
       this.puzzleChoicesEl.appendChild(btn);
     });
@@ -3547,12 +4147,21 @@ export class ExploreUI {
     if (this.morphOpen !== open) {
       this.morphOpen = open;
       this.morphBackdrop.classList.toggle('is-open', open);
+      this.syncModalRegistration('explore-morph', open);
       this.setMorphMinimized(false);
+      this.lastMorphKey = '';
       if (open) {
         this.clearTouchHold();
       }
     }
     if (!open) return;
+
+    const layouts = hud.availableLayouts ?? [];
+    const morphKey = `${hud.playerNumberId}|${hud.activeLayoutCols ?? ''}|${hud.activeLayoutRows ?? ''}|${layouts.map((l) => `${l.cols}x${l.rows}`).join(',')}`;
+    if (morphKey === this.lastMorphKey) {
+      return;
+    }
+    this.lastMorphKey = morphKey;
 
     this.morphCurrentBadgeEl.textContent = String(hud.playerNumberId);
     applyNbBadgeStyle(this.morphCurrentBadgeEl, hud.playerNumberId);
@@ -3561,7 +4170,6 @@ export class ExploreUI {
       tile.classList.toggle('is-active', id === hud.playerNumberId);
     }
 
-    const layouts = hud.availableLayouts ?? [];
     if (layouts.length > 1) {
       this.morphLayoutsSectionEl.hidden = false;
       this.morphLayoutsRowEl.replaceChildren();
@@ -3587,10 +4195,8 @@ export class ExploreUI {
   }
 
   private syncMinimapCanvasResolution(): void {
-    const isCompact =
-      typeof window !== 'undefined' && window.innerWidth <= 640;
-    const size = isCompact ? 88 : 124;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const size = this.isCompactViewport ? 88 : 124;
+    const dpr = Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, 2);
     const targetW = Math.round(size * dpr);
     if (
       this.minimapSizePx !== size ||
@@ -3607,23 +4213,58 @@ export class ExploreUI {
       if (ctx) {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       }
+
+      if (!this.minimapStaticCanvas) {
+        this.minimapStaticCanvas = document.createElement('canvas');
+      }
+      this.minimapStaticCanvas.width = targetW;
+      this.minimapStaticCanvas.height = targetW;
+      const staticCtx = this.minimapStaticCanvas.getContext('2d');
+      this.minimapStaticCtx = staticCtx;
+      if (staticCtx) {
+        staticCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      this.minimapStaticKey = '';
     }
   }
 
-  private drawIslandMinimap(hud: ExploreHudState): void {
-    const ctx = this.minimapCtx;
+  private buildStaticMinimapKey(
+    hud: ExploreHudState,
+    size: number,
+    extent: number
+  ): string {
+    const realms = (hud.unlockedRealmIds ?? []).join(',');
+    const solvedCount = hud.completedShrineIds?.length ?? 0;
+    let markerSig = '';
+    for (let i = 0; i < hud.markers.length; i += 1) {
+      const m = hud.markers[i];
+      if (m.kind === 'player' || m.kind === 'kart') continue;
+      markerSig += `${m.id}:${m.completed ? 1 : 0}:${m.unlocked ? 1 : 0};`;
+    }
+    return `${size}|${extent}|${realms}|${solvedCount}|${markerSig}`;
+  }
+
+  private renderStaticMinimapLayer(
+    hud: ExploreHudState,
+    size: number,
+    extent: number
+  ): void {
+    if (!this.minimapStaticCanvas) {
+      this.minimapStaticCanvas = document.createElement('canvas');
+      const dpr = Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, 2);
+      this.minimapStaticCanvas.width = Math.round(size * dpr);
+      this.minimapStaticCanvas.height = Math.round(size * dpr);
+      this.minimapStaticCtx = this.minimapStaticCanvas.getContext('2d');
+      this.minimapStaticCtx?.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    const ctx = this.minimapStaticCtx;
     if (!ctx) return;
 
-    const size = this.minimapSizePx;
     const half = size * 0.5;
     ctx.clearRect(0, 0, size, size);
 
     const unlockedSet = new Set(hud.unlockedRealmIds ?? []);
     const solvedSet = new Set(hud.completedShrineIds ?? []);
-
-    // Keep Hub compact until a realm opens, then zoom out cleanly to include satellite islands
-    let extent = unlockedSet.size > 0 ? 236 : 115;
-    extent = Math.max(extent, Math.abs(hud.worldX) + 26, Math.abs(hud.worldZ) + 26);
     const span = extent * 2;
     const pad = size * 0.08;
     const scale = (size - pad * 2) / span;
@@ -3677,7 +4318,6 @@ export class ExploreUI {
         ctx.fill();
         ctx.stroke();
       } else if (unlockedSet.size === 0) {
-        // Subtle shoreline portal tick when zoomed onto Hub
         const s0 = proj(sinA * 86, cosA * 86);
         const s1 = proj(sinA * 95, cosA * 95);
         ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
@@ -3689,7 +4329,7 @@ export class ExploreUI {
       }
     }
 
-    // 2. Hub Island silhouette (lush green landmass centered at origin)
+    // 2. Hub Island silhouette
     const islandR = Math.min(half - 8, 100 * scale);
     ctx.fillStyle = '#388e3c';
     ctx.strokeStyle = '#ffe082';
@@ -3699,7 +4339,6 @@ export class ExploreUI {
     ctx.fill();
     ctx.stroke();
 
-    // Inner meadow highlight
     ctx.fillStyle = 'rgba(102, 187, 106, 0.55)';
     ctx.beginPath();
     ctx.arc(center.cx, center.cy, islandR * 0.78, 0, Math.PI * 2);
@@ -3730,9 +4369,28 @@ export class ExploreUI {
     ctx.fill();
     ctx.stroke();
 
-    // 4. Markers (blobs -> realms -> chests/morph/fountain -> shrines -> hosts/NPCs -> parked kart -> player)
+    // 4. Static world markers (cached on offscreen layer)
     const dotScale = unlockedSet.size > 0 ? 0.78 : 1.0;
-    const drawMarker = (m: ExploreMinimapMarker): void => {
+    const order: Record<ExploreMinimapMarker['kind'], number> = {
+      blob: 1,
+      realm: 2,
+      fountain: 3,
+      chest: 4,
+      'realm-chest': 4,
+      pad: 5,
+      shrine: 6,
+      morph: 7,
+      npc: 8,
+      'realm-host': 8,
+      kart: 9,
+      player: 10,
+    };
+    const sorted = hud.markers
+      .filter((m) => m.kind !== 'player' && m.kind !== 'kart')
+      .slice()
+      .sort((a, b) => order[a.kind] - order[b.kind]);
+
+    for (const m of sorted) {
       const { cx, cy } = proj(m.x, m.z);
       ctx.save();
       ctx.translate(cx, cy);
@@ -3800,49 +4458,94 @@ export class ExploreUI {
         ctx.arc(0, 0, size >= 110 ? 4.8 : 3.8, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
-      } else if (m.kind === 'kart') {
-        ctx.fillStyle = '#29B6F6';
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 1.5;
-        ctx.fillRect(-4.5, -3, 9, 6);
-        ctx.strokeRect(-4.5, -3, 9, 6);
       }
       ctx.restore();
-    };
-
-    const order: Record<ExploreMinimapMarker['kind'], number> = {
-      blob: 1,
-      realm: 2,
-      fountain: 3,
-      chest: 4,
-      'realm-chest': 4,
-      pad: 5,
-      shrine: 6,
-      morph: 7,
-      npc: 8,
-      'realm-host': 8,
-      kart: 9,
-      player: 10,
-    };
-    const sorted = hud.markers
-      .filter((m) => m.kind !== 'player')
-      .slice()
-      .sort((a, b) => order[a.kind] - order[b.kind]);
-    for (const m of sorted) {
-      drawMarker(m);
     }
 
-    const hasKartMarker = hud.markers.some((m) => m.kind === 'kart');
-    if (hud.onFoot && !hasKartMarker) {
-      drawMarker({
-        id: 'parked-kart',
-        kind: 'kart',
-        x: hud.kartParkedX,
-        z: hud.kartParkedZ,
-      });
+    ctx.restore();
+  }
+
+  private drawIslandMinimap(hud: ExploreHudState): void {
+    const ctx = this.minimapCtx;
+    if (!ctx) return;
+
+    const size = this.minimapSizePx;
+    const half = size * 0.5;
+    const hasUnlockedRealms = (hud.unlockedRealmIds?.length ?? 0) > 0;
+    const baseExtent = hasUnlockedRealms ? 236 : 115;
+    const maxCoord = Math.max(Math.abs(hud.worldX) + 26, Math.abs(hud.worldZ) + 26);
+    // Bucket beyond baseExtent in 24m steps so static cache stays warm during normal exploration
+    const extent =
+      maxCoord <= baseExtent
+        ? baseExtent
+        : Math.ceil(maxCoord / 24) * 24;
+
+    const staticKey = this.buildStaticMinimapKey(hud, size, extent);
+    if (staticKey !== this.minimapStaticKey || !this.minimapStaticCanvas) {
+      this.minimapStaticKey = staticKey;
+      this.renderStaticMinimapLayer(hud, size, extent);
     }
 
-    // 5. Directional Player Arrow on top
+    ctx.clearRect(0, 0, size, size);
+    if (this.minimapStaticCanvas) {
+      ctx.drawImage(this.minimapStaticCanvas, 0, 0, size, size);
+    }
+
+    const span = extent * 2;
+    const pad = size * 0.08;
+    const scale = (size - pad * 2) / span;
+    const dotScale = hasUnlockedRealms ? 0.78 : 1.0;
+
+    const proj = (x: number, z: number): { cx: number; cy: number } => ({
+      cx: half + x * scale,
+      cy: half + z * scale,
+    });
+
+    // Dynamic Layer: Parked Kart
+    const kartMarker = hud.markers.find((m) => m.kind === 'kart');
+    if (kartMarker || hud.onFoot) {
+      const kx = kartMarker ? kartMarker.x : hud.kartParkedX;
+      const kz = kartMarker ? kartMarker.z : hud.kartParkedZ;
+      const kc = proj(kx, kz);
+      ctx.save();
+      ctx.translate(kc.cx, kc.cy);
+      ctx.scale(dotScale, dotScale);
+      ctx.fillStyle = '#29B6F6';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(-4.5, -3, 9, 6);
+      ctx.strokeRect(-4.5, -3, 9, 6);
+      ctx.restore();
+    }
+
+    // Dynamic Layer: 2P Co-Op Helper Dot
+    if (
+      hud.coopP2Active &&
+      typeof hud.p2WorldX === 'number' &&
+      typeof hud.p2WorldZ === 'number'
+    ) {
+      const p2Coord = proj(hud.p2WorldX, hud.p2WorldZ);
+      const p2Spec = hud.p2NumberId ? getNbSpecSafe(hud.p2NumberId) : null;
+      ctx.save();
+      ctx.translate(p2Coord.cx, p2Coord.cy);
+      ctx.fillStyle = 'rgba(41, 182, 246, 0.35)';
+      ctx.beginPath();
+      ctx.arc(0, 0, size >= 110 ? 7.5 : 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle =
+        p2Spec && p2Spec.primaryColor.toLowerCase() !== '#ffffff'
+          ? p2Spec.primaryColor
+          : '#29B6F6';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, size >= 110 ? 4.4 : 3.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Dynamic Layer: Directional Player Arrow on top
     const playerCoord = proj(hud.worldX, hud.worldZ);
     ctx.save();
     ctx.translate(playerCoord.cx, playerCoord.cy);
@@ -3868,8 +4571,6 @@ export class ExploreUI {
     ctx.fill();
     ctx.stroke();
     ctx.restore();
-
-    ctx.restore();
   }
 
   private updateWorldMapModal(hud: ExploreHudState): void {
@@ -3879,6 +4580,7 @@ export class ExploreUI {
     this.worldMapSubtitleEl.textContent = `${unlockedCount}/8 Realms Unlocked • ${shrinesSolved}/${shrinesTotal} Shrines Solved`;
 
     const points = hud.teleportPoints ?? [];
+    this.worldMapPointsCache = points;
     const listSig = points
       .map(
         (p) =>
@@ -3938,10 +4640,6 @@ export class ExploreUI {
         el('span', 'nb-worldmap-item-sub', pt.completed ? '✓ Helped!' : pt.subtitle)
       );
       btn.append(pill, meta);
-      this.listen(btn, 'click', () => {
-        this.selectedTeleportId = pt.id;
-        this.handlers.onExploreTeleport?.(pt.id);
-      });
       hubGrid.appendChild(btn);
     }
 
@@ -3969,14 +4667,6 @@ export class ExploreUI {
         el('span', 'nb-worldmap-item-sub', statusText)
       );
       rBtn.append(rPill, meta);
-      this.listen(rBtn, 'click', () => {
-        this.selectedTeleportId = realmPt.id;
-        if (realmPt.unlocked) {
-          this.handlers.onExploreTeleport?.(realmPt.id);
-        } else if (this.lastHud) {
-          this.updateWorldMapModal(this.lastHud);
-        }
-      });
       stack.appendChild(rBtn);
 
       if (realmPt.unlocked) {
@@ -3993,19 +4683,13 @@ export class ExploreUI {
             sBtn.style.flexDirection = 'column';
             sBtn.style.gap = '2px';
             const titleLine = el('span', undefined, `✓ ${sh.label.replace(' Shrine', '')}`);
-            const subLine = el('span', undefined, '✓ Solved • Tap for New Q');
-            subLine.style.fontSize = '0.58rem';
-            subLine.style.opacity = '0.92';
+            const subLine = el('span', 'nb-worldmap-shrine-sub', '✓ Solved • New Q');
             sBtn.append(titleLine, subLine);
             sBtn.title = `${sh.label} (${sh.subtitle}) — ✓ Solved • Tap for New Q`;
           } else {
             sBtn.textContent = `★ ${sh.label.replace(' Shrine', '')}`;
             sBtn.title = `${sh.label} (${sh.subtitle})`;
           }
-          this.listen(sBtn, 'click', () => {
-            this.selectedTeleportId = sh.id;
-            this.handlers.onExploreTeleport?.(sh.id);
-          });
           shrineRow.appendChild(sBtn);
         }
         stack.appendChild(shrineRow);
@@ -4033,10 +4717,6 @@ export class ExploreUI {
                   : '💬';
             eBtn.textContent = `${icon} ${ex.label}`;
             eBtn.title = `${ex.label} (${ex.subtitle})`;
-            this.listen(eBtn, 'click', () => {
-              this.selectedTeleportId = ex.id;
-              this.handlers.onExploreTeleport?.(ex.id);
-            });
             extraRow.appendChild(eBtn);
           }
           stack.appendChild(extraRow);
@@ -4362,6 +5042,40 @@ export class ExploreUI {
       ctx.strokeRect(kp.cx - 6, kp.cy - 4, 12, 8);
     }
 
+    // 6b. 2P Co-Op Helper Marker on World Map
+    if (
+      hud.coopP2Active &&
+      typeof hud.p2WorldX === 'number' &&
+      typeof hud.p2WorldZ === 'number'
+    ) {
+      const p2p = proj(hud.p2WorldX, hud.p2WorldZ);
+      const p2Spec = hud.p2NumberId ? getNbSpecSafe(hud.p2NumberId) : null;
+      ctx.save();
+      ctx.translate(p2p.cx, p2p.cy);
+      ctx.fillStyle = 'rgba(41, 182, 246, 0.34)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle =
+        p2Spec && p2Spec.primaryColor.toLowerCase() !== '#ffffff'
+          ? p2Spec.primaryColor
+          : '#29B6F6';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(-12, -21, 24, 12);
+      ctx.fillStyle = '#81d4fa';
+      ctx.font = '800 9px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('P2', 0, -15);
+      ctx.restore();
+    }
+
     // 7. Live Player Arrow + "YOU" Tag
     const pp = proj(hud.worldX, hud.worldZ);
     const pulse = 15 + Math.sin(performance.now() * 0.006) * 3;
@@ -4427,6 +5141,17 @@ export class ExploreUI {
     if (this.disposed) return;
     this.disposed = true;
     this.clearTouchHold();
+    this.syncModalRegistration('explore-worldmap', false);
+    this.syncModalRegistration('explore-puzzle', false);
+    this.syncModalRegistration('explore-morph', false);
+    this.syncModalRegistration('explore-pause', false);
+    this.unregisterRouterKeyHandler?.();
+    this.unregisterRouterKeyHandler = null;
+    this.inputRouter = null;
+    if (this.legacyWindowKeyHandler && typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this.legacyWindowKeyHandler);
+      this.legacyWindowKeyHandler = null;
+    }
     for (const off of this.cleanups) {
       off();
     }
@@ -4438,6 +5163,9 @@ export class ExploreUI {
     this.manipulativeControls = [];
     this.wrongChoicesForPuzzle.clear();
     this.worldMapHitTargets = [];
+    this.worldMapPointsCache = [];
+    this.minimapStaticCanvas = null;
+    this.minimapStaticCtx = null;
     this.worldMapOpen = false;
     this.selectedTeleportId = null;
     this.container?.remove();

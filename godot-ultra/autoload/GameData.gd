@@ -3,6 +3,8 @@ extends Node
 const SETTINGS_PATH := "user://settings.json"
 const STICKERS_PATH := "user://stickers.json"
 const PROGRESS_PATH := "user://progress.json"
+const SHARED_TUNING_PATH := "res://assets/shared/tuning.json"
+const SHARED_RACERS_PATH := "res://assets/shared/racers.json"
 
 const MATH_SKILL_ORDER: Array[String] = [
 	"counting",
@@ -48,8 +50,39 @@ var settings: Dictionary = {
 	"quality_tier": "ultra",
 	"split_screen": false,
 	"show_fps_overlay": false,
+	"pit_stop_quizzes": true,
 	"education_level": "builder-4-6",
-	"settings_version": 2,
+	"settings_version": 3,
+}
+
+const DEFAULT_SETTINGS_ENUMS := {
+	"car_speed": ["gentle", "slow", "normal", "zoom", "fast"],
+	"race_length": ["short", "medium", "long"],
+	"count_arch_behavior": ["keep", "step-up", "transform", "off"],
+	"race_math_ops": ["add-sub", "add-only", "times-share", "all"],
+	"explore_buddy_collision": ["combine", "ask", "bounce", "wave"],
+	"course_layout": ["classic", "grand-prix", "coaster"],
+	"atmosphere_theme": ["morning", "sunset", "starlight"],
+	"weather": ["clear", "sunshower", "rain"],
+	"quality_tier": ["balanced", "high", "ultra"],
+	"education_level": ["explorer-2-4", "builder-4-6", "master-6-8"],
+}
+
+## Canonical per-racer base speed multipliers synced with Web (src/data/numberblocks.ts)
+const DEFAULT_RACER_BASE_SPEEDS: Dictionary = {
+	1: 1.00, 2: 1.01, 3: 1.02, 4: 1.03, 5: 1.03,
+	6: 1.04, 7: 1.04, 8: 1.05, 9: 1.04, 10: 1.06,
+	11: 1.06, 12: 1.07, 13: 1.06, 14: 1.07, 15: 1.08,
+	16: 1.08, 17: 1.08, 18: 1.10, 19: 1.09, 20: 1.11,
+}
+
+## Canonical ability tuning metadata synced with Web (boost-charge, blob-surge, drift, nitro)
+const DEFAULT_ABILITY_TUNING: Dictionary = {
+	"charge_multipliers": {3: 1.5, 15: 2.0, 20: 1.25},
+	"blob_surge_thresholds": {5: 4, 15: 4, 20: 5},
+	"blob_surge_durations": {5: 1.7, 15: 1.9, 20: 2.2},
+	"boost_duration_multipliers": {18: 1.15},
+	"drift_charge_multipliers": {8: 1.35, 12: 1.45, 19: 1.40},
 }
 
 const STICKER_CATALOG := [
@@ -78,6 +111,14 @@ var stickers: Dictionary = {}
 var math_skills: Dictionary = {}
 var island_save: Dictionary = {}
 var _specs_cache: Dictionary = {}
+var active_race_mode: String = "rally-math"
+
+# Runtime mutable tuning tables (populated from res://assets/shared/tuning.json if present,
+# falling back cleanly to canonical built-in constants aligned with Web).
+var _speed_presets: Dictionary = {}
+var _track_lengths: Dictionary = {}
+var _racer_base_speeds: Dictionary = {}
+var _ability_tuning: Dictionary = {}
 
 const COURSE_SPECS := {
 	"classic": {
@@ -109,48 +150,195 @@ const COURSE_SPECS := {
 const SPEED_PRESETS := {
 	"gentle": {
 		"cruise": 15.0,
+		"cruise_speed": 12.5,
+		"rally_speed": 15.0,
 		"boost_bonus": 7.0,
 		"steer_speed": 8.5,
 	},
 	"slow": {
 		"cruise": 15.0,
+		"cruise_speed": 12.5,
+		"rally_speed": 15.0,
 		"boost_bonus": 7.0,
 		"steer_speed": 8.5,
 	},
 	"normal": {
 		"cruise": 20.5,
+		"cruise_speed": 17.5,
+		"rally_speed": 20.5,
 		"boost_bonus": 9.0,
 		"steer_speed": 10.5,
 	},
 	"zoom": {
-		"cruise": 28.0,
+		"cruise": 29.0,
+		"cruise_speed": 24.5,
+		"rally_speed": 29.0,
 		"boost_bonus": 11.5,
 		"steer_speed": 12.5,
 	},
 	"fast": {
-		"cruise": 28.0,
+		"cruise": 29.0,
+		"cruise_speed": 24.5,
+		"rally_speed": 29.0,
 		"boost_bonus": 11.5,
 		"steer_speed": 12.5,
 	},
 }
 
 const TRACK_LENGTHS := {
-	"short": 950.0,
-	"medium": 1550.0,
-	"long": 2350.0,
+	"short": 1150.0,
+	"medium": 1950.0,
+	"long": 2850.0,
 }
 
 func _ready() -> void:
+	_init_tuning_tables()
+	_load_shared_tuning()
 	_build_all_specs()
 	load_settings()
 	_load_stickers()
 	load_progress()
+
+func _init_tuning_tables() -> void:
+	_speed_presets = SPEED_PRESETS.duplicate(true)
+	_track_lengths = TRACK_LENGTHS.duplicate(true)
+	_racer_base_speeds = DEFAULT_RACER_BASE_SPEEDS.duplicate(true)
+	_ability_tuning = DEFAULT_ABILITY_TUNING.duplicate(true)
+
+func _load_shared_tuning() -> void:
+	var tuning_data: Dictionary = _read_res_json(SHARED_TUNING_PATH)
+	if not tuning_data.is_empty():
+		var tl: Variant = tuning_data.get("track_lengths", tuning_data.get("trackLengths", null))
+		if tl is Dictionary:
+			for k in ["short", "medium", "long"]:
+				if (tl as Dictionary).has(k):
+					var v: Variant = (tl as Dictionary)[k]
+					if v is float or v is int:
+						_track_lengths[k] = clampf(float(v), 400.0, 6000.0)
+					elif v is Dictionary and (v as Dictionary).has("trackLength"):
+						_track_lengths[k] = clampf(float((v as Dictionary)["trackLength"]), 400.0, 6000.0)
+		var sp: Variant = tuning_data.get("speed_presets", tuning_data.get("speedPresets", null))
+		if sp is Dictionary:
+			for k in (sp as Dictionary).keys():
+				var entry: Variant = (sp as Dictionary)[k]
+				if not (entry is Dictionary):
+					continue
+				var ed: Dictionary = entry as Dictionary
+				var base_p: Dictionary = (_speed_presets.get(str(k), SPEED_PRESETS["normal"]) as Dictionary).duplicate(true)
+				if ed.has("cruise_speed") or ed.has("cruiseSpeed"):
+					base_p["cruise_speed"] = clampf(float(ed.get("cruise_speed", ed.get("cruiseSpeed", base_p["cruise_speed"]))), 6.0, 45.0)
+				if ed.has("rally_speed") or ed.has("rallySpeed"):
+					base_p["rally_speed"] = clampf(float(ed.get("rally_speed", ed.get("rallySpeed", base_p["rally_speed"]))), 8.0, 50.0)
+					base_p["cruise"] = base_p["rally_speed"]
+				elif ed.has("cruise"):
+					base_p["cruise"] = clampf(float(ed["cruise"]), 8.0, 50.0)
+				if ed.has("boost_bonus") or ed.has("boostBonus"):
+					base_p["boost_bonus"] = clampf(float(ed.get("boost_bonus", ed.get("boostBonus", base_p["boost_bonus"]))), 2.0, 22.0)
+				if ed.has("steer_speed") or ed.has("steerSpeed"):
+					base_p["steer_speed"] = clampf(float(ed.get("steer_speed", ed.get("steerSpeed", base_p["steer_speed"]))), 4.0, 20.0)
+				_speed_presets[str(k)] = base_p
+				if str(k) == "slow":
+					_speed_presets["gentle"] = base_p.duplicate(true)
+				elif str(k) == "fast":
+					_speed_presets["zoom"] = base_p.duplicate(true)
+		var bs: Variant = tuning_data.get("racer_base_speeds", tuning_data.get("racerBaseSpeeds", null))
+		if bs is Dictionary:
+			for k in (bs as Dictionary).keys():
+				var rid: int = int(str(k))
+				if rid >= 1 and rid <= 20:
+					_racer_base_speeds[rid] = clampf(float((bs as Dictionary)[k]), 0.85, 1.35)
+		var racers_arr: Variant = tuning_data.get("racers", null)
+		if racers_arr is Array:
+			var charge_m: Dictionary = (_ability_tuning.get("charge_multipliers", {}) as Dictionary).duplicate()
+			var surge_t: Dictionary = (_ability_tuning.get("blob_surge_thresholds", {}) as Dictionary).duplicate()
+			var surge_d: Dictionary = (_ability_tuning.get("blob_surge_durations", {}) as Dictionary).duplicate()
+			var boost_m: Dictionary = (_ability_tuning.get("boost_duration_multipliers", {}) as Dictionary).duplicate()
+			var drift_m: Dictionary = (_ability_tuning.get("drift_charge_multipliers", {}) as Dictionary).duplicate()
+			for rec in (racers_arr as Array):
+				if not (rec is Dictionary):
+					continue
+				var rd: Dictionary = rec as Dictionary
+				var rid: int = int(rd.get("id", 0))
+				if rid < 1 or rid > 20:
+					continue
+				if rd.has("baseSpeed") or rd.has("base_speed"):
+					_racer_base_speeds[rid] = clampf(float(rd.get("base_speed", rd.get("baseSpeed", 1.0))), 0.85, 1.35)
+				var ab_v: Variant = rd.get("ability", null)
+				if ab_v is Dictionary:
+					var params_v: Variant = (ab_v as Dictionary).get("params", null)
+					if params_v is Dictionary:
+						var pm: Dictionary = params_v as Dictionary
+						if pm.has("chargeMultiplier"):
+							charge_m[rid] = clampf(float(pm["chargeMultiplier"]), 0.5, 4.0)
+						elif pm.has("blobChargeMultiplier"):
+							charge_m[rid] = clampf(float(pm["blobChargeMultiplier"]), 0.5, 4.0)
+						if pm.has("blobThreshold"):
+							surge_t[rid] = clampi(int(pm["blobThreshold"]), 1, 10)
+						if pm.has("surgeDurationSec"):
+							surge_d[rid] = clampf(float(pm["surgeDurationSec"]), 0.5, 6.0)
+						if pm.has("boostDurationMultiplier"):
+							boost_m[rid] = clampf(float(pm["boostDurationMultiplier"]), 0.5, 3.0)
+						if pm.has("driftChargeMultiplier"):
+							drift_m[rid] = clampf(float(pm["driftChargeMultiplier"]), 0.5, 3.0)
+			_ability_tuning["charge_multipliers"] = charge_m
+			_ability_tuning["blob_surge_thresholds"] = surge_t
+			_ability_tuning["blob_surge_durations"] = surge_d
+			_ability_tuning["boost_duration_multipliers"] = boost_m
+			_ability_tuning["drift_charge_multipliers"] = drift_m
+
+		var ab: Variant = tuning_data.get("abilities", null)
+		if ab is Dictionary:
+			for sub_key in ["charge_multipliers", "blob_surge_thresholds", "blob_surge_durations", "boost_duration_multipliers", "drift_charge_multipliers"]:
+				if (ab as Dictionary).has(sub_key) and (ab as Dictionary)[sub_key] is Dictionary:
+					var sub_dst: Dictionary = {}
+					for rk in ((ab as Dictionary)[sub_key] as Dictionary).keys():
+						var rid2: int = int(str(rk))
+						if rid2 >= 1 and rid2 <= 20:
+							sub_dst[rid2] = ((ab as Dictionary)[sub_key] as Dictionary)[rk]
+					if not sub_dst.is_empty():
+						_ability_tuning[sub_key] = sub_dst
+
+	# Optional shared racers.json override for baseSpeed parity
+	var racers_data: Variant = _read_res_json_variant(SHARED_RACERS_PATH)
+	if racers_data is Dictionary:
+		for rk in (racers_data as Dictionary).keys():
+			var rec: Variant = (racers_data as Dictionary)[rk]
+			if rec is Dictionary:
+				var rid: int = int((rec as Dictionary).get("id", int(str(rk))))
+				if rid >= 1 and rid <= 20 and ((rec as Dictionary).has("baseSpeed") or (rec as Dictionary).has("base_speed")):
+					_racer_base_speeds[rid] = clampf(float((rec as Dictionary).get("base_speed", (rec as Dictionary).get("baseSpeed", 1.0))), 0.85, 1.35)
+	elif racers_data is Array:
+		for rec in (racers_data as Array):
+			if rec is Dictionary:
+				var rid: int = int((rec as Dictionary).get("id", 0))
+				if rid >= 1 and rid <= 20 and ((rec as Dictionary).has("baseSpeed") or (rec as Dictionary).has("base_speed")):
+					_racer_base_speeds[rid] = clampf(float((rec as Dictionary).get("base_speed", (rec as Dictionary).get("baseSpeed", 1.0))), 0.85, 1.35)
+
+func _read_res_json(path: String) -> Dictionary:
+	var parsed: Variant = _read_res_json_variant(path)
+	if parsed is Dictionary:
+		return parsed as Dictionary
+	return {}
+
+func _read_res_json_variant(path: String) -> Variant:
+	if not FileAccess.file_exists(path) and not ResourceLoader.exists(path):
+		return null
+	var fa := FileAccess.open(path, FileAccess.READ)
+	if fa == null:
+		return null
+	var text: String = fa.get_as_text()
+	fa.close()
+	if text.strip_edges().is_empty():
+		return null
+	return JSON.parse_string(text)
 
 func clamp_nb_id(n: int) -> int:
 	return clampi(n, 1, 20)
 
 func get_spec(id: int) -> Dictionary:
 	if _specs_cache.is_empty():
+		if _racer_base_speeds.is_empty():
+			_init_tuning_tables()
 		_build_all_specs()
 	var clamped: int = clamp_nb_id(id)
 	return _specs_cache[clamped]
@@ -160,46 +348,131 @@ func get_course_spec(layout: String) -> Dictionary:
 		return COURSE_SPECS[layout]
 	return COURSE_SPECS["grand-prix"]
 
-func get_speed_preset(speed_key: String) -> Dictionary:
-	if SPEED_PRESETS.has(speed_key):
-		return SPEED_PRESETS[speed_key]
-	return SPEED_PRESETS["normal"]
+func set_active_race_mode(mode: String) -> void:
+	active_race_mode = mode
+
+func get_speed_preset(speed_key: String, mode: String = "") -> Dictionary:
+	if _speed_presets.is_empty():
+		_init_tuning_tables()
+	var src: Dictionary = _speed_presets.get(speed_key, _speed_presets.get("normal", SPEED_PRESETS["normal"])) as Dictionary
+	var out: Dictionary = src.duplicate(true)
+	var eff_mode: String = mode if not mode.is_empty() else active_race_mode
+	if eff_mode == "count-cruise":
+		out["cruise"] = float(out.get("cruise_speed", out.get("cruise", 17.5)))
+	else:
+		out["cruise"] = float(out.get("rally_speed", out.get("cruise", 20.5)))
+	return out
 
 func get_track_length(length_key: String) -> float:
-	if TRACK_LENGTHS.has(length_key):
-		return float(TRACK_LENGTHS[length_key])
-	return 1550.0
+	if _track_lengths.is_empty():
+		_init_tuning_tables()
+	if _track_lengths.has(length_key):
+		return float(_track_lengths[length_key])
+	return float(_track_lengths.get("medium", 1950.0))
+
+## Atomic JSON persistence: writes to .tmp, validates readability, rotates previous file
+## to .bak, then atomically renames .tmp -> target so crashes never corrupt child progress.
+func _atomic_save_json(user_path: String, data: Dictionary) -> bool:
+	var payload: String = JSON.stringify(data, "\t")
+	var abs_path: String = ProjectSettings.globalize_path(user_path)
+	var tmp_path: String = abs_path + ".tmp"
+	var bak_path: String = abs_path + ".bak"
+
+	var parent_dir: String = abs_path.get_base_dir()
+	if not parent_dir.is_empty():
+		DirAccess.make_dir_recursive_absolute(parent_dir)
+
+	var tmp_file := FileAccess.open(tmp_path, FileAccess.WRITE)
+	if tmp_file == null:
+		return false
+	tmp_file.store_string(payload)
+	tmp_file.flush()
+	tmp_file.close()
+
+	# Confirm the written temp file parses cleanly before swapping over the live save
+	var verify_file := FileAccess.open(tmp_path, FileAccess.READ)
+	if verify_file == null:
+		return false
+	var verify_parsed: Variant = JSON.parse_string(verify_file.get_as_text())
+	verify_file.close()
+	if not (verify_parsed is Dictionary):
+		DirAccess.remove_absolute(tmp_path)
+		return false
+
+	# Preserve last known-good save as .bak before replacing live file
+	if FileAccess.file_exists(abs_path):
+		DirAccess.copy_absolute(abs_path, bak_path)
+
+	var rename_err: Error = DirAccess.rename_absolute(tmp_path, abs_path)
+	if rename_err != OK:
+		# Windows fallback when target already exists and rename cannot replace in-place
+		if FileAccess.file_exists(bak_path):
+			DirAccess.remove_absolute(abs_path)
+			rename_err = DirAccess.rename_absolute(tmp_path, abs_path)
+	if rename_err != OK:
+		DirAccess.remove_absolute(tmp_path)
+		return false
+	return true
+
+func _load_json_with_backup(user_path: String) -> Dictionary:
+	for candidate in [user_path, user_path + ".bak"]:
+		if not FileAccess.file_exists(candidate):
+			continue
+		var file := FileAccess.open(candidate, FileAccess.READ)
+		if file == null:
+			continue
+		var text: String = file.get_as_text()
+		file.close()
+		if text.strip_edges().is_empty():
+			continue
+		var parsed: Variant = JSON.parse_string(text)
+		if parsed is Dictionary:
+			return parsed as Dictionary
+	return {}
 
 func save_settings() -> void:
-	var file := FileAccess.open(SETTINGS_PATH, FileAccess.WRITE)
-	if file == null:
-		return
-	file.store_string(JSON.stringify(settings, "\t"))
-	file.close()
+	_atomic_save_json(SETTINGS_PATH, settings)
 
 func load_settings() -> void:
-	if not FileAccess.file_exists(SETTINGS_PATH):
+	var parsed: Dictionary = _load_json_with_backup(SETTINGS_PATH)
+	if parsed.is_empty():
 		return
-	var file := FileAccess.open(SETTINGS_PATH, FileAccess.READ)
-	if file == null:
-		return
-	var text := file.get_as_text()
-	file.close()
-	var parsed: Variant = JSON.parse_string(text)
-	if parsed is Dictionary:
-		var old_ver: int = int(parsed.get("settings_version", 1))
-		for key in settings.keys():
-			if parsed.has(key):
-				settings[key] = parsed[key]
-		settings["explore_roaming_count"] = clampi(int(settings.get("explore_roaming_count", 12)), 0, 20)
-		var bc: String = str(settings.get("explore_buddy_collision", "combine"))
-		if not (bc in ["combine", "ask", "bounce", "wave"]):
-			settings["explore_buddy_collision"] = "combine"
-		if old_ver < 2:
-			# Upgrade from v3.1.0 back to full native-resolution Ultra by default
-			settings["quality_tier"] = "ultra"
-			settings["settings_version"] = 2
-			save_settings()
+	var old_ver: int = int(parsed.get("settings_version", 1)) if (parsed.get("settings_version") is int or parsed.get("settings_version") is float) else 1
+	for key in settings.keys():
+		if not parsed.has(key):
+			continue
+		var default_val: Variant = settings[key]
+		var incoming: Variant = parsed[key]
+		var def_type: int = typeof(default_val)
+		if def_type == TYPE_BOOL:
+			if incoming is bool:
+				settings[key] = incoming
+		elif def_type == TYPE_INT:
+			if incoming is int or incoming is float:
+				settings[key] = roundi(float(incoming))
+		elif def_type == TYPE_FLOAT:
+			if incoming is int or incoming is float:
+				settings[key] = float(incoming)
+		elif def_type == TYPE_STRING:
+			if incoming is String:
+				var s_val: String = incoming as String
+				if DEFAULT_SETTINGS_ENUMS.has(key):
+					var allowed: Array = DEFAULT_SETTINGS_ENUMS[key] as Array
+					if s_val in allowed:
+						settings[key] = s_val
+				else:
+					settings[key] = s_val
+
+	# Strict numeric range clamps
+	settings["max_count_target"] = clampi(int(settings.get("max_count_target", 10)), 5, 20)
+	settings["number_magnet_strength"] = clampi(int(settings.get("number_magnet_strength", 70)), 0, 100)
+	settings["roaming_ones_count"] = clampi(int(settings.get("roaming_ones_count", 3)), 0, 10)
+	settings["explore_roaming_count"] = clampi(int(settings.get("explore_roaming_count", 12)), 0, 20)
+	if old_ver < 2:
+		settings["quality_tier"] = "ultra"
+	if old_ver < 3:
+		settings["settings_version"] = 3
+		save_settings()
 
 func unlock_sticker(id: String) -> bool:
 	if id.is_empty():
@@ -218,23 +491,17 @@ func get_unlocked_stickers() -> Array:
 	return unlocked
 
 func _save_stickers() -> void:
-	var file := FileAccess.open(STICKERS_PATH, FileAccess.WRITE)
-	if file == null:
-		return
-	file.store_string(JSON.stringify(stickers, "\t"))
-	file.close()
+	_atomic_save_json(STICKERS_PATH, stickers)
 
 func _load_stickers() -> void:
-	if not FileAccess.file_exists(STICKERS_PATH):
+	var parsed: Dictionary = _load_json_with_backup(STICKERS_PATH)
+	if parsed.is_empty():
 		return
-	var file := FileAccess.open(STICKERS_PATH, FileAccess.READ)
-	if file == null:
-		return
-	var text := file.get_as_text()
-	file.close()
-	var parsed: Variant = JSON.parse_string(text)
-	if parsed is Dictionary:
-		stickers = parsed
+	var validated: Dictionary = {}
+	for key in parsed.keys():
+		if key is String and parsed[key] is bool:
+			validated[key] = parsed[key]
+	stickers = validated
 
 func _ensure_math_skills_defaults() -> void:
 	for k in MATH_SKILL_ORDER:
@@ -244,45 +511,48 @@ func _ensure_math_skills_defaults() -> void:
 				"correct": 0,
 				"streak": 0,
 				"mastery_pct": 0,
+				"last_practiced_at": 0,
 			}
 
 func load_progress() -> void:
 	_ensure_math_skills_defaults()
-	if not FileAccess.file_exists(PROGRESS_PATH):
+	var parsed: Dictionary = _load_json_with_backup(PROGRESS_PATH)
+	if parsed.is_empty():
 		return
-	var file := FileAccess.open(PROGRESS_PATH, FileAccess.READ)
-	if file == null:
-		return
-	var text := file.get_as_text()
-	file.close()
-	var parsed: Variant = JSON.parse_string(text)
-	if parsed is Dictionary:
-		var saved_skills: Variant = parsed.get("math_skills", {})
-		if saved_skills is Dictionary:
-			for k in MATH_SKILL_ORDER:
-				if (saved_skills as Dictionary).has(k) and (saved_skills as Dictionary)[k] is Dictionary:
-					var src: Dictionary = (saved_skills as Dictionary)[k]
-					math_skills[k] = {
-						"attempts": maxi(0, int(src.get("attempts", 0))),
-						"correct": maxi(0, int(src.get("correct", 0))),
-						"streak": maxi(0, int(src.get("streak", 0))),
-						"mastery_pct": clampi(int(src.get("mastery_pct", 0)), 0, 100),
-					}
-		var saved_island: Variant = parsed.get("island_save", {})
-		if saved_island is Dictionary:
-			island_save = (saved_island as Dictionary).duplicate(true)
+	var saved_skills: Variant = parsed.get("math_skills", {})
+	if saved_skills is Dictionary:
+		for k in MATH_SKILL_ORDER:
+			if (saved_skills as Dictionary).has(k) and (saved_skills as Dictionary)[k] is Dictionary:
+				var src: Dictionary = (saved_skills as Dictionary)[k] as Dictionary
+				var att_v: Variant = src.get("attempts", 0)
+				var cor_v: Variant = src.get("correct", 0)
+				var str_v: Variant = src.get("streak", 0)
+				var pct_v: Variant = src.get("mastery_pct", 0)
+				var ts_v: Variant = src.get("last_practiced_at", src.get("lastPracticedAt", 0))
+				var attempts: int = maxi(0, roundi(float(att_v))) if (att_v is int or att_v is float) else 0
+				var correct: int = clampi(roundi(float(cor_v)), 0, attempts) if (cor_v is int or cor_v is float) else 0
+				var streak: int = clampi(roundi(float(str_v)), 0, correct) if (str_v is int or str_v is float) else 0
+				var pct: int = clampi(roundi(float(pct_v)), 0, 100) if (pct_v is int or pct_v is float) else 0
+				var last_ts: int = maxi(0, roundi(float(ts_v))) if (ts_v is int or ts_v is float) else 0
+				math_skills[k] = {
+					"attempts": attempts,
+					"correct": correct,
+					"streak": streak,
+					"mastery_pct": pct,
+					"last_practiced_at": last_ts,
+				}
+	var saved_island: Variant = parsed.get("island_save", {})
+	if saved_island is Dictionary:
+		island_save = (saved_island as Dictionary).duplicate(true)
 
 func save_progress() -> void:
 	_ensure_math_skills_defaults()
-	var file := FileAccess.open(PROGRESS_PATH, FileAccess.WRITE)
-	if file == null:
-		return
-	var payload := {
+	var payload: Dictionary = {
+		"schema_version": 2,
 		"math_skills": math_skills,
 		"island_save": island_save,
 	}
-	file.store_string(JSON.stringify(payload, "\t"))
-	file.close()
+	_atomic_save_json(PROGRESS_PATH, payload)
 
 func record_math_attempt(skill_key: String, correct: bool) -> void:
 	_ensure_math_skills_defaults()
@@ -305,6 +575,7 @@ func record_math_attempt(skill_key: String, correct: bool) -> void:
 		"correct": right,
 		"streak": streak,
 		"mastery_pct": pct,
+		"last_practiced_at": int(Time.get_unix_time_from_system()),
 	}
 	save_progress()
 
@@ -408,6 +679,13 @@ func _make_spec(
 		for _i in range(offsets.size()):
 			typed_borders.append(Color(0.0, 0.0, 0.0, 0.0))
 
+	var base_spd: float = float(_racer_base_speeds.get(id, DEFAULT_RACER_BASE_SPEEDS.get(id, 1.0)))
+	var charge_mults: Dictionary = _ability_tuning.get("charge_multipliers", DEFAULT_ABILITY_TUNING["charge_multipliers"]) as Dictionary
+	var surge_thresh: Dictionary = _ability_tuning.get("blob_surge_thresholds", DEFAULT_ABILITY_TUNING["blob_surge_thresholds"]) as Dictionary
+	var surge_durs: Dictionary = _ability_tuning.get("blob_surge_durations", DEFAULT_ABILITY_TUNING["blob_surge_durations"]) as Dictionary
+	var boost_mults: Dictionary = _ability_tuning.get("boost_duration_multipliers", DEFAULT_ABILITY_TUNING["boost_duration_multipliers"]) as Dictionary
+	var drift_mults: Dictionary = _ability_tuning.get("drift_charge_multipliers", DEFAULT_ABILITY_TUNING["drift_charge_multipliers"]) as Dictionary
+
 	return {
 		"id": id,
 		"name": nb_name,
@@ -415,6 +693,7 @@ func _make_spec(
 		"accent_color": Color.html(accent_hex),
 		"kart_color": Color.html(kart_hex),
 		"wheels": id,
+		"base_speed": base_spd,
 		"chassis_key": chassis_key,
 		"wheel_key": wheel_key,
 		"ability_kind": ability_kind,
@@ -422,6 +701,11 @@ func _make_spec(
 		"ability_tag": ability_tag,
 		"ability_desc": ability_desc,
 		"ability_color": Color.html(ability_hex),
+		"charge_multiplier": float(charge_mults.get(id, 1.0)),
+		"blob_surge_threshold": int(surge_thresh.get(id, 0)),
+		"blob_surge_duration": float(surge_durs.get(id, 0.0)),
+		"boost_duration_multiplier": float(boost_mults.get(id, 1.0)),
+		"drift_charge_multiplier": float(drift_mults.get(id, 1.0)),
 		"catchphrase": catchphrase,
 		"block_offsets": typed_offsets,
 		"block_colors": typed_colors,

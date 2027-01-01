@@ -152,6 +152,7 @@ const DesktopCinemaShader = {
     uResolution: { value: new THREE.Vector2(1280, 720) },
     uBoostFactor: { value: 0.0 },
     uVignetteStrength: { value: 0.14 },
+    uSaturation: { value: 1.16 },
     uFocusDist: { value: 12.0 },
     uBokehAperture: { value: 0.0 },
     uCameraNear: { value: 0.3 },
@@ -171,6 +172,7 @@ const DesktopCinemaShader = {
     uniform vec2 uResolution;
     uniform float uBoostFactor;
     uniform float uVignetteStrength;
+    uniform float uSaturation;
     uniform float uFocusDist;
     uniform float uBokehAperture;
     uniform float uCameraNear;
@@ -229,7 +231,11 @@ const DesktopCinemaShader = {
         col.b = mix(col.b, bCh, 0.55);
       }
 
-      // 3. Subtle Pixar Cinema Vignette
+      // 3. Subtle Pixar Chroma Lift (~1.16) after AgX so primary Numberblock colors stay toy-vivid
+      float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      col = clamp(mix(vec3(luma), col, uSaturation), 0.0, 1.0);
+
+      // 4. Subtle Pixar Cinema Vignette
       float vig = smoothstep(0.52, 1.18, distFromCenter * 1.45);
       col *= (1.0 - vig * uVignetteStrength);
 
@@ -238,10 +244,17 @@ const DesktopCinemaShader = {
   `,
 };
 
+const FRAME_TIME_RING_SIZE = 60;
+const MIN_DYNAMIC_RES_SCALE = 0.60;
+const MAX_DYNAMIC_RES_SCALE = 1.00;
+const EVAL_INTERVAL_FRAMES = 20;
+
 /**
  * Unconstrained Desktop GPU Multi-Pass Post-Processing Pipeline:
- * RenderPass -> DesktopGTAOPass (Ultra) -> VolumetricSunShaftPass (Ultra/High)
- * -> Selective HDR UnrealBloomPass -> OutputPass (AgX) -> DesktopCinemaPass (Bokeh DoF + Boost FX + Vignette)
+ * RenderPass -> DesktopGTAOPass (Ultra/High, strictly capped <= 1440x900)
+ * -> VolumetricSunShaftPass -> Selective HDR UnrealBloomPass -> OutputPass (AgX)
+ * -> DesktopCinemaPass (Bokeh DoF + Boost FX + 1.16 Saturation Lift + Vignette)
+ * Includes dynamic resolution scaling (0.60..1.00) driven by a rolling P95 frame-time buffer.
  */
 export class UltraGraphicsPipeline {
   private readonly renderer: THREE.WebGLRenderer;
@@ -260,6 +273,21 @@ export class UltraGraphicsPipeline {
   private width: number;
   private height: number;
   private disposed = false;
+
+  // Rolling 95th-percentile frame-time ring buffer for Dynamic Resolution Scaling (0.60..1.00)
+  private readonly frameTimeRing = new Float32Array(FRAME_TIME_RING_SIZE);
+  private readonly frameTimeScratch = new Float32Array(FRAME_TIME_RING_SIZE);
+  private frameTimeHead = 0;
+  private frameTimeCount = 0;
+  private lastRenderTimeMs = 0;
+  private externalFrameRecorded = false;
+  private dynamicResEnabled = true;
+  private dynamicResScale = 1.0;
+  private evalFrameCounter = 0;
+  private consecutiveSlowWindows = 0;
+  private consecutiveFastWindows = 0;
+  private cooldownWindows = 0;
+  private lastP95Ms = 16.67;
 
   constructor(
     renderer: THREE.WebGLRenderer,
@@ -290,16 +318,14 @@ export class UltraGraphicsPipeline {
     );
 
     this.composer = new EffectComposer(renderer, rt);
-    this.composer.setPixelRatio(composerDpr);
-    this.composer.setSize(this.width, this.height);
 
     // Pass 1: Scene HDR Render
     this.renderPass = new RenderPass(scene, camera);
     this.composer.addPass(this.renderPass);
 
-    // Pass 2: Safe Screen-Space Ground-Truth Ambient Occlusion (Ultra tier, sharing DepthTexture!)
+    // Pass 2: Safe Screen-Space Ground-Truth Ambient Occlusion (Ultra/High tier, sharing DepthTexture!)
     try {
-      const gtaoScale = 0.65;
+      const gtaoScale = initialTier === 'ultra' ? 0.65 : 0.5;
       const gtaoW = Math.min(1440, Math.max(64, Math.floor(this.width * gtaoScale)));
       const gtaoH = Math.min(900, Math.max(64, Math.floor(this.height * gtaoScale)));
       const gtao = new DesktopGTAOPass(scene, camera, gtaoW, gtaoH);
@@ -331,12 +357,11 @@ export class UltraGraphicsPipeline {
 
     // Pass 3: Volumetric Crepuscular Sun Shafts (linear HDR, reuses GTAO depthTexture!)
     this.sunShaftPass = new ShaderPass(VolumetricSunShaftShader);
-    this.sunShaftPass.uniforms.uAspect.value = this.width / Math.max(1, this.height);
     this.composer.addPass(this.sunShaftPass);
 
     // Pass 4: Selective HDR UnrealBloomPass (strictly > 1.28 so white blocks & sky stay razor-sharp!)
-    const bloomW = Math.max(1, Math.floor(this.width * 0.5));
-    const bloomH = Math.max(1, Math.floor(this.height * 0.5));
+    const bloomW = Math.max(64, Math.floor(this.width * 0.5));
+    const bloomH = Math.max(64, Math.floor(this.height * 0.5));
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(bloomW, bloomH),
       0.24,
@@ -349,16 +374,14 @@ export class UltraGraphicsPipeline {
     this.outputPass = new OutputPass();
     this.composer.addPass(this.outputPass);
 
-    // Pass 6: Combined Cinema Pass (Bokeh DoF + Boost Radial Blur/CA + Subtle Vignette)
+    // Pass 6: Combined Cinema Pass (Bokeh DoF + Boost Radial Blur/CA + 1.16 Saturation Lift + Vignette)
     this.cinemaPass = new ShaderPass(DesktopCinemaShader);
-    this.cinemaPass.uniforms.uResolution.value.set(this.width, this.height);
     this.cinemaPass.uniforms.uCameraNear.value = camera.near;
     this.cinemaPass.uniforms.uCameraFar.value = camera.far;
     this.composer.addPass(this.cinemaPass);
 
+    // Unified pass sizing via applyQualityTier -> resizePasses guarantees GTAO never runs at native 2x DPR!
     this.applyQualityTier(initialTier);
-    this.syncDepthBindings();
-    this.bloomPass.setSize(bloomW, bloomH);
   }
 
   private getComposerDpr(tier: DesktopQualityTier): number {
@@ -378,6 +401,49 @@ export class UltraGraphicsPipeline {
     }
   }
 
+  /**
+   * Single unified pass-sizing path invoked by constructor, applyQualityTier(),
+   * resize(), and dynamic resolution scaling so GTAO and Bloom ALWAYS stay bounded
+   * (GTAO <= 1440x900) and never inflate to full native retina resolution.
+   */
+  private resizePasses(width: number, height: number): void {
+    if (this.disposed) return;
+    const safeW = Math.max(1, width);
+    const safeH = Math.max(1, height);
+    this.width = safeW;
+    this.height = safeH;
+
+    const baseDpr = this.getComposerDpr(this.qualityTier);
+    const effectiveDpr = Math.max(0.5, baseDpr * this.dynamicResScale);
+
+    // Note: EffectComposer.setSize propagates full (w * dpr, h * dpr) to every pass,
+    // so we MUST immediately re-clamp GTAO and Bloom right after composer.setSize().
+    this.composer.setPixelRatio(effectiveDpr);
+    this.composer.setSize(safeW, safeH);
+
+    if (this.gtaoPass) {
+      const gtaoScale = (this.qualityTier === 'ultra' ? 0.65 : 0.5) * this.dynamicResScale;
+      const gtaoW = Math.min(1440, Math.max(64, Math.floor(safeW * gtaoScale)));
+      const gtaoH = Math.min(900, Math.max(64, Math.floor(safeH * gtaoScale)));
+      this.gtaoPass.setSize(gtaoW, gtaoH);
+    }
+
+    const bloomScale = (this.qualityTier === 'ultra' ? 0.5 : 0.35) * this.dynamicResScale;
+    this.bloomPass.setSize(
+      Math.max(64, Math.floor(safeW * bloomScale)),
+      Math.max(64, Math.floor(safeH * bloomScale))
+    );
+
+    this.sunShaftPass.uniforms.uAspect.value = safeW / safeH;
+    this.cinemaPass.uniforms.uResolution.value.set(
+      Math.max(1, Math.floor(safeW * effectiveDpr)),
+      Math.max(1, Math.floor(safeH * effectiveDpr))
+    );
+    this.cinemaPass.uniforms.uCameraNear.value = this.camera.near;
+    this.cinemaPass.uniforms.uCameraFar.value = this.camera.far;
+    this.syncDepthBindings();
+  }
+
   public applyQualityTier(tier: DesktopQualityTier): void {
     this.qualityTier = tier;
 
@@ -388,16 +454,14 @@ export class UltraGraphicsPipeline {
 
     this.sunShaftPass.enabled = (tier === 'ultra' || tier === 'high') && Boolean(this.gtaoPass);
     this.cinemaPass.enabled = true;
-    this.syncDepthBindings();
 
-    const composerDpr = this.getComposerDpr(tier);
-    this.composer.setPixelRatio(composerDpr);
-    this.composer.setSize(this.width, this.height);
-    const bloomScale = tier === 'ultra' ? 0.5 : 0.35;
-    this.bloomPass.setSize(
-      Math.max(1, Math.floor(this.width * bloomScale)),
-      Math.max(1, Math.floor(this.height * bloomScale))
-    );
+    // Reset dynamic resolution cleanly when user explicitly changes quality tier
+    this.dynamicResScale = 1.0;
+    this.consecutiveSlowWindows = 0;
+    this.consecutiveFastWindows = 0;
+    this.cooldownWindows = 1;
+
+    this.resizePasses(this.width, this.height);
   }
 
   public getQualityTier(): DesktopQualityTier {
@@ -410,6 +474,108 @@ export class UltraGraphicsPipeline {
 
   public getBloomStrength(): number {
     return this.bloomPass.strength;
+  }
+
+  public setSaturation(saturation: number): void {
+    this.cinemaPass.uniforms.uSaturation.value = THREE.MathUtils.clamp(saturation, 0.5, 1.6);
+  }
+
+  public getSaturation(): number {
+    return this.cinemaPass.uniforms.uSaturation.value as number;
+  }
+
+  public setDynamicResolutionEnabled(enabled: boolean): void {
+    this.dynamicResEnabled = enabled;
+    if (!enabled && this.dynamicResScale !== 1.0) {
+      this.dynamicResScale = 1.0;
+      this.resizePasses(this.width, this.height);
+    }
+  }
+
+  public getDynamicResolutionScale(): number {
+    return this.dynamicResScale;
+  }
+
+  public getLastP95FrameTimeMs(): number {
+    return this.lastP95Ms;
+  }
+
+  /**
+   * Feeds a measured frame duration (ms) into the rolling 95th-percentile ring buffer
+   * driving Dynamic Resolution Scaling (0.60..1.00) with hysteresis.
+   */
+  public recordFrameTime(ms: number): void {
+    if (this.disposed || !Number.isFinite(ms)) return;
+    this.externalFrameRecorded = true;
+    // Ignore anomalous pauses (tab switch, modal, breakpoint) or sub-ms bursts
+    if (ms < 1.0 || ms > 120.0) return;
+
+    this.frameTimeRing[this.frameTimeHead] = ms;
+    this.frameTimeHead = (this.frameTimeHead + 1) % FRAME_TIME_RING_SIZE;
+    if (this.frameTimeCount < FRAME_TIME_RING_SIZE) {
+      this.frameTimeCount++;
+    }
+
+    if (!this.dynamicResEnabled || this.frameTimeCount < 30) return;
+
+    this.evalFrameCounter++;
+    if (this.evalFrameCounter < EVAL_INTERVAL_FRAMES) return;
+    this.evalFrameCounter = 0;
+
+    // Copy active ring entries to scratch buffer and sort in-place (zero allocation)
+    const n = this.frameTimeCount;
+    for (let i = 0; i < n; i++) {
+      this.frameTimeScratch[i] = this.frameTimeRing[i];
+    }
+    const view = this.frameTimeScratch.subarray(0, n);
+    view.sort();
+    const p95Idx = Math.min(n - 1, Math.floor(n * 0.95));
+    const p95 = view[p95Idx];
+    this.lastP95Ms = p95;
+
+    if (this.cooldownWindows > 0) {
+      this.cooldownWindows--;
+      return;
+    }
+
+    // Hysteresis bands around 60 fps (16.67 ms):
+    // Step down if p95 > 19.2 ms for 2 consecutive windows; step up if p95 < 13.8 ms for 4 consecutive windows
+    if (p95 > 19.2) {
+      this.consecutiveSlowWindows++;
+      this.consecutiveFastWindows = 0;
+      if (this.consecutiveSlowWindows >= 2 && this.dynamicResScale > MIN_DYNAMIC_RES_SCALE) {
+        const drop = p95 > 24.5 ? 0.08 : 0.05;
+        const nextScale = Math.max(
+          MIN_DYNAMIC_RES_SCALE,
+          Math.round((this.dynamicResScale - drop) * 100) / 100
+        );
+        if (nextScale !== this.dynamicResScale) {
+          this.dynamicResScale = nextScale;
+          this.consecutiveSlowWindows = 0;
+          this.cooldownWindows = 2;
+          this.resizePasses(this.width, this.height);
+        }
+      }
+    } else if (p95 < 13.8) {
+      this.consecutiveFastWindows++;
+      this.consecutiveSlowWindows = 0;
+      if (this.consecutiveFastWindows >= 4 && this.dynamicResScale < MAX_DYNAMIC_RES_SCALE) {
+        const nextScale = Math.min(
+          MAX_DYNAMIC_RES_SCALE,
+          Math.round((this.dynamicResScale + 0.04) * 100) / 100
+        );
+        if (nextScale !== this.dynamicResScale) {
+          this.dynamicResScale = nextScale;
+          this.consecutiveFastWindows = 0;
+          this.cooldownWindows = 3;
+          this.resizePasses(this.width, this.height);
+        }
+      }
+    } else {
+      // Inside deadband (13.8..19.2 ms): hold steady with zero oscillation
+      this.consecutiveSlowWindows = 0;
+      this.consecutiveFastWindows = 0;
+    }
   }
 
   public setSunScreen(uvX: number, uvY: number, intensity: number, colorHex: string): void {
@@ -430,33 +596,19 @@ export class UltraGraphicsPipeline {
 
   public resize(width: number, height: number): void {
     if (this.disposed) return;
-    this.width = Math.max(1, width);
-    this.height = Math.max(1, height);
-
-    const composerDpr = this.getComposerDpr(this.qualityTier);
-    this.composer.setPixelRatio(composerDpr);
-    this.composer.setSize(this.width, this.height);
-
-    if (this.gtaoPass) {
-      const gtaoScale = this.qualityTier === 'ultra' ? 0.65 : 0.5;
-      const gtaoW = Math.min(1440, Math.max(64, Math.floor(this.width * gtaoScale)));
-      const gtaoH = Math.min(900, Math.max(64, Math.floor(this.height * gtaoScale)));
-      this.gtaoPass.setSize(gtaoW, gtaoH);
-    }
-
-    const bloomScale = this.qualityTier === 'ultra' ? 0.5 : 0.35;
-    this.bloomPass.setSize(
-      Math.max(1, Math.floor(this.width * bloomScale)),
-      Math.max(1, Math.floor(this.height * bloomScale))
-    );
-
-    this.sunShaftPass.uniforms.uAspect.value = this.width / Math.max(1, this.height);
-    this.cinemaPass.uniforms.uResolution.value.set(this.width, this.height);
-    this.syncDepthBindings();
+    this.resizePasses(width, height);
   }
 
   public render(): void {
     if (this.disposed) return;
+
+    const now = performance.now();
+    if (!this.externalFrameRecorded && this.lastRenderTimeMs > 0) {
+      this.recordFrameTime(now - this.lastRenderTimeMs);
+    }
+    this.lastRenderTimeMs = now;
+    this.externalFrameRecorded = false;
+
     this.composer.render();
   }
 

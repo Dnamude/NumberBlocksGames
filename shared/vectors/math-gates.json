@@ -1,0 +1,280 @@
+{
+  "$schema": "../schema/math-gates.schema.json",
+  "schemaVersion": "1.0.0",
+  "description": "Cross-edition math gate verification vectors ensuring zero false equations across Web (TypeScript) and Godot Ultra (GDScript). Covers +, -, ×, ÷, clamping, divisibility, rock collisions, and target fork checks.",
+  "bounds": {
+    "minNumber": 1,
+    "maxNumber": 20
+  },
+  "operators": ["+", "-", "×", "÷"],
+  "algorithm": {
+    "summary": "Resolve an incoming math gate (op, left, operand) within [1, 20]. Returns right=0 (nonMathReward=true) whenever no valid whole-number equation exists inside [1, 20] without fabricating or clamping a false equation.",
+    "rules": {
+      "+": "right = min(operand, 20 - left); result = left + right. Valid iff right > 0.",
+      "-": "right = min(operand, left - 1); result = left - right. Valid iff right > 0.",
+      "×": "Find largest integer f in [2..operand] such that left * f <= 20; if found right = f, result = left * f, else right = 0, result = left.",
+      "÷": "Find largest integer d in [2..min(operand, left)] such that left % d == 0; if found right = d, result = left / d, else right = 0, result = left."
+    }
+  },
+  "vectors": [
+    {
+      "id": "add_basic_3_plus_3",
+      "category": "addition",
+      "description": "Standard unclamped addition (3 + 3 = 6)",
+      "input": { "op": "+", "left": 3, "operand": 3 },
+      "expected": { "right": 3, "result": 6, "isValidEquation": true, "equationText": "3 + 3 = 6", "nonMathReward": false }
+    },
+    {
+      "id": "add_exact_cap_10_plus_10",
+      "category": "addition",
+      "description": "Addition hitting exact upper bound 20 (10 + 10 = 20)",
+      "input": { "op": "+", "left": 10, "operand": 10 },
+      "expected": { "right": 10, "result": 20, "isValidEquation": true, "equationText": "10 + 10 = 20", "nonMathReward": false }
+    },
+    {
+      "id": "add_clamp_18_plus_5",
+      "category": "addition",
+      "description": "Audit B1 regression: 18 + 5 must clamp right operand to 2 (18 + 2 = 20), never print 18 + 5 = 20",
+      "input": { "op": "+", "left": 18, "operand": 5 },
+      "expected": { "right": 2, "result": 20, "isValidEquation": true, "equationText": "18 + 2 = 20", "nonMathReward": false }
+    },
+    {
+      "id": "add_clamp_19_plus_4",
+      "category": "addition",
+      "description": "Near-cap addition clamps right operand to 1 (19 + 1 = 20)",
+      "input": { "op": "+", "left": 19, "operand": 4 },
+      "expected": { "right": 1, "result": 20, "isValidEquation": true, "equationText": "19 + 1 = 20", "nonMathReward": false }
+    },
+    {
+      "id": "add_at_cap_20_plus_3",
+      "category": "edge-case",
+      "description": "Already at 20: 20 + 3 yields non-maths turbo reward, never 20 + 3 = 20",
+      "input": { "op": "+", "left": 20, "operand": 3 },
+      "expected": { "right": 0, "result": 20, "isValidEquation": false, "equationText": null, "nonMathReward": true }
+    },
+    {
+      "id": "add_at_cap_20_plus_1",
+      "category": "edge-case",
+      "description": "Already at 20: 20 + 1 yields non-maths turbo reward",
+      "input": { "op": "+", "left": 20, "operand": 1 },
+      "expected": { "right": 0, "result": 20, "isValidEquation": false, "equationText": null, "nonMathReward": true }
+    },
+    {
+      "id": "add_from_1_plus_19",
+      "category": "addition",
+      "description": "Full range addition from 1 to 20 (1 + 19 = 20)",
+      "input": { "op": "+", "left": 1, "operand": 19 },
+      "expected": { "right": 19, "result": 20, "isValidEquation": true, "equationText": "1 + 19 = 20", "nonMathReward": false }
+    },
+    {
+      "id": "fork_make_10_hit_7_plus_3",
+      "category": "fork-bond",
+      "description": "MAKE 10 fork hit: 7 + 3 = 10 awards target bonus",
+      "input": { "op": "+", "left": 7, "operand": 3, "target": 10 },
+      "expected": { "right": 3, "result": 10, "isValidEquation": true, "equationText": "7 + 3 = 10", "nonMathReward": false, "hitTarget": true }
+    },
+    {
+      "id": "fork_make_10_miss_7_plus_4",
+      "category": "fork-bond",
+      "description": "Audit B2 regression: MAKE 10 fork miss (7 + 4 = 11) is a valid equation but hitTarget must be false",
+      "input": { "op": "+", "left": 7, "operand": 4, "target": 10 },
+      "expected": { "right": 4, "result": 11, "isValidEquation": true, "equationText": "7 + 4 = 11", "nonMathReward": false, "hitTarget": false }
+    },
+    {
+      "id": "fork_make_20_hit_14_plus_6",
+      "category": "fork-bond",
+      "description": "MAKE 20 fork hit: 14 + 6 = 20",
+      "input": { "op": "+", "left": 14, "operand": 6, "target": 20 },
+      "expected": { "right": 6, "result": 20, "isValidEquation": true, "equationText": "14 + 6 = 20", "nonMathReward": false, "hitTarget": true }
+    },
+    {
+      "id": "sub_basic_10_minus_1",
+      "category": "subtraction",
+      "description": "Episode classic subtraction (10 - 1 = 9)",
+      "input": { "op": "-", "left": 10, "operand": 1 },
+      "expected": { "right": 1, "result": 9, "isValidEquation": true, "equationText": "10 - 1 = 9", "nonMathReward": false }
+    },
+    {
+      "id": "sub_basic_7_minus_3",
+      "category": "subtraction",
+      "description": "Episode classic subtraction (7 - 3 = 4)",
+      "input": { "op": "-", "left": 7, "operand": 3 },
+      "expected": { "right": 3, "result": 4, "isValidEquation": true, "equationText": "7 - 3 = 4", "nonMathReward": false }
+    },
+    {
+      "id": "sub_rock_one_1_minus_1",
+      "category": "rock-collision",
+      "description": "Audit B1 regression: One hitting a rock (1 - 1) must NOT show 1 - 1 = 1",
+      "input": { "op": "-", "left": 1, "operand": 1 },
+      "expected": { "right": 0, "result": 1, "isValidEquation": false, "equationText": null, "nonMathReward": true }
+    },
+    {
+      "id": "sub_rock_one_1_minus_3",
+      "category": "rock-collision",
+      "description": "One hitting a heavy -3 hazard yields non-maths bounce, stays 1",
+      "input": { "op": "-", "left": 1, "operand": 3 },
+      "expected": { "right": 0, "result": 1, "isValidEquation": false, "equationText": null, "nonMathReward": true }
+    },
+    {
+      "id": "sub_clamp_2_minus_3",
+      "category": "rock-collision",
+      "description": "Two hitting a -3 hazard clamps subtracted amount to 1 (2 - 1 = 1)",
+      "input": { "op": "-", "left": 2, "operand": 3 },
+      "expected": { "right": 1, "result": 1, "isValidEquation": true, "equationText": "2 - 1 = 1", "nonMathReward": false }
+    },
+    {
+      "id": "sub_clamp_3_minus_5",
+      "category": "subtraction",
+      "description": "Subtraction clamping above floor 1 (3 - 2 = 1)",
+      "input": { "op": "-", "left": 3, "operand": 5 },
+      "expected": { "right": 2, "result": 1, "isValidEquation": true, "equationText": "3 - 2 = 1", "nonMathReward": false }
+    },
+    {
+      "id": "sub_max_20_minus_19",
+      "category": "subtraction",
+      "description": "Full range subtraction from 20 down to 1 (20 - 19 = 1)",
+      "input": { "op": "-", "left": 20, "operand": 19 },
+      "expected": { "right": 19, "result": 1, "isValidEquation": true, "equationText": "20 - 19 = 1", "nonMathReward": false }
+    },
+    {
+      "id": "mul_exact_4_times_5",
+      "category": "multiplication",
+      "description": "Exact multiplication to 20 (4 × 5 = 20)",
+      "input": { "op": "×", "left": 4, "operand": 5 },
+      "expected": { "right": 5, "result": 20, "isValidEquation": true, "equationText": "4 × 5 = 20", "nonMathReward": false }
+    },
+    {
+      "id": "mul_exact_3_times_4",
+      "category": "multiplication",
+      "description": "Super rectangle multiplication (3 × 4 = 12)",
+      "input": { "op": "×", "left": 3, "operand": 4 },
+      "expected": { "right": 4, "result": 12, "isValidEquation": true, "equationText": "3 × 4 = 12", "nonMathReward": false }
+    },
+    {
+      "id": "mul_stepdown_8_times_3",
+      "category": "multiplication",
+      "description": "Audit B1 regression: 8 × 3 exceeds 20 so factor steps down to 2 (8 × 2 = 16), never 8 × 3 = 20",
+      "input": { "op": "×", "left": 8, "operand": 3 },
+      "expected": { "right": 2, "result": 16, "isValidEquation": true, "equationText": "8 × 2 = 16", "nonMathReward": false }
+    },
+    {
+      "id": "mul_stepdown_6_times_4",
+      "category": "multiplication",
+      "description": "6 × 4 exceeds 20 so factor steps down to 3 (6 × 3 = 18)",
+      "input": { "op": "×", "left": 6, "operand": 4 },
+      "expected": { "right": 3, "result": 18, "isValidEquation": true, "equationText": "6 × 3 = 18", "nonMathReward": false }
+    },
+    {
+      "id": "mul_stepdown_10_times_3",
+      "category": "multiplication",
+      "description": "10 × 3 exceeds 20 so factor steps down to 2 (10 × 2 = 20)",
+      "input": { "op": "×", "left": 10, "operand": 3 },
+      "expected": { "right": 2, "result": 20, "isValidEquation": true, "equationText": "10 × 2 = 20", "nonMathReward": false }
+    },
+    {
+      "id": "mul_impossible_11_times_2",
+      "category": "edge-case",
+      "description": "11 × 2 = 22 > 20: no factor >= 2 fits, so yield non-maths boost reward",
+      "input": { "op": "×", "left": 11, "operand": 2 },
+      "expected": { "right": 0, "result": 11, "isValidEquation": false, "equationText": null, "nonMathReward": true }
+    },
+    {
+      "id": "mul_impossible_20_times_2",
+      "category": "edge-case",
+      "description": "20 × 2 > 20: yield non-maths boost reward",
+      "input": { "op": "×", "left": 20, "operand": 2 },
+      "expected": { "right": 0, "result": 20, "isValidEquation": false, "equationText": null, "nonMathReward": true }
+    },
+    {
+      "id": "mul_identity_operand_1",
+      "category": "edge-case",
+      "description": "Multiplying by operand 1 does not transform (no factor >= 2)",
+      "input": { "op": "×", "left": 5, "operand": 1 },
+      "expected": { "right": 0, "result": 5, "isValidEquation": false, "equationText": null, "nonMathReward": true }
+    },
+    {
+      "id": "mul_from_one_1_times_5",
+      "category": "multiplication",
+      "description": "One multiplying by 5 yields 1 × 5 = 5",
+      "input": { "op": "×", "left": 1, "operand": 5 },
+      "expected": { "right": 5, "result": 5, "isValidEquation": true, "equationText": "1 × 5 = 5", "nonMathReward": false }
+    },
+    {
+      "id": "div_exact_12_by_3",
+      "category": "division",
+      "description": "Exact fair-share division (12 ÷ 3 = 4)",
+      "input": { "op": "÷", "left": 12, "operand": 3 },
+      "expected": { "right": 3, "result": 4, "isValidEquation": true, "equationText": "12 ÷ 3 = 4", "nonMathReward": false }
+    },
+    {
+      "id": "div_exact_20_by_4",
+      "category": "division",
+      "description": "Exact fair-share division (20 ÷ 4 = 5)",
+      "input": { "op": "÷", "left": 20, "operand": 4 },
+      "expected": { "right": 4, "result": 5, "isValidEquation": true, "equationText": "20 ÷ 4 = 5", "nonMathReward": false }
+    },
+    {
+      "id": "div_exact_16_by_4",
+      "category": "division",
+      "description": "Square root division (16 ÷ 4 = 4)",
+      "input": { "op": "÷", "left": 16, "operand": 4 },
+      "expected": { "right": 4, "result": 4, "isValidEquation": true, "equationText": "16 ÷ 4 = 4", "nonMathReward": false }
+    },
+    {
+      "id": "div_prime_7_by_2",
+      "category": "division",
+      "description": "Audit B1 regression: Prime 7 ÷ 2 has no divisor in [2..2], must NOT print 7 ÷ 2 = 3",
+      "input": { "op": "÷", "left": 7, "operand": 2 },
+      "expected": { "right": 0, "result": 7, "isValidEquation": false, "equationText": null, "nonMathReward": true }
+    },
+    {
+      "id": "div_stepdown_15_by_4",
+      "category": "division",
+      "description": "15 ÷ 4 snaps to largest exact divisor <= 4 (15 ÷ 3 = 5)",
+      "input": { "op": "÷", "left": 15, "operand": 4 },
+      "expected": { "right": 3, "result": 5, "isValidEquation": true, "equationText": "15 ÷ 3 = 5", "nonMathReward": false }
+    },
+    {
+      "id": "div_stepdown_12_by_5",
+      "category": "division",
+      "description": "12 ÷ 5 snaps to largest exact divisor <= 5 (12 ÷ 4 = 3)",
+      "input": { "op": "÷", "left": 12, "operand": 5 },
+      "expected": { "right": 4, "result": 3, "isValidEquation": true, "equationText": "12 ÷ 4 = 3", "nonMathReward": false }
+    },
+    {
+      "id": "div_stepdown_20_by_3",
+      "category": "division",
+      "description": "20 ÷ 3 snaps down to 2 (20 ÷ 2 = 10)",
+      "input": { "op": "÷", "left": 20, "operand": 3 },
+      "expected": { "right": 2, "result": 10, "isValidEquation": true, "equationText": "20 ÷ 2 = 10", "nonMathReward": false }
+    },
+    {
+      "id": "div_prime_13_by_5",
+      "category": "edge-case",
+      "description": "Prime 13 ÷ 5 has no divisor in [2..5]: non-maths boost reward",
+      "input": { "op": "÷", "left": 13, "operand": 5 },
+      "expected": { "right": 0, "result": 13, "isValidEquation": false, "equationText": null, "nonMathReward": true }
+    },
+    {
+      "id": "div_prime_self_7_by_7",
+      "category": "division",
+      "description": "Prime divided by itself is exact (7 ÷ 7 = 1)",
+      "input": { "op": "÷", "left": 7, "operand": 7 },
+      "expected": { "right": 7, "result": 1, "isValidEquation": true, "equationText": "7 ÷ 7 = 1", "nonMathReward": false }
+    },
+    {
+      "id": "div_one_by_2",
+      "category": "edge-case",
+      "description": "One cannot divide further (1 ÷ 2 -> non-maths boost reward)",
+      "input": { "op": "÷", "left": 1, "operand": 2 },
+      "expected": { "right": 0, "result": 1, "isValidEquation": false, "equationText": null, "nonMathReward": true }
+    },
+    {
+      "id": "div_by_1_noop",
+      "category": "edge-case",
+      "description": "Dividing by operand 1 is a no-op (requires divisor >= 2)",
+      "input": { "op": "÷", "left": 8, "operand": 1 },
+      "expected": { "right": 0, "result": 8, "isValidEquation": false, "equationText": null, "nonMathReward": true }
+    }
+  ]
+}

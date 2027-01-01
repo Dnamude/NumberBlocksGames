@@ -37,19 +37,57 @@ const WHEEL_RADIUS = 0.36;
 const REST_RIDE_HEIGHT = 0.46; // (0.22 static suspLen + 0.36 radius - 0.12 connY)
 const MAX_PITCH_ROLL_RAD = THREE.MathUtils.degToRad(22);
 
+// AAA Hop-Drift & Jump Feel constants
+const LAUNCH_GRACE_SEC = 0.12; // 120ms post-launch ground-contact grace (fixes B8!)
+const DRIFT_HOP_DURATION_SEC = 0.09; // 90ms committed drift entry hop
+const DRIFT_HOP_VELOCITY = 4.4;
+const DRIFT_LOCK_STEER_THRESHOLD = 0.2;
+const DRIFT_YAW_MIN_RAD = THREE.MathUtils.degToRad(18);
+const DRIFT_YAW_MAX_RAD = THREE.MathUtils.degToRad(32);
+const COYOTE_TIME_SEC = 0.10; // 100ms coyote window after leaving ground
+const JUMP_BUFFER_SEC = 0.12; // 120ms jump input buffer before touchdown
+
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
+
+function createScratchTrackSample(): TrackSample {
+  return {
+    position: new THREE.Vector3(),
+    tangent: new THREE.Vector3(0, 0, 1),
+    right: new THREE.Vector3(-1, 0, 0),
+    up: new THREE.Vector3(0, 1, 0),
+    width: 22,
+    dipHeight: 0,
+  };
+}
 
 export interface KartDriveCommand {
   targetSpeed: number;
   desiredLaneX: number | null;
-  steerInput: number; // -1 (left/+X? wait: -1 = left/+sample.right negative, +1 = right/+sample.right)
+  steerInput: number; // -1 = left, +1 = right
   isDrifting: boolean;
   isInMud: boolean;
   isJumping: boolean;
   jumpImpulse?: number;
+  /** Optional continuous drift button state for committed 90ms hop-drift entry */
+  driftPressed?: boolean;
+  /** Optional continuous jump-hold flag for variable jump height */
+  jumpHeld?: boolean;
+  /** Optional edge-triggered jump press for 120ms input buffering */
+  jumpJustPressed?: boolean;
+  /** Optional drift charge rate multiplier (e.g. character abilities 8/12/19) */
+  driftChargeMult?: number;
   trackSample: TrackSample;
   lockToGrid: boolean;
   gridS?: number;
+}
+
+export interface KartDriftState {
+  isDrifting: boolean;
+  isHopping: boolean;
+  direction: -1 | 0 | 1;
+  charge: number;
+  tier: 0 | 1 | 2 | 3;
+  releasedTier: 0 | 1 | 2 | 3;
 }
 
 export interface KartPhysicsPose {
@@ -62,6 +100,7 @@ export interface KartPhysicsPose {
   groundClearance: number;
   isGrounded: boolean;
   justLanded: boolean;
+  lastLandingSpeed?: number;
   telemetry: KartSuspensionTelemetry;
 }
 
@@ -91,9 +130,29 @@ interface KartEntity {
   lastCommand: KartDriveCommand | null;
   smoothedWheelReach: number;
   wasGrounded: boolean;
+  /** Latched across physics substeps until consumed by getKartPose() or consumeLanding() */
   justLanded: boolean;
+  lastLandingSpeed: number;
+  peakFallSpeed: number;
+  /** 120ms post-launch ground-contact grace so ramps/jumps don't wipe airborne state */
+  launchGraceTimer: number;
   bumpGraceTimer: number;
   lastControlS: number;
+  // Committed Hop-Drift state
+  wasDriftPressed: boolean;
+  driftHopTimer: number;
+  pendingDriftDir: -1 | 0 | 1;
+  committedDriftDir: -1 | 0 | 1;
+  driftCharge: number;
+  driftTier: 0 | 1 | 2 | 3;
+  releasedDriftTier: 0 | 1 | 2 | 3;
+  // Coyote time + jump input buffer + variable jump height state
+  coyoteTimer: number;
+  jumpBufferTimer: number;
+  bufferedJumpImpulse: number;
+  wasJumpPressed: boolean;
+  jumpRising: boolean;
+  /** Persistent mutable telemetry object updated in-place every substep (zero GC!) */
   telemetry: KartSuspensionTelemetry;
 }
 
@@ -139,6 +198,12 @@ export class VehiclePhysicsWorld {
   private readonly tmpQuatA = new THREE.Quaternion();
   private readonly tmpQuatB = new THREE.Quaternion();
   private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly tmpPrevSample: TrackSample = createScratchTrackSample();
+  private readonly tmpCurrSample: TrackSample = createScratchTrackSample();
+  private readonly tmpProjResult = { s: 0, laneX: 0 };
+  private readonly stepCollisions: Array<[string, string]> = [];
+  private readonly stepSeenPairs = new Set<string>();
+  private readonly stepResult: PhysicsStepResult = { kartCollisions: this.stepCollisions };
   private readonly tmpFrame = {
     flatFwdX: 0,
     flatFwdZ: 1,
@@ -504,8 +569,23 @@ export class VehiclePhysicsWorld {
       smoothedWheelReach: REST_RIDE_HEIGHT,
       wasGrounded: true,
       justLanded: false,
+      lastLandingSpeed: 0,
+      peakFallSpeed: 0,
+      launchGraceTimer: 0,
       bumpGraceTimer: 0,
       lastControlS: s,
+      wasDriftPressed: false,
+      driftHopTimer: 0,
+      pendingDriftDir: 0,
+      committedDriftDir: 0,
+      driftCharge: 0,
+      driftTier: 0,
+      releasedDriftTier: 0,
+      coyoteTimer: COYOTE_TIME_SEC,
+      jumpBufferTimer: 0,
+      bufferedJumpImpulse: 11.5,
+      wasJumpPressed: false,
+      jumpRising: false,
       telemetry: {
         chassisPitch: 0,
         chassisRoll: 0,
@@ -549,7 +629,7 @@ export class VehiclePhysicsWorld {
     const kart = this.karts.get(id);
     if (!kart) return;
 
-    const sample = track.sampleAt(s);
+    const sample = track.sampleAtInto(s, this.tmpCurrSample);
     const pos = this.tmpVecA
       .copy(sample.position)
       .addScaledVector(sample.right, laneX)
@@ -582,6 +662,14 @@ export class VehiclePhysicsWorld {
     kart.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
 
     kart.lastControlS = s;
+    kart.launchGraceTimer = 0;
+    kart.justLanded = false;
+    kart.peakFallSpeed = 0;
+    kart.committedDriftDir = 0;
+    kart.pendingDriftDir = 0;
+    kart.driftHopTimer = 0;
+    kart.driftCharge = 0;
+    kart.driftTier = 0;
     kart.prevPos.copy(pos);
     kart.currPos.copy(pos);
     kart.interpPos.copy(pos);
@@ -599,10 +687,62 @@ export class VehiclePhysicsWorld {
   public jumpKart(id: string, verticalVelocity: number): void {
     const kart = this.karts.get(id);
     if (!kart) return;
-    const vel = kart.body.linvel();
-    if (vel.y < verticalVelocity) {
-      kart.body.setLinvel({ x: vel.x, y: verticalVelocity, z: vel.z }, true);
+    if (this.isKartGrounded(id) || kart.coyoteTimer > 0) {
+      const vel = kart.body.linvel();
+      if (vel.y < verticalVelocity) {
+        kart.body.setLinvel({ x: vel.x, y: verticalVelocity, z: vel.z }, true);
+      }
+      kart.launchGraceTimer = Math.max(kart.launchGraceTimer, LAUNCH_GRACE_SEC);
+      kart.wasGrounded = false;
+      kart.coyoteTimer = 0;
+      kart.jumpBufferTimer = 0;
+      kart.jumpRising = true;
+    } else {
+      // Buffer jump input for 120ms so pressing slightly before landing fires cleanly on touchdown!
+      kart.jumpBufferTimer = JUMP_BUFFER_SEC;
+      kart.bufferedJumpImpulse = verticalVelocity;
     }
+  }
+
+  public requestBufferedJump(id: string, verticalVelocity = 11.5): void {
+    const kart = this.karts.get(id);
+    if (!kart) return;
+    kart.jumpBufferTimer = JUMP_BUFFER_SEC;
+    kart.bufferedJumpImpulse = verticalVelocity;
+  }
+
+  public getLastLandingSpeed(id: string): number {
+    return this.karts.get(id)?.lastLandingSpeed ?? 0;
+  }
+
+  public consumeLanding(id: string): { landed: boolean; impactSpeed: number } {
+    const kart = this.karts.get(id);
+    if (!kart || !kart.justLanded) {
+      return { landed: false, impactSpeed: 0 };
+    }
+    kart.justLanded = false;
+    return { landed: true, impactSpeed: kart.lastLandingSpeed };
+  }
+
+  public getKartDriftState(id: string): KartDriftState | null {
+    const kart = this.karts.get(id);
+    if (!kart) return null;
+    return {
+      isDrifting: kart.committedDriftDir !== 0,
+      isHopping: kart.driftHopTimer > 0,
+      direction: kart.committedDriftDir,
+      charge: kart.driftCharge,
+      tier: kart.driftTier,
+      releasedTier: kart.releasedDriftTier,
+    };
+  }
+
+  public consumeDriftRelease(id: string): 0 | 1 | 2 | 3 {
+    const kart = this.karts.get(id);
+    if (!kart) return 0;
+    const tier = kart.releasedDriftTier;
+    kart.releasedDriftTier = 0;
+    return tier;
   }
 
   public launchOffRamp(id: string, verticalVelocity: number, sample: TrackSample): void {
@@ -628,6 +768,13 @@ export class VehiclePhysicsWorld {
     );
     const av = kart.body.angvel();
     kart.body.setAngvel({ x: av.x * 0.3, y: av.y * 0.15, z: av.z * 0.15 }, true);
+    // Fix B8: 120ms post-launch ground-contact grace prevents next-frame wheel contact from wiping airborne/ramp state!
+    kart.launchGraceTimer = LAUNCH_GRACE_SEC;
+    kart.wasGrounded = false;
+    kart.justLanded = false;
+    kart.peakFallSpeed = 0;
+    kart.coyoteTimer = 0;
+    kart.jumpRising = false;
   }
 
   public applyBumpImpulse(id: string, impulseVec: THREE.Vector3, yawImpulse = 0): void {
@@ -651,6 +798,7 @@ export class VehiclePhysicsWorld {
   public isKartGrounded(id: string): boolean {
     const kart = this.karts.get(id);
     if (!kart) return true;
+    if (kart.launchGraceTimer > 0) return false;
     for (let i = 0; i < 4; i++) {
       if (kart.controller.wheelIsInContact(i)) return true;
     }
@@ -673,19 +821,21 @@ export class VehiclePhysicsWorld {
   }
 
   public step(simDt: number, track: RallyTrack): PhysicsStepResult {
-    const kartCollisions: Array<[string, string]> = [];
+    const kartCollisions = this.stepCollisions;
+    kartCollisions.length = 0;
     if (!this.world || !this.eventQueue) {
-      return { kartCollisions };
+      return this.stepResult;
     }
 
     const clampedDt = Math.min(Math.max(simDt, 0), 0.05);
     if (clampedDt <= 0) {
-      return { kartCollisions };
+      return this.stepResult;
     }
 
     this.accumulator += clampedDt;
     let substeps = 0;
-    const seenPairs = new Set<string>();
+    const seenPairs = this.stepSeenPairs;
+    seenPairs.clear();
 
     const recordPair = (id1: string, id2: string): void => {
       if (id1 === id2) return;
@@ -698,12 +848,12 @@ export class VehiclePhysicsWorld {
 
     while (this.accumulator >= FIXED_DT && substeps < MAX_SUBSTEPS) {
       // Snapshot previous transforms right before stepping
+      // Note: Do NOT reset kart.justLanded here! It latches across substeps until consumed by getKartPose().
       for (const kart of this.karts.values()) {
         const t = kart.body.translation();
         const r = kart.body.rotation();
         kart.prevPos.set(t.x, t.y, t.z);
         kart.prevQuat.set(r.x, r.y, r.z, r.w);
-        kart.justLanded = false;
       }
       for (const d of this.debrisList) {
         const t = d.body.translation();
@@ -746,9 +896,9 @@ export class VehiclePhysicsWorld {
         }
       }
 
-      // Update current transforms, anti-flip clamps & telemetry
+      // Update current transforms, anti-flip clamps & persistent in-place telemetry
       for (const kart of this.karts.values()) {
-        this.postStepKart(kart);
+        this.postStepKart(kart, FIXED_DT);
       }
 
       // Update & age debris
@@ -787,7 +937,7 @@ export class VehiclePhysicsWorld {
       d.interpQuat.slerpQuaternions(d.prevQuat, d.currQuat, alpha);
     }
 
-    return { kartCollisions };
+    return this.stepResult;
   }
 
   private stepKartControl(kart: KartEntity, track: RallyTrack, dt: number): void {
@@ -848,7 +998,7 @@ export class VehiclePhysicsWorld {
     }
 
     const prevSmp = Number.isFinite(kart.lastControlS)
-      ? track.sampleAt(kart.lastControlS)
+      ? track.sampleAtInto(kart.lastControlS, this.tmpPrevSample)
       : cmd.trackSample;
     const prevFrame = this.fillHorizontalFrame(prevSmp);
     const prevFwdX = prevFrame.flatFwdX;
@@ -862,17 +1012,99 @@ export class VehiclePhysicsWorld {
         (this.tmpVecA.z - prevSmp.position.z) * prevFwdZ;
       if (Math.abs(ds) < 12) {
         kart.lastControlS = THREE.MathUtils.clamp(kart.lastControlS + ds, -10, track.length + 50);
-        smp = track.sampleAt(kart.lastControlS);
+        smp = track.sampleAtInto(kart.lastControlS, this.tmpCurrSample);
       }
     }
 
     const { flatFwdX, flatFwdZ, flatRightX, flatRightZ, cosBank, tanXZ } =
       this.fillHorizontalFrame(smp);
 
-    // 1. Configure 4-wheel steering, slip, and drive force (for realistic squat/dive/roll)
-    const steerAngle = THREE.MathUtils.clamp(-cmd.steerInput * 0.42, -0.45, 0.45);
-    const slip = cmd.isDrifting || cmd.isInMud ? 1.05 : 2.6;
+    // 1. Update Coyote Time, Jump Buffer, and Committed Hop-Drift State Machine
     const grounded = this.isKartGrounded(kart.id);
+    if (grounded) {
+      kart.coyoteTimer = COYOTE_TIME_SEC;
+    } else if (kart.coyoteTimer > 0) {
+      kart.coyoteTimer = Math.max(0, kart.coyoteTimer - dt);
+    }
+
+    const jumpEdge = Boolean(cmd.jumpJustPressed) || (cmd.isJumping && !kart.wasJumpPressed);
+    if (jumpEdge) {
+      kart.jumpBufferTimer = JUMP_BUFFER_SEC;
+      kart.bufferedJumpImpulse = cmd.jumpImpulse ?? 11.5;
+    } else if (kart.jumpBufferTimer > 0) {
+      kart.jumpBufferTimer = Math.max(0, kart.jumpBufferTimer - dt);
+    }
+    kart.wasJumpPressed = Boolean(cmd.isJumping || cmd.jumpHeld);
+
+    const driftRequested = Boolean(cmd.driftPressed ?? cmd.isDrifting);
+    let triggerDriftHop = false;
+    if (driftRequested && !kart.wasDriftPressed && (grounded || kart.coyoteTimer > 0)) {
+      // Committed 90ms entry hop!
+      kart.driftHopTimer = DRIFT_HOP_DURATION_SEC;
+      kart.pendingDriftDir =
+        Math.abs(cmd.steerInput) > DRIFT_LOCK_STEER_THRESHOLD
+          ? cmd.steerInput > 0
+            ? 1
+            : -1
+          : 0;
+      triggerDriftHop = true;
+    }
+
+    if (driftRequested) {
+      if (kart.driftHopTimer > 0) {
+        kart.driftHopTimer = Math.max(0, kart.driftHopTimer - dt);
+        if (kart.pendingDriftDir === 0 && Math.abs(cmd.steerInput) > DRIFT_LOCK_STEER_THRESHOLD) {
+          kart.pendingDriftDir = cmd.steerInput > 0 ? 1 : -1;
+        }
+        // Lock direction as soon as the 90ms hop finishes (or upon landing)
+        if (kart.driftHopTimer <= 0) {
+          const lockDir: -1 | 0 | 1 =
+            kart.pendingDriftDir !== 0
+              ? kart.pendingDriftDir
+              : Math.abs(cmd.steerInput) > DRIFT_LOCK_STEER_THRESHOLD
+                ? cmd.steerInput > 0
+                  ? 1
+                  : -1
+                : 0;
+          kart.committedDriftDir = lockDir;
+        }
+      } else if (kart.committedDriftDir === 0 && grounded) {
+        if (Math.abs(cmd.steerInput) > DRIFT_LOCK_STEER_THRESHOLD) {
+          kart.committedDriftDir = cmd.steerInput > 0 ? 1 : -1;
+        }
+      }
+
+      if (kart.committedDriftDir !== 0 && grounded) {
+        const steerAlign = THREE.MathUtils.clamp(cmd.steerInput * kart.committedDriftDir, -1, 1);
+        const arcChargeScale = THREE.MathUtils.lerp(0.78, 1.18, (steerAlign + 1) * 0.5);
+        const mult = cmd.driftChargeMult ?? 1.0;
+        kart.driftCharge = Math.min(1, kart.driftCharge + (dt / 2.1) * mult * arcChargeScale);
+        kart.driftTier =
+          kart.driftCharge >= 0.92
+            ? 3
+            : kart.driftCharge >= 0.60
+              ? 2
+              : kart.driftCharge >= 0.26
+                ? 1
+                : 0;
+      }
+    } else {
+      if (kart.driftTier > 0) {
+        kart.releasedDriftTier = kart.driftTier;
+      }
+      kart.driftHopTimer = 0;
+      kart.pendingDriftDir = 0;
+      kart.committedDriftDir = 0;
+      kart.driftCharge = 0;
+      kart.driftTier = 0;
+    }
+    kart.wasDriftPressed = driftRequested;
+
+    const committedDrifting = driftRequested && kart.committedDriftDir !== 0;
+
+    // 2. Configure 4-wheel steering, slip, and drive force (for realistic squat/dive/roll)
+    const steerAngle = THREE.MathUtils.clamp(-cmd.steerInput * 0.42, -0.45, 0.45);
+    const slip = committedDrifting || cmd.isDrifting || cmd.isInMud ? 1.05 : 2.6;
     const rawVel = kart.body.linvel();
     const currentForwardSpeed = rawVel.x * prevFwdX + rawVel.z * prevFwdZ;
 
@@ -891,7 +1123,7 @@ export class VehiclePhysicsWorld {
     // Run Rapier raycast suspension (ONLY hits static road/ramps!)
     kart.controller.updateVehicle(dt, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC, WHEEL_RAYCAST_GROUPS);
 
-    // 2. Toddler-safe Arcade Velocity Governor (parallel-transported in pure XZ coordinates)
+    // 3. Toddler-safe Arcade Velocity Governor (parallel-transported in pure XZ coordinates)
     const postVel = kart.body.linvel();
 
     // Height-invariant lane offset from track center
@@ -910,10 +1142,16 @@ export class VehiclePhysicsWorld {
     );
 
     let desiredRightVel = 0;
-    if (cmd.desiredLaneX !== null) {
+    if (cmd.desiredLaneX !== null && !committedDrifting) {
       const clampedTarget = THREE.MathUtils.clamp(cmd.desiredLaneX, -maxSafeLane, maxSafeLane);
       const laneErr = clampedTarget - currLaneX;
       desiredRightVel = THREE.MathUtils.clamp(laneErr * 6.5, -18, 18);
+    } else if (committedDrifting) {
+      // Committed drift arc: steering widens (counter-steer) or tightens (same-side) without cancelling drift!
+      const steerAlign = THREE.MathUtils.clamp(cmd.steerInput * kart.committedDriftDir, -1, 1);
+      const arcFactor = THREE.MathUtils.lerp(0.24, 1.38, (steerAlign + 1) * 0.5);
+      const steerSpeedScale = 12.5 + cmd.targetSpeed * 0.16;
+      desiredRightVel = kart.committedDriftDir * steerSpeedScale * arcFactor;
     } else {
       const airSteerScale = grounded ? 1.0 : 0.55;
       const steerSpeedScale = (12.5 + cmd.targetSpeed * 0.16) * airSteerScale;
@@ -927,7 +1165,14 @@ export class VehiclePhysicsWorld {
       desiredRightVel = Math.max(desiredRightVel, -(currLaneX + maxSafeLane) * 8.0);
     }
 
-    const latStiffness = kart.bumpGraceTimer > 0 ? 3.0 : cmd.isDrifting ? 6.5 : grounded ? 11.5 : 12.0;
+    const latStiffness =
+      kart.bumpGraceTimer > 0
+        ? 3.0
+        : committedDrifting || cmd.isDrifting
+          ? 6.5
+          : grounded
+            ? 11.5
+            : 12.0;
     const latAlpha = 1 - Math.exp(-latStiffness * dt);
     const postRightVel = postVel.x * prevRightX + postVel.z * prevRightZ;
     const clampedBaseRight =
@@ -943,7 +1188,7 @@ export class VehiclePhysicsWorld {
     let nextVelY = postVel.y;
 
     // Gentle slope follow when grounded so downhill / uphill transitions stay smooth without launching unexpectedly
-    if (grounded && nextVelY < 6.0) {
+    if (grounded && nextVelY < 6.0 && !triggerDriftHop) {
       const slopeFwdY = tanXZ > 0.25 ? smp.tangent.y / tanXZ : 0;
       const slopeRightY = smp.right.y / cosBank;
       const roadSlopeY = slopeFwdY * nextForwardSpeed + slopeRightY * nextRightVel;
@@ -954,8 +1199,32 @@ export class VehiclePhysicsWorld {
       );
     }
 
-    if (cmd.isJumping && cmd.jumpImpulse && grounded && nextVelY < cmd.jumpImpulse) {
-      nextVelY = cmd.jumpImpulse;
+    // Crisp 90ms drift-entry hop
+    if (triggerDriftHop && nextVelY < DRIFT_HOP_VELOCITY) {
+      nextVelY = DRIFT_HOP_VELOCITY;
+      kart.launchGraceTimer = Math.max(kart.launchGraceTimer, 0.045);
+      kart.wasGrounded = false;
+    }
+
+    // Coyote-time + 120ms input-buffered jump execution
+    if (kart.jumpBufferTimer > 0 && (grounded || kart.coyoteTimer > 0)) {
+      if (nextVelY < kart.bufferedJumpImpulse) {
+        nextVelY = kart.bufferedJumpImpulse;
+      }
+      kart.jumpBufferTimer = 0;
+      kart.coyoteTimer = 0;
+      kart.launchGraceTimer = Math.max(kart.launchGraceTimer, LAUNCH_GRACE_SEC);
+      kart.wasGrounded = false;
+      kart.jumpRising = true;
+    }
+
+    // Variable jump height: releasing jump early trims apex cleanly
+    if (kart.jumpRising) {
+      if (nextVelY <= 0.1 || grounded) {
+        kart.jumpRising = false;
+      } else if (cmd.jumpHeld === false && nextVelY > 3.2) {
+        nextVelY *= Math.pow(0.38, dt * 10);
+      }
     }
 
     if (
@@ -966,7 +1235,7 @@ export class VehiclePhysicsWorld {
       kart.body.setLinvel({ x: horizSpeedVecX, y: nextVelY, z: horizSpeedVecZ }, true);
     }
 
-    // 3. Soft PD Uprighting + Yaw Steering Alignment (prevents spinning out or flipping!)
+    // 4. Soft PD Uprighting + Yaw Steering Alignment (prevents spinning out or flipping!)
     this.tmpUp.set(0, 1, 0).applyQuaternion(this.tmpQuatA).normalize();
     this.tmpFwd.set(0, 0, 1).applyQuaternion(this.tmpQuatA).normalize();
 
@@ -976,8 +1245,18 @@ export class VehiclePhysicsWorld {
     }
 
     const yawFromMove = Math.atan2(nextRightVel, Math.max(nextForwardSpeed, 8));
-    const driftYawExtra = cmd.isDrifting ? Math.sign(cmd.steerInput) * 0.24 : 0;
-    const yawOffset = THREE.MathUtils.clamp(yawFromMove + driftYawExtra, -0.58, 0.58);
+    let yawOffset: number;
+    if (committedDrifting) {
+      // Dedicated 18..32 deg committed body drift yaw angle!
+      const steerAlign = THREE.MathUtils.clamp(cmd.steerInput * kart.committedDriftDir, -1, 1);
+      const driftBodyYaw =
+        THREE.MathUtils.lerp(DRIFT_YAW_MIN_RAD, DRIFT_YAW_MAX_RAD, (steerAlign + 1) * 0.5) *
+        kart.committedDriftDir;
+      yawOffset = THREE.MathUtils.clamp(driftBodyYaw + yawFromMove * 0.18, -0.64, 0.64);
+    } else {
+      const driftYawExtra = cmd.isDrifting ? Math.sign(cmd.steerInput) * 0.24 : 0;
+      yawOffset = THREE.MathUtils.clamp(yawFromMove + driftYawExtra, -0.58, 0.58);
+    }
 
     this.tmpDesiredFwd
       .copy(smp.tangent)
@@ -1003,7 +1282,7 @@ export class VehiclePhysicsWorld {
     }
   }
 
-  private postStepKart(kart: KartEntity): void {
+  private postStepKart(kart: KartEntity, dt: number): void {
     const t = kart.body.translation();
     const r = kart.body.rotation();
 
@@ -1019,10 +1298,13 @@ export class VehiclePhysicsWorld {
     kart.currPos.set(t.x, t.y, t.z);
     kart.currQuat.set(r.x, r.y, r.z, r.w).normalize();
 
+    if (kart.launchGraceTimer > 0) {
+      kart.launchGraceTimer = Math.max(0, kart.launchGraceTimer - dt);
+    }
+
     // Hard toddler-safe pitch/roll clamp (+-22 deg) relative to track frame
     const cmd = kart.lastCommand;
     const smpUp = cmd ? cmd.trackSample.up : WORLD_UP;
-    const smpRight = cmd ? cmd.trackSample.right : this.tmpVecA.set(-1, 0, 0);
 
     this.tmpFwd.set(0, 0, 1).applyQuaternion(kart.currQuat).normalize();
     this.tmpLeft.set(1, 0, 0).applyQuaternion(kart.currQuat).normalize();
@@ -1048,11 +1330,12 @@ export class VehiclePhysicsWorld {
       kart.body.setAngvel({ x: av.x * 0.2, y: av.y, z: av.z * 0.2 }, true);
     }
 
-    // Read 4-wheel suspension telemetry
+    // Read 4-wheel suspension telemetry directly into persistent mutable object (zero allocations!)
     let inContactCount = 0;
     let reachSum = 0;
     let sideImpulseSum = 0;
-    const compressions: [number, number, number, number] = [0, 0, 0, 0];
+    const tel = kart.telemetry;
+    const compressions = tel.wheelCompressions;
 
     for (let i = 0; i < 4; i++) {
       const inContact = kart.controller.wheelIsInContact(i);
@@ -1060,17 +1343,30 @@ export class VehiclePhysicsWorld {
         inContactCount++;
         const suspLen = kart.controller.wheelSuspensionLength(i) ?? WHEEL_REST_LENGTH;
         reachSum += suspLen + WHEEL_RADIUS - WHEEL_CONN_Y;
-        const comp = THREE.MathUtils.clamp((WHEEL_REST_LENGTH - suspLen) / WHEEL_MAX_TRAVEL, 0, 1);
-        compressions[i] = comp;
+        compressions[i] = THREE.MathUtils.clamp(
+          (WHEEL_REST_LENGTH - suspLen) / WHEEL_MAX_TRAVEL,
+          0,
+          1
+        );
         sideImpulseSum += Math.abs(kart.controller.wheelSideImpulse(i) ?? 0);
       } else {
         compressions[i] = 0;
       }
     }
 
-    const isGrounded = inContactCount > 0;
-    if (isGrounded && !kart.wasGrounded) {
+    const linVel = kart.body.linvel();
+    const isGrounded = inContactCount > 0 && kart.launchGraceTimer <= 0;
+    if (!isGrounded) {
+      if (linVel.y < 0) {
+        kart.peakFallSpeed = Math.max(kart.peakFallSpeed, -linVel.y);
+      }
+    } else if (!kart.wasGrounded) {
+      // Latch landing across physics substeps until consumed by GameSimulation!
       kart.justLanded = true;
+      kart.lastLandingSpeed = Math.max(kart.peakFallSpeed, Math.abs(linVel.y));
+      kart.peakFallSpeed = 0;
+    } else {
+      kart.peakFallSpeed = 0;
     }
     kart.wasGrounded = isGrounded;
 
@@ -1093,7 +1389,7 @@ export class VehiclePhysicsWorld {
     );
 
     const avgSideImpulse = inContactCount > 0 ? sideImpulseSum / inContactCount : 0;
-    const driftBoost = cmd?.isDrifting ? 0.45 : 0;
+    const driftBoost = cmd?.isDrifting || kart.committedDriftDir !== 0 ? 0.45 : 0;
     const lateralSlip = THREE.MathUtils.clamp(avgSideImpulse / 48 + driftBoost, 0, 1);
 
     let groundClearance = 0;
@@ -1105,17 +1401,11 @@ export class VehiclePhysicsWorld {
       groundClearance = Math.max(0, this.tmpVecB.dot(smpUp));
     }
 
-    // Keep unused smpRight warning away if needed; compute gentle roll sign consistency
-    void smpRight;
-
-    kart.telemetry = {
-      chassisPitch,
-      chassisRoll,
-      wheelCompressions: compressions,
-      lateralSlip,
-      groundClearance,
-      isPhysicsDriven: true,
-    };
+    tel.chassisPitch = chassisPitch;
+    tel.chassisRoll = chassisRoll;
+    tel.lateralSlip = lateralSlip;
+    tel.groundClearance = groundClearance;
+    tel.isPhysicsDriven = true;
   }
 
   public getKartPose(
@@ -1132,8 +1422,15 @@ export class VehiclePhysicsWorld {
       .copy(kart.interpPos)
       .addScaledVector(this.tmpUp, -kart.smoothedWheelReach);
 
-    const proj = this.projectWorldToTrack(tireBottomPos, hintS, track);
-    const smp = track.sampleAt(proj.s);
+    // Zero-allocation LUT projection & track sample lookup
+    const proj = track.projectWorldToTrackFast(
+      tireBottomPos.x,
+      tireBottomPos.z,
+      hintS,
+      this.tmpProjResult,
+      tireBottomPos.y
+    );
+    const smp = track.sampleAtInto(proj.s, this.tmpCurrSample);
     const { flatFwdX, flatFwdZ } = this.fillHorizontalFrame(smp);
 
     const rawVel = kart.body.linvel();
@@ -1149,6 +1446,8 @@ export class VehiclePhysicsWorld {
       );
     }
 
+    kart.telemetry.groundClearance = groundClearance;
+
     const pose: KartPhysicsPose = outPose ?? {
       position: new THREE.Vector3(),
       quaternion: new THREE.Quaternion(),
@@ -1159,6 +1458,7 @@ export class VehiclePhysicsWorld {
       groundClearance: 0,
       isGrounded: true,
       justLanded: false,
+      lastLandingSpeed: 0,
       telemetry: kart.telemetry,
     };
 
@@ -1170,15 +1470,12 @@ export class VehiclePhysicsWorld {
     pose.forwardSpeed = forwardSpeed;
     pose.groundClearance = groundClearance;
     pose.isGrounded = isGrounded;
+    // Consume substep-latched landing event once per game tick!
     pose.justLanded = kart.justLanded;
-    pose.telemetry = {
-      chassisPitch: kart.telemetry.chassisPitch,
-      chassisRoll: kart.telemetry.chassisRoll,
-      wheelCompressions: [...kart.telemetry.wheelCompressions] as [number, number, number, number],
-      lateralSlip: kart.telemetry.lateralSlip,
-      groundClearance,
-      isPhysicsDriven: true,
-    };
+    pose.lastLandingSpeed = kart.lastLandingSpeed;
+    kart.justLanded = false;
+    // Reuse persistent per-kart telemetry object (zero allocation & zero cross-kart aliasing)
+    pose.telemetry = kart.telemetry;
     return pose;
   }
 
@@ -1259,40 +1556,10 @@ export class VehiclePhysicsWorld {
   public projectWorldToTrack(
     worldPos: THREE.Vector3,
     hintS: number,
-    track: RallyTrack
+    track: RallyTrack,
+    out?: { s: number; laneX: number }
   ): { s: number; laneX: number } {
-    const minSearchS = Math.max(-10, hintS - 16);
-    const maxSearchS = Math.min(track.length + 50, hintS + 16);
-
-    let bestS = THREE.MathUtils.clamp(hintS, minSearchS, maxSearchS);
-    let bestDistSq = Infinity;
-
-    for (let s = minSearchS; s <= maxSearchS; s += 1.0) {
-      const smp = track.sampleAt(s);
-      const dx = worldPos.x - smp.position.x;
-      const dy = worldPos.y - smp.position.y;
-      const dz = worldPos.z - smp.position.z;
-      const dSq = dx * dx + dy * dy + dz * dz;
-      if (dSq < bestDistSq) {
-        bestDistSq = dSq;
-        bestS = s;
-      }
-    }
-
-    // Two Newton-like tangent projection refinements for sub-millimeter track precision
-    for (let iter = 0; iter < 2; iter++) {
-      const smp = track.sampleAt(bestS);
-      const delta = this.tmpVecC.copy(worldPos).sub(smp.position);
-      const ds = delta.dot(smp.tangent);
-      bestS = THREE.MathUtils.clamp(bestS + ds, minSearchS, maxSearchS);
-    }
-
-    const finalSmp = track.sampleAt(bestS);
-    const { flatRightX, flatRightZ, cosBank } = this.fillHorizontalFrame(finalSmp);
-    const laneX =
-      ((worldPos.x - finalSmp.position.x) * flatRightX +
-        (worldPos.z - finalSmp.position.z) * flatRightZ) /
-      cosBank;
-    return { s: bestS, laneX };
+    const target = out ?? { s: 0, laneX: 0 };
+    return track.projectWorldToTrackFast(worldPos.x, worldPos.z, hintS, target, worldPos.y);
   }
 }

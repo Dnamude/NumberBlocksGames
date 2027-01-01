@@ -31,6 +31,7 @@ var _theme_vol_anisotropy: float = 0.55
 var _theme_contrast: float = 1.07
 var _theme_saturation: float = 1.14
 var _sky_refresh_frames: int = 0
+var _photo_dof_active: bool = false
 
 func _ready() -> void:
 	_ensure_nodes()
@@ -130,6 +131,7 @@ func _ensure_nodes() -> void:
 	fill_light = DirectionalLight3D.new()
 	fill_light.name = "SkyFillLight"
 	fill_light.shadow_enabled = false
+	fill_light.light_specular = 0.0
 	fill_light.light_energy = 0.32
 	fill_light.light_color = Color("#9DD8FF")
 	fill_light.rotation_degrees = Vector3(-35.0, -140.0, 0.0)
@@ -455,8 +457,10 @@ func apply_quality_tier(quality: String, is_split_screen: bool) -> void:
 		effective = "balanced"
 	var is_wet := _current_weather == "sunshower" or _current_weather == "rain"
 
+	var shadow_atlas_size: int = 4096
 	match effective:
 		"balanced":
+			shadow_atlas_size = 1024
 			env.sdfgi_enabled = false
 			env.ssr_enabled = false
 			env.ssil_enabled = false
@@ -464,28 +468,32 @@ func apply_quality_tier(quality: String, is_split_screen: bool) -> void:
 			env.ssao_radius = 1.05
 			env.ssao_intensity = 0.85
 			env.volumetric_fog_enabled = (_current_course == "coaster")
+			env.sky.radiance_size = Sky.RADIANCE_SIZE_128
 			sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-			sun_light.directional_shadow_max_distance = 145.0
+			sun_light.directional_shadow_max_distance = 140.0
 		"high":
-			# High: crisp 3-cascade SDFGI + SSR + SSAO + Volumetric Fog + 4-split shadows
+			# High: balanced 3-cascade SDFGI + moderate SSR + SSAO + 2048px 4-split shadows
+			shadow_atlas_size = 2048
 			env.sdfgi_enabled = true
 			env.sdfgi_cascades = 3
-			env.sdfgi_min_cell_size = 0.55
+			env.sdfgi_min_cell_size = 0.60
 			env.sdfgi_use_occlusion = true
-			env.sdfgi_bounce_feedback = 0.48
+			env.sdfgi_bounce_feedback = 0.45
 			env.sdfgi_energy = _theme_sdfgi_energy
 			env.sdfgi_y_scale = Environment.SDFGI_Y_SCALE_75_PERCENT
 			env.ssr_enabled = true
-			env.ssr_max_steps = 36 if is_wet else 28
+			env.ssr_max_steps = 32 if is_wet else 24
 			env.ssil_enabled = false
 			env.ssao_enabled = true
-			env.ssao_radius = 1.25
-			env.ssao_intensity = 1.1
+			env.ssao_radius = 1.20
+			env.ssao_intensity = 1.05
 			env.volumetric_fog_enabled = true
+			env.sky.radiance_size = Sky.RADIANCE_SIZE_256
 			sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 			sun_light.directional_shadow_max_distance = 185.0
 		_:
-			# Ultra (default): max Forward+ look — 4-cascade SDFGI + SSIL + SSAO + SSR + Volumetric Fog + 260m shadows
+			# Ultra (default): max Forward+ look — 4-cascade SDFGI + SSIL + SSAO + SSR + Volumetric Fog + 4096px 260m shadows
+			shadow_atlas_size = 4096
 			env.sdfgi_enabled = true
 			env.sdfgi_cascades = 4
 			env.sdfgi_min_cell_size = 0.45
@@ -494,7 +502,7 @@ func apply_quality_tier(quality: String, is_split_screen: bool) -> void:
 			env.sdfgi_energy = _theme_sdfgi_energy
 			env.sdfgi_y_scale = Environment.SDFGI_Y_SCALE_75_PERCENT
 			env.ssr_enabled = true
-			env.ssr_max_steps = 64 if is_wet else 48
+			env.ssr_max_steps = 56 if is_wet else 44
 			env.ssil_enabled = true
 			env.ssil_radius = 4.0
 			env.ssil_intensity = 0.85
@@ -503,8 +511,11 @@ func apply_quality_tier(quality: String, is_split_screen: bool) -> void:
 			env.ssao_intensity = 1.25
 			env.volumetric_fog_enabled = true
 			env.fog_enabled = true
+			env.sky.radiance_size = Sky.RADIANCE_SIZE_256
 			sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 			sun_light.directional_shadow_max_distance = 260.0
+
+	RenderingServer.directional_shadow_atlas_set_size(shadow_atlas_size, true)
 
 	# Enforce theme-owned clobber guards after quality tier adjustments
 	env.fog_sky_affect = _theme_fog_sky_affect
@@ -516,10 +527,32 @@ func apply_quality_tier(quality: String, is_split_screen: bool) -> void:
 
 func set_dof_drama(enabled: bool, focus_dist: float = 18.0, blur_amount: float = 0.035) -> void:
 	_ensure_nodes()
+	_photo_dof_active = false
+	camera_attrs.dof_blur_near_enabled = false
 	camera_attrs.dof_blur_far_enabled = enabled
 	camera_attrs.dof_blur_far_distance = maxf(26.0, focus_dist + 12.0)
 	camera_attrs.dof_blur_far_transition = 10.0
 	camera_attrs.dof_blur_amount = clampf(blur_amount, 0.01, 0.045)
+
+
+## Dedicated Photo Mode Depth-of-Field path that bypasses gameplay DoF distance/blur clamps (fixes B20).
+func set_photo_dof(enabled: bool, focus_distance: float = 6.0, blur_amount: float = 0.14) -> void:
+	_ensure_nodes()
+	_photo_dof_active = enabled
+	if not enabled:
+		camera_attrs.dof_blur_far_enabled = false
+		camera_attrs.dof_blur_near_enabled = false
+		camera_attrs.dof_blur_amount = 0.0
+		return
+	var dist: float = clampf(focus_distance, 1.2, 80.0)
+	var blur: float = clampf(blur_amount, 0.0, 0.35)
+	camera_attrs.dof_blur_far_enabled = blur > 0.002
+	camera_attrs.dof_blur_far_distance = dist + maxf(1.4, dist * 0.28)
+	camera_attrs.dof_blur_far_transition = clampf(dist * 0.65, 2.0, 14.0)
+	camera_attrs.dof_blur_near_enabled = blur > 0.002 and dist > 2.6
+	camera_attrs.dof_blur_near_distance = maxf(0.8, dist * 0.42)
+	camera_attrs.dof_blur_near_transition = maxf(0.8, dist * 0.30)
+	camera_attrs.dof_blur_amount = blur
 
 func set_bloom_boost(active: bool) -> void:
 	_ensure_nodes()

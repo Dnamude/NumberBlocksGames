@@ -1,7 +1,5 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import * as exploreCurriculum from '../data/exploreCurriculum';
 import {
   EXPLORE_CHEST_SPOTS,
@@ -31,6 +29,7 @@ import type {
   ExploreWeightPadSpec,
   ModelKey,
   NumberblockId,
+  SurfaceType,
 } from '../types/game';
 import {
   createContactShadowTexture,
@@ -86,28 +85,18 @@ interface CachedModelBounds {
   minY: number;
 }
 
-const realmGlbScenes = new Map<RealmGlbKey, THREE.Group>();
 const realmGlbBounds = new Map<RealmGlbKey, CachedModelBounds>();
 const assetModelBounds = new Map<ModelKey, CachedModelBounds>();
 const realmGlbReadyCallbacks = new Set<() => void>();
 let realmGlbLoadStarted = false;
 let realmGlbReady = false;
 
-function tagRealmSharedObject(root: THREE.Object3D): void {
-  root.userData.sharedAsset = true;
-  root.traverse((node) => {
-    node.userData.sharedAsset = true;
-    const mesh = node as THREE.Mesh;
-    if (mesh.isMesh) {
-      if (mesh.geometry) {
-        mesh.geometry.userData.sharedAsset = true;
-      }
-      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      for (const m of mats) {
-        if (m) m.userData.sharedAsset = true;
-      }
-    }
-  });
+function realmGlbUrl(key: RealmGlbKey): string {
+  return resolvePublicAssetUrl(`models/${key}.glb`);
+}
+
+function getRealmGlbScene(key: RealmGlbKey): THREE.Group | null {
+  return AssetLibrary.getGlbCached(realmGlbUrl(key));
 }
 
 function computeObjectBounds(obj: THREE.Object3D): CachedModelBounds | null {
@@ -134,7 +123,7 @@ function getAssetBounds(key: ModelKey): CachedModelBounds | null {
 function getRealmBounds(key: RealmGlbKey): CachedModelBounds | null {
   const cached = realmGlbBounds.get(key);
   if (cached) return cached;
-  const scene = realmGlbScenes.get(key);
+  const scene = getRealmGlbScene(key);
   if (!scene) return null;
   const bounds = computeObjectBounds(scene);
   if (bounds) realmGlbBounds.set(key, bounds);
@@ -151,36 +140,15 @@ function ensureRealmGlbsPreloaded(cb?: () => void): () => void {
   }
   if (!realmGlbLoadStarted) {
     realmGlbLoadStarted = true;
-    const loader = new GLTFLoader();
-    loader.setMeshoptDecoder(MeshoptDecoder);
-    const isDesktop =
-      typeof window !== 'undefined' &&
-      Boolean((window as unknown as { nbDesktop?: unknown }).nbDesktop);
-    const timeoutMs = isDesktop ? 5000 : 15000;
-
-    const tasks = REALM_GLB_KEYS.map((key) => {
-      const url = resolvePublicAssetUrl(`models/${key}.glb`);
-      return new Promise<void>((resolve) => {
-        const timer = window.setTimeout(() => resolve(), timeoutMs);
-        loader
-          .loadAsync(url)
-          .then((gltf) => {
-            window.clearTimeout(timer);
-            const root = gltf.scene;
-            root.name = key;
-            root.updateMatrixWorld(true);
-            tagRealmSharedObject(root);
-            realmGlbScenes.set(key, root);
-            const bounds = computeObjectBounds(root);
-            if (bounds) realmGlbBounds.set(key, bounds);
-            resolve();
-          })
-          .catch(() => {
-            window.clearTimeout(timer);
-            resolve();
-          });
-      });
-    });
+    const tasks = REALM_GLB_KEYS.map((key) =>
+      AssetLibrary.loadGlbCached(realmGlbUrl(key)).then((root) => {
+        if (root) {
+          root.name = key;
+          const bounds = computeObjectBounds(root);
+          if (bounds) realmGlbBounds.set(key, bounds);
+        }
+      })
+    );
 
     void Promise.allSettled(tasks).then(() => {
       realmGlbReady = true;
@@ -204,61 +172,7 @@ function cloneRealmGlb(
   matMap?: Record<string, THREE.Material>,
   options?: { castShadow?: boolean; receiveShadow?: boolean }
 ): THREE.Group | null {
-  const proto = realmGlbScenes.get(key);
-  if (!proto) return null;
-
-  const clone = proto.clone(true);
-  clone.userData.sharedAsset = false;
-  const castShadow = options?.castShadow ?? true;
-  const receiveShadow = options?.receiveShadow ?? true;
-
-  clone.traverse((node) => {
-    node.userData.sharedAsset = false;
-    const mesh = node as THREE.Mesh;
-    if (!mesh.isMesh) return;
-    mesh.castShadow = castShadow;
-    mesh.receiveShadow = receiveShadow;
-    if (mesh.geometry) {
-      mesh.geometry.userData.sharedAsset = true;
-    }
-    const mapMat = (srcMat: THREE.Material): THREE.Material => {
-      if (matMap && srcMat.name && matMap[srcMat.name]) {
-        return matMap[srcMat.name];
-      }
-      if (matMap && srcMat.name) {
-        const baseName = srcMat.name.split('.')[0];
-        if (matMap[baseName]) {
-          return matMap[baseName];
-        }
-      }
-      if (isSoftwareGpuDetected() && srcMat instanceof THREE.MeshPhysicalMaterial) {
-        const std = new THREE.MeshStandardMaterial({
-          color: srcMat.color.clone(),
-          emissive: srcMat.emissive.clone(),
-          emissiveIntensity: srcMat.emissiveIntensity,
-          roughness: srcMat.roughness,
-          metalness: srcMat.metalness,
-          map: srcMat.map,
-          transparent: srcMat.transparent,
-          opacity: srcMat.opacity,
-          side: srcMat.side,
-          vertexColors: srcMat.vertexColors,
-        });
-        std.userData.sharedAsset = false;
-        return std;
-      }
-      const cloned = srcMat.clone();
-      cloned.userData.sharedAsset = false;
-      return cloned;
-    };
-    if (Array.isArray(mesh.material)) {
-      mesh.material = mesh.material.map(mapMat);
-    } else if (mesh.material) {
-      mesh.material = mapMat(mesh.material);
-    }
-  });
-
-  return clone;
+  return AssetLibrary.cloneGlbCached(realmGlbUrl(key), matMap, options);
 }
 
 function extractSubMeshInfo(
@@ -358,6 +272,7 @@ export interface ExploreBuddyActor {
   velZ: number;
   isAirborne: boolean;
   realmId?: ExploreRealmId;
+  animAccum: number;
 }
 
 export interface ExploreBouncePadSample {
@@ -379,6 +294,8 @@ export interface ExploreWeightPadActor {
   discMat: THREE.MeshStandardMaterial;
   cornerCrystals: THREE.Mesh[];
   cornerMat: THREE.MeshStandardMaterial;
+  diegeticGoldRing?: THREE.Mesh;
+  diegeticGoldMat?: THREE.MeshBasicMaterial;
 }
 
 export interface ExploreShrineActor {
@@ -404,6 +321,9 @@ interface ExploreRealmHostActor {
   completedMarker: THREE.Object3D;
   baseBeaconY: number;
   completed: boolean;
+  animAccum: number;
+  diegeticGoldRing?: THREE.Mesh;
+  diegeticGoldMat?: THREE.MeshBasicMaterial;
 }
 
 interface ExploreRealmBuild {
@@ -437,6 +357,9 @@ interface ExploreNpcActor {
   uncompletedMarker: THREE.Object3D;
   completedMarker: THREE.Object3D;
   baseBeaconY: number;
+  animAccum: number;
+  diegeticGoldRing?: THREE.Mesh;
+  diegeticGoldMat?: THREE.MeshBasicMaterial;
 }
 
 interface ExploreChestActor {
@@ -1205,10 +1128,24 @@ export class ExploreWorld {
   private readonly scratchMat4 = new THREE.Matrix4();
   private readonly scratchVecA = new THREE.Vector3();
   private readonly onAssetReadyUnsub: () => void;
+  private readonly onAssetUpgradedUnsub: () => void;
   private readonly onRealmGlbReadyUnsub: () => void;
   private disposed = false;
   private configuredRoamingCount = 12;
   private buddyCollisionMode: ExploreBuddyCollisionMode = 'combine';
+
+  // 2P Co-Op Helper Character Rig (Drop-in rainbow buddy + bubble tether)
+  private coopP2Group: THREE.Group | null = null;
+  private coopP2Rig: NumberblockRig | null = null;
+  private coopP2NumberId: NumberblockId = 2;
+  private coopP2AuraRing: THREE.Mesh | null = null;
+  private coopP2AuraMat: THREE.MeshBasicMaterial | null = null;
+  private coopP2ShadowMesh: THREE.Mesh | null = null;
+  private coopP2BadgeSprite: THREE.Sprite | null = null;
+  private coopP2BubbleMesh: THREE.Mesh | null = null;
+  private coopP2TetherLine: THREE.Line | null = null;
+  private coopP2TetherPositions: Float32Array | null = null;
+  private readonly coopP2OwnDisposables: Array<{ dispose: () => void }> = [];
 
   constructor(
     roamingCount = 12,
@@ -1251,6 +1188,11 @@ export class ExploreWorld {
     this.setAtmosphereTheme(this.currentAtmosphereTheme);
 
     this.onAssetReadyUnsub = AssetLibrary.onReady(() => {
+      if (!this.disposed) {
+        this.refreshLoadedAssets();
+      }
+    });
+    this.onAssetUpgradedUnsub = AssetLibrary.onAssetUpgraded(() => {
       if (!this.disposed) {
         this.refreshLoadedAssets();
       }
@@ -1658,6 +1600,421 @@ export class ExploreWorld {
     return h;
   }
 
+  /**
+   * Public terrain height accessor for SceneManager camera collision sweep
+   * so the Explore camera never clips underground or through hills/bridges.
+   */
+  public getTerrainHeightAt(x: number, z: number): number {
+    return this.sampleTerrainHeight(x, z);
+  }
+
+  /**
+   * Classifies ground material under `(x, z)` for surface-matched footsteps & tire foley.
+   */
+  public getSurfaceTypeAt(x: number, z: number): SurfaceType {
+    if (this.getRampInfoAt(x, z)) {
+      return 'wood';
+    }
+    const nDeck = this.sampleBridgeArch(
+      x,
+      z,
+      BRIDGE_NORTH.cx,
+      BRIDGE_NORTH.cz,
+      BRIDGE_NORTH.fx,
+      BRIDGE_NORTH.fz,
+      BRIDGE_NORTH.halfLen,
+      BRIDGE_NORTH.halfWid,
+      BRIDGE_NORTH.archH
+    );
+    if (nDeck > -900) return 'wood';
+    const eDeck = this.sampleBridgeArch(
+      x,
+      z,
+      BRIDGE_EAST.cx,
+      BRIDGE_EAST.cz,
+      BRIDGE_EAST.fx,
+      BRIDGE_EAST.fz,
+      BRIDGE_EAST.halfLen,
+      BRIDGE_EAST.halfWid,
+      BRIDGE_EAST.archH
+    );
+    if (eDeck > -900) return 'wood';
+    if (this.fourBridgeActive) {
+      const fDeck = this.sampleBridgeArch(
+        x,
+        z,
+        FOUR_BRIDGE.cx,
+        FOUR_BRIDGE.cz,
+        FOUR_BRIDGE.fx,
+        FOUR_BRIDGE.fz,
+        FOUR_BRIDGE.halfLen,
+        FOUR_BRIDGE.halfWid,
+        FOUR_BRIDGE.archH
+      );
+      if (fDeck > -900) return 'stone';
+    }
+    if (this.sevenBridgeActive) {
+      const rDeck = this.sampleBridgeArch(
+        x,
+        z,
+        RAINBOW_BRIDGE.cx,
+        RAINBOW_BRIDGE.cz,
+        RAINBOW_BRIDGE.fx,
+        RAINBOW_BRIDGE.fz,
+        RAINBOW_BRIDGE.halfLen,
+        RAINBOW_BRIDGE.halfWid,
+        RAINBOW_BRIDGE.archH
+      );
+      if (rDeck > -900) return 'stone';
+    }
+    for (let i = 0; i < EXPLORE_REALMS.length; i++) {
+      const realm = EXPLORE_REALMS[i];
+      if (!this.unlockedRealms.has(realm.id)) continue;
+      if (this.sampleRealmBridgeHeight(x, z, realm) > -900) {
+        return 'stone';
+      }
+    }
+
+    // Sparkle Brook & Waterfall splash zone
+    const brook = distToBrookCenterline(x, z);
+    if (brook.dist <= brook.halfW + 0.65) {
+      return 'water';
+    }
+
+    // Central cobblestone plaza, morph plaza & hub cobblestone loop
+    const rCenter = Math.hypot(x, z);
+    if (rCenter < 18.5 || Math.abs(rCenter - 52) < 3.6 || Math.hypot(x, z - 30) < 7.5) {
+      return 'stone';
+    }
+    if (Math.abs(x) < 3.4 && z >= -68 && z <= 64) {
+      return 'stone';
+    }
+    if (Math.abs(z) < 3.4 && Math.abs(x) <= 68) {
+      return 'stone';
+    }
+    return 'grass';
+  }
+
+  public getWaterfallPosition(out?: THREE.Vector3): THREE.Vector3 {
+    const target = out ?? new THREE.Vector3();
+    return target.set(WATERFALL_CLIFF.x, 3.8, WATERFALL_CLIFF.z);
+  }
+
+  public getFountainPosition(out?: THREE.Vector3): THREE.Vector3 {
+    const target = out ?? new THREE.Vector3();
+    return target.set(EXPLORE_FOUNTAIN_POS.x, 2.2, EXPLORE_FOUNTAIN_POS.z);
+  }
+
+  public getSpeakingNpcRig(npcId?: ExploreNpcId, hostId?: string): NumberblockRig | null {
+    if (npcId) {
+      const npc = this.npcs.find((n) => n.spec.id === npcId);
+      if (npc) return npc.rig;
+    }
+    if (hostId) {
+      const host = this.realmHosts.find((h) => h.spec.id === hostId);
+      if (host) return host.rig;
+    }
+    return null;
+  }
+
+  public getNearestWavingFriendPos(
+    playerPos: THREE.Vector3,
+    out?: THREE.Vector3
+  ): THREE.Vector3 | null {
+    let bestDistSq = 34 * 34;
+    let bx = 0;
+    let by = 0;
+    let bz = 0;
+    let found = false;
+
+    for (let i = 0; i < this.npcs.length; i++) {
+      const n = this.npcs[i];
+      const dx = n.spec.worldX - playerPos.x;
+      const dz = n.spec.worldZ - playerPos.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bx = n.spec.worldX;
+        by = n.pedestalGroup.position.y + 1.4;
+        bz = n.spec.worldZ;
+        found = true;
+      }
+    }
+    for (let i = 0; i < this.realmHosts.length; i++) {
+      const h = this.realmHosts[i];
+      if (!this.unlockedRealms.has(h.spec.realmId)) continue;
+      const dx = h.spec.worldX - playerPos.x;
+      const dz = h.spec.worldZ - playerPos.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bx = h.spec.worldX;
+        by = h.pedestalGroup.position.y + 1.4;
+        bz = h.spec.worldZ;
+        found = true;
+      }
+    }
+    if (!found) return null;
+    return (out ?? new THREE.Vector3()).set(bx, by, bz);
+  }
+
+  // =========================================================================
+  // 2P Co-Op Helper Character Rig (Rainbow Aura + Bubble Tether Return)
+  // =========================================================================
+
+  private createCoopP2BadgeTexture(): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 160;
+    canvas.height = 88;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const grad = ctx.createLinearGradient(10, 10, 150, 78);
+      grad.addColorStop(0, '#FF6F00');
+      grad.addColorStop(0.5, '#FFD54F');
+      grad.addColorStop(1, '#29B6F6');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.roundRect(10, 10, 140, 68, 28);
+      ctx.fill();
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.stroke();
+
+      ctx.fillStyle = '#0F172A';
+      ctx.font = '900 38px "Fredoka", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('★ P2 ★', 80, 45);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  public spawnCoopP2(numberId: NumberblockId, x: number, z: number): void {
+    if (this.disposed) return;
+    if (this.coopP2Group) {
+      this.setCoopP2Number(numberId);
+      const y = this.sampleTerrainHeight(x, z);
+      this.coopP2Group.position.set(x, y, z);
+      this.coopP2Group.visible = true;
+      return;
+    }
+
+    const safeId = clampBlockId(numberId);
+    this.coopP2NumberId = safeId;
+
+    const grp = new THREE.Group();
+    grp.name = 'explore-coop-p2-helper';
+    const y = this.sampleTerrainHeight(x, z);
+    grp.position.set(x, y, z);
+
+    const rig = new NumberblockRig(safeId, 0.50, undefined, 'hero');
+    grp.add(rig.group);
+    this.coopP2Rig = rig;
+
+    // Soft rainbow aura ring around P2 helper feet
+    const auraGeo = new THREE.RingGeometry(0.75, 1.15, 28);
+    const auraMat = new THREE.MeshBasicMaterial({
+      color: '#FFD54F',
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const auraRing = new THREE.Mesh(auraGeo, auraMat);
+    auraRing.rotation.x = -Math.PI / 2;
+    auraRing.position.y = 0.08;
+    auraRing.userData.skipAO = true;
+    grp.add(auraRing);
+    this.coopP2AuraRing = auraRing;
+    this.coopP2AuraMat = auraMat;
+    this.coopP2OwnDisposables.push(auraGeo, auraMat);
+
+    // Contact shadow
+    const shTex = createContactShadowTexture();
+    const shGeo = new THREE.PlaneGeometry(1.9, 1.9);
+    const shMat = new THREE.MeshBasicMaterial({
+      map: shTex,
+      transparent: true,
+      opacity: 0.65,
+      depthWrite: false,
+    });
+    const shMesh = new THREE.Mesh(shGeo, shMat);
+    shMesh.rotation.x = -Math.PI / 2;
+    shMesh.position.y = 0.04;
+    shMesh.userData.skipAO = true;
+    grp.add(shMesh);
+    this.coopP2ShadowMesh = shMesh;
+    this.coopP2OwnDisposables.push(shTex, shGeo, shMat);
+
+    // Cheerful "★ P2 ★" helper badge above head
+    const badgeTex = this.createCoopP2BadgeTexture();
+    const badgeMat = new THREE.SpriteMaterial({
+      map: badgeTex,
+      transparent: true,
+      depthWrite: false,
+    });
+    const badgeSprite = new THREE.Sprite(badgeMat);
+    badgeSprite.scale.set(1.18, 0.64, 1);
+    badgeSprite.position.set(0, rig.totalHeight + 0.95, 0);
+    badgeSprite.userData.skipAO = true;
+    grp.add(badgeSprite);
+    this.coopP2BadgeSprite = badgeSprite;
+    this.coopP2OwnDisposables.push(badgeTex, badgeMat);
+
+    // Iridescent floating return bubble (shown when > 22m from P1 and floating back)
+    const bubbleGeo = new THREE.SphereGeometry(1.35, 20, 16);
+    const bubbleMat = new THREE.MeshPhysicalMaterial({
+      color: '#B3E5FC',
+      emissive: '#4FC3F7',
+      emissiveIntensity: 0.35,
+      roughness: 0.08,
+      metalness: 0.05,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
+    const bubbleMesh = new THREE.Mesh(bubbleGeo, bubbleMat);
+    bubbleMesh.position.y = 1.05;
+    bubbleMesh.visible = false;
+    bubbleMesh.userData.skipAO = true;
+    grp.add(bubbleMesh);
+    this.coopP2BubbleMesh = bubbleMesh;
+    this.coopP2OwnDisposables.push(bubbleGeo, bubbleMat);
+
+    // Golden bubble-tether line connecting P2 to P1 while floating back
+    const tetherPositions = new Float32Array(6);
+    const tetherGeo = new THREE.BufferGeometry();
+    tetherGeo.setAttribute('position', new THREE.BufferAttribute(tetherPositions, 3));
+    const tetherMat = new THREE.LineBasicMaterial({
+      color: '#FFD54F',
+      transparent: true,
+      opacity: 0.82,
+    });
+    const tetherLine = new THREE.Line(tetherGeo, tetherMat);
+    tetherLine.visible = false;
+    tetherLine.frustumCulled = false;
+    tetherLine.userData.skipAO = true;
+    this.root.add(tetherLine);
+    this.coopP2TetherLine = tetherLine;
+    this.coopP2TetherPositions = tetherPositions;
+    this.coopP2OwnDisposables.push(tetherGeo, tetherMat);
+
+    this.root.add(grp);
+    this.coopP2Group = grp;
+  }
+
+  public setCoopP2Number(numberId: NumberblockId): void {
+    const safeId = clampBlockId(numberId);
+    if (!this.coopP2Group || this.coopP2NumberId === safeId) return;
+    this.coopP2NumberId = safeId;
+    if (this.coopP2Rig) {
+      this.coopP2Group.remove(this.coopP2Rig.group);
+      this.coopP2Rig.dispose();
+    }
+    const nextRig = new NumberblockRig(safeId, 0.50, undefined, 'hero');
+    this.coopP2Group.add(nextRig.group);
+    this.coopP2Rig = nextRig;
+    if (this.coopP2BadgeSprite) {
+      this.coopP2BadgeSprite.position.y = nextRig.totalHeight + 0.95;
+    }
+  }
+
+  public updateCoopP2(
+    dt: number,
+    time: number,
+    pos: THREE.Vector3,
+    headingRad: number,
+    animState: 'happy' | 'walk' | 'hop' | 'wave',
+    speedNorm: number,
+    bubbleTetherActive: boolean,
+    p1Pos?: THREE.Vector3
+  ): void {
+    if (this.disposed || !this.coopP2Group || !this.coopP2Rig) return;
+
+    this.coopP2Group.position.copy(pos);
+    this.coopP2Rig.group.rotation.y = headingRad;
+    this.coopP2Rig.update(dt, time, resolveExploreAnimState(animState), 0, speedNorm);
+
+    if (this.coopP2AuraRing && this.coopP2AuraMat) {
+      const hue = (time * 0.35) % 1.0;
+      this.coopP2AuraMat.color.setHSL(hue, 0.95, 0.64);
+      const pulse = 1 + Math.sin(time * 4.5) * 0.08;
+      this.coopP2AuraRing.scale.set(pulse, pulse, 1);
+      this.coopP2AuraRing.rotation.z = time * 1.1;
+    }
+    if (this.coopP2ShadowMesh) {
+      const groundY = this.sampleTerrainHeight(pos.x, pos.z);
+      const airLift = Math.max(0, pos.y - groundY);
+      this.coopP2ShadowMesh.position.y = groundY - pos.y + 0.04;
+      this.coopP2ShadowMesh.scale.setScalar(Math.max(0.45, 1 - airLift * 0.14));
+    }
+    if (this.coopP2BadgeSprite) {
+      this.coopP2BadgeSprite.position.y =
+        this.coopP2Rig.totalHeight + 0.95 + Math.sin(time * 3.6) * 0.09;
+    }
+    if (this.coopP2BubbleMesh) {
+      this.coopP2BubbleMesh.visible = bubbleTetherActive;
+      if (bubbleTetherActive) {
+        const bScale = 1 + Math.sin(time * 6.0) * 0.07;
+        this.coopP2BubbleMesh.scale.setScalar(bScale);
+        this.coopP2BubbleMesh.rotation.y = time * 1.4;
+      }
+    }
+    if (this.coopP2TetherLine && this.coopP2TetherPositions) {
+      const showLine = Boolean(bubbleTetherActive && p1Pos);
+      this.coopP2TetherLine.visible = showLine;
+      if (showLine && p1Pos) {
+        this.coopP2TetherPositions[0] = p1Pos.x;
+        this.coopP2TetherPositions[1] = p1Pos.y + 1.1;
+        this.coopP2TetherPositions[2] = p1Pos.z;
+        this.coopP2TetherPositions[3] = pos.x;
+        this.coopP2TetherPositions[4] = pos.y + 1.1;
+        this.coopP2TetherPositions[5] = pos.z;
+        const posAttr = this.coopP2TetherLine.geometry.attributes
+          .position as THREE.BufferAttribute;
+        posAttr.needsUpdate = true;
+      }
+    }
+  }
+
+  public getCoopP2Rig(): NumberblockRig | null {
+    return this.coopP2Rig;
+  }
+
+  public disposeCoopP2(): void {
+    if (this.coopP2Rig) {
+      this.coopP2Rig.group.removeFromParent();
+      this.coopP2Rig.dispose();
+      this.coopP2Rig = null;
+    }
+    if (this.coopP2TetherLine) {
+      this.coopP2TetherLine.removeFromParent();
+      this.coopP2TetherLine = null;
+    }
+    this.coopP2TetherPositions = null;
+    if (this.coopP2Group) {
+      this.coopP2Group.removeFromParent();
+      this.coopP2Group = null;
+    }
+    this.coopP2AuraRing = null;
+    this.coopP2AuraMat = null;
+    this.coopP2ShadowMesh = null;
+    this.coopP2BadgeSprite = null;
+    this.coopP2BubbleMesh = null;
+    for (const d of this.coopP2OwnDisposables) {
+      try {
+        d.dispose();
+      } catch {
+        // Ignore disposal error
+      }
+    }
+    this.coopP2OwnDisposables.length = 0;
+  }
+
   public checkBouncePadAt(x: number, z: number): ExploreBouncePadSample | null {
     for (let i = 0; i < this.bouncePads.length; i++) {
       const pad = this.bouncePads[i];
@@ -1917,6 +2274,7 @@ export class ExploreWorld {
         velY: 8.8,
         velZ: dirZ * 6.8,
         isAirborne: true,
+        animAccum: 0,
       };
       this.buddies.push(slot);
     }
@@ -4264,6 +4622,26 @@ export class ExploreWorld {
         this.pendingRealmUpgrades.push(mountWeightPadGlb);
       }
 
+      // Bright Pixar gold diegetic ground halo so ages 2-4 immediately spot interactive target pads!
+      const diegeticGoldMat = this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: '#FFD54F',
+          transparent: true,
+          opacity: 0.72,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        })
+      );
+      const diegeticGoldRing = new THREE.Mesh(
+        this.trackGeo(new THREE.RingGeometry(radius * 1.04, radius * 1.24, 36)),
+        diegeticGoldMat
+      );
+      diegeticGoldRing.rotation.x = -Math.PI / 2;
+      diegeticGoldRing.position.y = 0.09;
+      diegeticGoldRing.userData.skipAO = true;
+      group.add(diegeticGoldRing);
+
       this.root.add(group);
       this.weightPads.push({
         spec,
@@ -4277,6 +4655,8 @@ export class ExploreWorld {
         discMat,
         cornerCrystals,
         cornerMat,
+        diegeticGoldRing,
+        diegeticGoldMat,
       });
     }
   }
@@ -5997,7 +6377,7 @@ export class ExploreWorld {
 
   private populateLushBushes(): void {
     if (!this.lushBushGroup || this.lushBushPlacements.length === 0) return;
-    const proto = !isSoftwareGpuDetected() ? realmGlbScenes.get('lush_bush_cluster') ?? null : null;
+    const proto = !isSoftwareGpuDetected() ? getRealmGlbScene('lush_bush_cluster') : null;
     const foliageInfo = extractSubMeshInfo(proto, 'BushFoliage');
     const pebblesInfo = extractSubMeshInfo(proto, 'BushPebbles');
     const berriesInfo = extractSubMeshInfo(proto, 'BushBerries');
@@ -6753,7 +7133,7 @@ export class ExploreWorld {
 
   private populateHorizonMountains(): void {
     if (this.hasSculptedHorizonMountains || !this.horizonMountainsGroup || isSoftwareGpuDetected()) return;
-    if (!realmGlbScenes.has('horizon_mountain')) return;
+    if (!getRealmGlbScene('horizon_mountain')) return;
 
     this.horizonMountainMats.rock = this.trackMat(
       new THREE.MeshStandardMaterial({ color: '#7D8C9B', roughness: 0.9, metalness: 0.02 })
@@ -6799,7 +7179,7 @@ export class ExploreWorld {
 
   private populatePixarClouds(): void {
     if (this.hasSculptedPixarClouds || !this.pixarCloudsGroup || isSoftwareGpuDetected()) return;
-    if (!realmGlbScenes.has('pixar_cloud')) return;
+    if (!getRealmGlbScene('pixar_cloud')) return;
 
     this.pixarCloudMat = this.trackMat(
       new THREE.MeshStandardMaterial({
@@ -7039,6 +7419,27 @@ export class ExploreWorld {
       beaconGroup.add(completedStar);
 
       pedestalGroup.add(beaconGroup);
+
+      // Bright Pixar gold diegetic pulse ring around unbefriended friends (no reading needed!)
+      const diegeticGoldMat = this.trackMat(
+        new THREE.MeshBasicMaterial({
+          color: '#FFD54F',
+          transparent: true,
+          opacity: 0.78,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        })
+      );
+      const diegeticGoldRing = new THREE.Mesh(
+        this.trackGeo(new THREE.RingGeometry(1.78, 2.22, 32)),
+        diegeticGoldMat
+      );
+      diegeticGoldRing.rotation.x = -Math.PI / 2;
+      diegeticGoldRing.position.y = 0.08;
+      diegeticGoldRing.userData.skipAO = true;
+      pedestalGroup.add(diegeticGoldRing);
+
       this.root.add(pedestalGroup);
 
       this.npcs.push({
@@ -7050,6 +7451,9 @@ export class ExploreWorld {
         uncompletedMarker: uncompletedGroup,
         completedMarker: completedStar,
         baseBeaconY,
+        animAccum: 0,
+        diegeticGoldRing,
+        diegeticGoldMat,
       });
 
       this.colliders.push({
@@ -8612,7 +9016,7 @@ export class ExploreWorld {
 
   private populateSatelliteLanterns(): void {
     if (!this.satLanternGroup || this.satLanternPlacements.length === 0) return;
-    const proto = !isSoftwareGpuDetected() ? realmGlbScenes.get('realm_lantern_post') ?? null : null;
+    const proto = !isSoftwareGpuDetected() ? getRealmGlbScene('realm_lantern_post') : null;
     const plinthInfo = extractSubMeshInfo(proto, 'StonePlinth');
     const postInfo = extractSubMeshInfo(proto, 'IronScrollPost');
     const globeInfo = extractSubMeshInfo(proto, 'LanternGlobe');
@@ -8698,7 +9102,7 @@ export class ExploreWorld {
 
   private populateSatelliteFlowers(): void {
     if (!this.satFlowerGroup || this.satFlowerPlacements.length === 0) return;
-    const proto = !isSoftwareGpuDetected() ? realmGlbScenes.get('realm_flower_cluster') ?? null : null;
+    const proto = !isSoftwareGpuDetected() ? getRealmGlbScene('realm_flower_cluster') : null;
     const leafInfo = extractSubMeshInfo(proto, 'ClusterLeavesAndStems');
     const petalInfo = extractSubMeshInfo(proto, 'ClusterPetals');
     const centerInfo = extractSubMeshInfo(proto, 'ClusterCenters');
@@ -9188,6 +9592,27 @@ export class ExploreWorld {
         beaconGroup.add(compStar);
 
         pedGroup.add(beaconGroup);
+
+        // Bright Pixar gold diegetic pulse ring around realm host friends
+        const hostGoldMat = this.trackMat(
+          new THREE.MeshBasicMaterial({
+            color: '#FFD54F',
+            transparent: true,
+            opacity: 0.76,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+          })
+        );
+        const hostGoldRing = new THREE.Mesh(
+          this.trackGeo(new THREE.RingGeometry(1.78, 2.24, 32)),
+          hostGoldMat
+        );
+        hostGoldRing.rotation.x = -Math.PI / 2;
+        hostGoldRing.position.y = 0.08;
+        hostGoldRing.userData.skipAO = true;
+        pedGroup.add(hostGoldRing);
+
         realmRoot.add(pedGroup);
         this.colliders.push({
           x: hostSpec.worldX,
@@ -9206,6 +9631,9 @@ export class ExploreWorld {
           completedMarker: compStar,
           baseBeaconY,
           completed: false,
+          animAccum: 0,
+          diegeticGoldRing: hostGoldRing,
+          diegeticGoldMat: hostGoldMat,
         };
         this.realmHosts.push(hostActor);
       }
@@ -9531,6 +9959,7 @@ export class ExploreWorld {
         velZ: 0,
         isAirborne: false,
         realmId: sp.realmId,
+        animAccum: 0,
       });
     }
   }
@@ -9925,6 +10354,15 @@ export class ExploreWorld {
       }
       const pulse = wp.activated ? 1.02 + Math.sin(time * 4.5 + i) * 0.025 : 1 + Math.sin(time * 2.4 + i) * 0.015;
       wp.outerRing.scale.set(pulse, pulse, 1);
+      if (wp.diegeticGoldRing && wp.diegeticGoldMat) {
+        wp.diegeticGoldRing.visible = !wp.activated;
+        if (!wp.activated) {
+          const wave = (Math.sin(time * 3.4 + i * 0.9) + 1) * 0.5;
+          const ringScale = 0.96 + wave * 0.16;
+          wp.diegeticGoldRing.scale.set(ringScale, ringScale, 1);
+          wp.diegeticGoldMat.opacity = 0.42 + wave * 0.42;
+        }
+      }
       for (let k = 0; k < wp.cornerCrystals.length; k++) {
         wp.cornerCrystals[k].rotation.y = time * 1.6 + k;
       }
@@ -10064,13 +10502,49 @@ export class ExploreWorld {
       }
     }
 
-    // 10. 8 Animated Numberblock NPCs & Quest Beacons
+    // 10. 8 Animated Numberblock NPCs & Quest Beacons (Distance-throttled: full <=40m, 15Hz 40-90m, skip >90m)
+    const ACTOR_FULL_DIST_SQ = 40 * 40;
+    const ACTOR_MAX_DIST_SQ = 90 * 90;
+    const ACTOR_THROTTLE_STEP = 1 / 15;
     const yawLerp = 1 - Math.exp(-6.5 * clampedDt);
     for (let i = 0; i < this.npcs.length; i++) {
       const npc = this.npcs[i];
       const dx = playerPos.x - npc.spec.worldX;
       const dz = playerPos.z - npc.spec.worldZ;
       const distSq = dx * dx + dz * dz;
+
+      const befriended = befriendedNpcs.has(npc.spec.id);
+      npc.uncompletedMarker.visible = !befriended;
+      npc.completedMarker.visible = befriended;
+
+      if (npc.diegeticGoldRing && npc.diegeticGoldMat) {
+        npc.diegeticGoldRing.visible = !befriended && distSq <= ACTOR_MAX_DIST_SQ;
+        if (npc.diegeticGoldRing.visible) {
+          const wave = (Math.sin(time * 3.6 + i * 0.8) + 1) * 0.5;
+          const s = 0.96 + wave * 0.14;
+          npc.diegeticGoldRing.scale.set(s, s, 1);
+          npc.diegeticGoldMat.opacity = 0.38 + wave * 0.44;
+        }
+      }
+
+      if (distSq > ACTOR_MAX_DIST_SQ) {
+        continue;
+      }
+
+      npc.beaconGroup.position.y = npc.baseBeaconY + Math.sin(time * 3.1 + i * 0.9) * 0.18;
+      npc.beaconGroup.rotation.y = time * 1.4 + i * 0.6;
+
+      let animDt = clampedDt;
+      if (distSq > ACTOR_FULL_DIST_SQ) {
+        npc.animAccum += clampedDt;
+        if (npc.animAccum < ACTOR_THROTTLE_STEP) {
+          continue;
+        }
+        animDt = npc.animAccum;
+        npc.animAccum = 0;
+      } else {
+        npc.animAccum = 0;
+      }
 
       const isNearWave = distSq <= 144;
       const isNearLook = distSq <= 196;
@@ -10079,17 +10553,11 @@ export class ExploreWorld {
       let diff = targetYaw - npc.currentYaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
-      npc.currentYaw += diff * yawLerp;
+      npc.currentYaw += diff * (1 - Math.exp(-6.5 * animDt));
       npc.rig.group.rotation.y = npc.currentYaw;
 
       const anim = resolveExploreAnimState(isNearWave ? 'wave' : 'happy');
-      npc.rig.update(clampedDt, time, anim, 0);
-
-      const befriended = befriendedNpcs.has(npc.spec.id);
-      npc.uncompletedMarker.visible = !befriended;
-      npc.completedMarker.visible = befriended;
-      npc.beaconGroup.position.y = npc.baseBeaconY + Math.sin(time * 3.1 + i * 0.9) * 0.18;
-      npc.beaconGroup.rotation.y = time * 1.4 + i * 0.6;
+      npc.rig.update(animDt, time, anim, 0);
     }
 
     // 11. 14 Mystery Math Chests (6 Hub + 8 Satellite Realms)
@@ -10186,24 +10654,12 @@ export class ExploreWorld {
       sh.beaconGroup.rotation.y = time * 1.45 + i * 0.6;
     }
 
-    // 12c. 8 Satellite Realm Host Guides
+    // 12c. 8 Satellite Realm Host Guides (Distance-throttled: full <=40m, 15Hz 40-90m, skip >90m)
     for (let i = 0; i < this.realmHosts.length; i++) {
       const host = this.realmHosts[i];
       const dx = playerPos.x - host.spec.worldX;
       const dz = playerPos.z - host.spec.worldZ;
       const distSq = dx * dx + dz * dz;
-      const isNearWave = distSq <= 144;
-      const isNearLook = distSq <= 196;
-
-      const targetYaw = isNearLook ? Math.atan2(dx, dz) : host.spec.facingRad;
-      let diff = targetYaw - host.currentYaw;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-      host.currentYaw += diff * yawLerp;
-      host.rig.group.rotation.y = host.currentYaw;
-
-      const anim = resolveExploreAnimState(isNearWave ? 'wave' : 'happy');
-      host.rig.update(clampedDt, time, anim, 0);
 
       const done = completedRealmHosts
         ? completedRealmHosts.has(host.spec.id) || completedRealmHosts.has(host.spec.realmId)
@@ -10211,11 +10667,51 @@ export class ExploreWorld {
       host.completed = done;
       host.uncompletedMarker.visible = !done;
       host.completedMarker.visible = done;
+
+      if (host.diegeticGoldRing && host.diegeticGoldMat) {
+        host.diegeticGoldRing.visible = !done && distSq <= ACTOR_MAX_DIST_SQ;
+        if (host.diegeticGoldRing.visible) {
+          const wave = (Math.sin(time * 3.6 + i * 0.85) + 1) * 0.5;
+          const s = 0.96 + wave * 0.14;
+          host.diegeticGoldRing.scale.set(s, s, 1);
+          host.diegeticGoldMat.opacity = 0.38 + wave * 0.44;
+        }
+      }
+
+      if (distSq > ACTOR_MAX_DIST_SQ) {
+        continue;
+      }
+
       host.beaconGroup.position.y = host.baseBeaconY + Math.sin(time * 3.1 + i * 0.9) * 0.18;
       host.beaconGroup.rotation.y = time * 1.4 + i * 0.6;
+
+      let animDt = clampedDt;
+      if (distSq > ACTOR_FULL_DIST_SQ) {
+        host.animAccum += clampedDt;
+        if (host.animAccum < ACTOR_THROTTLE_STEP) {
+          continue;
+        }
+        animDt = host.animAccum;
+        host.animAccum = 0;
+      } else {
+        host.animAccum = 0;
+      }
+
+      const isNearWave = distSq <= 144;
+      const isNearLook = distSq <= 196;
+
+      const targetYaw = isNearLook ? Math.atan2(dx, dz) : host.spec.facingRad;
+      let diff = targetYaw - host.currentYaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      host.currentYaw += diff * (1 - Math.exp(-6.5 * animDt));
+      host.rig.group.rotation.y = host.currentYaw;
+
+      const anim = resolveExploreAnimState(isNearWave ? 'wave' : 'happy');
+      host.rig.update(animDt, time, anim, 0);
     }
 
-    // 13. Wandering & Split-Spawned +1..+6 Combine Buddies (Hub + Unlocked Realms)
+    // 13. Wandering & Split-Spawned +1..+6 Combine Buddies (Hub + Unlocked Realms, distance-throttled)
     for (let i = 0; i < this.buddies.length; i++) {
       const b = this.buddies[i];
 
@@ -10299,6 +10795,25 @@ export class ExploreWorld {
       const dx = playerPos.x - b.x;
       const dz = playerPos.z - b.z;
       const distSq = dx * dx + dz * dz;
+
+      // Skip skeletal & transform work completely beyond 90m
+      if (distSq > ACTOR_MAX_DIST_SQ) {
+        continue;
+      }
+
+      // Throttle 40-90m roaming buddies cleanly to 15Hz
+      let stepDt = clampedDt;
+      if (distSq > ACTOR_FULL_DIST_SQ) {
+        b.animAccum += clampedDt;
+        if (b.animAccum < ACTOR_THROTTLE_STEP) {
+          continue;
+        }
+        stepDt = b.animAccum;
+        b.animAccum = 0;
+      } else {
+        b.animAccum = 0;
+      }
+
       const nearPlayer = distSq <= 49.0;
 
       if (nearPlayer) {
@@ -10316,10 +10831,10 @@ export class ExploreWorld {
         while (diff < -Math.PI) diff += Math.PI * 2;
         b.currentYaw += diff * yawLerp;
         b.rig.group.rotation.y = b.currentYaw;
-        b.rig.update(clampedDt, time, resolveExploreAnimState('wave'), 0);
+        b.rig.update(stepDt, time, resolveExploreAnimState('wave'), 0);
       } else {
         b.isWaving = false;
-        b.angle += b.angularSpeed * clampedDt;
+        b.angle += b.angularSpeed * stepDt;
         const nx = b.centerX + Math.cos(b.angle) * b.radius;
         const nz = b.centerZ + Math.sin(b.angle) * b.radius;
         const ny = this.sampleTerrainHeight(nx, nz);
@@ -10329,7 +10844,7 @@ export class ExploreWorld {
         let diff = walkYaw - b.currentYaw;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        b.currentYaw += diff * yawLerp;
+        b.currentYaw += diff * (1 - Math.exp(-6.5 * stepDt));
 
         b.x = nx;
         b.y = ny;
@@ -10337,7 +10852,7 @@ export class ExploreWorld {
         b.rig.group.position.set(nx, ny, nz);
         b.rig.group.rotation.y = b.currentYaw;
         b.shadowMesh.position.set(nx, ny + 0.05, nz);
-        b.rig.update(clampedDt, time, resolveExploreAnimState('walk'), 0, 0.85);
+        b.rig.update(stepDt, time, resolveExploreAnimState('walk'), 0, 0.85);
       }
 
       b.badgeSprite.position.set(
@@ -10385,7 +10900,9 @@ export class ExploreWorld {
     if (this.disposed) return;
     this.disposed = true;
     this.onAssetReadyUnsub();
+    this.onAssetUpgradedUnsub();
     this.onRealmGlbReadyUnsub();
+    this.disposeCoopP2();
 
     this.root.removeFromParent();
 

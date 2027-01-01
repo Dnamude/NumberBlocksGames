@@ -1,0 +1,238 @@
+{
+  "schemaVersion": "1.0.0",
+  "description": "Cross-edition spaced-repetition mastery progression contract & test vectors. Replaces the overly generous 85% first-answer curve with evidence-based 40% start, 3-session mastery requirement, 1/3/7-day spaced review intervals, gentle overdue decay, and unpracticed skill surfacing.",
+  "policy": {
+    "firstCorrectPct": 40,
+    "firstIncorrectPct": 15,
+    "singleSessionCapPct": 65,
+    "sessionsRequiredForMastery": 3,
+    "masteryThresholdPct": 85,
+    "minSessionGapHours": 4,
+    "reviewIntervalsDays": [1, 3, 7],
+    "overdueDecayPerDayPct": 3,
+    "decayFloorPct": 25,
+    "includeUnpracticedInWeakest": true
+  },
+  "vectors": [
+    {
+      "id": "first_correct_is_40_pct",
+      "description": "First correct attempt starts mastery at 40% (never 85%) and schedules a 1-day review.",
+      "initialState": {
+        "attempts": 0,
+        "correct": 0,
+        "streak": 0,
+        "distinctSessions": 0,
+        "masteryPct": 0,
+        "reviewStage": 0,
+        "lastPracticedDay": null
+      },
+      "events": [
+        { "day": 0, "correct": true }
+      ],
+      "expected": {
+        "attempts": 1,
+        "correct": 1,
+        "streak": 1,
+        "distinctSessions": 1,
+        "masteryPct": 40,
+        "isMastered": false,
+        "nextReviewIntervalDays": 1,
+        "nextReviewDueDay": 1
+      }
+    },
+    {
+      "id": "first_incorrect_is_15_pct",
+      "description": "First wrong attempt records 15% floor with streak 0 and 1-day review.",
+      "initialState": {
+        "attempts": 0,
+        "correct": 0,
+        "streak": 0,
+        "distinctSessions": 0,
+        "masteryPct": 0,
+        "reviewStage": 0,
+        "lastPracticedDay": null
+      },
+      "events": [
+        { "day": 0, "correct": false }
+      ],
+      "expected": {
+        "attempts": 1,
+        "correct": 0,
+        "streak": 0,
+        "distinctSessions": 1,
+        "masteryPct": 15,
+        "isMastered": false,
+        "nextReviewIntervalDays": 1,
+        "nextReviewDueDay": 1
+      }
+    },
+    {
+      "id": "same_session_cramming_capped_below_mastery",
+      "description": "Five correct answers in a single session cannot claim full mastery (capped at 65%, distinctSessions=1 < 3).",
+      "initialState": {
+        "attempts": 0,
+        "correct": 0,
+        "streak": 0,
+        "distinctSessions": 0,
+        "masteryPct": 0,
+        "reviewStage": 0,
+        "lastPracticedDay": null
+      },
+      "events": [
+        { "day": 0, "correct": true },
+        { "day": 0, "correct": true },
+        { "day": 0, "correct": true },
+        { "day": 0, "correct": true },
+        { "day": 0, "correct": true }
+      ],
+      "expected": {
+        "attempts": 5,
+        "correct": 5,
+        "streak": 5,
+        "distinctSessions": 1,
+        "maxMasteryPct": 65,
+        "isMastered": false,
+        "nextReviewIntervalDays": 1,
+        "nextReviewDueDay": 1
+      }
+    },
+    {
+      "id": "two_sessions_advances_to_3_day_interval",
+      "description": "Succeeding on Day 0 and Day 1 (1-day review) advances review interval to 3 days but still requires a 3rd session for full mastery.",
+      "initialState": {
+        "attempts": 0,
+        "correct": 0,
+        "streak": 0,
+        "distinctSessions": 0,
+        "masteryPct": 0,
+        "reviewStage": 0,
+        "lastPracticedDay": null
+      },
+      "events": [
+        { "day": 0, "correct": true },
+        { "day": 1, "correct": true }
+      ],
+      "expected": {
+        "attempts": 2,
+        "correct": 2,
+        "streak": 2,
+        "distinctSessions": 2,
+        "minMasteryPct": 65,
+        "maxMasteryPct": 80,
+        "isMastered": false,
+        "nextReviewIntervalDays": 3,
+        "nextReviewDueDay": 4
+      }
+    },
+    {
+      "id": "three_spaced_sessions_achieves_mastery",
+      "description": "Succeeding across 3 distinct spaced sessions (Day 0, Day 1, Day 4) achieves mastery (>= 85%) and advances review interval to 7 days.",
+      "initialState": {
+        "attempts": 0,
+        "correct": 0,
+        "streak": 0,
+        "distinctSessions": 0,
+        "masteryPct": 0,
+        "reviewStage": 0,
+        "lastPracticedDay": null
+      },
+      "events": [
+        { "day": 0, "correct": true },
+        { "day": 1, "correct": true },
+        { "day": 4, "correct": true }
+      ],
+      "expected": {
+        "attempts": 3,
+        "correct": 3,
+        "streak": 3,
+        "distinctSessions": 3,
+        "minMasteryPct": 85,
+        "isMastered": true,
+        "nextReviewIntervalDays": 7,
+        "nextReviewDueDay": 11
+      }
+    },
+    {
+      "id": "overdue_review_decays_gracefully",
+      "description": "A mastered skill (90% on Day 4, due Day 11) evaluated on Day 16 (5 days overdue) decays by 15% to 75% and flags needsReview=true.",
+      "initialState": {
+        "attempts": 3,
+        "correct": 3,
+        "streak": 3,
+        "distinctSessions": 3,
+        "masteryPct": 90,
+        "reviewStage": 2,
+        "lastPracticedDay": 4
+      },
+      "evaluateAtDay": 16,
+      "expected": {
+        "overdueDays": 5,
+        "effectiveMasteryPct": 75,
+        "needsReview": true,
+        "isMastered": false
+      }
+    },
+    {
+      "id": "long_absence_respects_decay_floor",
+      "description": "A skill unpracticed for 60 days decays no lower than decayFloorPct (25%) so children never feel reset to zero.",
+      "initialState": {
+        "attempts": 3,
+        "correct": 3,
+        "streak": 3,
+        "distinctSessions": 3,
+        "masteryPct": 90,
+        "reviewStage": 2,
+        "lastPracticedDay": 0
+      },
+      "evaluateAtDay": 60,
+      "expected": {
+        "overdueDays": 53,
+        "effectiveMasteryPct": 25,
+        "needsReview": true,
+        "isMastered": false
+      }
+    },
+    {
+      "id": "miss_after_mastery_resets_streak_and_shortens_review",
+      "description": "An incorrect answer after mastery resets streak to 0 and pulls review interval back to 1 day.",
+      "initialState": {
+        "attempts": 3,
+        "correct": 3,
+        "streak": 3,
+        "distinctSessions": 3,
+        "masteryPct": 90,
+        "reviewStage": 2,
+        "lastPracticedDay": 4
+      },
+      "events": [
+        { "day": 11, "correct": false }
+      ],
+      "expected": {
+        "attempts": 4,
+        "correct": 3,
+        "streak": 0,
+        "distinctSessions": 4,
+        "maxMasteryPct": 75,
+        "isMastered": false,
+        "nextReviewIntervalDays": 1,
+        "nextReviewDueDay": 12
+      }
+    },
+    {
+      "id": "unpracticed_skill_surfaces_as_weakest",
+      "description": "Audit fix: unpracticed skills (attempts=0) in the active age band are surfaced by weakest-skill selection instead of ignored.",
+      "skillSnapshot": {
+        "educationLevel": "builder-4-6",
+        "skills": {
+          "bonds-to-10": { "attempts": 3, "masteryPct": 90, "needsReview": false },
+          "add-sub": { "attempts": 0, "masteryPct": 0, "needsReview": true },
+          "patterns": { "attempts": 2, "masteryPct": 70, "needsReview": false },
+          "subitizing": { "attempts": 3, "masteryPct": 88, "needsReview": false }
+        }
+      },
+      "expected": {
+        "weakestSkill": "add-sub"
+      }
+    }
+  ]
+}

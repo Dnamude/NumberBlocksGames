@@ -1,12 +1,15 @@
 {
   "name": "numberblock-rally",
   "private": true,
-  "version": "1.0.0",
+  "version": "3.8.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 5173",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 0.0.0.0 --port 4173",
+    "test": "node shared/validate.mjs && node shared/run-tests.mjs",
+    "validate:shared": "node shared/validate.mjs",
+    "check:voices": "node scripts/generate-voices.mjs --check-manifest",
     "generate:voices": "node scripts/generate-voices.mjs",
     "dev:desktop": "VITE_EDITION=desktop vite --config vite.desktop.config.ts --open /desktop.html --host 0.0.0.0 --port 5174",
     "build:desktop": "tsc --noEmit && vite build --config vite.desktop.config.ts"

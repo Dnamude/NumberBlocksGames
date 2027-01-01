@@ -1,4 +1,6 @@
 import {
+  AgeBand,
+  ChildProfile,
   EducationLevel,
   ExploreNpcId,
   ExploreSaveData,
@@ -8,7 +10,21 @@ import {
   SkillMasteryEntry,
 } from '../types/game';
 
+export const PROGRESS_SCHEMA_VERSION = 2;
+export const MAX_CHILD_PROFILES = 4;
+
 const PROGRESS_STORAGE_KEY = 'numberblock-rally-progress-v1';
+const PROGRESS_BACKUP_KEY = 'nbr_progress_backup';
+const PROFILES_STORAGE_KEY = 'nbr_profiles_v2';
+const DEFAULT_PROFILE_ID = 'default';
+const MS_PER_DAY = 86_400_000;
+const REVIEW_INTERVAL_DAYS = [1, 3, 7] as const;
+const SINGLE_SESSION_CAP_PCT = 65;
+const TWO_SESSION_CAP_PCT = 80;
+const MASTERY_THRESHOLD_PCT = 85;
+const SESSIONS_REQUIRED_FOR_MASTERY = 3;
+const OVERDUE_DECAY_PER_DAY_PCT = 3;
+const OVERDUE_DECAY_FLOOR_PCT = 25;
 
 export const MATH_SKILL_ORDER: MathSkillKey[] = [
   'counting',
@@ -73,6 +89,28 @@ const LEVEL_SKILL_PRIORITY: Record<EducationLevel, MathSkillKey[]> = {
   'master-6-8': ['multiplication-arrays', 'division-fair-share', 'place-value', 'bonds-to-10'],
 };
 
+function getLocalStorageSafe(): Storage | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage;
+    }
+    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
+      const candidate = (globalThis as unknown as { localStorage?: Storage }).localStorage;
+      if (candidate && typeof candidate.getItem === 'function') {
+        return candidate;
+      }
+    }
+  } catch {
+    // Restricted storage context
+  }
+  return null;
+}
+
+function toSessionDayKey(timestampMs: number): string {
+  const safeTs = Number.isFinite(timestampMs) && timestampMs > 0 ? timestampMs : Date.now();
+  return new Date(safeTs).toISOString().slice(0, 10);
+}
+
 function createEmptySkillEntry(): SkillMasteryEntry {
   return {
     attempts: 0,
@@ -80,6 +118,10 @@ function createEmptySkillEntry(): SkillMasteryEntry {
     streak: 0,
     lastPracticedAt: 0,
     masteryPct: 0,
+    sessionsPassed: 0,
+    distinctSessionDays: [],
+    nextReviewAt: 0,
+    reviewIntervalDays: 0,
   };
 }
 
@@ -93,6 +135,16 @@ function createDefaultSkills(): Record<MathSkillKey, SkillMasteryEntry> {
     'multiplication-arrays': createEmptySkillEntry(),
     'division-fair-share': createEmptySkillEntry(),
     'place-value': createEmptySkillEntry(),
+  };
+}
+
+function createDefaultProfile(): ChildProfile {
+  return {
+    id: DEFAULT_PROFILE_ID,
+    name: 'Player 1',
+    avatarNumber: 4,
+    ageBand: 'kid',
+    createdAt: Date.now(),
   };
 }
 
@@ -128,75 +180,424 @@ function cloneAskedQuestionIds(
   return out;
 }
 
+function cloneSkillEntry(entry: SkillMasteryEntry): SkillMasteryEntry {
+  return {
+    ...entry,
+    distinctSessionDays: [...(entry.distinctSessionDays ?? [])],
+  };
+}
+
+function clampAvatarNumber(n: unknown): NumberblockId {
+  const rounded = Math.round(Number(n) || 4);
+  return Math.max(1, Math.min(20, rounded)) as NumberblockId;
+}
+
+function sanitizeAgeBand(raw: unknown): AgeBand {
+  return raw === 'toddler' ? 'toddler' : 'kid';
+}
+
 interface StoredProgressPayload {
+  schemaVersion: number;
   skills: Record<MathSkillKey, SkillMasteryEntry>;
   totalSolved: number;
   totalAttempts: number;
   islandSave: ExploreSaveData | null;
 }
 
+interface StoredProfilesIndex {
+  schemaVersion: number;
+  activeProfileId: string;
+  profiles: ChildProfile[];
+}
+
+function getProfileStorageKeys(profileId: string): { primary: string; backup: string } {
+  if (profileId === DEFAULT_PROFILE_ID) {
+    return {
+      primary: PROGRESS_STORAGE_KEY,
+      backup: PROGRESS_BACKUP_KEY,
+    };
+  }
+  return {
+    primary: `nbr_progress_v2_${profileId}`,
+    backup: `${PROGRESS_BACKUP_KEY}_${profileId}`,
+  };
+}
+
+function parseProgressPayload(raw: string): StoredProgressPayload | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return null;
+  }
+
+  const obj = parsed as Partial<StoredProgressPayload>;
+  // Require at least one recognized structural field so corrupt/unrelated JSON is rejected
+  const hasKnownShape =
+    (obj.skills !== undefined && typeof obj.skills === 'object' && obj.skills !== null && !Array.isArray(obj.skills)) ||
+    typeof obj.schemaVersion === 'number' ||
+    typeof obj.totalAttempts === 'number' ||
+    typeof obj.totalSolved === 'number' ||
+    (obj.islandSave !== undefined && (obj.islandSave === null || typeof obj.islandSave === 'object'));
+
+  if (!hasKnownShape) {
+    return null;
+  }
+
+  const defaults = createDefaultSkills();
+  if (obj.skills && typeof obj.skills === 'object' && !Array.isArray(obj.skills)) {
+    for (const key of MATH_SKILL_ORDER) {
+      const src = obj.skills[key];
+      if (src && typeof src === 'object') {
+        const attempts = Math.max(0, Math.round(Number(src.attempts) || 0));
+        const correct = Math.max(0, Math.min(attempts, Math.round(Number(src.correct) || 0)));
+        const streak = Math.max(0, Math.round(Number(src.streak) || 0));
+        const lastPracticedAt = Math.max(0, Number(src.lastPracticedAt) || 0);
+        const rawDays = sanitizeStringArray(src.distinctSessionDays)
+          .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+        const uniqueDays = Array.from(new Set(rawDays)).sort();
+        if (uniqueDays.length === 0 && correct > 0 && lastPracticedAt > 0) {
+          uniqueDays.push(toSessionDayKey(lastPracticedAt));
+        }
+        const sessionsPassed = Math.max(
+          uniqueDays.length,
+          Math.max(0, Math.round(Number(src.sessionsPassed) || 0))
+        );
+        const reviewIntervalDays =
+          typeof src.reviewIntervalDays === 'number' && Number.isFinite(src.reviewIntervalDays)
+            ? Math.max(0, Math.round(src.reviewIntervalDays))
+            : sessionsPassed >= 3
+              ? REVIEW_INTERVAL_DAYS[2]
+              : sessionsPassed === 2
+                ? REVIEW_INTERVAL_DAYS[1]
+                : sessionsPassed === 1
+                  ? REVIEW_INTERVAL_DAYS[0]
+                  : 0;
+        const nextReviewAt =
+          typeof src.nextReviewAt === 'number' && Number.isFinite(src.nextReviewAt)
+            ? Math.max(0, src.nextReviewAt)
+            : lastPracticedAt > 0 && reviewIntervalDays > 0
+              ? lastPracticedAt + reviewIntervalDays * MS_PER_DAY
+              : 0;
+        const masteryPct =
+          typeof src.masteryPct === 'number' && Number.isFinite(src.masteryPct)
+            ? Math.max(0, Math.min(100, Math.round(src.masteryPct)))
+            : attempts > 0
+              ? Math.round((correct / attempts) * 100)
+              : 0;
+
+        defaults[key] = {
+          attempts,
+          correct,
+          streak,
+          lastPracticedAt,
+          masteryPct,
+          sessionsPassed,
+          distinctSessionDays: uniqueDays,
+          nextReviewAt,
+          reviewIntervalDays,
+        };
+      }
+    }
+  }
+
+  let islandSave: ExploreSaveData | null = null;
+  if (obj.islandSave && typeof obj.islandSave === 'object' && !Array.isArray(obj.islandSave)) {
+    const s = obj.islandSave;
+    islandSave = {
+      xp: Math.max(0, Math.round(Number(s.xp) || 0)),
+      explorerLevel: Math.max(1, Math.round(Number(s.explorerLevel) || 1)),
+      stars: Math.max(0, Math.round(Number(s.stars) || 0)),
+      befriendedNpcs: sanitizeStringArray(s.befriendedNpcs) as ExploreNpcId[],
+      completedQuestIds: sanitizeStringArray(s.completedQuestIds),
+      openedChestIds: sanitizeStringArray(s.openedChestIds),
+      activatedPadIds: sanitizeStringArray(s.activatedPadIds),
+      transformedDistrictIds: sanitizeStringArray(s.transformedDistrictIds),
+      collectedBlobIds: sanitizeStringArray(s.collectedBlobIds),
+      lastNumberId: clampAvatarNumber(s.lastNumberId),
+      unlockedRealmIds: sanitizeStringArray(
+        s.unlockedRealmIds
+      ) as ExploreSaveData['unlockedRealmIds'],
+      completedShrineIds: sanitizeStringArray(s.completedShrineIds),
+      askedQuestionIds: sanitizeAskedQuestionIds(s.askedQuestionIds),
+      activatedRealmPads: sanitizeStringArray(s.activatedRealmPads),
+      openedRealmChests: sanitizeStringArray(s.openedRealmChests),
+    };
+  }
+
+  const totalSolved = Math.max(0, Math.round(Number(obj.totalSolved) || 0));
+  const totalAttempts = Math.max(totalSolved, Math.round(Number(obj.totalAttempts) || 0));
+
+  return {
+    schemaVersion: PROGRESS_SCHEMA_VERSION,
+    skills: defaults,
+    totalSolved,
+    totalAttempts,
+    islandSave,
+  };
+}
+
 export class MathProgressStore {
+  private profiles: ChildProfile[] = [createDefaultProfile()];
+  private activeProfileId: string = DEFAULT_PROFILE_ID;
+
   private skills: Record<MathSkillKey, SkillMasteryEntry> = createDefaultSkills();
   private totalSolved = 0;
   private totalAttempts = 0;
   private islandSave: ExploreSaveData | null = null;
+  private recoveredFromBackup = false;
+  private readonly listeners = new Set<() => void>();
 
   constructor() {
-    this.load();
+    this.loadProfilesIndex();
+    this.loadActiveProfileData();
   }
 
-  private load(): void {
+  public didRecoverFromBackup(): boolean {
+    return this.recoveredFromBackup;
+  }
+
+  public subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notifyListeners(): void {
+    for (const cb of Array.from(this.listeners)) {
+      try {
+        cb();
+      } catch {
+        // Isolate subscriber errors
+      }
+    }
+  }
+
+  // =========================================================================
+  // Multi-Child Profiles (up to 4 isolated namespaces)
+  // =========================================================================
+
+  public getProfiles(): ChildProfile[] {
+    return this.profiles.map((p) => ({ ...p }));
+  }
+
+  public getActiveProfileId(): string {
+    return this.activeProfileId;
+  }
+
+  public getActiveProfile(): ChildProfile {
+    const found = this.profiles.find((p) => p.id === this.activeProfileId) ?? this.profiles[0];
+    return { ...found };
+  }
+
+  public createProfile(
+    name: string,
+    avatarNumber: NumberblockId = 1,
+    ageBand: AgeBand = 'kid'
+  ): ChildProfile | null {
+    if (this.profiles.length >= MAX_CHILD_PROFILES) {
+      return null;
+    }
+    const cleanName = name.trim().slice(0, 24) || `Player ${this.profiles.length + 1}`;
+    const id = `child_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const profile: ChildProfile = {
+      id,
+      name: cleanName,
+      avatarNumber: clampAvatarNumber(avatarNumber),
+      ageBand: sanitizeAgeBand(ageBand),
+      createdAt: Date.now(),
+    };
+    this.profiles.push(profile);
+    this.saveProfilesIndex();
+    this.notifyListeners();
+    return { ...profile };
+  }
+
+  public updateProfile(
+    id: string,
+    patch: Partial<Pick<ChildProfile, 'name' | 'avatarNumber' | 'ageBand'>>
+  ): ChildProfile | null {
+    const target = this.profiles.find((p) => p.id === id);
+    if (!target) return null;
+    if (typeof patch.name === 'string') {
+      const trimmed = patch.name.trim().slice(0, 24);
+      if (trimmed) target.name = trimmed;
+    }
+    if (patch.avatarNumber !== undefined) {
+      target.avatarNumber = clampAvatarNumber(patch.avatarNumber);
+    }
+    if (patch.ageBand !== undefined) {
+      target.ageBand = sanitizeAgeBand(patch.ageBand);
+    }
+    this.saveProfilesIndex();
+    this.notifyListeners();
+    return { ...target };
+  }
+
+  public switchProfile(id: string): boolean {
+    const exists = this.profiles.some((p) => p.id === id);
+    if (!exists) return false;
+    if (this.activeProfileId === id) return true;
+    this.activeProfileId = id;
+    this.saveProfilesIndex();
+    this.loadActiveProfileData();
+    this.notifyListeners();
+    return true;
+  }
+
+  public deleteProfile(id: string): boolean {
+    if (this.profiles.length <= 1) {
+      return false;
+    }
+    const idx = this.profiles.findIndex((p) => p.id === id);
+    if (idx < 0) return false;
+
+    this.profiles.splice(idx, 1);
+
+    const storage = getLocalStorageSafe();
+    if (storage) {
+      try {
+        const keys = getProfileStorageKeys(id);
+        storage.removeItem(keys.primary);
+        storage.removeItem(keys.backup);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+
+    if (this.activeProfileId === id) {
+      this.activeProfileId = this.profiles[0].id;
+      this.loadActiveProfileData();
+    }
+    this.saveProfilesIndex();
+    this.notifyListeners();
+    return true;
+  }
+
+  private loadProfilesIndex(): void {
+    const storage = getLocalStorageSafe();
+    if (!storage) {
+      this.profiles = [createDefaultProfile()];
+      this.activeProfileId = DEFAULT_PROFILE_ID;
+      return;
+    }
+
     try {
-      const raw = window.localStorage.getItem(PROGRESS_STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as Partial<StoredProgressPayload>;
-      if (parsed && typeof parsed === 'object') {
-        const defaults = createDefaultSkills();
-        if (parsed.skills && typeof parsed.skills === 'object') {
-          for (const key of MATH_SKILL_ORDER) {
-            const src = parsed.skills[key];
-            if (src && typeof src === 'object') {
-              const attempts = Math.max(0, Math.round(Number(src.attempts) || 0));
-              const correct = Math.max(0, Math.min(attempts, Math.round(Number(src.correct) || 0)));
-              const streak = Math.max(0, Math.round(Number(src.streak) || 0));
-              const lastPracticedAt = Math.max(0, Number(src.lastPracticedAt) || 0);
-              const masteryPct =
-                typeof src.masteryPct === 'number'
-                  ? Math.max(0, Math.min(100, Math.round(src.masteryPct)))
-                  : attempts > 0
-                    ? Math.round((correct / attempts) * 100)
-                    : 0;
-              defaults[key] = { attempts, correct, streak, lastPracticedAt, masteryPct };
-            }
+      const raw = storage.getItem(PROFILES_STORAGE_KEY);
+      if (!raw) {
+        this.profiles = [createDefaultProfile()];
+        this.activeProfileId = DEFAULT_PROFILE_ID;
+        return;
+      }
+      const parsed = JSON.parse(raw) as Partial<StoredProfilesIndex>;
+      if (parsed && Array.isArray(parsed.profiles) && parsed.profiles.length > 0) {
+        const validProfiles: ChildProfile[] = [];
+        const seenIds = new Set<string>();
+        for (const p of parsed.profiles) {
+          if (
+            p &&
+            typeof p === 'object' &&
+            typeof p.id === 'string' &&
+            p.id.trim().length > 0 &&
+            !seenIds.has(p.id)
+          ) {
+            seenIds.add(p.id);
+            validProfiles.push({
+              id: p.id,
+              name:
+                typeof p.name === 'string' && p.name.trim()
+                  ? p.name.trim().slice(0, 24)
+                  : `Player ${validProfiles.length + 1}`,
+              avatarNumber: clampAvatarNumber(p.avatarNumber),
+              ageBand: sanitizeAgeBand(p.ageBand),
+              createdAt: Math.max(0, Number(p.createdAt) || Date.now()),
+            });
+            if (validProfiles.length >= MAX_CHILD_PROFILES) break;
           }
         }
-        this.skills = defaults;
-        this.totalSolved = Math.max(0, Math.round(Number(parsed.totalSolved) || 0));
-        this.totalAttempts = Math.max(this.totalSolved, Math.round(Number(parsed.totalAttempts) || 0));
-        if (parsed.islandSave && typeof parsed.islandSave === 'object') {
-          const s = parsed.islandSave;
-          this.islandSave = {
-            xp: Math.max(0, Math.round(Number(s.xp) || 0)),
-            explorerLevel: Math.max(1, Math.round(Number(s.explorerLevel) || 1)),
-            stars: Math.max(0, Math.round(Number(s.stars) || 0)),
-            befriendedNpcs: sanitizeStringArray(s.befriendedNpcs) as ExploreNpcId[],
-            completedQuestIds: sanitizeStringArray(s.completedQuestIds),
-            openedChestIds: sanitizeStringArray(s.openedChestIds),
-            activatedPadIds: sanitizeStringArray(s.activatedPadIds),
-            transformedDistrictIds: sanitizeStringArray(s.transformedDistrictIds),
-            collectedBlobIds: sanitizeStringArray(s.collectedBlobIds),
-            lastNumberId: Math.max(
-              1,
-              Math.min(20, Math.round(Number(s.lastNumberId) || 4))
-            ) as NumberblockId,
-            unlockedRealmIds: sanitizeStringArray(
-              s.unlockedRealmIds
-            ) as ExploreSaveData['unlockedRealmIds'],
-            completedShrineIds: sanitizeStringArray(s.completedShrineIds),
-            askedQuestionIds: sanitizeAskedQuestionIds(s.askedQuestionIds),
-            activatedRealmPads: sanitizeStringArray(s.activatedRealmPads),
-            openedRealmChests: sanitizeStringArray(s.openedRealmChests),
-          };
+        if (validProfiles.length > 0) {
+          this.profiles = validProfiles;
+          this.activeProfileId =
+            typeof parsed.activeProfileId === 'string' &&
+            validProfiles.some((p) => p.id === parsed.activeProfileId)
+              ? parsed.activeProfileId
+              : validProfiles[0].id;
+          return;
+        }
+      }
+    } catch {
+      // Corrupt profile index falls back cleanly to default profile
+    }
+
+    this.profiles = [createDefaultProfile()];
+    this.activeProfileId = DEFAULT_PROFILE_ID;
+  }
+
+  private saveProfilesIndex(): void {
+    const storage = getLocalStorageSafe();
+    if (!storage) return;
+    try {
+      const payload: StoredProfilesIndex = {
+        schemaVersion: PROGRESS_SCHEMA_VERSION,
+        activeProfileId: this.activeProfileId,
+        profiles: this.profiles,
+      };
+      storage.setItem(PROFILES_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota/security errors
+    }
+  }
+
+  // =========================================================================
+  // Safe Versioned Load & Save with Backup Recovery (B20)
+  // =========================================================================
+
+  /** Reloads the active profile from storage (helpful for tests & recovery verification). */
+  public reloadFromStorage(): void {
+    this.loadProfilesIndex();
+    this.loadActiveProfileData();
+  }
+
+  private loadActiveProfileData(): void {
+    this.skills = createDefaultSkills();
+    this.totalSolved = 0;
+    this.totalAttempts = 0;
+    this.islandSave = null;
+    this.recoveredFromBackup = false;
+
+    const storage = getLocalStorageSafe();
+    if (!storage) return;
+
+    const { primary, backup } = getProfileStorageKeys(this.activeProfileId);
+
+    try {
+      const rawPrimary = storage.getItem(primary);
+      if (rawPrimary !== null) {
+        const parsedPrimary = parseProgressPayload(rawPrimary);
+        if (parsedPrimary) {
+          this.applyPayload(parsedPrimary);
+          return;
+        }
+      }
+
+      // Primary missing or corrupt -> attempt backup recovery before falling back to defaults!
+      const rawBackup = storage.getItem(backup);
+      if (rawBackup !== null) {
+        const parsedBackup = parseProgressPayload(rawBackup);
+        if (parsedBackup) {
+          this.applyPayload(parsedBackup);
+          this.recoveredFromBackup = true;
+          // Self-heal primary storage from verified backup
+          try {
+            storage.setItem(primary, JSON.stringify(parsedBackup));
+          } catch {
+            // Ignore heal write errors
+          }
         }
       }
     } catch {
@@ -204,49 +605,219 @@ export class MathProgressStore {
     }
   }
 
+  private applyPayload(payload: StoredProgressPayload): void {
+    this.skills = payload.skills;
+    this.totalSolved = payload.totalSolved;
+    this.totalAttempts = payload.totalAttempts;
+    this.islandSave = payload.islandSave;
+  }
+
   private save(): void {
+    const storage = getLocalStorageSafe();
+    if (!storage) return;
+
+    const payload: StoredProgressPayload = {
+      schemaVersion: PROGRESS_SCHEMA_VERSION,
+      skills: this.skills,
+      totalSolved: this.totalSolved,
+      totalAttempts: this.totalAttempts,
+      islandSave: this.islandSave,
+    };
+
     try {
-      const payload: StoredProgressPayload = {
-        skills: this.skills,
-        totalSolved: this.totalSolved,
-        totalAttempts: this.totalAttempts,
-        islandSave: this.islandSave,
-      };
-      window.localStorage.setItem(PROGRESS_STORAGE_KEY, JSON.stringify(payload));
+      const serialized = JSON.stringify(payload);
+      const { primary, backup } = getProfileStorageKeys(this.activeProfileId);
+      // Always write backup copy alongside primary on every valid save (B20)
+      storage.setItem(primary, serialized);
+      storage.setItem(backup, serialized);
     } catch {
       // Ignore storage quota/security errors
     }
   }
 
-  public recordAttempt(skillKey: MathSkillKey, correct: boolean): void {
+  // =========================================================================
+  // Spaced-Repetition Mastery Engine
+  // =========================================================================
+
+  /**
+   * Records a math attempt for a skill using spaced-repetition mastery rules:
+   * - Single initial correct answer starts at 40% (not 85%).
+   * - Reaching mastered (>= 85%) requires success across at least 3 distinct sessions.
+   * - Schedules spaced review intervals of 1, 3, and 7 days via `nextReviewAt`.
+   */
+  public recordAttempt(
+    skillKey: MathSkillKey,
+    correct: boolean,
+    nowMs = Date.now()
+  ): void {
     const cur = this.skills[skillKey] ?? createEmptySkillEntry();
     const attempts = cur.attempts + 1;
     const right = cur.correct + (correct ? 1 : 0);
     const streak = correct ? cur.streak + 1 : 0;
     const rawAcc = attempts > 0 ? (right / attempts) * 100 : 0;
-    // Blend raw accuracy with recency/streak confidence so mastered streaks reach 100 cleanly
-    const targetPct = correct
-      ? Math.min(100, Math.round(rawAcc * 0.72 + Math.min(100, 65 + streak * 10) * 0.28))
-      : Math.max(10, Math.round(rawAcc * 0.85));
-    const masteryPct =
-      attempts === 1 ? (correct ? 85 : 25) : Math.max(0, Math.min(100, targetPct));
+
+    const dayKey = toSessionDayKey(nowMs);
+    const distinctSessionDays = [...(cur.distinctSessionDays ?? [])];
+    let sessionsPassed = Math.max(cur.sessionsPassed ?? 0, distinctSessionDays.length);
+
+    if (correct) {
+      if (!distinctSessionDays.includes(dayKey)) {
+        distinctSessionDays.push(dayKey);
+        distinctSessionDays.sort();
+        if (distinctSessionDays.length > 30) {
+          distinctSessionDays.splice(0, distinctSessionDays.length - 30);
+        }
+        sessionsPassed = Math.max(sessionsPassed + 1, distinctSessionDays.length);
+      } else if (sessionsPassed === 0) {
+        sessionsPassed = 1;
+      }
+    }
+
+    // Spaced review scheduling (1, 3, 7 days)
+    let reviewIntervalDays: number;
+    if (correct) {
+      if (sessionsPassed >= 3) {
+        reviewIntervalDays = REVIEW_INTERVAL_DAYS[2]; // 7 days
+      } else if (sessionsPassed === 2) {
+        reviewIntervalDays = REVIEW_INTERVAL_DAYS[1]; // 3 days
+      } else {
+        reviewIntervalDays = REVIEW_INTERVAL_DAYS[0]; // 1 day
+      }
+    } else {
+      reviewIntervalDays = REVIEW_INTERVAL_DAYS[0]; // Review again in 1 day after a miss
+    }
+    const nextReviewAt = nowMs + reviewIntervalDays * MS_PER_DAY;
+
+    // Multi-session mastery progression
+    let masteryPct: number;
+    if (attempts === 1) {
+      masteryPct = correct ? 40 : 15;
+    } else if (correct) {
+      const sessionBonus = Math.min(3, sessionsPassed) * 14;
+      const streakBonus = Math.min(30, streak * 10);
+      const blended = Math.round(rawAcc * 0.62 + Math.min(100, 28 + sessionBonus + streakBonus) * 0.38);
+      if (sessionsPassed <= 1) {
+        // Session 1 cannot exceed 65% (requires 3 separate sessions for >= 85% mastery)
+        const session1Progress = Math.min(
+          SINGLE_SESSION_CAP_PCT,
+          Math.max(cur.masteryPct + 8, Math.round(rawAcc * 0.65))
+        );
+        masteryPct = Math.min(
+          SINGLE_SESSION_CAP_PCT,
+          Math.max(40, Math.min(blended, session1Progress))
+        );
+      } else if (sessionsPassed === 2) {
+        // Session 2 climbs cleanly into 65..80%, still below the 85% mastered threshold
+        const session2Progress = Math.min(
+          TWO_SESSION_CAP_PCT,
+          Math.max(cur.masteryPct + 12, blended)
+        );
+        masteryPct = Math.min(TWO_SESSION_CAP_PCT, Math.max(65, session2Progress));
+      } else {
+        // Session 3+: eligible to reach mastered (>= 85%) and climb up to 100%
+        const uncapped = Math.min(100, Math.max(cur.masteryPct + 10, blended));
+        masteryPct = rawAcc >= 75 && streak >= 1 ? Math.max(MASTERY_THRESHOLD_PCT, uncapped) : uncapped;
+      }
+    } else {
+      // Gentle drop on miss without erasing long-term progress; drops below mastery (<= 75%)
+      const decayed = Math.round(rawAcc * 0.78);
+      const stepDown = Math.max(10, cur.masteryPct - 15);
+      masteryPct = Math.max(10, Math.min(75, stepDown, Math.max(decayed, cur.masteryPct - 20)));
+      if (sessionsPassed <= 1) {
+        masteryPct = Math.min(masteryPct, SINGLE_SESSION_CAP_PCT);
+      } else if (sessionsPassed === 2) {
+        masteryPct = Math.min(masteryPct, TWO_SESSION_CAP_PCT);
+      }
+    }
 
     this.skills[skillKey] = {
       attempts,
       correct: right,
       streak,
-      lastPracticedAt: Date.now(),
-      masteryPct,
+      lastPracticedAt: nowMs,
+      masteryPct: Math.max(0, Math.min(100, masteryPct)),
+      sessionsPassed,
+      distinctSessionDays,
+      nextReviewAt,
+      reviewIntervalDays,
     };
     this.totalAttempts += 1;
     if (correct) {
       this.totalSolved += 1;
     }
     this.save();
+    this.notifyListeners();
   }
 
   public getSkillMastery(skillKey: MathSkillKey): SkillMasteryEntry {
-    return { ...(this.skills[skillKey] ?? createEmptySkillEntry()) };
+    return cloneSkillEntry(this.skills[skillKey] ?? createEmptySkillEntry());
+  }
+
+  /**
+   * Computes time-decayed effective mastery per `shared/vectors/mastery.json`
+   * (3% per overdue day down to a gentle 25% floor so learners never feel reset to 0).
+   */
+  public getEffectiveMastery(
+    skillKey: MathSkillKey,
+    nowMs = Date.now()
+  ): {
+    effectiveMasteryPct: number;
+    overdueDays: number;
+    needsReview: boolean;
+    isMastered: boolean;
+  } {
+    const entry = this.skills[skillKey];
+    if (!entry || entry.attempts === 0) {
+      return {
+        effectiveMasteryPct: 0,
+        overdueDays: 0,
+        needsReview: true,
+        isMastered: false,
+      };
+    }
+
+    const nextReviewAt = entry.nextReviewAt ?? 0;
+    const overdueDays =
+      nextReviewAt > 0 && nowMs > nextReviewAt
+        ? Math.floor((nowMs - nextReviewAt) / MS_PER_DAY)
+        : 0;
+    const needsReview = nextReviewAt > 0 && nowMs >= nextReviewAt;
+
+    let effectiveMasteryPct = entry.masteryPct;
+    if (overdueDays > 0 && effectiveMasteryPct > OVERDUE_DECAY_FLOOR_PCT) {
+      effectiveMasteryPct = Math.max(
+        OVERDUE_DECAY_FLOOR_PCT,
+        effectiveMasteryPct - overdueDays * OVERDUE_DECAY_PER_DAY_PCT
+      );
+    }
+
+    const isMastered =
+      effectiveMasteryPct >= MASTERY_THRESHOLD_PCT &&
+      (entry.sessionsPassed ?? 0) >= SESSIONS_REQUIRED_FOR_MASTERY &&
+      !needsReview;
+
+    return {
+      effectiveMasteryPct,
+      overdueDays,
+      needsReview,
+      isMastered,
+    };
+  }
+
+  public isSkillMastered(skillKey: MathSkillKey, nowMs = Date.now()): boolean {
+    return this.getEffectiveMastery(skillKey, nowMs).isMastered;
+  }
+
+  public getDueReviewSkills(nowMs = Date.now()): MathSkillKey[] {
+    const due: MathSkillKey[] = [];
+    for (const key of MATH_SKILL_ORDER) {
+      const entry = this.skills[key];
+      if (!entry || entry.attempts === 0) continue;
+      if (entry.nextReviewAt && entry.nextReviewAt > 0 && nowMs >= entry.nextReviewAt) {
+        due.push(key);
+      }
+    }
+    return due;
   }
 
   public getRecommendedEducationLevel(): EducationLevel {
@@ -277,7 +848,15 @@ export class MathProgressStore {
     return 'builder-4-6';
   }
 
-  public getWeakestSkill(level: EducationLevel): MathSkillKey | null {
+  /**
+   * Picks the highest-priority skill to reinforce for the given education level,
+   * INCLUDING unpracticed skills (`attempts === 0`) and skills due for spaced review
+   * so learning gaps always surface.
+   */
+  public getWeakestSkill(
+    level: EducationLevel,
+    nowMs = Date.now()
+  ): MathSkillKey | null {
     const candidates = LEVEL_SKILL_PRIORITY[level] ?? MATH_SKILL_ORDER;
     let bestKey: MathSkillKey | null = null;
     let bestScore = Infinity;
@@ -285,10 +864,26 @@ export class MathProgressStore {
     for (const key of candidates) {
       const entry = this.skills[key];
       if (!entry) continue;
-      // Only prioritize after at least 1 attempt so unplayed skills cycle naturally
-      if (entry.attempts === 0) continue;
-      const score = entry.masteryPct + (entry.streak >= 2 ? 18 : 0);
-      if (score < bestScore && entry.masteryPct < 82) {
+
+      if (entry.attempts === 0) {
+        // Unpracticed skills surface cleanly as learning gaps (priority score 25)
+        const unpracticedScore = 25;
+        if (unpracticedScore < bestScore) {
+          bestScore = unpracticedScore;
+          bestKey = key;
+        }
+        continue;
+      }
+
+      const effective = this.getEffectiveMastery(key, nowMs);
+      if (effective.isMastered && !effective.needsReview) {
+        continue;
+      }
+
+      const reviewUrgency = effective.needsReview ? -22 : 0;
+      const streakBuffer = entry.streak >= 2 ? 12 : 0;
+      const score = effective.effectiveMasteryPct + streakBuffer + reviewUrgency;
+      if (score < bestScore) {
         bestScore = score;
         bestKey = key;
       }
@@ -334,24 +929,57 @@ export class MathProgressStore {
       openedRealmChests: [...(save.openedRealmChests ?? [])],
     };
     this.save();
+    this.notifyListeners();
   }
 
   public saveExploreState(save: ExploreSaveData): void {
     this.saveIslandState(save);
   }
 
-  public resetIslandSave(): void {
+  /**
+   * Resets ONLY Explore island exploration state without wiping math mastery (fixes B19).
+   */
+  public resetIslandProgress(): void {
+    this.islandSave = null;
+    this.save();
+    this.notifyListeners();
+  }
+
+  /**
+   * Resets ONLY math skill mastery & attempt counts without wiping island exploration (fixes B19).
+   */
+  public resetMasteryProgress(): void {
+    this.skills = createDefaultSkills();
+    this.totalSolved = 0;
+    this.totalAttempts = 0;
+    this.save();
+    this.notifyListeners();
+  }
+
+  /**
+   * Explicit combined reset of both island progress and math mastery.
+   */
+  public resetAll(): void {
     this.islandSave = null;
     this.skills = createDefaultSkills();
     this.totalSolved = 0;
     this.totalAttempts = 0;
     this.save();
+    this.notifyListeners();
   }
 
-  public getSummary(): MathProgressSummary {
+  /**
+   * Legacy alias preserved for backwards compatibility; now safely delegates to
+   * `resetIslandProgress()` so resetting the island never silently destroys math mastery (B19).
+   */
+  public resetIslandSave(): void {
+    this.resetIslandProgress();
+  }
+
+  public getSummary(nowMs = Date.now()): MathProgressSummary {
     const clonedSkills = createDefaultSkills();
     for (const key of MATH_SKILL_ORDER) {
-      clonedSkills[key] = { ...this.skills[key] };
+      clonedSkills[key] = cloneSkillEntry(this.skills[key]);
     }
     return {
       skills: clonedSkills,
@@ -359,6 +987,8 @@ export class MathProgressStore {
       totalAttempts: this.totalAttempts,
       recommendedLevel: this.getRecommendedEducationLevel(),
       islandSave: this.loadIslandSave(),
+      activeProfileId: this.activeProfileId,
+      dueReviewSkills: this.getDueReviewSkills(nowMs),
     };
   }
 }

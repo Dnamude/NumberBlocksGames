@@ -4,6 +4,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('nbDesktop', {
   isElectron: true,
+  appVersion: '3.8.0',
   platform: process.platform,
   toggleFullscreen: () => ipcRenderer.invoke('nb:toggle-fullscreen'),
   savePhotoPng: (dataUrl, suggestedName) =>

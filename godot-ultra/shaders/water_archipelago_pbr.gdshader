@@ -1,12 +1,14 @@
 shader_type spatial;
 render_mode blend_mix, depth_draw_never, cull_back, diffuse_burley, specular_schlick_ggx;
 
-// Reverse-Z PBR Archipelago Ocean Shader for Godot 4.7.2 Forward+
-// Features 3 analytical Gerstner waves, Reverse-Z depth reconstruction, anti-bleed shallow
-// refraction with Beer-Lambert absorption & world-projected Voronoi caustics, contact foam,
-// analytical Schlick Fresnel sky reflection, and GGX sun/moon glitter.
+#include "res://shaders/nbr_common.gdshaderinc"
 
-uniform sampler2D depth_tex : hint_depth_texture, filter_linear_mipmap;
+// Reverse-Z PBR Archipelago Ocean Shader for Godot 4.7.2 Forward+
+// Physically based dielectric water (F0 = 0.02 via SPECULAR = 0.25), PCG non-periodic ripples,
+// Reverse-Z filter_nearest depth reconstruction, anti-bleed shallow refraction with Beer-Lambert
+// absorption & world-projected Voronoi caustics, and animated contact shoreline foam.
+
+uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
 uniform sampler2D screen_tex : hint_screen_texture, filter_linear;
 
 uniform vec3 deep_color : source_color = vec3(0.012, 0.215, 0.480);
@@ -23,35 +25,12 @@ varying vec3 world_pos;
 varying vec3 world_normal;
 varying float wave_crest;
 
-float hash21(vec2 p) {
-	p = fract(p * vec2(127.1, 311.7));
-	p += dot(p, p + 45.32);
-	return fract(p.x * p.y);
-}
-
-vec2 hash22(vec2 p) {
-	vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
-	p3 += dot(p3, p3.yzx + 33.33);
-	return fract((p3.xx + p3.yz) * p3.zy);
-}
-
-float value_noise(vec2 p) {
-	vec2 i = floor(p);
-	vec2 f = fract(p);
-	vec2 u = f * f * (3.0 - 2.0 * f);
-	float a = hash21(i);
-	float b = hash21(i + vec2(1.0, 0.0));
-	float c = hash21(i + vec2(0.0, 1.0));
-	float d = hash21(i + vec2(1.0, 1.0));
-	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
 float ripple_height(vec2 xz, float t) {
 	mat2 rot_b = mat2(vec2(0.80, -0.60), vec2(0.60, 0.80));
 	vec2 p1 = xz * 0.42 + vec2(t * 0.58, -t * 0.36);
 	vec2 p2 = (rot_b * xz) * 0.78 + vec2(-t * 0.44, t * 0.64);
-	float n1 = value_noise(p1);
-	float n2 = value_noise(p2);
+	float n1 = pcg_noise2d(p1);
+	float n2 = pcg_noise2d(p2);
 	return n1 * 0.58 + n2 * 0.42;
 }
 
@@ -63,7 +42,7 @@ float voronoi_ridge(vec2 p, float t) {
 	for (int j = -1; j <= 1; j++) {
 		for (int i = -1; i <= 1; i++) {
 			vec2 g = vec2(float(i), float(j));
-			vec2 o = hash22(n + g);
+			vec2 o = pcg_hash22(n + g);
 			o = 0.5 + 0.42 * sin(t + 6.2831853 * o);
 			vec2 r = g + o - f;
 			float d = dot(r, r);
@@ -146,7 +125,7 @@ void vertex() {
 }
 
 void fragment() {
-	// 1. GODOT 4.7.2 REVERSE-Z DEPTH RECONSTRUCTION (NO * 2.0 - 1.0 on depth_raw!)
+	// 1. GODOT 4.7.2 REVERSE-Z DEPTH RECONSTRUCTION (filter_nearest avoids depth-edge bleed!)
 	float depth_raw = texture(depth_tex, SCREEN_UV).x;
 	float water_depth = 40.0;
 	vec3 view_scene_pos = vec3(0.0, 0.0, -40.0);
@@ -160,7 +139,7 @@ void fragment() {
 		has_seabed = true;
 	}
 
-	// 2. 2-Layer Scrolling Ripple Normals
+	// 2. 2-Layer Non-Periodic PCG Scrolling Ripple Normals
 	float eps = 0.18;
 	float h0 = ripple_height(world_pos.xz, TIME);
 	float hx = ripple_height(world_pos.xz + vec2(eps, 0.0), TIME);
@@ -175,7 +154,7 @@ void fragment() {
 	vec3 sdir = normalize(sun_dir);
 	float sun_above = smoothstep(0.0, 0.12, sdir.y);
 
-	// 3. Analytical Schlick Fresnel (F0 = 0.02 for water)
+	// 3. Analytical Schlick Fresnel (F0 = 0.02 for water) for refraction energy conservation
 	float ndotv = clamp(dot(n_w, view_w), 0.0, 1.0);
 	float fresnel = 0.02 + 0.98 * pow(1.0 - ndotv, 5.0);
 
@@ -184,8 +163,6 @@ void fragment() {
 	vec3 beer_trans = exp(-eff_depth * vec3(0.42, 0.14, 0.065));
 	float depth_mix = 1.0 - exp(-eff_depth * 0.26);
 	vec3 body_col = mix(shallow_color, deep_color, depth_mix);
-
-	// Subtle deep-water wave trough & crest tinting
 	body_col *= mix(0.88, 1.10, wave_crest * 0.5 + 0.5);
 
 	vec3 transmitted_light = vec3(0.0);
@@ -230,10 +207,10 @@ void fragment() {
 		beer_trans = vec3(0.0);
 	}
 
-	// 5. Contact Shoreline Foam + Lapping Wash + Subtle Wave Crest Tips
+	// 5. Contact Shoreline Foam + Lapping Wash + Subtle Wave Crest Tips (PCG noise)
 	float shore_contact = 1.0 - smoothstep(0.0, 0.78, water_depth);
-	float fn1 = value_noise(world_pos.xz * 1.15 + vec2(TIME * 0.34, -TIME * 0.22));
-	float fn2 = value_noise(world_pos.xz * 2.55 - vec2(TIME * 0.46, TIME * 0.29));
+	float fn1 = pcg_noise2d(world_pos.xz * 1.15 + vec2(TIME * 0.34, -TIME * 0.22));
+	float fn2 = pcg_noise2d(world_pos.xz * 2.55 - vec2(TIME * 0.46, TIME * 0.29));
 	float foam_noise = fn1 * 0.60 + fn2 * 0.40;
 	float lap_wave = sin(water_depth * 10.0 - TIME * 2.5 + foam_noise * 3.4) * 0.5 + 0.5;
 	float shore_foam = shore_contact * smoothstep(0.18, 0.70, shore_contact + (foam_noise - 0.40) * 0.52 + lap_wave * 0.24);
@@ -241,46 +218,26 @@ void fragment() {
 	float crest_foam = smoothstep(0.62, 0.96, wave_crest) * smoothstep(0.56, 0.84, foam_noise) * 0.28;
 	float foam = clamp(max(max(shore_foam * 1.25, contact_lip), crest_foam), 0.0, 1.0);
 
-	// 6. Analytical Fresnel Sky Reflection & Subsurface Sunlit Turquoise Scatter
-	float refl_blend = clamp(fresnel * 0.76, 0.0, 0.80) * (1.0 - foam * 0.85);
-	vec3 opaque_water_albedo = mix(body_col, sky_reflect_color, refl_blend);
-
-	// Weight scattered body albedo by absorption (1 - transmittance) so refracted seabed is never double-lit
+	// 6. Physically Based Water Albedo (NO sky color baked into ALBEDO, NO manual sun glint double-counting!)
+	// Forward+ sky cubemap IBL + SSR + Schlick-GGX DirectionalLight provide true reflections.
 	float avg_trans = dot(beer_trans, vec3(0.3333)) * shallow_vis;
-	vec3 water_albedo = opaque_water_albedo * mix(1.0 - avg_trans * 0.82, 1.0, refl_blend);
+	vec3 water_albedo = body_col * (1.0 - avg_trans * 0.84) * (1.0 - fresnel * 0.35);
 	water_albedo = mix(water_albedo, foam_color, foam);
 
-	// Subtle backlit subsurface turquoise glow on raised wave crests facing the sun
+	// Subtle backlit subsurface turquoise scatter on raised sunlit wave crests
 	float sss_back = pow(clamp(dot(view_w, -sdir + n_w * 0.45), 0.0, 1.0), 3.0);
 	float crest_lift = clamp(wave_crest * 0.5 + 0.5, 0.0, 1.0);
-	vec3 subsurface_glow = shallow_color * (sss_back * 0.22 * crest_lift + 0.05 * crest_lift) * (1.0 - foam) * sun_above;
+	vec3 subsurface_glow = shallow_color * (sss_back * 0.22 * crest_lift + 0.04 * crest_lift) * (1.0 - foam) * sun_above;
 
-	// 7. Crisp GGX Sun/Moon Specular Glitter Path
-	vec3 half_v = normalize(sdir + view_w);
-	float ndoth = max(dot(n_w, half_v), 0.0);
-	float alpha_g = 0.062;
-	float a2 = alpha_g * alpha_g;
-	float denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
-	float ggx_lobe = a2 / (3.14159265 * denom * denom + 0.0001);
+	// Transmitted refracted seabed enters via EMISSION scaled by (1 - fresnel) * (1 - foam)
+	vec3 refracted_emission = transmitted_light * (1.0 - foam) * (1.0 - fresnel * 0.85);
 
-	float sp1 = value_noise(world_pos.xz * 3.6 + vec2(TIME * 1.05, -TIME * 0.82));
-	float sp2 = value_noise(world_pos.xz * 6.4 - vec2(TIME * 0.88, TIME * 1.24));
-	float sparkle_mask = smoothstep(0.26, 0.62, sp1 * sp2);
-	float micro_glint = pow(ndoth, 320.0) * (0.40 + 2.40 * sparkle_mask);
-
-	vec3 glitter = sun_glint_color
-		* (min(ggx_lobe * 0.042, 0.58) + min(micro_glint * 1.30, 1.38))
-		* glitter_intensity
-		* (1.0 - foam * 0.90)
-		* sun_above;
-
-	// Transmitted refracted seabed enters via EMISSION (already lit in screen_tex, scaled by 1-foam & 1-refl)
-	vec3 refracted_emission = transmitted_light * (1.0 - foam) * (1.0 - refl_blend * 0.82);
+	float clean_rough = mix(0.03, 0.08, clamp(0.40 + wave_crest * 0.30 + (h0 - 0.5) * 0.45, 0.0, 1.0));
 
 	ALBEDO = water_albedo;
-	ROUGHNESS = mix(0.05, 0.38, foam);
-	METALLIC = 0.02;
-	SPECULAR = 0.92;
-	EMISSION = refracted_emission + glitter + subsurface_glow;
+	ROUGHNESS = mix(clean_rough, 0.36, foam);
+	METALLIC = 0.0;
+	SPECULAR = 0.25; // F0 = 0.08 * 0.25 = 0.02 (physical water IOR 1.333)
+	EMISSION = refracted_emission + subsurface_glow;
 	ALPHA = clamp(smoothstep(0.0, 0.30, water_depth), 0.0, 1.0);
 }

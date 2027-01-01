@@ -12,11 +12,48 @@ export interface ActiveRecordingHandle {
   stop: () => Promise<Blob>;
 }
 
+export interface FamilyVoiceSaveResult {
+  ok: boolean;
+  persisted: boolean;
+  warning?: string;
+}
+
+export type StorageWarningListener = (msg: string) => void;
+
 export class FamilyVoiceStore {
   private dbPromise: Promise<IDBDatabase | null> | null = null;
   private memoryFallback = new Map<string, Blob>();
   private activePreviewAudio: HTMLAudioElement | null = null;
   private activePreviewUrl: string | null = null;
+  public lastStorageError: string | null = null;
+  private readonly warningListeners = new Set<StorageWarningListener>();
+
+  public getLastStorageError(): string | null {
+    return this.lastStorageError;
+  }
+
+  public clearStorageError(): void {
+    this.lastStorageError = null;
+  }
+
+  public onStorageWarning(listener: StorageWarningListener): () => void {
+    this.warningListeners.add(listener);
+    return () => {
+      this.warningListeners.delete(listener);
+    };
+  }
+
+  private reportStorageWarning(message: string): string {
+    this.lastStorageError = message;
+    for (const listener of Array.from(this.warningListeners)) {
+      try {
+        listener(message);
+      } catch {
+        // Never allow UI callback error to break recording flow
+      }
+    }
+    return message;
+  }
 
   static isRecordingSupported(): boolean {
     return (
@@ -88,11 +125,16 @@ export class FamilyVoiceStore {
     }
   }
 
-  async saveRecording(clipId: string, blob: Blob): Promise<void> {
+  async saveRecording(clipId: string, blob: Blob): Promise<FamilyVoiceSaveResult> {
     this.memoryFallback.set(clipId, blob);
 
     const db = await this.openDb();
-    if (!db) return;
+    if (!db) {
+      const warning = this.reportStorageWarning(
+        'Voice recording saved for this session only — browser storage is unavailable (private browsing or restricted storage) and it will not persist after reload.'
+      );
+      return { ok: true, persisted: false, warning };
+    }
 
     try {
       await new Promise<void>((resolve, reject) => {
@@ -108,8 +150,19 @@ export class FamilyVoiceStore {
         tx.onerror = () => reject(tx.error ?? new Error('Failed to save recording'));
         tx.onabort = () => reject(tx.error ?? new Error('Save transaction aborted'));
       });
-    } catch {
-      // In-memory fallback already has the blob so session continues seamlessly
+      this.lastStorageError = null;
+      return { ok: true, persisted: true };
+    } catch (err) {
+      const isQuota =
+        err instanceof DOMException &&
+        (err.name === 'QuotaExceededError' || err.code === 22);
+      const detail = err instanceof Error && err.message ? err.message : 'Storage write failed';
+      const warning = this.reportStorageWarning(
+        isQuota
+          ? 'Device storage is full — voice recording is kept for this session only and will be lost on reload.'
+          : `Could not persist voice recording (${detail}) — kept for this session only and will be lost on reload.`
+      );
+      return { ok: true, persisted: false, warning };
     }
   }
 

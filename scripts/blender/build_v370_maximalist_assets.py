@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """
-Blender 4.0.2 Headless AAA Asset Sculpting Pipeline for Numberblock Rally v3.7.0
-Builds 11 sculpted Hero & 360-degree Horizon GLB assets into public/models/
-with KHR_mesh_quantization ONLY (NO Draco, NO Meshopt).
+Blender 4.0+/4.1+ Headless AAA Asset Sculpting Pipeline for Numberblock Rally Hero & Horizon Props
+Builds 11 sculpted Hero & 360-degree Horizon GLB assets via `nbr_common`
+with version-safe Smooth by Angle + Weighted Normals, authored-UV preservation,
+triangle-budget enforcement, and dual-target `--target=web|godot|both` export:
+  --target=web   -> public/models/*.glb (KHR_mesh_quantization)
+  --target=godot -> godot-ultra/assets/models/*.glb (plain uncompressed GLB)
+  --target=both  -> builds both Web and Godot targets in a single pass
 
 Coordinate convention (Blender -> glTF export_yup=True):
   Blender +X -> glTF +X (width)
@@ -14,14 +18,14 @@ CRITICAL HINGE CONTRACT (treasure_chest.glb):
   - Keeps two separate named root mesh objects: ChestBase (0, 0, 0) and ChestLid.
   - ChestLid object origin sits at exact rear hinge axis:
       Blender (0.0, +0.52, 0.80) -> glTF (0.0, 0.80, -0.52).
-  - Optimized ONLY with dedup + non-POSITION quantization (so ChestLid translation
-    remains exact [0, 0.80, -0.52] and scale [1, 1, 1] in both Web & Godot GLBs).
+  - Web export uses non-POSITION quantization (so ChestLid translation remains
+    exact [0, 0.80, -0.52] and scale [1, 1, 1]); Godot target writes plain GLB.
 """
 
 import math
 import os
 import shutil
-import subprocess
+import sys
 import tempfile
 
 import bmesh
@@ -29,638 +33,35 @@ import bpy
 from mathutils import Euler, Matrix, Vector
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
-OUT_DIR = os.path.join(PROJECT_ROOT, "public", "models")
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
 
-# Named PBR materials matching build_realm_assets.py + v3.7.0 maximalist palette
-MATERIAL_DEFS = {
-    "Mat_Body": {"color": (0.90, 0.22, 0.21, 1.0), "roughness": 0.24, "metallic": 0.15},
-    "Mat_Stripe": {"color": (0.97, 0.97, 0.98, 1.0), "roughness": 0.22, "metallic": 0.10},
-    "Mat_Accent": {"color": (0.99, 0.78, 0.18, 1.0), "roughness": 0.26, "metallic": 0.20},
-    "Mat_Frame": {"color": (0.12, 0.14, 0.17, 1.0), "roughness": 0.55, "metallic": 0.25},
-    "Mat_Headlight": {
-        "color": (1.00, 0.97, 0.84, 1.0),
-        "roughness": 0.10,
-        "metallic": 0.05,
-        "emissive": (1.0, 0.95, 0.78),
-        "emissive_strength": 2.0,
-    },
-    "Mat_Canopy": {"color": (0.20, 0.58, 0.22, 1.0), "roughness": 0.80, "metallic": 0.00},
-    "Mat_Rock": {"color": (0.45, 0.43, 0.41, 1.0), "roughness": 0.88, "metallic": 0.02},
-    "Mat_Wood": {"color": (0.58, 0.36, 0.18, 1.0), "roughness": 0.74, "metallic": 0.00},
-    "Mat_Stone": {"color": (0.72, 0.70, 0.66, 1.0), "roughness": 0.82, "metallic": 0.00},
-    "Mat_Gold": {"color": (0.98, 0.78, 0.20, 1.0), "roughness": 0.18, "metallic": 0.92},
-    # v3.7.0 Extended Hero & Horizon Materials
-    "Mat_DarkMetal": {"color": (0.16, 0.18, 0.22, 1.0), "roughness": 0.36, "metallic": 0.86},
-    "Mat_Glow": {
-        "color": (0.34, 0.92, 1.00, 1.0),
-        "roughness": 0.12,
-        "metallic": 0.05,
-        "emissive": (0.28, 0.86, 1.00),
-        "emissive_strength": 2.1,
-    },
-    "Mat_Gem": {
-        "color": (0.14, 0.76, 0.98, 1.0),
-        "roughness": 0.08,
-        "metallic": 0.12,
-        "emissive": (0.12, 0.66, 0.98),
-        "emissive_strength": 1.8,
-    },
-    "Mat_Snow": {"color": (0.95, 0.97, 1.00, 1.0), "roughness": 0.68, "metallic": 0.00},
-    "Mat_Sail": {"color": (0.98, 0.95, 0.88, 1.0), "roughness": 0.86, "metallic": 0.00},
-    "Mat_Cloud": {"color": (0.99, 0.98, 0.96, 1.0), "roughness": 0.96, "metallic": 0.00},
-}
-
-_MAT_CACHE = {}
-
-
-def reset_scene():
-    bpy.ops.wm.read_factory_settings(use_empty=True)
-    scene = bpy.context.scene
-    scene.unit_settings.system = "METRIC"
-    scene.unit_settings.scale_length = 1.0
-    _MAT_CACHE.clear()
-    return scene
-
-
-def get_mat(name):
-    if name in _MAT_CACHE:
-        return _MAT_CACHE[name]
-    if name in bpy.data.materials:
-        _MAT_CACHE[name] = bpy.data.materials[name]
-        return _MAT_CACHE[name]
-    spec = MATERIAL_DEFS[name]
-    mat = bpy.data.materials.new(name=name)
-    mat.use_nodes = True
-    mat.use_backface_culling = True
-    bsdf = mat.node_tree.nodes.get("Principled BSDF")
-    if bsdf:
-        bsdf.inputs["Base Color"].default_value = spec["color"]
-        bsdf.inputs["Roughness"].default_value = spec["roughness"]
-        bsdf.inputs["Metallic"].default_value = spec["metallic"]
-        if "emissive" in spec and "Emission Color" in bsdf.inputs:
-            r, g, b = spec["emissive"]
-            bsdf.inputs["Emission Color"].default_value = (r, g, b, 1.0)
-            bsdf.inputs["Emission Strength"].default_value = spec.get("emissive_strength", 2.0)
-    _MAT_CACHE[name] = mat
-    return mat
-
-
-def make_mesh_object(name, bm, mat_name=None, parent=None, location=(0.0, 0.0, 0.0), smooth=True):
-    mesh = bpy.data.meshes.new(name)
-    bm.normal_update()
-    bm.to_mesh(mesh)
-    bm.free()
-    if smooth and len(mesh.polygons) > 0:
-        mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
-    obj = bpy.data.objects.new(name, mesh)
-    obj.location = location
-    bpy.context.scene.collection.objects.link(obj)
-    if mat_name is not None:
-        obj.data.materials.append(get_mat(mat_name))
-    if parent is not None:
-        obj.parent = parent
-    return obj
-
-
-def ensure_uvs(obj, angle_limit=1.15, island_margin=0.02):
-    if obj is None or obj.type != "MESH" or len(obj.data.polygons) == 0:
-        return
-    bpy.ops.object.select_all(action="DESELECT")
-    obj.select_set(True)
-    bpy.context.view_layer.objects.active = obj
-    if not obj.data.uv_layers:
-        obj.data.uv_layers.new(name="UVMap")
-    bpy.ops.object.mode_set(mode="EDIT")
-    bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.uv.smart_project(
-        angle_limit=angle_limit,
-        island_margin=island_margin,
-        area_weight=0.0,
-        correct_aspect=True,
-        scale_to_bounds=False,
-    )
-    bpy.ops.object.mode_set(mode="OBJECT")
-
-
-def apply_weighted_normals(obj, auto_smooth_deg=60.0):
-    if obj is None or obj.type != "MESH" or len(obj.data.polygons) == 0:
-        return obj
-    bpy.ops.object.select_all(action="DESELECT")
-    obj.select_set(True)
-    bpy.context.view_layer.objects.active = obj
-    obj.data.polygons.foreach_set("use_smooth", [True] * len(obj.data.polygons))
-    obj.data.use_auto_smooth = True
-    obj.data.auto_smooth_angle = math.radians(auto_smooth_deg)
-    mod = obj.modifiers.new(name="WeightedNormal", type="WEIGHTED_NORMAL")
-    mod.weight = 50
-    mod.keep_sharp = True
-    bpy.ops.object.convert(target="MESH")
-    return obj
-
-
-def apply_modifiers_and_finish(
-    obj,
-    bevel_width=0.0,
-    bevel_segments=2,
-    bevel_angle_deg=30.0,
-    subsurf=0,
-    smooth=True,
-    smart_uv=False,
-    weighted_normal=False,
-    auto_smooth_deg=60.0,
-):
-    bpy.ops.object.select_all(action="DESELECT")
-    obj.select_set(True)
-    bpy.context.view_layer.objects.active = obj
-
-    if bevel_width > 0.0:
-        mod = obj.modifiers.new(name="Bevel", type="BEVEL")
-        mod.width = bevel_width
-        mod.segments = bevel_segments
-        mod.limit_method = "ANGLE"
-        mod.angle_limit = math.radians(bevel_angle_deg)
-        mod.use_clamp_overlap = True
-        mod.harden_normals = False
-
-    if subsurf > 0:
-        mod = obj.modifiers.new(name="Subsurf", type="SUBSURF")
-        mod.levels = subsurf
-        mod.render_levels = subsurf
-
-    if weighted_normal:
-        obj.data.polygons.foreach_set("use_smooth", [True] * len(obj.data.polygons))
-        obj.data.use_auto_smooth = True
-        obj.data.auto_smooth_angle = math.radians(auto_smooth_deg)
-        wn = obj.modifiers.new(name="WeightedNormal", type="WEIGHTED_NORMAL")
-        wn.weight = 50
-        wn.keep_sharp = True
-
-    if len(obj.modifiers) > 0:
-        bpy.ops.object.convert(target="MESH")
-
-    if smooth and len(obj.data.polygons) > 0:
-        obj.data.polygons.foreach_set("use_smooth", [True] * len(obj.data.polygons))
-
-    if smart_uv or not obj.data.uv_layers:
-        ensure_uvs(obj)
-    return obj
-
-
-def bake_transform(obj):
-    if obj is None:
-        return obj
-    bpy.ops.object.select_all(action="DESELECT")
-    obj.select_set(True)
-    bpy.context.view_layer.objects.active = obj
-    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
-    return obj
-
-
-def join_objects(objs, name, parent=None, bake_all_origin=False, weighted_normal=False, auto_smooth_deg=60.0):
-    objs = [o for o in objs if o is not None and o.type == "MESH" and len(o.data.polygons) > 0]
-    if not objs:
-        return None
-    if bake_all_origin:
-        for o in objs:
-            bake_transform(o)
-    bpy.ops.object.select_all(action="DESELECT")
-    for o in objs:
-        o.select_set(True)
-    bpy.context.view_layer.objects.active = objs[0]
-    if len(objs) > 1:
-        bpy.ops.object.join()
-    joined = bpy.context.view_layer.objects.active
-    joined.name = name
-    joined.data.name = name
-    if parent is not None:
-        joined.parent = parent
-    ensure_uvs(joined)
-    if weighted_normal:
-        apply_weighted_normals(joined, auto_smooth_deg=auto_smooth_deg)
-    return joined
-
-
-def ground_scene_meshes(target_z=0.0):
-    meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
-    if not meshes:
-        return
-    min_z = float("inf")
-    for obj in meshes:
-        mat = obj.matrix_world
-        for v in obj.data.vertices:
-            wz = (mat @ v.co).z
-            if wz < min_z:
-                min_z = wz
-    if math.isfinite(min_z):
-        dz = target_z - min_z
-        if abs(dz) > 1e-6:
-            for obj in bpy.context.scene.objects:
-                if obj.parent is None:
-                    obj.location.z += dz
-
-
-# ==============================================================================
-# PROCEDURAL GEOMETRY PRIMITIVE HELPERS
-# ==============================================================================
-
-def create_lathe(
-    name,
-    profile_rz,
-    segments=16,
-    axis="Z",
-    mat_name="Mat_Stone",
-    closed_ring=False,
-    parent=None,
-    smooth=True,
-    bevel_width=0.0,
-    bevel_segments=2,
-    bevel_angle_deg=48.0,
-    phase_angle=0.0,
-    location=(0.0, 0.0, 0.0),
-    rot=(0.0, 0.0, 0.0),
-    scale_xyz=(1.0, 1.0, 1.0),
-):
-    bm = bmesh.new()
-    uv_layer = bm.loops.layers.uv.new("UVMap")
-    n_prof = len(profile_rz)
-    rings = []
-    for s in range(segments):
-        ang = phase_angle + (2.0 * math.pi * s) / segments
-        ca, sa = math.cos(ang), math.sin(ang)
-        ring = []
-        for r, h in profile_rz:
-            if axis == "X":
-                co = Vector((h * scale_xyz[0], ca * r * scale_xyz[1], sa * r * scale_xyz[2]))
-            elif axis == "Y":
-                co = Vector((ca * r * scale_xyz[0], h * scale_xyz[1], sa * r * scale_xyz[2]))
-            else:
-                co = Vector((ca * r * scale_xyz[0], sa * r * scale_xyz[1], h * scale_xyz[2]))
-            ring.append(bm.verts.new(co))
-        rings.append(ring)
-
-    bm.verts.ensure_lookup_table()
-    p_count = n_prof if closed_ring else n_prof - 1
-    for s in range(segments):
-        s_next = (s + 1) % segments
-        u0 = s / segments
-        u1 = (s + 1) / segments
-        for p in range(p_count):
-            p_next = (p + 1) % n_prof
-            v0 = p / max(1, p_count)
-            v1 = (p + 1) / max(1, p_count)
-            v_a = rings[s][p]
-            v_b = rings[s_next][p]
-            v_c = rings[s_next][p_next]
-            v_d = rings[s][p_next]
-            if len({v_a, v_b, v_c, v_d}) < 3:
-                continue
-            try:
-                f = bm.faces.new((v_a, v_b, v_c, v_d))
-                f.loops[0][uv_layer].uv = (u0, v0)
-                f.loops[1][uv_layer].uv = (u1, v0)
-                f.loops[2][uv_layer].uv = (u1, v1)
-                f.loops[3][uv_layer].uv = (u0, v1)
-            except ValueError:
-                pass
-
-    if not closed_ring:
-        if profile_rz[0][0] > 1e-4:
-            try:
-                bm.faces.new(tuple(reversed([rings[s][0] for s in range(segments)])))
-            except ValueError:
-                pass
-        if profile_rz[-1][0] > 1e-4:
-            try:
-                bm.faces.new(tuple([rings[s][-1] for s in range(segments)]))
-            except ValueError:
-                pass
-
-    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    obj = make_mesh_object(name, bm, mat_name=mat_name, parent=parent, location=location, smooth=smooth)
-    obj.rotation_euler = rot
-    if bevel_width > 0.0:
-        apply_modifiers_and_finish(
-            obj,
-            bevel_width=bevel_width,
-            bevel_segments=bevel_segments,
-            bevel_angle_deg=bevel_angle_deg,
-            smooth=smooth,
-            smart_uv=False,
-        )
-    return obj
-
-
-def create_loft(
-    name,
-    sections,
-    mat_name="Mat_Stone",
-    closed_caps=True,
-    parent=None,
-    smooth=True,
-    bevel_width=0.0,
-    bevel_segments=2,
-    bevel_angle_deg=35.0,
-    location=(0.0, 0.0, 0.0),
-    rot=(0.0, 0.0, 0.0),
-):
-    bm = bmesh.new()
-    uv_layer = bm.loops.layers.uv.new("UVMap")
-    n_sec = len(sections)
-    n_pts = len(sections[0])
-    rings = []
-    for sec in sections:
-        rings.append([bm.verts.new(Vector(p)) for p in sec])
-
-    for i in range(n_sec - 1):
-        v0 = i / max(1, n_sec - 1)
-        v1 = (i + 1) / max(1, n_sec - 1)
-        for j in range(n_pts):
-            jn = (j + 1) % n_pts
-            u0 = j / n_pts
-            u1 = (j + 1) / n_pts
-            try:
-                f = bm.faces.new((rings[i][j], rings[i][jn], rings[i + 1][jn], rings[i + 1][j]))
-                f.loops[0][uv_layer].uv = (u0, v0)
-                f.loops[1][uv_layer].uv = (u1, v0)
-                f.loops[2][uv_layer].uv = (u1, v1)
-                f.loops[3][uv_layer].uv = (u0, v1)
-            except ValueError:
-                pass
-
-    if closed_caps and n_pts >= 3:
-        try:
-            bm.faces.new(tuple(reversed(rings[0])))
-        except ValueError:
-            pass
-        try:
-            bm.faces.new(tuple(rings[-1]))
-        except ValueError:
-            pass
-
-    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    obj = make_mesh_object(name, bm, mat_name=mat_name, parent=parent, location=location, smooth=smooth)
-    obj.rotation_euler = rot
-    if bevel_width > 0.0:
-        apply_modifiers_and_finish(
-            obj,
-            bevel_width=bevel_width,
-            bevel_segments=bevel_segments,
-            bevel_angle_deg=bevel_angle_deg,
-            smooth=smooth,
-            smart_uv=False,
-        )
-    return obj
-
-
-def create_tube(name, points, radii, segments=8, mat_name="Mat_Frame", closed_caps=True, parent=None, closed_loop=False):
-    pts = [Vector(p) for p in points]
-    if isinstance(radii, (int, float)):
-        r_list = [float(radii)] * len(pts)
-    else:
-        r_list = [float(r) for r in radii]
-
-    sections = []
-    prev_t = None
-    normal = None
-    n_pts = len(pts)
-    for i, p in enumerate(pts):
-        if closed_loop:
-            t = (pts[(i + 1) % n_pts] - pts[(i - 1) % n_pts]).normalized()
-        elif i == 0:
-            t = (pts[1] - pts[0]).normalized()
-        elif i == n_pts - 1:
-            t = (pts[-1] - pts[-2]).normalized()
-        else:
-            t = (pts[i + 1] - pts[i - 1]).normalized()
-        if t.length < 1e-6:
-            t = Vector((0, 0, 1))
-
-        if normal is None:
-            ref = Vector((0, 0, 1)) if abs(t.z) < 0.9 else Vector((1, 0, 0))
-            normal = t.cross(ref).normalized()
-        else:
-            rot = prev_t.rotation_difference(t)
-            normal = (rot @ normal).normalized()
-        prev_t = t
-        binormal = t.cross(normal).normalized()
-
-        r = r_list[i]
-        ring = []
-        for s in range(segments):
-            ang = (2.0 * math.pi * s) / segments
-            offset = (normal * math.cos(ang) + binormal * math.sin(ang)) * r
-            ring.append(p + offset)
-        sections.append(ring)
-
-    if closed_loop:
-        sections.append(sections[0])
-        closed_caps = False
-
-    return create_loft(name, sections, mat_name=mat_name, closed_caps=closed_caps, parent=parent, smooth=True)
-
-
-def create_beveled_box(
-    name,
-    size,
-    center=(0.0, 0.0, 0.0),
-    bevel=0.025,
-    segments=2,
-    mat_name="Mat_Stone",
-    rot=(0.0, 0.0, 0.0),
-    parent=None,
-):
-    bm = bmesh.new()
-    bmesh.ops.create_cube(bm, size=1.0)
-    sx, sy, sz = size
-    bmesh.ops.scale(bm, vec=(sx, sy, sz), verts=bm.verts)
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    obj = make_mesh_object(name, bm, mat_name=mat_name, parent=parent, location=center, smooth=True)
-    obj.rotation_euler = rot
-    if bevel > 0.0:
-        apply_modifiers_and_finish(
-            obj,
-            bevel_width=bevel,
-            bevel_segments=segments,
-            bevel_angle_deg=30.0,
-            smooth=True,
-            smart_uv=False,
-        )
-    return obj
-
-
-def create_beveled_prism(
-    name,
-    n_sides,
-    r_bottom,
-    r_top,
-    height,
-    tip_height=0.0,
-    center=(0.0, 0.0, 0.0),
-    rot=(0.0, 0.0, 0.0),
-    bevel=0.02,
-    segments=2,
-    bevel_angle_deg=48.0,
-    mat_name="Mat_Accent",
-    flute_ratio=1.0,
-    phase_angle=0.0,
-):
-    bm = bmesh.new()
-    bot_ring = []
-    top_ring = []
-    for s in range(n_sides):
-        ang = phase_angle + (2.0 * math.pi * s) / n_sides
-        flute = flute_ratio if (s % 2 == 1) else 1.0
-        ca, sa = math.cos(ang), math.sin(ang)
-        bot_ring.append(bm.verts.new(Vector((ca * r_bottom * flute, sa * r_bottom * flute, 0.0))))
-        top_ring.append(bm.verts.new(Vector((ca * r_top * flute, sa * r_top * flute, height))))
-
-    for s in range(n_sides):
-        sn = (s + 1) % n_sides
-        bm.faces.new((bot_ring[s], bot_ring[sn], top_ring[sn], top_ring[s]))
-
-    bm.faces.new(tuple(reversed(bot_ring)))
-    if tip_height > 1e-4:
-        apex_r = max(0.012, r_top * 0.08)
-        apex_ring = []
-        for s in range(n_sides):
-            ang = phase_angle + (2.0 * math.pi * s) / n_sides
-            apex_ring.append(
-                bm.verts.new(Vector((math.cos(ang) * apex_r, math.sin(ang) * apex_r, height + tip_height)))
-            )
-        for s in range(n_sides):
-            sn = (s + 1) % n_sides
-            bm.faces.new((top_ring[s], top_ring[sn], apex_ring[sn], apex_ring[s]))
-        bm.faces.new(tuple(apex_ring))
-    else:
-        bm.faces.new(tuple(top_ring))
-
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    obj = make_mesh_object(name, bm, mat_name=mat_name, location=center, smooth=True)
-    obj.rotation_euler = rot
-    if bevel > 0.0:
-        apply_modifiers_and_finish(
-            obj,
-            bevel_width=bevel,
-            bevel_segments=segments,
-            bevel_angle_deg=bevel_angle_deg,
-            smooth=True,
-            smart_uv=False,
-        )
-    return obj
-
-
-def create_sculpted_puff(
-    name,
-    center,
-    radii_xyz,
-    subdivisions=2,
-    mat_name="Mat_Canopy",
-    seed=1.0,
-    lump_amp=0.09,
-    flatten_bottom=0.0,
-    rot=(0.0, 0.0, 0.0),
-):
-    """Organic Pixar geodesic puff with gentle harmonic lobes and optional flat-ish underside."""
-    bm = bmesh.new()
-    bmesh.ops.create_icosphere(bm, subdivisions=subdivisions, radius=1.0)
-    rx, ry, rz = radii_xyz
-    for v in bm.verts:
-        p = v.co
-        # Smooth organic harmonic lobing (no noisy spikes)
-        lobe = 1.0 + lump_amp * (
-            math.sin(p.x * 3.1 + seed) * math.cos(p.y * 2.7 - seed * 0.6)
-            + 0.55 * math.cos(p.z * 3.4 + seed * 1.3)
-        )
-        x = p.x * rx * lobe
-        y = p.y * ry * lobe
-        z = p.z * rz * lobe
-        if flatten_bottom > 0.0 and z < 0.0:
-            z *= (1.0 - flatten_bottom)
-        v.co = Vector((x, y, z))
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    obj = make_mesh_object(name, bm, mat_name=mat_name, location=center, smooth=True)
-    obj.rotation_euler = rot
-    return obj
-
-
-def create_double_sided_grid(name, grid_pts, thickness, mat_name="Mat_Sail", smooth=True):
-    """Turn an (m x n) grid of 3D Vector points into a solid, watertight, thick sculpted sheet."""
-    bm = bmesh.new()
-    rows = len(grid_pts)
-    cols = len(grid_pts[0])
-
-    front_v = [[None] * cols for _ in range(rows)]
-    back_v = [[None] * cols for _ in range(rows)]
-
-    # Compute local surface normals at each grid vertex for clean offset
-    for i in range(rows):
-        for j in range(cols):
-            p = Vector(grid_pts[i][j])
-            p_u0 = Vector(grid_pts[max(0, i - 1)][j])
-            p_u1 = Vector(grid_pts[min(rows - 1, i + 1)][j])
-            p_v0 = Vector(grid_pts[i][max(0, j - 1)])
-            p_v1 = Vector(grid_pts[i][min(cols - 1, j + 1)])
-            du = p_u1 - p_u0
-            dv = p_v1 - p_v0
-            n = du.cross(dv)
-            if n.length < 1e-6:
-                n = Vector((1.0, 0.0, 0.0))
-            else:
-                n.normalize()
-            half_t = thickness * 0.5
-            front_v[i][j] = bm.verts.new(p + n * half_t)
-            back_v[i][j] = bm.verts.new(p - n * half_t)
-
-    for i in range(rows - 1):
-        for j in range(cols - 1):
-            try:
-                bm.faces.new((front_v[i][j], front_v[i + 1][j], front_v[i + 1][j + 1], front_v[i][j + 1]))
-            except ValueError:
-                pass
-            try:
-                bm.faces.new((back_v[i][j], back_v[i][j + 1], back_v[i + 1][j + 1], back_v[i + 1][j]))
-            except ValueError:
-                pass
-
-    # Stitch all 4 boundary edges cleanly
-    for i in range(rows - 1):
-        try:
-            bm.faces.new((front_v[i][0], back_v[i][0], back_v[i + 1][0], front_v[i + 1][0]))
-        except ValueError:
-            pass
-        try:
-            bm.faces.new((back_v[i][-1], front_v[i][-1], front_v[i + 1][-1], back_v[i + 1][-1]))
-        except ValueError:
-            pass
-    for j in range(cols - 1):
-        try:
-            bm.faces.new((back_v[0][j], front_v[0][j], front_v[0][j + 1], back_v[0][j + 1]))
-        except ValueError:
-            pass
-        try:
-            bm.faces.new((front_v[-1][j], back_v[-1][j], back_v[-1][j + 1], front_v[-1][j + 1]))
-        except ValueError:
-            pass
-
-    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    return make_mesh_object(name, bm, mat_name=mat_name, smooth=smooth)
-
-
-def create_helical_spring(name, center_xy, z0, z1, helix_r, wire_r, turns=3.25, steps=44, tube_segs=6, mat_name="Mat_Gold"):
-    pts = []
-    cx, cy = center_xy
-    for i in range(steps + 1):
-        t = i / steps
-        ang = t * turns * 2.0 * math.pi
-        px = cx + math.cos(ang) * helix_r
-        py = cy + math.sin(ang) * helix_r
-        pz = z0 + (z1 - z0) * t
-        pts.append((px, py, pz))
-    return create_tube(name, pts, wire_r, segments=tube_segs, mat_name=mat_name, closed_caps=True)
+from nbr_common import (
+    MATERIAL_DEFS,
+    OUT_DIR,
+    PROJECT_ROOT,
+    add_weighted_normals,
+    apply_modifiers_and_finish,
+    apply_weighted_normals,
+    assert_blender_version,
+    bake_transform,
+    create_beveled_box,
+    create_beveled_prism,
+    create_double_sided_grid,
+    create_helical_spring,
+    create_lathe,
+    create_loft,
+    create_sculpted_puff,
+    create_tube,
+    ensure_uvs,
+    export_glb_targets,
+    get_mat,
+    ground_scene_meshes,
+    join_objects,
+    make_mesh_object,
+    parse_pipeline_args,
+    reset_scene,
+)
 
 
 # ==============================================================================
@@ -2952,101 +2353,42 @@ BUILDERS = {
 }
 
 
-def optimize_hinged_glb_preserve_pivots(raw_path, out_path):
-    """
-    For multi-part hinged assets (treasure_chest.glb):
-    Runs ONLY dedup + quantization of non-POSITION attributes (NORMAL, TEXCOORD_0)
-    and declares KHR_mesh_quantization, so node hierarchy (ChestBase, ChestLid)
-    and exact ChestLid hinge pivot translation [0, 0.80, -0.52] are 100% preserved
-    in both Web and dequantized Godot GLBs!
-    """
-    node_code = """
-import { NodeIO, PropertyType } from '@gltf-transform/core';
-import { ALL_EXTENSIONS, KHRMeshQuantization } from '@gltf-transform/extensions';
-import { dedup, prune, quantize, weld } from '@gltf-transform/functions';
-
-const [rawPath, outPath] = process.argv.slice(1);
-const io = new NodeIO().registerExtensions(ALL_EXTENSIONS);
-const doc = await io.read(rawPath);
-await doc.transform(
-  weld(),
-  dedup({ keepUniqueNames: true }),
-  quantize({ pattern: /^(?!POSITION$)/i, cleanup: false }),
-  prune({ propertyTypes: [PropertyType.ACCESSOR], keepAttributes: true, keepIndices: true, keepLeaves: true })
-);
-doc.createExtension(KHRMeshQuantization).setRequired(true);
-await io.write(outPath, doc);
-"""
-    subprocess.run(
-        ["node", "--input-type=module", "-e", node_code, raw_path, out_path],
-        cwd=PROJECT_ROOT,
-        check=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-
-
-def export_and_optimize(key, raw_path, out_path):
-    bpy.ops.object.select_all(action="SELECT")
-    bpy.ops.export_scene.gltf(
-        filepath=raw_path,
-        use_selection=True,
-        export_format="GLB",
-        export_yup=True,
-        export_apply=True,
-        export_normals=True,
-        export_texcoords=True,
-        export_materials="EXPORT",
-    )
-    if key == "treasure_chest":
-        optimize_hinged_glb_preserve_pivots(raw_path, out_path)
-    else:
-        cmd = [
-            "npx",
-            "--no-install",
-            "gltf-transform",
-            "optimize",
-            raw_path,
-            out_path,
-            "--compress",
-            "quantize",
-            "--flatten",
-            "false",
-            "--join",
-            "false",
-            "--palette",
-            "false",
-            "--prune-attributes",
-            "false",
-            "--simplify",
-            "false",
-            "--texture-compress",
-            "false",
-        ]
-        subprocess.run(cmd, cwd=PROJECT_ROOT, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-
-
 def main():
-    os.makedirs(OUT_DIR, exist_ok=True)
+    assert_blender_version((4, 0, 0))
+    args = parse_pipeline_args()
     tmp_dir = tempfile.mkdtemp(prefix="nbr_v370_glb_")
-    total_bytes = 0
+    total_web_bytes = 0
+    total_godot_bytes = 0
+    built_count = 0
     try:
         for key, fn in BUILDERS.items():
+            if args.only_set and key not in args.only_set:
+                continue
             reset_scene()
             fn()
-            tris = sum(
-                max(0, len(p.vertices) - 2)
-                for obj in bpy.context.scene.objects
-                if obj.type == "MESH"
-                for p in obj.data.polygons
+            result = export_glb_targets(
+                key,
+                tmp_dir,
+                target=args.target,
+                web_compress="quantize",
+                preserve_pivots=(key == "treasure_chest"),
+                emit_lods=args.emit_lods,
+                bake_orm=args.bake_orm,
             )
-            raw_path = os.path.join(tmp_dir, f"{key}.raw.glb")
-            out_path = os.path.join(OUT_DIR, f"{key}.glb")
-            export_and_optimize(key, raw_path, out_path)
-            size = os.path.getsize(out_path)
-            total_bytes += size
-            print(f"[GLB] {key:24s} -> {tris:5d} tris | {size / 1024.0:6.1f} KB")
-        print(f"\nBuilt {len(BUILDERS)} v3.7.0 maximalist GLB models. Total: {total_bytes / 1024.0:.1f} KB")
+            built_count += 1
+            parts = []
+            if "web" in result["outputs"]:
+                total_web_bytes += result["outputs"]["web"]
+                parts.append(f"web={result['outputs']['web'] / 1024.0:6.1f} KB")
+            if "godot" in result["outputs"]:
+                total_godot_bytes += result["outputs"]["godot"]
+                parts.append(f"godot={result['outputs']['godot'] / 1024.0:6.1f} KB")
+            budget_str = f"/{result['budget']}" if result["budget"] else ""
+            print(f"[GLB] {key:24s} -> {result['tris']:5d}{budget_str} tris | {' '.join(parts)}")
+        print(
+            f"\nBuilt {built_count} maximalist hero/horizon GLB models (target={args.target}). "
+            f"Web: {total_web_bytes / 1024.0:.1f} KB | Godot: {total_godot_bytes / 1024.0:.1f} KB"
+        )
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 

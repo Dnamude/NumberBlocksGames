@@ -631,9 +631,27 @@ var _settings_minimized: bool = false
 
 var _pause_dim: ColorRect
 var _pause_card: PanelContainer
+var _pause_title_lbl: Label
+var _pause_resume_btn: Button
+var _pause_settings_btn: Button
+var _pause_quit_btn: Button
 var _pause_min_btn: Button
+var _pause_close_btn: Button
 var _pause_body_nodes: Array[Control] = []
 var _pause_minimized: bool = false
+
+# Native focus targets for screens & modals
+var _title_play_btn: Button
+var _title_racer_btn: Button
+var _title_stickers_btn: Button
+var _title_gear_btn: Button
+var _garage_back_btn: Button
+var _garage_cb_btn: Button
+var _garage_cw_btn: Button
+var _garage_race_btn: Button
+var _settings_close_btn: Button
+var _podium_title_btn: Button
+var _podium_again_btn: Button
 
 var _exp_tl_vb: VBoxContainer
 var _exp_toast_center: CenterContainer
@@ -813,10 +831,26 @@ var _hud_drift_lbl: Label
 var _minimap: MinimapWidget
 var _speed_lines: SpeedLinesOverlay
 
-# Animated colored-tile Math Drama Banner
+# Animated colored-tile Math Drama Banner (pre-pooled nodes — zero per-event allocations!)
 var _drama_banner: PanelContainer
+var _drama_banner_sb: StyleBoxFlat
 var _drama_tiles_hb: HBoxContainer
 var _drama_sub_lbl: Label
+var _drama_pool_pill: PanelContainer
+var _drama_pool_pill_lbl: Label
+var _drama_pool_pill_sb: StyleBoxFlat
+var _drama_pool_left: PanelContainer
+var _drama_pool_left_lbl: Label
+var _drama_pool_left_sb: StyleBoxFlat
+var _drama_pool_op: Label
+var _drama_pool_right: PanelContainer
+var _drama_pool_right_lbl: Label
+var _drama_pool_right_sb: StyleBoxFlat
+var _drama_pool_eq: Label
+var _drama_pool_res: PanelContainer
+var _drama_pool_res_lbl: Label
+var _drama_pool_res_sb: StyleBoxFlat
+var _drama_pool_q: PanelContainer
 var _drama_timer: float = 0.0
 var _drama_pop_t: float = 0.0
 
@@ -843,6 +877,7 @@ var _settings_ctrl_pill: PanelContainer
 var _settings_ctrl_status_lbl: Label
 var _settings_ctrl_live_lbl: Label
 var _last_ctrl_status_key: String = ""
+var _ctrl_connected: bool = false
 var _pit_focus_idx: int = 0
 
 var _dragging_garage: bool = false
@@ -857,6 +892,7 @@ func _ready() -> void:
 	if vp != null and not vp.size_changed.is_connected(_on_viewport_size_changed):
 		vp.size_changed.connect(_on_viewport_size_changed)
 	sync_from_settings()
+	_refresh_dynamic_input_hints()
 	show_screen("title")
 
 
@@ -975,6 +1011,17 @@ func _init_fonts_and_theme() -> void:
 # Public Screen & HUD Update API
 # ---------------------------------------------------------------------------
 
+func _focus_control_deferred(ctrl: Control) -> void:
+	if is_instance_valid(ctrl) and ctrl.is_visible_in_tree() and ctrl.focus_mode != Control.FOCUS_NONE:
+		ctrl.call_deferred("grab_focus")
+
+
+func _release_ui_focus() -> void:
+	var vp: Viewport = get_viewport()
+	if vp != null:
+		vp.gui_release_focus()
+
+
 func show_screen(screen_name: String) -> void:
 	set_explore_puzzle_minimized(false)
 	set_explore_morph_minimized(false)
@@ -983,13 +1030,13 @@ func show_screen(screen_name: String) -> void:
 	set_explore_hud_minimized(false)
 	_title_screen.visible = (screen_name == "title")
 	_garage_screen.visible = (screen_name == "garage")
-	_race_hud.visible = (screen_name in ["countdown", "playing", "pitstop", "photo"])
+	_race_hud.visible = (screen_name in ["countdown", "playing", "paused", "pitstop", "photo"])
 	if is_instance_valid(_explore_hud):
 		_explore_hud.visible = (screen_name == "explore")
 	_podium_screen.visible = (screen_name == "podium")
 	_pitstop_modal.visible = (screen_name == "pitstop")
 	_photo_bar.visible = (screen_name == "photo")
-	_pause_modal.visible = false
+	_pause_modal.visible = (screen_name == "paused")
 	_stickers_modal.visible = false
 	if is_instance_valid(_explore_puzzle_modal):
 		_explore_puzzle_modal.visible = false
@@ -1002,11 +1049,23 @@ func show_screen(screen_name: String) -> void:
 		_exp_realm_banner_timer = 0.0
 	if screen_name != "countdown":
 		_countdown_card.visible = false
-	if not (screen_name in ["playing", "explore", "countdown", "pitstop"]) and is_instance_valid(_drama_banner):
+	if not (screen_name in ["playing", "explore", "countdown", "pitstop", "paused"]) and is_instance_valid(_drama_banner):
 		_drama_banner.visible = false
 	if screen_name == "title":
 		_settings_drawer.visible = false
 		sync_from_settings()
+		_focus_control_deferred(_title_play_btn)
+	elif screen_name == "garage":
+		_focus_control_deferred(_garage_race_btn)
+	elif screen_name == "paused":
+		_focus_control_deferred(_pause_resume_btn)
+	elif screen_name == "pitstop":
+		if not _pit_choice_btns.is_empty():
+			_focus_control_deferred(_pit_choice_btns[clampi(_pit_focus_idx, 0, _pit_choice_btns.size() - 1)])
+	elif screen_name == "podium":
+		_focus_control_deferred(_podium_again_btn)
+	else:
+		_release_ui_focus()
 
 
 func open_settings_drawer(visible_flag: bool) -> void:
@@ -1015,6 +1074,14 @@ func open_settings_drawer(visible_flag: bool) -> void:
 		for fn in _settings_refreshers:
 			fn.call()
 	_settings_drawer.visible = visible_flag
+	if visible_flag:
+		_focus_control_deferred(_settings_close_btn)
+	elif is_instance_valid(_pause_modal) and _pause_modal.visible:
+		_focus_control_deferred(_pause_resume_btn)
+	elif is_instance_valid(_title_screen) and _title_screen.visible:
+		_focus_control_deferred(_title_play_btn)
+	else:
+		_release_ui_focus()
 
 
 func is_settings_open() -> bool:
@@ -1102,6 +1169,64 @@ func set_pitstop_focus(idx: int) -> void:
 		var border_col: Color = Color("#FACC15") if focused else Color("#FFFFFF")
 		var bw: int = 6 if focused else 3
 		btn.add_theme_stylebox_override("normal", _make_toy_tile_style(c.lightened(0.08) if focused else c, border_col, 20, bw, 6))
+		if focused and is_pitstop_open():
+			_focus_control_deferred(btn)
+
+
+func _get_action_key_label(action_name: String, fallback: String) -> String:
+	if not InputMap.has_action(action_name):
+		return fallback
+	for ev in InputMap.action_get_events(action_name):
+		if ev is InputEventKey:
+			var ke: InputEventKey = ev as InputEventKey
+			var code: Key = ke.physical_keycode if ke.physical_keycode != KEY_NONE else ke.keycode
+			match code:
+				KEY_LEFT:
+					return "←"
+				KEY_RIGHT:
+					return "→"
+				KEY_UP:
+					return "↑"
+				KEY_DOWN:
+					return "↓"
+				KEY_SPACE:
+					return "SPACE"
+				KEY_SHIFT:
+					return "SHIFT"
+				KEY_ESCAPE:
+					return "ESC"
+				KEY_TAB:
+					return "TAB"
+				_:
+					var s: String = OS.get_keycode_string(code)
+					if not s.is_empty():
+						return s.to_upper()
+	return fallback
+
+
+func _refresh_dynamic_input_hints() -> void:
+	var k_left: String = _get_action_key_label("steer_left", "←")
+	var k_right: String = _get_action_key_label("steer_right", "→")
+	var k_jump: String = _get_action_key_label("jump", "SPACE")
+	var k_drift: String = _get_action_key_label("drift", "SHIFT")
+	var k_pause: String = _get_action_key_label("pause", "ESC")
+	var k_photo: String = _get_action_key_label("photo_mode", "P")
+	var k_map: String = _get_action_key_label("map_toggle", "TAB")
+
+	if is_instance_valid(_hud_controls_hint_lbl):
+		if _ctrl_connected:
+			_hud_controls_hint_lbl.text = "🎮 Stick/D-Pad Steer  •  A Jump  •  B/R2 Drift  •  Y/L1 Power  •  ≡ Pause"
+		else:
+			_hud_controls_hint_lbl.text = "%s %s Steer  •  %s Jump  •  %s Drift  •  E Power  •  %s Photo  •  %s Pause" % [k_left, k_right, k_jump, k_drift, k_photo, k_pause]
+
+	if is_instance_valid(_exp_controls_hint_lbl):
+		if _ctrl_connected:
+			_exp_controls_hint_lbl.text = "🎮 Stick Move  •  A Interact/Hop  •  Y Kart  •  X Summon  •  R1 Age Tier"
+		else:
+			_exp_controls_hint_lbl.text = "WASD Move  •  %s Hop  •  E Talk  •  F Kart  •  X Split  •  V Reshape  •  C Summon  •  %s Map" % [k_jump, k_map]
+
+	# Force power button prompt refresh ([E] vs [Y/L1]) on next race HUD tick
+	_last_hud_power_ready = -1
 
 
 func update_controller_status(info: Dictionary) -> void:
@@ -1114,6 +1239,8 @@ func update_controller_status(info: Dictionary) -> void:
 	if key == _last_ctrl_status_key:
 		return
 	_last_ctrl_status_key = key
+	var conn_changed: bool = (conn != _ctrl_connected)
+	_ctrl_connected = conn
 
 	if is_instance_valid(_title_controller_pill) and is_instance_valid(_title_controller_lbl):
 		_title_controller_pill.visible = conn
@@ -1121,17 +1248,8 @@ func update_controller_status(info: Dictionary) -> void:
 			var multi: String = " (+%d)" % (cnt - 1) if cnt > 1 else ""
 			_title_controller_lbl.text = "🎮 %s%s  •  Stick/D-Pad Move  •  A Play  •  Y Garage  •  L1/R1 Track" % [cname, multi]
 
-	if is_instance_valid(_hud_controls_hint_lbl):
-		if conn:
-			_hud_controls_hint_lbl.text = "🎮 Stick/D-Pad Steer  •  A Jump  •  B/R2 Drift  •  Y/L1 Power  •  ≡ Pause"
-		else:
-			_hud_controls_hint_lbl.text = "← → Steer  •  SPACE Jump  •  SHIFT Drift  •  E Power"
-
-	if is_instance_valid(_exp_controls_hint_lbl):
-		if conn:
-			_exp_controls_hint_lbl.text = "🎮 Stick Move  •  A Interact/Hop  •  Y Kart  •  X Summon  •  R1 Age Tier"
-		else:
-			_exp_controls_hint_lbl.text = "WASD Move  •  SPACE Hop  •  E Talk  •  F Kart  •  X Split  •  V Reshape  •  C Summon"
+	if conn_changed:
+		_refresh_dynamic_input_hints()
 
 	if is_instance_valid(_settings_ctrl_pill) and is_instance_valid(_settings_ctrl_status_lbl):
 		if conn:
@@ -1162,13 +1280,33 @@ func show_countdown(text_str: String, color: Color = Color("#FACC15")) -> void:
 	_countdown_card.add_theme_stylebox_override("panel", _make_toy_tile_style(color, Color("#FFFFFF"), 32, 6, 8))
 
 
+func _update_pooled_nb_tile(sb: StyleBoxFlat, lbl: Label, nb_id: int, override_border: Color = Color(0, 0, 0, 0)) -> void:
+	var cid: int = clampi(nb_id, 1, 20)
+	var spec: Dictionary = _get_spec_safe(cid)
+	var primary_c: Color = _to_color(spec.get("primary_color", Color("#43A047")))
+	var is_light: bool = primary_c.get_luminance() > 0.72
+	var brd: Color = override_border if override_border.a > 0.1 else (Color("#E53935") if cid in [10, 11] else primary_c.darkened(0.22))
+	sb.bg_color = primary_c
+	sb.border_color = brd
+	lbl.text = str(nb_id)
+	lbl.add_theme_color_override("font_color", Color("#1E293B") if is_light else Color("#FFFFFF"))
+
+
 func show_drama_banner(eq_text: String, sub_text: String, color: Color) -> void:
-	_clear_hbox(_drama_tiles_hb)
-	var pill := _make_pill_label(eq_text, color, Color("#FFFFFF"), 28)
-	_drama_tiles_hb.add_child(pill)
+	_drama_pool_pill.visible = true
+	_drama_pool_left.visible = false
+	_drama_pool_op.visible = false
+	_drama_pool_right.visible = false
+	_drama_pool_eq.visible = false
+	_drama_pool_res.visible = false
+	_drama_pool_q.visible = false
+
+	_drama_pool_pill_sb.bg_color = color
+	_drama_pool_pill_lbl.text = eq_text
+	_drama_pool_pill_lbl.add_theme_color_override("font_color", Color("#1E293B") if color.get_luminance() > 0.72 else Color("#FFFFFF"))
 	_drama_sub_lbl.text = sub_text
 	_drama_sub_lbl.visible = not sub_text.is_empty()
-	_drama_banner.add_theme_stylebox_override("panel", _make_white_card_style(color, 26, 4, 6))
+	_drama_banner_sb.border_color = color
 	_drama_banner.visible = true
 	_drama_timer = 2.4
 	_drama_pop_t = 0.34
@@ -1183,50 +1321,33 @@ func show_equation_drama(info: Dictionary) -> void:
 	var is_sub: bool = bool(info.get("is_subtraction", false))
 	var accent: Color = info.get("color", Color("#4ADE80")) as Color
 
-	_clear_hbox(_drama_tiles_hb)
-	_drama_tiles_hb.add_child(_make_nb_mini_tile(left_v, 54, 28))
+	_drama_pool_pill.visible = false
+	_drama_pool_left.visible = true
+	_drama_pool_op.visible = true
+	_drama_pool_right.visible = true
+	_drama_pool_eq.visible = true
+	_drama_pool_res.visible = resolved
+	_drama_pool_q.visible = not resolved
 
-	var op_col: Color = Color("#EF4444") if is_sub else (Color("#A855F7") if op_s == "×" else Color("#22C55E"))
-	var op_lbl := Label.new()
-	op_lbl.text = " − " if op_s == "-" else (" %s " % op_s)
-	op_lbl.add_theme_font_override("font", _font_display)
-	op_lbl.add_theme_font_size_override("font_size", 36)
-	op_lbl.add_theme_color_override("font_color", op_col)
-	_drama_tiles_hb.add_child(op_lbl)
+	_update_pooled_nb_tile(_drama_pool_left_sb, _drama_pool_left_lbl, left_v)
 
-	_drama_tiles_hb.add_child(_make_nb_mini_tile(right_v, 54, 28))
+	var op_col: Color = Color("#EF4444") if is_sub else (Color("#A855F7") if (op_s == "×" or op_s == "÷") else Color("#22C55E"))
+	_drama_pool_op.text = " − " if op_s == "-" else (" %s " % op_s)
+	_drama_pool_op.add_theme_color_override("font_color", op_col)
 
-	var eq_lbl := Label.new()
-	eq_lbl.text = " = "
-	eq_lbl.add_theme_font_override("font", _font_display)
-	eq_lbl.add_theme_font_size_override("font_size", 36)
-	eq_lbl.add_theme_color_override("font_color", Color("#334155"))
-	_drama_tiles_hb.add_child(eq_lbl)
+	_update_pooled_nb_tile(_drama_pool_right_sb, _drama_pool_right_lbl, right_v)
 
 	if resolved:
-		_drama_tiles_hb.add_child(_make_nb_mini_tile(res_v, 60, 32, Color("#F59E0B")))
-	else:
-		var q_tile := PanelContainer.new()
-		q_tile.custom_minimum_size = Vector2(58, 58)
-		q_tile.add_theme_stylebox_override("panel", _make_toy_tile_style(Color("#FEF3C7"), Color("#F59E0B"), 16, 3, 4))
-		var q_lbl := Label.new()
-		q_lbl.text = "?"
-		q_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		q_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		q_lbl.add_theme_font_override("font", _font_display)
-		q_lbl.add_theme_font_size_override("font_size", 32)
-		q_lbl.add_theme_color_override("font_color", Color("#D97706"))
-		q_tile.add_child(q_lbl)
-		_drama_tiles_hb.add_child(q_tile)
+		_update_pooled_nb_tile(_drama_pool_res_sb, _drama_pool_res_lbl, res_v, Color("#F59E0B"))
 
 	var sub_txt: String = str(info.get("subtitle", ""))
 	if not resolved:
-		sub_txt = "Here comes +%d!" % right_v if op_s == "+" else "Times %d Incoming!" % right_v
+		sub_txt = "Here comes +%d!" % right_v if op_s == "+" else ("Times %d Incoming!" % right_v if op_s == "×" else "Divide by %d!" % right_v)
 	_drama_sub_lbl.text = sub_txt
 	_drama_sub_lbl.visible = not sub_txt.is_empty()
 
 	var border_col: Color = Color("#F59E0B") if (resolved and not is_sub) else accent
-	_drama_banner.add_theme_stylebox_override("panel", _make_white_card_style(border_col, 26, 4, 6))
+	_drama_banner_sb.border_color = border_col
 	_drama_banner.visible = true
 	_drama_timer = 2.6 if resolved else 2.2
 	_drama_pop_t = 0.34
@@ -1324,7 +1445,8 @@ func update_race_hud(data: Dictionary) -> void:
 			_cached_sb_power_ready = _make_toy_tile_style(Color("#FEF08A"), Color("#F59E0B"), 18, 3, 4)
 			_cached_sb_power_idle = _make_white_card_style(Color("#E2E8F0"), 18, 2, 4)
 		if p_ready == 1:
-			_hud_power_btn.text = "⚡ %s READY! [E]" % ab_tag
+			var p_key: String = "[Y/L1]" if _ctrl_connected else "[E]"
+			_hud_power_btn.text = "⚡ %s READY! %s" % [ab_tag, p_key]
 			_hud_power_btn.add_theme_stylebox_override("normal", _cached_sb_power_ready)
 			_hud_power_btn.add_theme_color_override("font_color", Color("#78350F"))
 		else:
@@ -1414,7 +1536,16 @@ func show_podium(result: Dictionary) -> void:
 	var place: int = int(result.get("place", 1))
 	var fin_id: int = int(result.get("finisher", 1))
 	var spec: Dictionary = _get_spec_safe(fin_id)
-	_podium_place_lbl.text = "%s PLACE!  (#%d %s)" % [_ordinal(place).to_upper(), fin_id, str(spec.get("name", ""))]
+	if bool(result.get("split_screen", false)):
+		var p2_place: int = int(result.get("p2_place", 2))
+		var p2_id: int = int(result.get("p2_finisher", 2))
+		var p2_spec: Dictionary = _get_spec_safe(p2_id)
+		_podium_place_lbl.text = "P1 %s (#%d %s)  •  P2 %s (#%d %s)" % [
+			_ordinal(place).to_upper(), fin_id, str(spec.get("name", "")),
+			_ordinal(p2_place).to_upper(), p2_id, str(p2_spec.get("name", "")),
+		]
+	else:
+		_podium_place_lbl.text = "%s PLACE!  (#%d %s)" % [_ordinal(place).to_upper(), fin_id, str(spec.get("name", ""))]
 	_podium_stats_lbl.text = "★ Stars: %d   •   Blobs: %d   •   Math Solved: %d" % [
 		int(result.get("stars", 0)),
 		int(result.get("blobs", 0)),
@@ -1428,11 +1559,21 @@ func show_podium(result: Dictionary) -> void:
 	show_screen("podium")
 
 
-func set_paused_modal(paused: bool) -> void:
+func set_paused_modal(paused: bool, is_explore: bool = false) -> void:
 	set_pause_minimized(false)
+	# Keep Pause and Pit-Stop strictly mutually exclusive
+	if paused and is_pitstop_open():
+		_pause_modal.visible = false
+		return
 	_pause_modal.visible = paused
+	if is_instance_valid(_pause_title_lbl):
+		_pause_title_lbl.text = "ISLAND PAUSED" if is_explore else "RACE PAUSED"
 	if is_instance_valid(_exp_bot_action_bar) and is_instance_valid(_explore_puzzle_modal) and is_instance_valid(_explore_morph_modal):
 		_exp_bot_action_bar.visible = (not paused) and (not _explore_puzzle_modal.visible) and (not _explore_morph_modal.visible)
+	if paused:
+		_focus_control_deferred(_pause_resume_btn)
+	elif not is_settings_open() and not is_pitstop_open():
+		_release_ui_focus()
 
 
 func is_pause_minimized() -> bool:
@@ -1675,9 +1816,10 @@ func _build_title_screen() -> void:
 	st_count_pill.add_child(_pad_hv(_title_stickers_lbl, 8, 2))
 	st_hb.add_child(st_count_pill)
 
-	var st_click := _make_invisible_click_overlay()
+	var st_click := _make_invisible_click_overlay(true, 20)
 	st_click.pressed.connect(func() -> void: _open_stickers_modal())
 	stickers_panel.add_child(st_click)
+	_title_stickers_btn = st_click
 
 	# --- TOP-RIGHT: Compact White Utility Pills (1P/2P, Atmosphere, Settings Gear) ---
 	var tr_hb := HBoxContainer.new()
@@ -1691,7 +1833,7 @@ func _build_title_screen() -> void:
 	tr_hb.add_theme_constant_override("separation", 8)
 	_title_screen.add_child(tr_hb)
 
-	_title_atmo_btn = _make_white_pill_button("Morning", 14, Vector2(92, 46))
+	_title_atmo_btn = _make_white_pill_button("Morning", 14, Vector2(92, 46), true)
 	_title_atmo_btn.pressed.connect(func() -> void:
 		var gd = get_node_or_null("/root/GameData")
 		if gd != null:
@@ -1704,7 +1846,7 @@ func _build_title_screen() -> void:
 	)
 	tr_hb.add_child(_title_atmo_btn)
 
-	_title_split_btn = _make_white_pill_button("1P Solo", 14, Vector2(90, 46))
+	_title_split_btn = _make_white_pill_button("1P Solo", 14, Vector2(90, 46), true)
 	_title_split_btn.pressed.connect(func() -> void:
 		var gd = get_node_or_null("/root/GameData")
 		if gd != null:
@@ -1715,9 +1857,14 @@ func _build_title_screen() -> void:
 	)
 	tr_hb.add_child(_title_split_btn)
 
-	var gear_btn := _make_white_pill_button("⚙", 22, Vector2(48, 46))
+	var gear_btn := _make_white_pill_button("⚙", 22, Vector2(48, 46), true)
 	gear_btn.pressed.connect(func() -> void: open_settings_drawer(true))
 	tr_hb.add_child(gear_btn)
+	_title_gear_btn = gear_btn
+	_title_atmo_btn.focus_neighbor_right = _title_atmo_btn.get_path_to(_title_split_btn)
+	_title_split_btn.focus_neighbor_left = _title_split_btn.get_path_to(_title_atmo_btn)
+	_title_split_btn.focus_neighbor_right = _title_split_btn.get_path_to(_title_gear_btn)
+	_title_gear_btn.focus_neighbor_left = _title_gear_btn.get_path_to(_title_split_btn)
 
 	# --- TOP-CENTER: Iconic Colorful NUMBERBLOCK Letter Tiles + RALLY! Pill + Subtitle ---
 	var logo_vb := VBoxContainer.new()
@@ -1897,7 +2044,7 @@ func _build_title_screen() -> void:
 		cb.custom_minimum_size = Vector2(142, 34)
 		cb.add_theme_font_override("font", _font_display_med)
 		cb.add_theme_font_size_override("font_size", 14)
-		cb.focus_mode = Control.FOCUS_NONE
+		cb.focus_mode = Control.FOCUS_ALL
 		var cid: String = str(c.id)
 		cb.pressed.connect(func() -> void:
 			var gd = get_node_or_null("/root/GameData")
@@ -1964,15 +2111,16 @@ func _build_title_screen() -> void:
 	_title_racer_text_lbl.add_theme_color_override("font_color", Color("#0F172A"))
 	rc_hb.add_child(_title_racer_text_lbl)
 
-	var rc_click := _make_invisible_click_overlay()
+	var rc_click := _make_invisible_click_overlay(true, 24)
 	rc_click.pressed.connect(func() -> void: garage_pressed.emit())
 	racer_card.add_child(rc_click)
+	_title_racer_btn = rc_click
 
 	# Big Glossy Green PLAY NOW! Button
 	var play_btn := Button.new()
 	play_btn.text = "PLAY NOW!"
 	play_btn.custom_minimum_size = Vector2(248, 64)
-	play_btn.focus_mode = Control.FOCUS_NONE
+	play_btn.focus_mode = Control.FOCUS_ALL
 	play_btn.add_theme_font_override("font", _font_display)
 	play_btn.add_theme_font_size_override("font_size", 26)
 	play_btn.add_theme_color_override("font_color", Color("#FFFFFF"))
@@ -1980,6 +2128,25 @@ func _build_title_screen() -> void:
 	_apply_toy_btn_states(play_btn, Color("#34C759"), Color("#FFFFFF"), 24, 3, 6)
 	play_btn.pressed.connect(func() -> void: play_pressed.emit())
 	cta_hb.add_child(play_btn)
+	_title_play_btn = play_btn
+
+	# Native focus chain across Title bottom CTA & course pills
+	_title_racer_btn.focus_neighbor_right = _title_racer_btn.get_path_to(_title_play_btn)
+	_title_play_btn.focus_neighbor_left = _title_play_btn.get_path_to(_title_racer_btn)
+	if _course_pills.has("grand-prix"):
+		var gp_b: Button = _course_pills["grand-prix"] as Button
+		_title_play_btn.focus_neighbor_top = _title_play_btn.get_path_to(gp_b)
+		_title_racer_btn.focus_neighbor_top = _title_racer_btn.get_path_to(gp_b)
+	var course_keys: Array[String] = ["classic", "grand-prix", "coaster"]
+	for ci in range(course_keys.size()):
+		var cbtn: Button = _course_pills.get(course_keys[ci]) as Button
+		if not is_instance_valid(cbtn):
+			continue
+		cbtn.focus_neighbor_bottom = cbtn.get_path_to(_title_play_btn)
+		if ci > 0 and _course_pills.has(course_keys[ci - 1]):
+			cbtn.focus_neighbor_left = cbtn.get_path_to(_course_pills[course_keys[ci - 1]] as Button)
+		if ci + 1 < course_keys.size() and _course_pills.has(course_keys[ci + 1]):
+			cbtn.focus_neighbor_right = cbtn.get_path_to(_course_pills[course_keys[ci + 1]] as Button)
 
 
 func _build_mode_card(m: Dictionary) -> Dictionary:
@@ -2089,7 +2256,7 @@ func _build_mode_card(m: Dictionary) -> Dictionary:
 	root_box.add_child(chk)
 
 	var mid: String = str(m.id)
-	var click := _make_invisible_click_overlay()
+	var click := _make_invisible_click_overlay(true, 22)
 	click.pressed.connect(func() -> void:
 		selected_mode = mid
 		sync_from_settings()
@@ -2123,12 +2290,13 @@ func _build_garage_screen() -> void:
 	_garage_screen.add_child(_garage_drag_pad)
 
 	# Top-Left: White Back Pill
-	var back_b := _make_white_pill_button("← Back", 18, Vector2(128, 52))
+	var back_b := _make_white_pill_button("← Back", 18, Vector2(128, 52), true)
 	back_b.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	back_b.offset_left = 20
 	back_b.offset_top = 18
 	back_b.pressed.connect(func() -> void: garage_back_pressed.emit())
 	_garage_screen.add_child(back_b)
+	_garage_back_btn = back_b
 
 	# Top-Center: White Glossy Racer Info Card (matches Web Garage!)
 	var info_card := PanelContainer.new()
@@ -2227,24 +2395,26 @@ func _build_garage_screen() -> void:
 	var cb_btn := Button.new()
 	cb_btn.text = "Count Blocks!"
 	cb_btn.custom_minimum_size = Vector2(150, 50)
-	cb_btn.focus_mode = Control.FOCUS_NONE
+	cb_btn.focus_mode = Control.FOCUS_ALL
 	cb_btn.add_theme_font_override("font", _font_display)
 	cb_btn.add_theme_font_size_override("font_size", 17)
 	cb_btn.add_theme_color_override("font_color", Color("#1E293B"))
 	_apply_toy_btn_states(cb_btn, Color("#FACC15"), Color("#FFFFFF"), 18, 3, 5)
 	cb_btn.pressed.connect(func() -> void: garage_count_blocks_pressed.emit())
 	tour_hb.add_child(cb_btn)
+	_garage_cb_btn = cb_btn
 
-	var cw_btn := _make_white_pill_button("Wheels!", 17, Vector2(114, 50))
+	var cw_btn := _make_white_pill_button("Wheels!", 17, Vector2(114, 50), true)
 	cw_btn.pressed.connect(func() -> void: garage_count_wheels_pressed.emit())
 	tour_hb.add_child(cw_btn)
+	_garage_cw_btn = cw_btn
 
 	var row2_hb := HBoxContainer.new()
 	row2_hb.alignment = BoxContainer.ALIGNMENT_END
 	row2_hb.add_theme_constant_override("separation", 10)
 	tr_vb.add_child(row2_hb)
 
-	_garage_array_btn = _make_white_pill_button("Shape Shift", 15, Vector2(148, 42))
+	_garage_array_btn = _make_white_pill_button("Shape Shift", 15, Vector2(148, 42), true)
 	_garage_array_btn.pressed.connect(func() -> void: garage_array_shift_pressed.emit())
 	row2_hb.add_child(_garage_array_btn)
 
@@ -2286,7 +2456,7 @@ func _build_garage_screen() -> void:
 	_garage_tab_1_10 = Button.new()
 	_garage_tab_1_10.text = "1 – 10"
 	_garage_tab_1_10.custom_minimum_size = Vector2(88, 32)
-	_garage_tab_1_10.focus_mode = Control.FOCUS_NONE
+	_garage_tab_1_10.focus_mode = Control.FOCUS_ALL
 	_garage_tab_1_10.add_theme_font_override("font", _font_display)
 	_garage_tab_1_10.add_theme_font_size_override("font_size", 15)
 	_garage_tab_1_10.pressed.connect(func() -> void:
@@ -2298,7 +2468,7 @@ func _build_garage_screen() -> void:
 	_garage_tab_11_20 = Button.new()
 	_garage_tab_11_20.text = "11 – 20"
 	_garage_tab_11_20.custom_minimum_size = Vector2(88, 32)
-	_garage_tab_11_20.focus_mode = Control.FOCUS_NONE
+	_garage_tab_11_20.focus_mode = Control.FOCUS_ALL
 	_garage_tab_11_20.add_theme_font_override("font", _font_display)
 	_garage_tab_11_20.add_theme_font_size_override("font_size", 15)
 	_garage_tab_11_20.pressed.connect(func() -> void:
@@ -2306,6 +2476,8 @@ func _build_garage_screen() -> void:
 		_rebuild_garage_dock_buttons()
 	)
 	tab_hb.add_child(_garage_tab_11_20)
+	_garage_tab_1_10.focus_neighbor_right = _garage_tab_1_10.get_path_to(_garage_tab_11_20)
+	_garage_tab_11_20.focus_neighbor_left = _garage_tab_11_20.get_path_to(_garage_tab_1_10)
 
 	# Bottom Row: White 10-Tile Tray + Big Green RACE! Button
 	var dock_outer := HBoxContainer.new()
@@ -2324,13 +2496,26 @@ func _build_garage_screen() -> void:
 	var race_b := Button.new()
 	race_b.text = "RACE!"
 	race_b.custom_minimum_size = Vector2(156, 88)
-	race_b.focus_mode = Control.FOCUS_NONE
+	race_b.focus_mode = Control.FOCUS_ALL
 	race_b.add_theme_font_override("font", _font_display)
 	race_b.add_theme_font_size_override("font_size", 28)
 	race_b.add_theme_color_override("font_color", Color("#FFFFFF"))
 	_apply_toy_btn_states(race_b, Color("#34C759"), Color("#FFFFFF"), 24, 4, 6)
 	race_b.pressed.connect(func() -> void: play_pressed.emit())
 	dock_outer.add_child(race_b)
+	_garage_race_btn = race_b
+
+	# Wire Garage top-bar focus neighbors
+	_garage_back_btn.focus_neighbor_right = _garage_back_btn.get_path_to(_garage_cb_btn)
+	_garage_back_btn.focus_neighbor_bottom = _garage_back_btn.get_path_to(_garage_tab_1_10)
+	_garage_cb_btn.focus_neighbor_left = _garage_cb_btn.get_path_to(_garage_back_btn)
+	_garage_cb_btn.focus_neighbor_right = _garage_cb_btn.get_path_to(_garage_cw_btn)
+	_garage_cb_btn.focus_neighbor_bottom = _garage_cb_btn.get_path_to(_garage_array_btn)
+	_garage_cw_btn.focus_neighbor_left = _garage_cw_btn.get_path_to(_garage_cb_btn)
+	_garage_cw_btn.focus_neighbor_bottom = _garage_cw_btn.get_path_to(_garage_array_btn)
+	_garage_array_btn.focus_neighbor_top = _garage_array_btn.get_path_to(_garage_cb_btn)
+	_garage_array_btn.focus_neighbor_bottom = _garage_array_btn.get_path_to(_garage_race_btn)
+	_garage_race_btn.focus_neighbor_top = _garage_race_btn.get_path_to(_garage_array_btn)
 
 	_rebuild_garage_dock_buttons()
 
@@ -2340,19 +2525,40 @@ func _rebuild_garage_dock_buttons() -> void:
 	_garage_racer_btns.clear()
 
 	var start_id: int = 1 if _garage_page == 0 else 11
+	var ordered_btns: Array[Button] = []
 	for id_val in range(start_id, start_id + 10):
 		var spec: Dictionary = _get_spec_safe(id_val)
 		var b := Button.new()
 		b.text = "%d\n%s" % [id_val, str(spec.get("name", str(id_val)))]
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		b.custom_minimum_size = Vector2(62, 70)
-		b.focus_mode = Control.FOCUS_NONE
+		b.focus_mode = Control.FOCUS_ALL
 		b.add_theme_font_override("font", _font_display)
 		b.add_theme_font_size_override("font_size", 15)
 		var rid: int = id_val
 		b.pressed.connect(func() -> void: garage_racer_selected.emit(rid))
 		_garage_dock_row.add_child(b)
 		_garage_racer_btns[rid] = b
+		ordered_btns.append(b)
+
+	# Wire left/right/top focus chain across the 10 dock tiles and RACE! button
+	for bi in range(ordered_btns.size()):
+		var cur_b: Button = ordered_btns[bi]
+		if bi > 0:
+			cur_b.focus_neighbor_left = cur_b.get_path_to(ordered_btns[bi - 1])
+		if bi + 1 < ordered_btns.size():
+			cur_b.focus_neighbor_right = cur_b.get_path_to(ordered_btns[bi + 1])
+		elif is_instance_valid(_garage_race_btn):
+			cur_b.focus_neighbor_right = cur_b.get_path_to(_garage_race_btn)
+			_garage_race_btn.focus_neighbor_left = _garage_race_btn.get_path_to(cur_b)
+		if is_instance_valid(_garage_tab_1_10) and is_instance_valid(_garage_tab_11_20):
+			var tab_target: Button = _garage_tab_1_10 if bi < 5 else _garage_tab_11_20
+			cur_b.focus_neighbor_top = cur_b.get_path_to(tab_target)
+	if not ordered_btns.is_empty():
+		if is_instance_valid(_garage_tab_1_10):
+			_garage_tab_1_10.focus_neighbor_bottom = _garage_tab_1_10.get_path_to(ordered_btns[0])
+		if is_instance_valid(_garage_tab_11_20):
+			_garage_tab_11_20.focus_neighbor_bottom = _garage_tab_11_20.get_path_to(ordered_btns[mini(5, ordered_btns.size() - 1)])
 
 	_refresh_garage_selection_styles()
 
@@ -2637,7 +2843,8 @@ func _build_race_hud() -> void:
 	_root.add_child(drama_center)
 
 	_drama_banner = PanelContainer.new()
-	_drama_banner.add_theme_stylebox_override("panel", _make_white_card_style(Color("#F59E0B"), 26, 4, 6))
+	_drama_banner_sb = _make_white_card_style(Color("#F59E0B"), 26, 4, 6)
+	_drama_banner.add_theme_stylebox_override("panel", _drama_banner_sb)
 	_drama_banner.visible = false
 	_drama_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	drama_center.add_child(_drama_banner)
@@ -2651,6 +2858,87 @@ func _build_race_hud() -> void:
 	_drama_tiles_hb.alignment = BoxContainer.ALIGNMENT_CENTER
 	_drama_tiles_hb.add_theme_constant_override("separation", 6)
 	dvb.add_child(_drama_tiles_hb)
+
+	# Pre-allocate reusable pooled banner & equation tile widgets (zero runtime node churn!)
+	_drama_pool_pill = PanelContainer.new()
+	_drama_pool_pill_sb = _make_toy_tile_style(Color("#22C55E"), Color("#FFFFFF"), 18, 2, 4)
+	_drama_pool_pill.add_theme_stylebox_override("panel", _drama_pool_pill_sb)
+	_drama_pool_pill_lbl = Label.new()
+	_drama_pool_pill_lbl.add_theme_font_override("font", _font_display)
+	_drama_pool_pill_lbl.add_theme_font_size_override("font_size", 28)
+	_drama_pool_pill_lbl.add_theme_color_override("font_color", Color("#FFFFFF"))
+	_drama_pool_pill.add_child(_pad_hv(_drama_pool_pill_lbl, 18, 6))
+	_drama_pool_pill.visible = false
+	_drama_tiles_hb.add_child(_drama_pool_pill)
+
+	_drama_pool_left = PanelContainer.new()
+	_drama_pool_left.custom_minimum_size = Vector2(54, 54)
+	_drama_pool_left_sb = _make_toy_tile_style(Color("#43A047"), Color("#2E7D32"), 14, 3, 4)
+	_drama_pool_left.add_theme_stylebox_override("panel", _drama_pool_left_sb)
+	_drama_pool_left_lbl = Label.new()
+	_drama_pool_left_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_drama_pool_left_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_drama_pool_left_lbl.add_theme_font_override("font", _font_display)
+	_drama_pool_left_lbl.add_theme_font_size_override("font_size", 28)
+	_drama_pool_left.add_child(_drama_pool_left_lbl)
+	_drama_pool_left.visible = false
+	_drama_tiles_hb.add_child(_drama_pool_left)
+
+	_drama_pool_op = Label.new()
+	_drama_pool_op.text = " + "
+	_drama_pool_op.add_theme_font_override("font", _font_display)
+	_drama_pool_op.add_theme_font_size_override("font_size", 36)
+	_drama_pool_op.add_theme_color_override("font_color", Color("#22C55E"))
+	_drama_pool_op.visible = false
+	_drama_tiles_hb.add_child(_drama_pool_op)
+
+	_drama_pool_right = PanelContainer.new()
+	_drama_pool_right.custom_minimum_size = Vector2(54, 54)
+	_drama_pool_right_sb = _make_toy_tile_style(Color("#29B6F6"), Color("#0284C7"), 14, 3, 4)
+	_drama_pool_right.add_theme_stylebox_override("panel", _drama_pool_right_sb)
+	_drama_pool_right_lbl = Label.new()
+	_drama_pool_right_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_drama_pool_right_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_drama_pool_right_lbl.add_theme_font_override("font", _font_display)
+	_drama_pool_right_lbl.add_theme_font_size_override("font_size", 28)
+	_drama_pool_right.add_child(_drama_pool_right_lbl)
+	_drama_pool_right.visible = false
+	_drama_tiles_hb.add_child(_drama_pool_right)
+
+	_drama_pool_eq = Label.new()
+	_drama_pool_eq.text = " = "
+	_drama_pool_eq.add_theme_font_override("font", _font_display)
+	_drama_pool_eq.add_theme_font_size_override("font_size", 36)
+	_drama_pool_eq.add_theme_color_override("font_color", Color("#334155"))
+	_drama_pool_eq.visible = false
+	_drama_tiles_hb.add_child(_drama_pool_eq)
+
+	_drama_pool_res = PanelContainer.new()
+	_drama_pool_res.custom_minimum_size = Vector2(60, 60)
+	_drama_pool_res_sb = _make_toy_tile_style(Color("#FACC15"), Color("#F59E0B"), 14, 3, 4)
+	_drama_pool_res.add_theme_stylebox_override("panel", _drama_pool_res_sb)
+	_drama_pool_res_lbl = Label.new()
+	_drama_pool_res_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_drama_pool_res_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_drama_pool_res_lbl.add_theme_font_override("font", _font_display)
+	_drama_pool_res_lbl.add_theme_font_size_override("font_size", 32)
+	_drama_pool_res.add_child(_drama_pool_res_lbl)
+	_drama_pool_res.visible = false
+	_drama_tiles_hb.add_child(_drama_pool_res)
+
+	_drama_pool_q = PanelContainer.new()
+	_drama_pool_q.custom_minimum_size = Vector2(58, 58)
+	_drama_pool_q.add_theme_stylebox_override("panel", _make_toy_tile_style(Color("#FEF3C7"), Color("#F59E0B"), 16, 3, 4))
+	var q_lbl := Label.new()
+	q_lbl.text = "?"
+	q_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	q_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	q_lbl.add_theme_font_override("font", _font_display)
+	q_lbl.add_theme_font_size_override("font_size", 32)
+	q_lbl.add_theme_color_override("font_color", Color("#D97706"))
+	_drama_pool_q.add_child(q_lbl)
+	_drama_pool_q.visible = false
+	_drama_tiles_hb.add_child(_drama_pool_q)
 
 	_drama_sub_lbl = Label.new()
 	_drama_sub_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -2711,14 +2999,17 @@ func _build_settings_drawer() -> void:
 	hdr.add_theme_color_override("font_color", Color("#0F172A"))
 	hdr_hb.add_child(hdr)
 
-	_settings_min_btn = _make_white_pill_button("—", 16, Vector2(40, 40))
+	_settings_min_btn = _make_white_pill_button("—", 16, Vector2(40, 40), true)
 	_settings_min_btn.tooltip_text = "Minimize Window [M]"
 	_settings_min_btn.pressed.connect(func() -> void: set_settings_minimized(not _settings_minimized))
 	hdr_hb.add_child(_settings_min_btn)
 
-	var x_btn := _make_white_pill_button("✕", 18, Vector2(40, 40))
+	var x_btn := _make_white_pill_button("✕", 18, Vector2(40, 40), true)
 	x_btn.pressed.connect(func() -> void: _close_settings_and_save())
 	hdr_hb.add_child(x_btn)
+	_settings_close_btn = x_btn
+	_settings_min_btn.focus_neighbor_right = _settings_min_btn.get_path_to(_settings_close_btn)
+	_settings_close_btn.focus_neighbor_left = _settings_close_btn.get_path_to(_settings_min_btn)
 
 	# Sticky 6-Tab Navigation Bar (Race | Math | World | Sound | Controls | Progress)
 	const SETTINGS_TABS := [
@@ -2739,6 +3030,7 @@ func _build_settings_drawer() -> void:
 
 	_settings_tab_btns.clear()
 	_settings_tab_panels.clear()
+	var prev_tb: Button = null
 	for td in SETTINGS_TABS:
 		var tab_id: String = str(td[0])
 		var tab_label: String = str(td[1])
@@ -2746,12 +3038,19 @@ func _build_settings_drawer() -> void:
 		tb.text = tab_label
 		tb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		tb.custom_minimum_size = Vector2(0, 34)
-		tb.focus_mode = Control.FOCUS_NONE
+		tb.focus_mode = Control.FOCUS_ALL
 		tb.add_theme_font_override("font", _font_display_med)
 		tb.add_theme_font_size_override("font_size", 11)
 		tb.pressed.connect(func() -> void: set_settings_tab(tab_id))
 		tab_hb.add_child(tb)
+		if is_instance_valid(prev_tb):
+			prev_tb.focus_neighbor_right = prev_tb.get_path_to(tb)
+			tb.focus_neighbor_left = tb.get_path_to(prev_tb)
+		tb.focus_neighbor_top = tb.get_path_to(_settings_close_btn)
+		prev_tb = tb
 		_settings_tab_btns[tab_id] = tb
+	if _settings_tab_btns.has("race"):
+		_settings_close_btn.focus_neighbor_bottom = _settings_close_btn.get_path_to(_settings_tab_btns["race"] as Button)
 
 	_settings_scroll = ScrollContainer.new()
 	_settings_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -3482,18 +3781,26 @@ func _build_pitstop_modal() -> void:
 		cb.text = "?"
 		cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		cb.custom_minimum_size = Vector2(0, 88)
-		cb.focus_mode = Control.FOCUS_NONE
+		cb.focus_mode = Control.FOCUS_ALL
 		cb.add_theme_font_override("font", _font_display)
 		cb.add_theme_font_size_override("font_size", 34)
 		cb.add_theme_color_override("font_color", Color("#FFFFFF"))
 		cb.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#0284C7"), Color("#FFFFFF"), 20, 3, 6))
+		cb.add_theme_stylebox_override("focus", _make_focus_style(20))
 		var btn_ref: Button = cb
+		var c_idx: int = i
+		cb.focus_entered.connect(func() -> void: _pit_focus_idx = c_idx)
 		cb.pressed.connect(func() -> void:
 			var val: int = int(btn_ref.get_meta("choice_val", 0))
 			pitstop_answered.emit(val)
 		)
 		hb.add_child(cb)
 		_pit_choice_btns.append(cb)
+	for i in range(_pit_choice_btns.size()):
+		if i > 0:
+			_pit_choice_btns[i].focus_neighbor_left = _pit_choice_btns[i].get_path_to(_pit_choice_btns[i - 1])
+		if i + 1 < _pit_choice_btns.size():
+			_pit_choice_btns[i].focus_neighbor_right = _pit_choice_btns[i].get_path_to(_pit_choice_btns[i + 1])
 
 
 func _build_podium_screen() -> void:
@@ -3544,22 +3851,26 @@ func _build_podium_screen() -> void:
 	hb.add_theme_constant_override("separation", 14)
 	vb.add_child(hb)
 
-	var title_b := _make_white_pill_button("Title", 20, Vector2(0, 60))
+	var title_b := _make_white_pill_button("Title", 20, Vector2(0, 60), true)
 	title_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title_b.pressed.connect(func() -> void: quit_to_title_pressed.emit())
 	hb.add_child(title_b)
+	_podium_title_btn = title_b
 
 	var again_b := Button.new()
 	again_b.text = "RACE AGAIN!"
 	again_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	again_b.custom_minimum_size = Vector2(0, 60)
-	again_b.focus_mode = Control.FOCUS_NONE
+	again_b.focus_mode = Control.FOCUS_ALL
 	again_b.add_theme_font_override("font", _font_display)
 	again_b.add_theme_font_size_override("font_size", 22)
 	again_b.add_theme_color_override("font_color", Color("#FFFFFF"))
 	_apply_toy_btn_states(again_b, Color("#34C759"), Color("#FFFFFF"), 20, 3, 6)
 	again_b.pressed.connect(func() -> void: race_again_pressed.emit())
 	hb.add_child(again_b)
+	_podium_again_btn = again_b
+	_podium_title_btn.focus_neighbor_right = _podium_title_btn.get_path_to(_podium_again_btn)
+	_podium_again_btn.focus_neighbor_left = _podium_again_btn.get_path_to(_podium_title_btn)
 
 
 func _build_pause_modal() -> void:
@@ -3592,47 +3903,64 @@ func _build_pause_modal() -> void:
 	vb.add_child(hdr_hb)
 
 	var lbl := Label.new()
-	lbl.text = "PAUSED"
+	lbl.text = "RACE PAUSED"
 	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	lbl.add_theme_font_override("font", _font_display)
-	lbl.add_theme_font_size_override("font_size", 28)
+	lbl.add_theme_font_size_override("font_size", 26)
 	lbl.add_theme_color_override("font_color", Color("#0F172A"))
 	hdr_hb.add_child(lbl)
+	_pause_title_lbl = lbl
 
-	_pause_min_btn = _make_white_pill_button("—", 16, Vector2(38, 38))
+	_pause_min_btn = _make_white_pill_button("—", 16, Vector2(38, 38), true)
 	_pause_min_btn.tooltip_text = "Minimize Pause [M]"
 	_pause_min_btn.pressed.connect(func() -> void: set_pause_minimized(not _pause_minimized))
 	hdr_hb.add_child(_pause_min_btn)
 
-	var close_p := _make_white_pill_button("✕", 16, Vector2(38, 38))
+	var close_p := _make_white_pill_button("✕", 16, Vector2(38, 38), true)
 	close_p.pressed.connect(func() -> void: pause_toggled.emit(false))
 	hdr_hb.add_child(close_p)
+	_pause_close_btn = close_p
 
 	var res_b := Button.new()
 	res_b.text = "RESUME"
 	res_b.custom_minimum_size = Vector2(0, 52)
-	res_b.focus_mode = Control.FOCUS_NONE
+	res_b.focus_mode = Control.FOCUS_ALL
 	res_b.add_theme_font_override("font", _font_display)
 	res_b.add_theme_font_size_override("font_size", 20)
 	res_b.add_theme_color_override("font_color", Color("#FFFFFF"))
 	_apply_toy_btn_states(res_b, Color("#34C759"), Color("#FFFFFF"), 18, 2, 5)
 	res_b.pressed.connect(func() -> void: pause_toggled.emit(false))
 	vb.add_child(res_b)
+	_pause_resume_btn = res_b
 
-	var set_b := _make_white_pill_button("Settings", 18, Vector2(0, 48))
+	var set_b := _make_white_pill_button("Settings", 18, Vector2(0, 48), true)
 	set_b.pressed.connect(func() -> void: open_settings_drawer(true))
 	vb.add_child(set_b)
+	_pause_settings_btn = set_b
 
 	var quit_b := Button.new()
 	quit_b.text = "QUIT TO TITLE"
 	quit_b.custom_minimum_size = Vector2(0, 48)
-	quit_b.focus_mode = Control.FOCUS_NONE
+	quit_b.focus_mode = Control.FOCUS_ALL
 	quit_b.add_theme_font_override("font", _font_display)
 	quit_b.add_theme_font_size_override("font_size", 17)
 	quit_b.add_theme_color_override("font_color", Color("#FFFFFF"))
 	_apply_toy_btn_states(quit_b, Color("#EF4444"), Color("#FFFFFF"), 18, 2, 4)
 	quit_b.pressed.connect(func() -> void: quit_to_title_pressed.emit())
 	vb.add_child(quit_b)
+	_pause_quit_btn = quit_b
+
+	# Native vertical focus neighbor chain for Pause modal
+	_pause_resume_btn.focus_neighbor_top = _pause_resume_btn.get_path_to(_pause_quit_btn)
+	_pause_resume_btn.focus_neighbor_bottom = _pause_resume_btn.get_path_to(_pause_settings_btn)
+	_pause_settings_btn.focus_neighbor_top = _pause_settings_btn.get_path_to(_pause_resume_btn)
+	_pause_settings_btn.focus_neighbor_bottom = _pause_settings_btn.get_path_to(_pause_quit_btn)
+	_pause_quit_btn.focus_neighbor_top = _pause_quit_btn.get_path_to(_pause_settings_btn)
+	_pause_quit_btn.focus_neighbor_bottom = _pause_quit_btn.get_path_to(_pause_resume_btn)
+	_pause_min_btn.focus_neighbor_right = _pause_min_btn.get_path_to(_pause_close_btn)
+	_pause_min_btn.focus_neighbor_bottom = _pause_min_btn.get_path_to(_pause_resume_btn)
+	_pause_close_btn.focus_neighbor_left = _pause_close_btn.get_path_to(_pause_min_btn)
+	_pause_close_btn.focus_neighbor_bottom = _pause_close_btn.get_path_to(_pause_resume_btn)
 
 	_pause_body_nodes.clear()
 	_pause_body_nodes.append_array([res_b, set_b, quit_b])
@@ -3796,6 +4124,17 @@ func _make_pill_flat(bg: Color, radius: int = 14) -> StyleBoxFlat:
 	return sb
 
 
+func _make_focus_style(radius: int = 18) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(1.0, 0.96, 0.72, 0.14)
+	sb.border_color = Color("#FACC15")
+	sb.set_border_width_all(4)
+	sb.set_corner_radius_all(radius)
+	sb.shadow_color = Color(0.98, 0.80, 0.08, 0.48)
+	sb.shadow_size = 8
+	return sb
+
+
 func _apply_toy_btn_states(btn: Button, bg: Color, rim: Color, radius: int = 16, border_w: int = 2, lip_px: int = 5) -> void:
 	var normal_sb := _make_toy_tile_style(bg, rim, radius, border_w, lip_px)
 	var hover_sb := _make_toy_tile_style(bg.lightened(0.11), rim.lightened(0.08), radius, border_w, lip_px)
@@ -3810,13 +4149,14 @@ func _apply_toy_btn_states(btn: Button, bg: Color, rim: Color, radius: int = 16,
 	btn.add_theme_stylebox_override("normal", normal_sb)
 	btn.add_theme_stylebox_override("hover", hover_sb)
 	btn.add_theme_stylebox_override("pressed", pressed_sb)
+	btn.add_theme_stylebox_override("focus", _make_focus_style(radius))
 
 
-func _make_white_pill_button(text_str: String, font_sz: int, min_sz: Vector2) -> Button:
+func _make_white_pill_button(text_str: String, font_sz: int, min_sz: Vector2, allow_focus: bool = false) -> Button:
 	var btn := Button.new()
 	btn.text = text_str
 	btn.custom_minimum_size = min_sz
-	btn.focus_mode = Control.FOCUS_NONE
+	btn.focus_mode = Control.FOCUS_ALL if allow_focus else Control.FOCUS_NONE
 	btn.add_theme_font_override("font", _font_display_med)
 	btn.add_theme_font_size_override("font_size", font_sz)
 	btn.add_theme_color_override("font_color", Color("#0F172A"))
@@ -3835,10 +4175,12 @@ func _make_white_pill_button(text_str: String, font_sz: int, min_sz: Vector2) ->
 	btn.add_theme_stylebox_override("normal", normal_sb)
 	btn.add_theme_stylebox_override("hover", hover_sb)
 	btn.add_theme_stylebox_override("pressed", pressed_sb)
+	btn.add_theme_stylebox_override("focus", _make_focus_style(18))
 	return btn
 
 
 func _style_segment_btn(btn: Button, active: bool) -> void:
+	btn.add_theme_stylebox_override("focus", _make_focus_style(11))
 	if active:
 		btn.add_theme_stylebox_override("normal", _make_toy_tile_style(Color("#0284C7"), Color("#0284C7"), 11, 0, 2))
 		btn.add_theme_stylebox_override("hover", _make_toy_tile_style(Color("#0369A1"), Color("#0369A1"), 11, 0, 2))
@@ -3857,16 +4199,16 @@ func _style_segment_btn(btn: Button, active: bool) -> void:
 		btn.add_theme_color_override("font_hover_color", Color("#0F172A"))
 
 
-func _make_invisible_click_overlay() -> Button:
+func _make_invisible_click_overlay(allow_focus: bool = false, focus_radius: int = 22) -> Button:
 	var b := Button.new()
 	b.set_anchors_preset(Control.PRESET_FULL_RECT)
 	b.flat = true
-	b.focus_mode = Control.FOCUS_NONE
+	b.focus_mode = Control.FOCUS_ALL if allow_focus else Control.FOCUS_NONE
 	var empty := StyleBoxEmpty.new()
 	b.add_theme_stylebox_override("normal", empty)
 	b.add_theme_stylebox_override("hover", empty)
 	b.add_theme_stylebox_override("pressed", empty)
-	b.add_theme_stylebox_override("focus", empty)
+	b.add_theme_stylebox_override("focus", _make_focus_style(focus_radius) if allow_focus else empty)
 	return b
 
 

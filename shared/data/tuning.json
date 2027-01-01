@@ -1,0 +1,573 @@
+{
+  "$schema": "../schema/racers.schema.json",
+  "schemaVersion": "1.0.0",
+  "appVersion": "3.8.0",
+  "trackLengths": {
+    "short": 1150,
+    "medium": 1950,
+    "long": 2850
+  },
+  "speedPresets": {
+    "slow": {
+      "cruiseSpeed": 12.5,
+      "rallySpeed": 15.0,
+      "boostBonus": 7.0,
+      "label": "Slow"
+    },
+    "normal": {
+      "cruiseSpeed": 17.5,
+      "rallySpeed": 20.5,
+      "boostBonus": 9.0,
+      "label": "Normal"
+    },
+    "fast": {
+      "cruiseSpeed": 24.5,
+      "rallySpeed": 29.0,
+      "boostBonus": 11.5,
+      "label": "Fast"
+    }
+  },
+  "courseLayouts": {
+    "classic": {
+      "id": "classic",
+      "name": "Mount Numberland",
+      "shortLabel": "Classic",
+      "subtitle": "Mount Numberland Pedal-Car Adventure",
+      "tagline": "Gentle Valley",
+      "minimapTitle": "MT. NUMBERLAND",
+      "roadHalfWidth": 11.0,
+      "biome": "alpine"
+    },
+    "grand-prix": {
+      "id": "grand-prix",
+      "name": "Switchback GP",
+      "shortLabel": "Grand Prix",
+      "subtitle": "Switchback Grand Prix Championship",
+      "tagline": "Passing Curves",
+      "minimapTitle": "SWITCHBACK GP",
+      "roadHalfWidth": 12.6,
+      "biome": "canyon"
+    },
+    "coaster": {
+      "id": "coaster",
+      "name": "Sky Coaster Hills",
+      "shortLabel": "Coaster",
+      "subtitle": "Sky Coaster Hills Roller-Rally",
+      "tagline": "Big Drops",
+      "minimapTitle": "SKY COASTER",
+      "roadHalfWidth": 11.4,
+      "biome": "sky"
+    }
+  },
+  "mathSkills": {
+    "order": [
+      "counting",
+      "subitizing",
+      "bonds-to-10",
+      "add-sub",
+      "patterns",
+      "multiplication-arrays",
+      "division-fair-share",
+      "place-value"
+    ],
+    "levelPriority": {
+      "explorer-2-4": ["counting", "subitizing", "patterns", "add-sub"],
+      "builder-4-6": ["bonds-to-10", "add-sub", "patterns", "subitizing"],
+      "master-6-8": ["multiplication-arrays", "division-fair-share", "place-value", "bonds-to-10"]
+    }
+  },
+  "racers": [
+    {
+      "id": 1,
+      "name": "One",
+      "primaryColor": "#E53935",
+      "accentColor": "#FFCDD2",
+      "kartColor": "#EF5350",
+      "kartStripeColor": "#FFFFFF",
+      "baseSpeed": 1.0,
+      "wheels": 1,
+      "chassisKey": "chassis_unicycle",
+      "wheelKey": "wheel_mono",
+      "carStyleName": "1-Wheel Red Unicycle",
+      "catchphrase": "One! Only one can lift the trophy!",
+      "ability": {
+        "kind": "slipstream",
+        "name": "Pocket Slipstream",
+        "shortTag": "DRAFT",
+        "description": "Draft behind rivals for a zooming slipstream burst!",
+        "badgeColor": "#E53935",
+        "params": { "draftBoostDurationSec": 1.6, "draftDistanceMeters": 14.0 }
+      },
+      "aiTraits": { "personality": "eager", "lineAccuracy": 0.72, "aggression": 0.35, "driftSkill": 0.45 }
+    },
+    {
+      "id": 2,
+      "name": "Two",
+      "primaryColor": "#FB8C00",
+      "accentColor": "#8E24AA",
+      "kartColor": "#FFA726",
+      "kartStripeColor": "#8E24AA",
+      "baseSpeed": 1.01,
+      "wheels": 2,
+      "chassisKey": "chassis_moto",
+      "wheelKey": "wheel_sport",
+      "carStyleName": "2-Wheel Tandem Bike",
+      "catchphrase": "Two! Two dancing shoes and cool glasses!",
+      "ability": {
+        "kind": "air-ace",
+        "name": "Dancing-Shoes Hop",
+        "shortTag": "HOP+",
+        "description": "Higher jumps + turbo burst when landing ramps!",
+        "badgeColor": "#FB8C00",
+        "params": { "jumpMultiplier": 1.2, "landingTurboSec": 1.6 }
+      },
+      "aiTraits": { "personality": "playful", "lineAccuracy": 0.74, "aggression": 0.40, "driftSkill": 0.55 }
+    },
+    {
+      "id": 3,
+      "name": "Three",
+      "primaryColor": "#FDD835",
+      "accentColor": "#E53935",
+      "kartColor": "#FFEE58",
+      "kartStripeColor": "#E53935",
+      "baseSpeed": 1.02,
+      "wheels": 3,
+      "chassisKey": "chassis_trike",
+      "wheelKey": "wheel_sport",
+      "carStyleName": "3-Wheel Jester Trike",
+      "catchphrase": "Three! Look at me, one two three!",
+      "ability": {
+        "kind": "boost-charge",
+        "name": "Juggler's Sparkle",
+        "shortTag": "TURBO+",
+        "description": "+50% faster Turbo meter from Numberblobs & gates!",
+        "badgeColor": "#F9A825",
+        "params": { "chargeMultiplier": 1.5 }
+      },
+      "aiTraits": { "personality": "showoff", "lineAccuracy": 0.76, "aggression": 0.55, "driftSkill": 0.60 }
+    },
+    {
+      "id": 4,
+      "name": "Four",
+      "primaryColor": "#43A047",
+      "accentColor": "#1B5E20",
+      "kartColor": "#66BB6A",
+      "kartStripeColor": "#C8E6C9",
+      "baseSpeed": 1.03,
+      "wheels": 4,
+      "chassisKey": "chassis_jeep",
+      "wheelKey": "wheel_offroad",
+      "carStyleName": "4-Wheel Square Jeep",
+      "catchphrase": "Four! Four-wheel drive!",
+      "ability": {
+        "kind": "terrain-armor",
+        "name": "4×4 All-Terrain Grip",
+        "shortTag": "4×4",
+        "description": "Mud-puddle immune + extra grippy corner handling!",
+        "badgeColor": "#43A047",
+        "params": { "mudImmune": true, "cornerGripBonus": 0.18, "smashesMinusOneBoulder": false }
+      },
+      "aiTraits": { "personality": "steady", "lineAccuracy": 0.88, "aggression": 0.30, "driftSkill": 0.58 }
+    },
+    {
+      "id": 5,
+      "name": "Five",
+      "primaryColor": "#29B6F6",
+      "accentColor": "#E53935",
+      "kartColor": "#29B6F6",
+      "kartStripeColor": "#FF5252",
+      "baseSpeed": 1.03,
+      "wheels": 5,
+      "chassisKey": "chassis_cruiser",
+      "wheelKey": "wheel_sport",
+      "carStyleName": "5-Wheel Star Cruiser",
+      "catchphrase": "Five! High five, super star!",
+      "ability": {
+        "kind": "blob-surge",
+        "name": "High-Five Star Surge",
+        "shortTag": "5★",
+        "description": "Every 4 Numberblobs triggers an automatic Star Turbo!",
+        "badgeColor": "#29B6F6",
+        "params": { "blobThreshold": 4, "surgeDurationSec": 1.7, "blobChargeMultiplier": 1.0 }
+      },
+      "aiTraits": { "personality": "confident", "lineAccuracy": 0.80, "aggression": 0.45, "driftSkill": 0.65 }
+    },
+    {
+      "id": 6,
+      "name": "Six",
+      "primaryColor": "#7E57C2",
+      "accentColor": "#FFFFFF",
+      "kartColor": "#9575CD",
+      "kartStripeColor": "#FFFFFF",
+      "baseSpeed": 1.04,
+      "wheels": 6,
+      "chassisKey": "chassis_cruiser",
+      "wheelKey": "wheel_sport",
+      "carStyleName": "6-Wheel Dice Roller",
+      "catchphrase": "Six! Roll the dice, vroom vroom!",
+      "ability": {
+        "kind": "lucky-dice",
+        "name": "Lucky Dice Roll",
+        "shortTag": "DICE",
+        "description": "Rolls lucky 1–6 dice every 12s for surprise boosts!",
+        "badgeColor": "#7E57C2",
+        "params": { "intervalSec": 12.0, "minBoostSec": 0.8, "maxBoostSec": 2.2 }
+      },
+      "aiTraits": { "personality": "tricky", "lineAccuracy": 0.78, "aggression": 0.52, "driftSkill": 0.64 }
+    },
+    {
+      "id": 7,
+      "name": "Seven",
+      "primaryColor": "#AB47BC",
+      "accentColor": "#FDD835",
+      "kartColor": "#26C6DA",
+      "kartStripeColor": "#FDD835",
+      "baseSpeed": 1.04,
+      "wheels": 7,
+      "chassisKey": "chassis_cruiser",
+      "wheelKey": "wheel_f1",
+      "carStyleName": "7-Wheel Rainbow Racer",
+      "catchphrase": "Seven! Lucky rainbow racer!",
+      "ability": {
+        "kind": "rainbow-shield",
+        "name": "Lucky Rainbow Shield",
+        "shortTag": "SHIELD",
+        "description": "Shimmering rainbow shield blocks 1 boulder split!",
+        "badgeColor": "#AB47BC",
+        "params": { "shieldCharges": 1, "shieldBreakBoostSec": 1.2 }
+      },
+      "aiTraits": { "personality": "lucky", "lineAccuracy": 0.82, "aggression": 0.32, "driftSkill": 0.62 }
+    },
+    {
+      "id": 8,
+      "name": "Eight",
+      "primaryColor": "#EC407A",
+      "accentColor": "#880E4F",
+      "kartColor": "#F06292",
+      "kartStripeColor": "#FCE4EC",
+      "baseSpeed": 1.05,
+      "wheels": 8,
+      "chassisKey": "chassis_jeep",
+      "wheelKey": "wheel_offroad",
+      "carStyleName": "8-Wheel Octo-Racer",
+      "catchphrase": "Eight! Octoblock, race!",
+      "ability": {
+        "kind": "apex-master",
+        "name": "Octoblock Grip",
+        "shortTag": "APEX",
+        "description": "Crisper cornering + 35% faster Drift Mini-Turbo charge!",
+        "badgeColor": "#EC407A",
+        "params": { "driftChargeMultiplier": 1.35, "cornerGripBonus": 0.22 }
+      },
+      "aiTraits": { "personality": "bold", "lineAccuracy": 0.86, "aggression": 0.78, "driftSkill": 0.85 }
+    },
+    {
+      "id": 9,
+      "name": "Nine",
+      "primaryColor": "#9E9E9E",
+      "accentColor": "#424242",
+      "kartColor": "#78909C",
+      "kartStripeColor": "#ECEFF1",
+      "baseSpeed": 1.04,
+      "wheels": 9,
+      "chassisKey": "chassis_cruiser",
+      "wheelKey": "wheel_sport",
+      "carStyleName": "9-Wheel Square Cruiser",
+      "catchphrase": "Nine! Nice day for it! Achoo!",
+      "ability": {
+        "kind": "sneeze-jet",
+        "name": "Ah-CHOO Jet!",
+        "shortTag": "JET",
+        "description": "Comic sneeze launches a safe rocket burst every 14s!",
+        "badgeColor": "#607D8B",
+        "params": { "intervalSec": 14.0, "boostDurationSec": 1.8 }
+      },
+      "aiTraits": { "personality": "relaxed", "lineAccuracy": 0.75, "aggression": 0.28, "driftSkill": 0.52 }
+    },
+    {
+      "id": 10,
+      "name": "Ten",
+      "primaryColor": "#FFFFFF",
+      "accentColor": "#E53935",
+      "kartColor": "#E53935",
+      "kartStripeColor": "#FFFFFF",
+      "baseSpeed": 1.06,
+      "wheels": 10,
+      "chassisKey": "chassis_rocket",
+      "wheelKey": "wheel_f1",
+      "carStyleName": "10-Wheel Rocket Car",
+      "catchphrase": "Ten! Blast off to the finish line!",
+      "ability": {
+        "kind": "rocket-start",
+        "name": "Rocket Blast-Off!",
+        "shortTag": "ROCKET",
+        "description": "Fires an instant 2.6s Rocket Turbo right at GO!",
+        "badgeColor": "#D32F2F",
+        "params": { "startBoostSec": 2.6, "boostDurationMultiplier": 1.0 }
+      },
+      "aiTraits": { "personality": "boost-hunter", "lineAccuracy": 0.90, "aggression": 0.68, "driftSkill": 0.78 }
+    },
+    {
+      "id": 11,
+      "name": "Eleven",
+      "primaryColor": "#FFFFFF",
+      "accentColor": "#E53935",
+      "kartColor": "#E53935",
+      "kartStripeColor": "#FFFFFF",
+      "baseSpeed": 1.06,
+      "wheels": 11,
+      "chassisKey": "chassis_cruiser",
+      "wheelKey": "wheel_f1",
+      "carStyleName": "11-Turbo Soccer Racer",
+      "catchphrase": "Eleven! Football fan, goal!",
+      "ability": {
+        "kind": "overtake-sprint",
+        "name": "Striker Overtake",
+        "shortTag": "PASS+",
+        "description": "Extra sprint burst every time you pass a rival car!",
+        "badgeColor": "#FF7043",
+        "params": { "overtakeBoostSec": 1.4, "cooldownSec": 4.0 }
+      },
+      "aiTraits": { "personality": "striker", "lineAccuracy": 0.84, "aggression": 0.72, "driftSkill": 0.74 }
+    },
+    {
+      "id": 12,
+      "name": "Twelve",
+      "primaryColor": "#FB8C00",
+      "accentColor": "#E53935",
+      "kartColor": "#FB8C00",
+      "kartStripeColor": "#FFFFFF",
+      "baseSpeed": 1.07,
+      "wheels": 12,
+      "chassisKey": "chassis_limo",
+      "wheelKey": "wheel_f1",
+      "carStyleName": "12-Wheel Super Rectangle",
+      "catchphrase": "Twelve! Super rectangle, three by four!",
+      "ability": {
+        "kind": "apex-master",
+        "name": "Super Rectangle Apex",
+        "shortTag": "APEX+",
+        "description": "Super balanced cornering + 45% faster Drift charge!",
+        "badgeColor": "#FB8C00",
+        "params": { "driftChargeMultiplier": 1.45, "cornerGripBonus": 0.25 }
+      },
+      "aiTraits": { "personality": "zen-master", "lineAccuracy": 0.94, "aggression": 0.42, "driftSkill": 0.92 }
+    },
+    {
+      "id": 13,
+      "name": "Thirteen",
+      "primaryColor": "#FDD835",
+      "accentColor": "#E53935",
+      "kartColor": "#FFEE58",
+      "kartStripeColor": "#E53935",
+      "baseSpeed": 1.06,
+      "wheels": 13,
+      "chassisKey": "chassis_trike",
+      "wheelKey": "wheel_sport",
+      "carStyleName": "13-Wheel Lucky Juggler",
+      "catchphrase": "Thirteen! Ten and three, woo-hoo!",
+      "ability": {
+        "kind": "air-ace",
+        "name": "Lucky Juggle Jump",
+        "shortTag": "AIR+",
+        "description": "Higher hops + bonus boost charge when hopping rocks!",
+        "badgeColor": "#26A69A",
+        "params": { "jumpMultiplier": 1.24, "landingTurboSec": 1.7, "rockHopChargeBonus": 0.25 }
+      },
+      "aiTraits": { "personality": "zany", "lineAccuracy": 0.72, "aggression": 0.58, "driftSkill": 0.68 }
+    },
+    {
+      "id": 14,
+      "name": "Fourteen",
+      "primaryColor": "#43A047",
+      "accentColor": "#E53935",
+      "kartColor": "#66BB6A",
+      "kartStripeColor": "#FDD835",
+      "baseSpeed": 1.07,
+      "wheels": 14,
+      "chassisKey": "chassis_skate_deck",
+      "wheelKey": "wheel_sport",
+      "carStyleName": "14-Wheel Extreme Skater",
+      "catchphrase": "Fourteen! Extreme double seven!",
+      "ability": {
+        "kind": "air-ace",
+        "name": "Extreme Skate Air",
+        "shortTag": "SKATE",
+        "description": "Mega ramp launches + 2.4s landing turbo surge!",
+        "badgeColor": "#5C6BC0",
+        "params": { "jumpMultiplier": 1.28, "landingTurboSec": 2.4 }
+      },
+      "aiTraits": { "personality": "daredevil", "lineAccuracy": 0.85, "aggression": 0.65, "driftSkill": 0.84 }
+    },
+    {
+      "id": 15,
+      "name": "Fifteen",
+      "primaryColor": "#29B6F6",
+      "accentColor": "#E53935",
+      "kartColor": "#29B6F6",
+      "kartStripeColor": "#FFFFFF",
+      "baseSpeed": 1.08,
+      "wheels": 15,
+      "chassisKey": "chassis_cruiser",
+      "wheelKey": "wheel_f1",
+      "carStyleName": "15-Wheel Step Squad Car",
+      "catchphrase": "Fifteen! Super secret Step Squad!",
+      "ability": {
+        "kind": "blob-surge",
+        "name": "Step-Squad Surge",
+        "shortTag": "STEP",
+        "description": "Double blob charge + automatic turbo every 4 blobs!",
+        "badgeColor": "#43A047",
+        "params": { "blobThreshold": 4, "surgeDurationSec": 1.9, "blobChargeMultiplier": 2.0 }
+      },
+      "aiTraits": { "personality": "tactical", "lineAccuracy": 0.90, "aggression": 0.50, "driftSkill": 0.82 }
+    },
+    {
+      "id": 16,
+      "name": "Sixteen",
+      "primaryColor": "#7E57C2",
+      "accentColor": "#E53935",
+      "kartColor": "#9575CD",
+      "kartStripeColor": "#FFFFFF",
+      "baseSpeed": 1.08,
+      "wheels": 16,
+      "chassisKey": "chassis_jeep",
+      "wheelKey": "wheel_offroad",
+      "carStyleName": "16-Wheel Big Square",
+      "catchphrase": "Sixteen! Four by four big square!",
+      "ability": {
+        "kind": "terrain-armor",
+        "name": "Big Square Smash!",
+        "shortTag": "SMASH",
+        "description": "Mud-immune + smashes −1 boulders cleanly on contact!",
+        "badgeColor": "#8D6E63",
+        "params": { "mudImmune": true, "cornerGripBonus": 0.20, "smashesMinusOneBoulder": true, "maxSmashedBoulderDelta": 1 }
+      },
+      "aiTraits": { "personality": "powerhouse", "lineAccuracy": 0.84, "aggression": 0.76, "driftSkill": 0.70 }
+    },
+    {
+      "id": 17,
+      "name": "Seventeen",
+      "primaryColor": "#AB47BC",
+      "accentColor": "#E53935",
+      "kartColor": "#26C6DA",
+      "kartStripeColor": "#FDD835",
+      "baseSpeed": 1.08,
+      "wheels": 17,
+      "chassisKey": "chassis_cruiser",
+      "wheelKey": "wheel_sport",
+      "carStyleName": "17-Wheel Painter Racer",
+      "catchphrase": "Seventeen! Ten and seven, let us paint!",
+      "ability": {
+        "kind": "rainbow-shield",
+        "name": "Rainbow Paint Shield",
+        "shortTag": "SHIELD+",
+        "description": "Blocks 1 hazard hit + splashes a rainbow paint boost!",
+        "badgeColor": "#42A5F5",
+        "params": { "shieldCharges": 1, "shieldBreakBoostSec": 1.8 }
+      },
+      "aiTraits": { "personality": "artistic", "lineAccuracy": 0.83, "aggression": 0.38, "driftSkill": 0.76 }
+    },
+    {
+      "id": 18,
+      "name": "Eighteen",
+      "primaryColor": "#EC407A",
+      "accentColor": "#E53935",
+      "kartColor": "#F06292",
+      "kartStripeColor": "#FDD835",
+      "baseSpeed": 1.1,
+      "wheels": 18,
+      "chassisKey": "chassis_rocket",
+      "wheelKey": "wheel_f1",
+      "carStyleName": "18-Wheel Speedy Rectangle",
+      "catchphrase": "Eighteen! Super speedy rectangle!",
+      "ability": {
+        "kind": "rocket-start",
+        "name": "Ray-Rider Nitro",
+        "shortTag": "NITRO",
+        "description": "Rocket Blast-Off start + 15% longer turbo boosts!",
+        "badgeColor": "#E91E63",
+        "params": { "startBoostSec": 2.6, "boostDurationMultiplier": 1.15, "applyMultiplierToIncomingOnly": true }
+      },
+      "aiTraits": { "personality": "speedster", "lineAccuracy": 0.91, "aggression": 0.82, "driftSkill": 0.88 }
+    },
+    {
+      "id": 19,
+      "name": "Nineteen",
+      "primaryColor": "#9E9E9E",
+      "accentColor": "#E53935",
+      "kartColor": "#78909C",
+      "kartStripeColor": "#ECEFF1",
+      "baseSpeed": 1.09,
+      "wheels": 19,
+      "chassisKey": "chassis_cruiser",
+      "wheelKey": "wheel_offroad",
+      "carStyleName": "19-Wheel Crazy Cruiser",
+      "catchphrase": "Nineteen! Crazy shapes coming through!",
+      "ability": {
+        "kind": "apex-master",
+        "name": "Crazy-Shape Agility",
+        "shortTag": "AGILE",
+        "description": "Ultra-nimble slalom steering & instant bump recovery!",
+        "badgeColor": "#78909C",
+        "params": { "driftChargeMultiplier": 1.40, "cornerGripBonus": 0.28, "instantBumpRecovery": true }
+      },
+      "aiTraits": { "personality": "agile", "lineAccuracy": 0.89, "aggression": 0.62, "driftSkill": 0.90 }
+    },
+    {
+      "id": 20,
+      "name": "Twenty",
+      "primaryColor": "#FFCC80",
+      "accentColor": "#FB8C00",
+      "kartColor": "#FFA726",
+      "kartStripeColor": "#FFF8E1",
+      "baseSpeed": 1.11,
+      "wheels": 20,
+      "chassisKey": "chassis_limo",
+      "wheelKey": "wheel_f1",
+      "carStyleName": "20-Wheel Big Top-Hat Car",
+      "catchphrase": "Twenty! Two tens, let us dance!",
+      "ability": {
+        "kind": "blob-surge",
+        "name": "Two-Tens Tango Surge",
+        "shortTag": "TANGO",
+        "description": "Every 5 blobs fires a mega 2.2s Dance Turbo!",
+        "badgeColor": "#FFA000",
+        "params": { "blobThreshold": 5, "surgeDurationSec": 2.2, "blobChargeMultiplier": 1.25 }
+      },
+      "aiTraits": { "personality": "champion", "lineAccuracy": 0.92, "aggression": 0.60, "driftSkill": 0.86 }
+    }
+  ],
+  "overrides": {
+    "godot": {
+      "rationale": "Deliberate native Godot 4.7 + Jolt 3D physics differences documented explicitly so parity drift never occurs silently.",
+      "trackLengths": {
+        "short": 950,
+        "medium": 1550,
+        "long": 2350
+      },
+      "speedPresets": {
+        "gentle": { "cruise": 15.0, "boostBonus": 7.0, "steerSpeed": 8.5 },
+        "slow": { "cruise": 15.0, "boostBonus": 7.0, "steerSpeed": 8.5 },
+        "normal": { "cruise": 20.5, "boostBonus": 9.0, "steerSpeed": 10.5 },
+        "zoom": { "cruise": 28.0, "boostBonus": 11.5, "steerSpeed": 12.5 },
+        "fast": { "cruise": 28.0, "boostBonus": 11.5, "steerSpeed": 12.5 }
+      },
+      "joltVehicle": {
+        "springStiffness": 11000,
+        "damper": 950,
+        "maxForce": 6000,
+        "targetSagMeters": 0.15,
+        "driftLateralGrip": 2.5,
+        "groundedAngularDamp": 1.0
+      },
+      "splitScreenSupported": true,
+      "alignedRules": {
+        "racer16SmashesOnlyMinusOneBoulders": true,
+        "racer18ScalesIncomingBoostDurationOnly": true,
+        "applyBaseSpeedMultiplier": true,
+        "applyBoostChargeAndBlobSurgeAbilities": true
+      }
+    }
+  }
+}

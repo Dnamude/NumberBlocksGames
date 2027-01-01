@@ -121,6 +121,18 @@ export type WeatherSetting = 'clear' | 'sunshower';
 
 export type ExploreBuddyCollisionMode = 'combine' | 'ask' | 'bounce' | 'wave';
 
+export type SurfaceType = 'asphalt' | 'grass' | 'mud' | 'wood' | 'stone' | 'water';
+
+export type AgeBand = 'toddler' | 'kid';
+
+export interface ChildProfile {
+  id: string;
+  name: string;
+  avatarNumber: NumberblockId;
+  ageBand: AgeBand;
+  createdAt: number;
+}
+
 export interface NumberblockLayoutOverride {
   cols: number;
   rows: number;
@@ -155,6 +167,14 @@ export interface ParentSettings {
   desktopQuality: DesktopQualityTier;
   showTouchControlsOnDesktop: boolean;
   educationLevel: EducationLevel;
+  /** Reduces camera shake, speed-line jitter, and rapid motion; auto-respects prefers-reduced-motion */
+  calmCamera?: boolean;
+  /** Simplified UI density & target sizing preset ('toddler' = ages 2-4, 'kid' = ages 4-8) */
+  ageBand?: AgeBand;
+  /** Mirrors touch jump/action controls for left-handed players */
+  leftHandedTouch?: boolean;
+  /** Prefer drive-through answer gates over full-screen modal pit-stop quizzes */
+  driveThroughQuizzes?: boolean;
 }
 
 export interface MathEventPayload {
@@ -219,6 +239,8 @@ export interface PitStopQuestion {
   correctAnswer: number;
   choices: number[];
   accentColor: string;
+  /** Links race pit-stop quizzes into the mastery tracker (B6) */
+  skillKey?: MathSkillKey;
 }
 
 export interface HudState {
@@ -252,6 +274,10 @@ export interface HudState {
   activePowerReady?: boolean;
   slipstreamCharge?: number; // 0 to 1
   isSlipstreaming?: boolean;
+  activeProfileId?: string;
+  coopP2Active?: boolean;
+  surfaceType?: SurfaceType;
+  isPaused?: boolean;
   exploreHud?: ExploreHudState | null;
 }
 
@@ -286,6 +312,9 @@ export interface InputState {
   summonKart?: boolean;
   morphStep?: -1 | 0 | 1;
   dragMoveY?: number | null;
+  cameraOrbitX?: number;
+  cameraOrbitY?: number;
+  trick?: boolean;
 }
 
 export type TrackFeatureType =
@@ -508,6 +537,14 @@ export interface SkillMasteryEntry {
   streak: number;
   lastPracticedAt: number;
   masteryPct: number;
+  /** Number of distinct calendar sessions where the learner answered correctly */
+  sessionsPassed?: number;
+  /** ISO date strings (YYYY-MM-DD) of distinct sessions with a correct answer */
+  distinctSessionDays?: string[];
+  /** Epoch ms timestamp when spaced review is next due */
+  nextReviewAt?: number;
+  /** Current spaced repetition interval in days (1, 3, or 7) */
+  reviewIntervalDays?: number;
 }
 
 export interface ExploreSaveData {
@@ -534,6 +571,8 @@ export interface MathProgressSummary {
   totalAttempts: number;
   recommendedLevel: EducationLevel;
   islandSave: ExploreSaveData | null;
+  activeProfileId?: string;
+  dueReviewSkills?: MathSkillKey[];
 }
 
 export type ExplorePadRule = 'exact' | 'square' | 'multiple-of-3';
@@ -705,4 +744,12 @@ export interface ExploreHudState {
   shrinesTotal: number;
   worldMapOpen: boolean;
   teleportPoints: ExploreTeleportPoint[];
+  /** Focused choice button index for gamepad/keyboard visibility in Explore puzzles (B9) */
+  explorePuzzleFocusIndex?: number;
+  activeProfileId?: string;
+  coopP2Active?: boolean;
+  surfaceType?: SurfaceType;
+  p2NumberId?: NumberblockId;
+  p2WorldX?: number;
+  p2WorldZ?: number;
 }

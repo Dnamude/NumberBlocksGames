@@ -1,6 +1,8 @@
 class_name TrackGenerator
 extends Node3D
 
+const CHUNK_LENGTH_M: float = 100.0
+
 var track_length: float = 1550.0
 var road_half_width: float = 12.6
 var course_layout: String = "grand-prix"
@@ -20,6 +22,9 @@ var _track_root: Node3D
 var _collision_body: StaticBody3D
 var _road_shader_mat: ShaderMaterial
 var _cones_multimesh: MultiMeshInstance3D
+var _cone_chunk_meshes: Array[MultiMeshInstance3D] = []
+var _grass_shader_mat: ShaderMaterial = null
+var _grass_tuft_mesh: ArrayMesh = null
 var _feature_nodes: Dictionary = {}
 var _gantry_lights: Dictionary = {}
 
@@ -115,8 +120,10 @@ func clear_track() -> void:
 	_anim_waterfalls.clear()
 	_terrain_shader_mat = null
 	_coaster_cloud_mat = null
+	_grass_shader_mat = null
 	_finish_trophy = null
 	_cones_multimesh = null
+	_cone_chunk_meshes.clear()
 	_collision_body = null
 
 	if is_instance_valid(_track_root):
@@ -252,6 +259,15 @@ func _compute_track_point(s: float) -> Dictionary:
 	return {"pos": Vector3(x, y, s), "dip": dip_height}
 
 func get_curvature_at(s: float) -> float:
+	var tbl_size: int = _center_x_table.size()
+	if tbl_size >= 4:
+		var rel: float = s - float(_center_min_s)
+		if rel >= 1.0 and rel <= float(tbl_size - 3):
+			var i0: int = int(floor(rel))
+			var frac: float = rel - float(i0)
+			var d2_0: float = _center_x_table[i0 + 1] - 2.0 * _center_x_table[i0] + _center_x_table[i0 - 1]
+			var d2_1: float = _center_x_table[i0 + 2] - 2.0 * _center_x_table[i0 + 1] + _center_x_table[i0]
+			return lerpf(d2_0, d2_1, frac)
 	var eps: float = 0.6
 	var p_minus: Vector3 = _compute_track_point(s - eps)["pos"]
 	var p_mid: Vector3 = _compute_track_point(s)["pos"]
@@ -386,10 +402,37 @@ func hide_cone(idx: int) -> void:
 	if idx < 0 or idx >= cones.size():
 		return
 	cones[idx]["hit"] = true
+	var hidden_xform := Transform3D(Basis.from_scale(Vector3.ZERO), Vector3(0.0, -1000.0, 0.0))
+	var chunk_idx: int = int(cones[idx].get("chunk_idx", -1))
+	var local_idx: int = int(cones[idx].get("instance_index", idx))
+	if chunk_idx >= 0 and chunk_idx < _cone_chunk_meshes.size():
+		var cmmi: MultiMeshInstance3D = _cone_chunk_meshes[chunk_idx]
+		if is_instance_valid(cmmi) and cmmi.multimesh != null and local_idx >= 0 and local_idx < cmmi.multimesh.instance_count:
+			cmmi.multimesh.set_instance_transform(local_idx, hidden_xform)
+			return
 	if is_instance_valid(_cones_multimesh) and _cones_multimesh.multimesh != null:
-		if idx < _cones_multimesh.multimesh.instance_count:
-			var hidden_xform := Transform3D(Basis.from_scale(Vector3.ZERO), Vector3(0.0, -1000.0, 0.0))
-			_cones_multimesh.multimesh.set_instance_transform(idx, hidden_xform)
+		if local_idx >= 0 and local_idx < _cones_multimesh.multimesh.instance_count:
+			_cones_multimesh.multimesh.set_instance_transform(local_idx, hidden_xform)
+
+
+func update_player_grass_position(world_pos: Vector3) -> void:
+	if is_instance_valid(_grass_shader_mat):
+		_grass_shader_mat.set_shader_parameter("player_world_pos", world_pos)
+
+
+func _apply_visibility_range(node: Node, vis_end: float, margin: float = 20.0, fade_self: bool = true) -> void:
+	if node == null or vis_end <= 0.0:
+		return
+	if node is GeometryInstance3D:
+		var gi := node as GeometryInstance3D
+		gi.visibility_range_end = vis_end
+		gi.visibility_range_end_margin = margin
+		gi.visibility_range_fade_mode = (
+			GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF if fade_self
+			else GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
+		)
+	for child in node.get_children():
+		_apply_visibility_range(child, vis_end, margin, fade_self)
 
 func _exit_tree() -> void:
 	clear_track()
@@ -421,6 +464,18 @@ func set_atmosphere(theme: String) -> void:
 				_coaster_cloud_mat.albedo_color = Color("#FFFDF8")
 				_coaster_cloud_mat.emission = Color("#EAF6FF")
 				_coaster_cloud_mat.emission_energy_multiplier = 0.14
+	if is_instance_valid(_grass_shader_mat):
+		var is_gp: bool = (course_layout == "grand-prix")
+		var root_c: Color = Color(0.28, 0.34, 0.16) if is_gp else Color(0.14, 0.48, 0.22)
+		var tip_c: Color = Color(0.76, 0.72, 0.34) if is_gp else Color(0.56, 0.90, 0.34)
+		if theme == "sunset":
+			root_c = root_c.lerp(Color(0.26, 0.24, 0.14), 0.45)
+			tip_c = tip_c.lerp(Color(0.84, 0.66, 0.32), 0.45)
+		elif theme == "starlight":
+			root_c = Color(0.08, 0.20, 0.18)
+			tip_c = Color(0.26, 0.56, 0.42)
+		_grass_shader_mat.set_shader_parameter("root_tint", root_c)
+		_grass_shader_mat.set_shader_parameter("tip_tint", tip_c)
 
 
 func set_weather(weather: String) -> void:
@@ -636,6 +691,7 @@ func _create_road_albedo_texture() -> ImageTexture:
 				col = white_line.darkened(0.18)
 
 			img.set_pixel(x, y, col)
+	img.generate_mipmaps()
 	return ImageTexture.create_from_image(img)
 
 func _create_checker_texture() -> ImageTexture:
@@ -650,6 +706,7 @@ func _create_checker_texture() -> ImageTexture:
 			var cx := x / cell_px
 			var cy := y / cell_px
 			img.set_pixel(x, y, c_white if (cx + cy) % 2 == 0 else c_black)
+	img.generate_mipmaps()
 	return ImageTexture.create_from_image(img)
 
 func _create_hazard_texture() -> ImageTexture:
@@ -665,6 +722,7 @@ func _create_hazard_texture() -> ImageTexture:
 			else:
 				var stripe: int = ((x + y) / 32) % 2
 				img.set_pixel(x, y, c_yellow if stripe == 0 else c_dark)
+	img.generate_mipmaps()
 	return ImageTexture.create_from_image(img)
 
 func _create_chevron_texture() -> ImageTexture:
@@ -685,6 +743,7 @@ func _create_chevron_texture() -> ImageTexture:
 			if y < 26 or y > h - 26:
 				in_chev = false
 			img.set_pixel(x, y, dark if in_chev else bg)
+	img.generate_mipmaps()
 	return ImageTexture.create_from_image(img)
 
 # ---------------------------------------------------------------------------
@@ -702,14 +761,7 @@ func _build_road_and_biome() -> void:
 		samples.append(sample_at(s))
 		s += step
 
-	# 1. Dual-UV Asphalt Road Ribbon (SurfaceTool + road_wet_pbr.gdshader)
-	var road_mesh: ArrayMesh = _build_road_ribbon_mesh(samples, step)
-	var road_inst := MeshInstance3D.new()
-	road_inst.name = "RoadRibbon"
-	road_inst.mesh = road_mesh
-	road_inst.gi_mode = GeometryInstance3D.GI_MODE_STATIC
-	road_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-
+	# 1. Dual-UV Asphalt Road Ribbon chunked into ~100 m segments for Forward+ frustum culling
 	var road_shader: Shader = load("res://shaders/road_wet_pbr.gdshader")
 	_road_shader_mat = ShaderMaterial.new()
 	_road_shader_mat.shader = road_shader
@@ -722,27 +774,57 @@ func _build_road_and_biome() -> void:
 		_road_shader_mat.set_shader_parameter("pbr_rough_tex", asphalt_rough)
 	_road_shader_mat.set_shader_parameter("wetness", 0.0)
 	_road_shader_mat.set_shader_parameter("road_tint", Color("#DDE4EE") if course_layout == "coaster" else Color.WHITE)
-	road_inst.material_override = _road_shader_mat
-	_track_root.add_child(road_inst)
 
-	# 2. Red-and-White Racing Curbs
+	var chunk_segs: int = maxi(10, int(round(CHUNK_LENGTH_M / step)))
+	var total_segs: int = samples.size() - 1
+	var road_group := Node3D.new()
+	road_group.name = "RoadChunks"
+	_track_root.add_child(road_group)
+
+	var seg_start: int = 0
+	var chunk_idx: int = 0
+	while seg_start < total_segs:
+		var seg_end: int = mini(total_segs, seg_start + chunk_segs)
+		var road_mesh: ArrayMesh = _build_road_ribbon_mesh(samples, step, seg_start, seg_end)
+		var road_inst := MeshInstance3D.new()
+		road_inst.name = "RoadRibbon_Chunk_%d" % chunk_idx
+		road_inst.mesh = road_mesh
+		road_inst.gi_mode = GeometryInstance3D.GI_MODE_STATIC
+		road_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		road_inst.material_override = _road_shader_mat
+		road_group.add_child(road_inst)
+		seg_start = seg_end
+		chunk_idx += 1
+
+	# 2. Red-and-White Racing Curbs chunked into ~100 m segments
 	var curb_mat := StandardMaterial3D.new()
 	curb_mat.vertex_color_use_as_albedo = true
 	curb_mat.roughness = 0.36
 	curb_mat.metallic = 0.05
+
+	var curb_group := Node3D.new()
+	curb_group.name = "CurbChunks"
+	_track_root.add_child(curb_group)
 
 	for side in [-1, 1]:
 		var inner_off: float = -road_half_width - 1.25 if side == -1 else road_half_width - 0.08
 		var outer_off: float = -road_half_width + 0.08 if side == -1 else road_half_width + 1.25
 		var inner_y: float = 0.08 if side == -1 else 0.02
 		var outer_y: float = 0.02 if side == -1 else 0.08
-		var curb_mesh := _build_curb_mesh(samples, inner_off, outer_off, inner_y, outer_y, step)
-		var curb_inst := MeshInstance3D.new()
-		curb_inst.name = "CurbLeft" if side == -1 else "CurbRight"
-		curb_inst.mesh = curb_mesh
-		curb_inst.material_override = curb_mat
-		curb_inst.gi_mode = GeometryInstance3D.GI_MODE_STATIC
-		_track_root.add_child(curb_inst)
+		var c_start: int = 0
+		var c_idx: int = 0
+		while c_start < total_segs:
+			var c_end: int = mini(total_segs, c_start + chunk_segs)
+			var curb_mesh := _build_curb_mesh(samples, inner_off, outer_off, inner_y, outer_y, step, c_start, c_end)
+			var curb_inst := MeshInstance3D.new()
+			curb_inst.name = "Curb%s_Chunk_%d" % ["Left" if side == -1 else "Right", c_idx]
+			curb_inst.mesh = curb_mesh
+			curb_inst.material_override = curb_mat
+			curb_inst.gi_mode = GeometryInstance3D.GI_MODE_STATIC
+			curb_inst.visibility_range_end = 480.0
+			curb_group.add_child(curb_inst)
+			c_start = c_end
+			c_idx += 1
 
 	# 3. Jolt 3D Road & Guardrail Static Physics
 	_build_road_collision(samples)
@@ -759,15 +841,20 @@ func _build_road_and_biome() -> void:
 		_build_valley_terrain(samples, step, false)
 		_build_alpine_mountains()
 
-func _build_road_ribbon_mesh(samples: Array[Dictionary], step: float) -> ArrayMesh:
+func _build_road_ribbon_mesh(
+	samples: Array[Dictionary],
+	step: float,
+	seg_start: int = 0,
+	seg_end: int = -1
+) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
-	var count: int = samples.size()
+	var end_i: int = (samples.size() - 1) if seg_end < 0 else mini(seg_end, samples.size() - 1)
 	var width_m: float = road_half_width * 2.0
 	var u2_right: float = width_m / 4.0
 
-	for i in range(count - 1):
+	for i in range(seg_start, end_i):
 		var s0: Dictionary = samples[i]
 		var s1: Dictionary = samples[i + 1]
 
@@ -781,32 +868,40 @@ func _build_road_ribbon_mesh(samples: Array[Dictionary], step: float) -> ArrayMe
 		var v2_0: float = (float(i) * step) / 4.0
 		var v2_1: float = (float(i + 1) * step) / 4.0
 
+		var n0: Vector3 = (s0["up"] as Vector3).normalized()
+		var n1: Vector3 = (s1["up"] as Vector3).normalized()
+
 		# Clockwise from +Y: p0_l -> p1_l -> p1_r and p0_l -> p1_r -> p0_r
+		st.set_normal(n0)
 		st.set_uv(Vector2(0.0, v0))
 		st.set_uv2(Vector2(0.0, v2_0))
 		st.add_vertex(p0_l)
 
+		st.set_normal(n1)
 		st.set_uv(Vector2(0.0, v1))
 		st.set_uv2(Vector2(0.0, v2_1))
 		st.add_vertex(p1_l)
 
+		st.set_normal(n1)
 		st.set_uv(Vector2(1.0, v1))
 		st.set_uv2(Vector2(u2_right, v2_1))
 		st.add_vertex(p1_r)
 
+		st.set_normal(n0)
 		st.set_uv(Vector2(0.0, v0))
 		st.set_uv2(Vector2(0.0, v2_0))
 		st.add_vertex(p0_l)
 
+		st.set_normal(n1)
 		st.set_uv(Vector2(1.0, v1))
 		st.set_uv2(Vector2(u2_right, v2_1))
 		st.add_vertex(p1_r)
 
+		st.set_normal(n0)
 		st.set_uv(Vector2(1.0, v0))
 		st.set_uv2(Vector2(u2_right, v2_0))
 		st.add_vertex(p0_r)
 
-	st.generate_normals()
 	st.generate_tangents()
 	return st.commit()
 
@@ -816,7 +911,9 @@ func _build_curb_mesh(
 	outer_off: float,
 	inner_y: float,
 	outer_y: float,
-	step: float
+	step: float,
+	seg_start: int = 0,
+	seg_end: int = -1
 ) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -848,8 +945,8 @@ func _build_curb_mesh(
 		offsets.reverse()
 		heights.reverse()
 
-	var segs: int = samples.size() - 1
-	for i in range(segs):
+	var end_i: int = (samples.size() - 1) if seg_end < 0 else mini(seg_end, samples.size() - 1)
+	for i in range(seg_start, end_i):
 		var s0: Dictionary = samples[i]
 		var s1: Dictionary = samples[i + 1]
 		var is_red: bool = int(floor((float(i) * step) / 4.0)) % 2 == 0
@@ -928,117 +1025,143 @@ func _build_guardrails(samples: Array[Dictionary], step: float) -> void:
 	var prof_y: Array[float] = [0.40, 0.48, 0.57, 0.66, 0.74, 0.74, 0.40]
 	var p_count: int = prof_lat.size()
 
-	var post_xforms: Array[Transform3D] = []
-	var refl_xforms_r: Array[Transform3D] = []
-	var refl_xforms_l: Array[Transform3D] = []
+	var chunk_segs: int = maxi(10, int(round(CHUNK_LENGTH_M / step)))
+	var total_segs: int = samples.size() - 1
+	var post_buckets: Dictionary = {}
+	var refl_buckets_r: Dictionary = {}
+	var refl_buckets_l: Dictionary = {}
 
 	for side in [-1, 1]:
 		var side_f: float = float(side)
-		var st := SurfaceTool.new()
-		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var c_start: int = 0
+		var c_idx: int = 0
+		while c_start < total_segs:
+			var c_end: int = mini(total_segs, c_start + chunk_segs)
+			var st := SurfaceTool.new()
+			st.begin(Mesh.PRIMITIVE_TRIANGLES)
+			var has_verts: bool = false
 
-		for i in range(samples.size() - 1):
-			var s_mid: float = (float(i) + 0.5) * step
-			if course_layout == "classic" and absf(s_mid - river_s) < 11.5:
-				continue
+			for i in range(c_start, c_end):
+				var s_mid: float = (float(i) + 0.5) * step
+				if course_layout == "classic" and absf(s_mid - river_s) < 11.5:
+					continue
 
-			var s0: Dictionary = samples[i]
-			var s1: Dictionary = samples[i + 1]
-			var u0: float = float(i) * step * 0.5
-			var u1: float = float(i + 1) * step * 0.5
+				var s0: Dictionary = samples[i]
+				var s1: Dictionary = samples[i + 1]
+				var u0: float = float(i) * step * 0.5
+				var u1: float = float(i + 1) * step * 0.5
+				has_verts = true
 
-			for k in range(p_count):
-				var kn: int = (k + 1) % p_count
-				var a0: Vector3 = s0["position"] + s0["right"] * (side_f * prof_lat[k]) + s0["up"] * prof_y[k]
-				var b0: Vector3 = s0["position"] + s0["right"] * (side_f * prof_lat[kn]) + s0["up"] * prof_y[kn]
-				var a1: Vector3 = s1["position"] + s1["right"] * (side_f * prof_lat[k]) + s1["up"] * prof_y[k]
-				var b1: Vector3 = s1["position"] + s1["right"] * (side_f * prof_lat[kn]) + s1["up"] * prof_y[kn]
-				var vk: float = float(k) / float(p_count)
-				var vkn: float = float(k + 1) / float(p_count)
+				for k in range(p_count):
+					var kn: int = (k + 1) % p_count
+					var a0: Vector3 = s0["position"] + s0["right"] * (side_f * prof_lat[k]) + s0["up"] * prof_y[k]
+					var b0: Vector3 = s0["position"] + s0["right"] * (side_f * prof_lat[kn]) + s0["up"] * prof_y[kn]
+					var a1: Vector3 = s1["position"] + s1["right"] * (side_f * prof_lat[k]) + s1["up"] * prof_y[k]
+					var b1: Vector3 = s1["position"] + s1["right"] * (side_f * prof_lat[kn]) + s1["up"] * prof_y[kn]
+					var vk: float = float(k) / float(p_count)
+					var vkn: float = float(k + 1) / float(p_count)
 
-				if side > 0:
-					st.set_uv(Vector2(u0, vk))
-					st.add_vertex(a0)
-					st.set_uv(Vector2(u1, vk))
-					st.add_vertex(a1)
-					st.set_uv(Vector2(u1, vkn))
-					st.add_vertex(b1)
+					if side > 0:
+						st.set_uv(Vector2(u0, vk))
+						st.add_vertex(a0)
+						st.set_uv(Vector2(u1, vk))
+						st.add_vertex(a1)
+						st.set_uv(Vector2(u1, vkn))
+						st.add_vertex(b1)
 
-					st.set_uv(Vector2(u0, vk))
-					st.add_vertex(a0)
-					st.set_uv(Vector2(u1, vkn))
-					st.add_vertex(b1)
-					st.set_uv(Vector2(u0, vkn))
-					st.add_vertex(b0)
-				else:
-					st.set_uv(Vector2(u0, vk))
-					st.add_vertex(a0)
-					st.set_uv(Vector2(u1, vkn))
-					st.add_vertex(b1)
-					st.set_uv(Vector2(u1, vk))
-					st.add_vertex(a1)
+						st.set_uv(Vector2(u0, vk))
+						st.add_vertex(a0)
+						st.set_uv(Vector2(u1, vkn))
+						st.add_vertex(b1)
+						st.set_uv(Vector2(u0, vkn))
+						st.add_vertex(b0)
+					else:
+						st.set_uv(Vector2(u0, vk))
+						st.add_vertex(a0)
+						st.set_uv(Vector2(u1, vkn))
+						st.add_vertex(b1)
+						st.set_uv(Vector2(u1, vk))
+						st.add_vertex(a1)
 
-					st.set_uv(Vector2(u0, vk))
-					st.add_vertex(a0)
-					st.set_uv(Vector2(u0, vkn))
-					st.add_vertex(b0)
-					st.set_uv(Vector2(u1, vkn))
-					st.add_vertex(b1)
+						st.set_uv(Vector2(u0, vk))
+						st.add_vertex(a0)
+						st.set_uv(Vector2(u0, vkn))
+						st.add_vertex(b0)
+						st.set_uv(Vector2(u1, vkn))
+						st.add_vertex(b1)
 
-			if i % 2 == 0:
-				var post_pos: Vector3 = s0["position"] + s0["right"] * (side_f * (out_d + 0.06)) + s0["up"] * 0.24
-				var b := Basis(s0["right"], s0["up"], -s0["tangent"]).orthonormalized()
-				post_xforms.append(Transform3D(b, post_pos))
+				if i % 2 == 0:
+					var post_pos: Vector3 = s0["position"] + s0["right"] * (side_f * (out_d + 0.06)) + s0["up"] * 0.24
+					var b := Basis(s0["right"], s0["up"], -s0["tangent"]).orthonormalized()
+					if not post_buckets.has(c_idx):
+						post_buckets[c_idx] = []
+					(post_buckets[c_idx] as Array).append(Transform3D(b, post_pos))
 
-			if i % 5 == 0:
-				var refl_pos: Vector3 = s0["position"] + s0["right"] * (side_f * (in_d - 0.03)) + s0["up"] * 0.57
-				var rb := Basis(s0["right"], s0["up"], -s0["tangent"]).orthonormalized()
-				if side > 0:
-					refl_xforms_r.append(Transform3D(rb, refl_pos))
-				else:
-					refl_xforms_l.append(Transform3D(rb, refl_pos))
+				if i % 5 == 0:
+					var refl_pos: Vector3 = s0["position"] + s0["right"] * (side_f * (in_d - 0.03)) + s0["up"] * 0.57
+					var rb := Basis(s0["right"], s0["up"], -s0["tangent"]).orthonormalized()
+					if side > 0:
+						if not refl_buckets_r.has(c_idx):
+							refl_buckets_r[c_idx] = []
+						(refl_buckets_r[c_idx] as Array).append(Transform3D(rb, refl_pos))
+					else:
+						if not refl_buckets_l.has(c_idx):
+							refl_buckets_l[c_idx] = []
+						(refl_buckets_l[c_idx] as Array).append(Transform3D(rb, refl_pos))
 
-		st.generate_normals()
-		var rail_mesh := MeshInstance3D.new()
-		rail_mesh.name = "WBeamRail_%s" % ("R" if side > 0 else "L")
-		rail_mesh.mesh = st.commit()
-		rail_mesh.material_override = rail_mat
-		rail_mesh.gi_mode = GeometryInstance3D.GI_MODE_STATIC
-		rail_group.add_child(rail_mesh)
+			if has_verts:
+				st.generate_normals()
+				var rail_mesh := MeshInstance3D.new()
+				rail_mesh.name = "WBeamRail_%s_Chunk_%d" % ["R" if side > 0 else "L", c_idx]
+				rail_mesh.mesh = st.commit()
+				rail_mesh.material_override = rail_mat
+				rail_mesh.gi_mode = GeometryInstance3D.GI_MODE_STATIC
+				rail_mesh.visibility_range_end = 440.0
+				rail_group.add_child(rail_mesh)
 
-	if not post_xforms.is_empty():
-		var post_m := BoxMesh.new()
-		post_m.size = Vector3(0.14, 1.15, 0.16)
+			c_start = c_end
+			c_idx += 1
+
+	var post_m := BoxMesh.new()
+	post_m.size = Vector3(0.14, 1.15, 0.16)
+	for bk in post_buckets.keys():
+		var pxfs: Array = post_buckets[bk] as Array
+		if pxfs.is_empty():
+			continue
 		var mm := MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D
 		mm.mesh = post_m
-		mm.instance_count = post_xforms.size()
-		for idx in range(post_xforms.size()):
-			mm.set_instance_transform(idx, post_xforms[idx])
+		mm.instance_count = pxfs.size()
+		for idx in range(pxfs.size()):
+			mm.set_instance_transform(idx, pxfs[idx] as Transform3D)
 		var mmi := MultiMeshInstance3D.new()
-		mmi.name = "GuardrailPosts"
+		mmi.name = "GuardrailPosts_Chunk_%d" % int(bk)
 		mmi.multimesh = mm
 		mmi.material_override = post_mat
 		mmi.gi_mode = GeometryInstance3D.GI_MODE_STATIC
+		mmi.visibility_range_end = 340.0
 		rail_group.add_child(mmi)
 
-	for pair in [[refl_xforms_r, refl_amber, "ReflectorsR"], [refl_xforms_l, refl_white, "ReflectorsL"]]:
-		var xfs: Array = pair[0]
-		if xfs.is_empty():
-			continue
-		var r_m := BoxMesh.new()
-		r_m.size = Vector3(0.05, 0.09, 0.22)
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.mesh = r_m
-		mm.instance_count = xfs.size()
-		for idx in range(xfs.size()):
-			mm.set_instance_transform(idx, xfs[idx])
-		var mmi := MultiMeshInstance3D.new()
-		mmi.name = pair[2]
-		mmi.multimesh = mm
-		mmi.material_override = pair[1]
-		rail_group.add_child(mmi)
+	var r_m := BoxMesh.new()
+	r_m.size = Vector3(0.05, 0.09, 0.22)
+	for pair in [[refl_buckets_r, refl_amber, "ReflectorsR"], [refl_buckets_l, refl_white, "ReflectorsL"]]:
+		var bdict: Dictionary = pair[0] as Dictionary
+		for bk in bdict.keys():
+			var xfs: Array = bdict[bk] as Array
+			if xfs.is_empty():
+				continue
+			var mm := MultiMesh.new()
+			mm.transform_format = MultiMesh.TRANSFORM_3D
+			mm.mesh = r_m
+			mm.instance_count = xfs.size()
+			for idx in range(xfs.size()):
+				mm.set_instance_transform(idx, xfs[idx] as Transform3D)
+			var mmi := MultiMeshInstance3D.new()
+			mmi.name = "%s_Chunk_%d" % [str(pair[2]), int(bk)]
+			mmi.multimesh = mm
+			mmi.material_override = pair[1]
+			mmi.visibility_range_end = 260.0
+			rail_group.add_child(mmi)
 
 func _build_road_collision(samples: Array[Dictionary]) -> void:
 	var faces := PackedVector3Array()
@@ -1129,16 +1252,20 @@ func _build_valley_terrain(samples: Array[Dictionary], step: float, is_canyon: b
 	var cols: int = lat_offsets.size()
 	var rows: int = samples.size()
 
-	for side_sign in [-1, 1]:
-		var st := SurfaceTool.new()
-		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var chunk_rows: int = maxi(10, int(round(CHUNK_LENGTH_M / step)))
+	var terrain_group := Node3D.new()
+	terrain_group.name = "ValleyTerrainChunks"
+	_track_root.add_child(terrain_group)
 
-		var grid_pts: Array = []
-		var grid_cols: Array = []
-		var grid_uvs: Array = []
+	for side_sign in [-1, 1]:
+		var grid_pts: PackedVector3Array = PackedVector3Array()
+		var grid_cols: PackedColorArray = PackedColorArray()
+		var grid_uvs: PackedVector2Array = PackedVector2Array()
+		var grid_nrms: PackedVector3Array = PackedVector3Array()
 		grid_pts.resize(rows * cols)
 		grid_cols.resize(rows * cols)
 		grid_uvs.resize(rows * cols)
+		grid_nrms.resize(rows * cols)
 
 		for r in range(rows):
 			var smp: Dictionary = samples[r]
@@ -1183,28 +1310,73 @@ func _build_valley_terrain(samples: Array[Dictionary], step: float, is_canyon: b
 				grid_pts[idx] = p
 				grid_cols[idx] = final_c
 				grid_uvs[idx] = Vector2(abs_lat / 14.0, s_val / 14.0)
+				grid_nrms[idx] = Vector3.ZERO
 
+		# Precompute smooth vertex normals across the whole terrain grid so 100 m chunks have ZERO seams!
 		for r in range(rows - 1):
 			for c in range(cols - 1):
 				var a: int = r * cols + c
 				var b: int = a + 1
 				var d: int = (r + 1) * cols + c
 				var e: int = d + 1
-				if side_sign == 1:
-					_st_tri_colored(st, grid_pts, grid_cols, grid_uvs, a, d, b)
-					_st_tri_colored(st, grid_pts, grid_cols, grid_uvs, b, d, e)
-				else:
-					_st_tri_colored(st, grid_pts, grid_cols, grid_uvs, a, b, d)
-					_st_tri_colored(st, grid_pts, grid_cols, grid_uvs, b, e, d)
+				var i0a: int = a
+				var i1a: int = d if side_sign == 1 else b
+				var i2a: int = b if side_sign == 1 else d
+				var n_a: Vector3 = (grid_pts[i2a] - grid_pts[i0a]).cross(grid_pts[i1a] - grid_pts[i0a])
+				grid_nrms[i0a] += n_a
+				grid_nrms[i1a] += n_a
+				grid_nrms[i2a] += n_a
 
-		st.generate_normals()
-		var mesh_inst := MeshInstance3D.new()
-		mesh_inst.name = "ValleyTerrain_%s" % ("R" if side_sign == 1 else "L")
-		mesh_inst.mesh = st.commit()
-		mesh_inst.material_override = terr_mat
-		mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		mesh_inst.gi_mode = GeometryInstance3D.GI_MODE_STATIC
-		_track_root.add_child(mesh_inst)
+				var i0b: int = b
+				var i1b: int = d if side_sign == 1 else e
+				var i2b: int = e if side_sign == 1 else d
+				var n_b: Vector3 = (grid_pts[i2b] - grid_pts[i0b]).cross(grid_pts[i1b] - grid_pts[i0b])
+				grid_nrms[i0b] += n_b
+				grid_nrms[i1b] += n_b
+				grid_nrms[i2b] += n_b
+
+		for idx_n in range(grid_nrms.size()):
+			var nv: Vector3 = grid_nrms[idx_n]
+			grid_nrms[idx_n] = nv.normalized() if nv.length_squared() > 0.000001 else Vector3.UP
+
+		# Emit indexed ~100 m valley terrain chunks so Forward+ frustum culls behind/far terrain!
+		var r_start: int = 0
+		var c_idx: int = 0
+		while r_start < rows - 1:
+			var r_end: int = mini(rows - 1, r_start + chunk_rows)
+			var st := SurfaceTool.new()
+			st.begin(Mesh.PRIMITIVE_TRIANGLES)
+			var local_rows: int = (r_end - r_start) + 1
+			for lr in range(local_rows):
+				var gr: int = r_start + lr
+				for c in range(cols):
+					var g_idx: int = gr * cols + c
+					st.set_normal(grid_nrms[g_idx])
+					st.set_color(grid_cols[g_idx])
+					st.set_uv(grid_uvs[g_idx])
+					st.add_vertex(grid_pts[g_idx])
+			for lr in range(local_rows - 1):
+				for c in range(cols - 1):
+					var a: int = lr * cols + c
+					var b: int = a + 1
+					var d: int = (lr + 1) * cols + c
+					var e: int = d + 1
+					if side_sign == 1:
+						st.add_index(a); st.add_index(d); st.add_index(b)
+						st.add_index(b); st.add_index(d); st.add_index(e)
+					else:
+						st.add_index(a); st.add_index(b); st.add_index(d)
+						st.add_index(b); st.add_index(e); st.add_index(d)
+
+			var mesh_inst := MeshInstance3D.new()
+			mesh_inst.name = "ValleyTerrain_%s_Chunk_%d" % ["R" if side_sign == 1 else "L", c_idx]
+			mesh_inst.mesh = st.commit()
+			mesh_inst.material_override = terr_mat
+			mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mesh_inst.gi_mode = GeometryInstance3D.GI_MODE_STATIC
+			terrain_group.add_child(mesh_inst)
+			r_start = r_end
+			c_idx += 1
 
 func _st_tri_colored(
 	st: SurfaceTool,
@@ -1483,30 +1655,39 @@ func _build_coaster_viaduct_and_clouds(samples: Array[Dictionary]) -> void:
 	viaduct_group.name = "SkyCoasterViaduct"
 	_track_root.add_child(viaduct_group)
 
-	# Side deck beams & sleek guard rails along the entire elevated track
-	var st_deck := SurfaceTool.new()
-	st_deck.begin(Mesh.PRIMITIVE_TRIANGLES)
+	# Side deck beams & sleek guard rails chunked into ~100 m segments along the elevated track
+	var chunk_segs: int = 50
+	var total_segs: int = samples.size() - 1
 	var lat_edge := road_half_width + 1.45
-	for i in range(samples.size() - 1):
-		var s0: Dictionary = samples[i]
-		var s1: Dictionary = samples[i + 1]
-		var p0_l: Vector3 = s0["position"] - s0["right"] * lat_edge - s0["up"] * 0.6
-		var p0_r: Vector3 = s0["position"] + s0["right"] * lat_edge - s0["up"] * 0.6
-		var p1_l: Vector3 = s1["position"] - s1["right"] * lat_edge - s1["up"] * 0.6
-		var p1_r: Vector3 = s1["position"] + s1["right"] * lat_edge - s1["up"] * 0.6
-		# Underbelly slab
-		st_deck.add_vertex(p0_l)
-		st_deck.add_vertex(p0_r)
-		st_deck.add_vertex(p1_r)
-		st_deck.add_vertex(p0_l)
-		st_deck.add_vertex(p1_r)
-		st_deck.add_vertex(p1_l)
-	st_deck.generate_normals()
-	var belly := MeshInstance3D.new()
-	belly.mesh = st_deck.commit()
-	belly.material_override = deck_mat
-	belly.gi_mode = GeometryInstance3D.GI_MODE_STATIC
-	viaduct_group.add_child(belly)
+	var c_start: int = 0
+	var c_idx: int = 0
+	while c_start < total_segs:
+		var c_end: int = mini(total_segs, c_start + chunk_segs)
+		var st_deck := SurfaceTool.new()
+		st_deck.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for i in range(c_start, c_end):
+			var s0: Dictionary = samples[i]
+			var s1: Dictionary = samples[i + 1]
+			var p0_l: Vector3 = s0["position"] - s0["right"] * lat_edge - s0["up"] * 0.6
+			var p0_r: Vector3 = s0["position"] + s0["right"] * lat_edge - s0["up"] * 0.6
+			var p1_l: Vector3 = s1["position"] - s1["right"] * lat_edge - s1["up"] * 0.6
+			var p1_r: Vector3 = s1["position"] + s1["right"] * lat_edge - s1["up"] * 0.6
+			st_deck.add_vertex(p0_l)
+			st_deck.add_vertex(p0_r)
+			st_deck.add_vertex(p1_r)
+			st_deck.add_vertex(p0_l)
+			st_deck.add_vertex(p1_r)
+			st_deck.add_vertex(p1_l)
+		st_deck.generate_normals()
+		var belly := MeshInstance3D.new()
+		belly.name = "ViaductBelly_Chunk_%d" % c_idx
+		belly.mesh = st_deck.commit()
+		belly.material_override = deck_mat
+		belly.gi_mode = GeometryInstance3D.GI_MODE_STATIC
+		belly.visibility_range_end = 480.0
+		viaduct_group.add_child(belly)
+		c_start = c_end
+		c_idx += 1
 
 	# Viaduct support pylons every 36m
 	var pylon_mesh := CylinderMesh.new()
@@ -2078,8 +2259,8 @@ func _build_scenic_props() -> void:
 
 	if course_layout != "coaster":
 		_build_instanced_trees(river_s)
-	if course_layout == "classic":
 		_build_swaying_grass(river_s)
+	if course_layout == "classic":
 		_build_river_and_boardwalk_bridge(river_s)
 	elif course_layout == "grand-prix":
 		_build_corner_chevrons(river_s)
@@ -2103,6 +2284,7 @@ func _build_scenic_props() -> void:
 			var mill := _create_windmill(wp["tower"], wp["accent"])
 			mill.position = pos
 			mill.rotation.y = -0.52 if int(wp["side"]) == 1 else 0.52
+			_apply_visibility_range(mill, 380.0, 28.0, false)
 			_track_root.add_child(mill)
 
 	_build_alive_hero_props(river_s)
@@ -2187,6 +2369,7 @@ func _build_alive_hero_props(river_s: float) -> void:
 		else:
 			stand.position = s_pos
 		stand.scale = Vector3.ONE * sc
+		_apply_visibility_range(stand, 340.0, 26.0, false)
 		hero_group.add_child(stand)
 		_anim_grandstands.append({
 			"node": stand,
@@ -2224,6 +2407,7 @@ func _build_alive_hero_props(river_s: float) -> void:
 		else:
 			wf_node.position = wf_pos
 		wf_node.scale = Vector3.ONE * sc
+		_apply_visibility_range(wf_node, 380.0, 28.0, false)
 		hero_group.add_child(wf_node)
 
 		var water_mat := StandardMaterial3D.new()
@@ -2295,10 +2479,8 @@ func _build_instanced_trees(river_s: float) -> void:
 	var row_count: int = 32 if course_layout == "classic" else 16
 	var tree_step: float = tree_span / float(maxi(1, row_count - 1))
 
-	var oak_xforms: Array[Transform3D] = []
-	var oak_colors: Array[Color] = []
-	var pine_xforms: Array[Transform3D] = []
-	var pine_colors: Array[Color] = []
+	var oak_buckets: Dictionary = {} # chunk_id -> {xforms, colors}
+	var pine_buckets: Dictionary = {}
 
 	var pine_palette := [Color("#2E8B3E"), Color("#48B849"), Color("#6FD956")]
 	var warm_yellow := Color("#FFF59D")
@@ -2319,23 +2501,33 @@ func _build_instanced_trees(river_s: float) -> void:
 			var sc: float = 0.95 + float(i % 4) * 0.14
 			var rot_y: float = fmod(s_val * 0.37 + float(side), TAU)
 			var xf := Transform3D(Basis(Vector3.UP, rot_y).scaled(Vector3.ONE * sc), pos)
+			var cid: int = int(floor(s_val / CHUNK_LENGTH_M))
 
 			var is_oak: bool = (i + (1 if side > 0 else 0)) % 2 == 0 and course_layout == "classic"
 			if is_oak:
-				oak_xforms.append(xf)
+				if not oak_buckets.has(cid):
+					oak_buckets[cid] = {"xforms": [] as Array[Transform3D], "colors": [] as Array[Color]}
+				(oak_buckets[cid]["xforms"] as Array[Transform3D]).append(xf)
 				var b_col := Color.html(BLOB_COLORS[(i + (2 if side > 0 else 0)) % BLOB_COLORS.size()])
-				oak_colors.append(b_col.lerp(warm_yellow, 0.14))
+				(oak_buckets[cid]["colors"] as Array[Color]).append(b_col.lerp(warm_yellow, 0.14))
 			else:
-				pine_xforms.append(xf)
-				pine_colors.append(pine_palette[i % pine_palette.size()])
+				if not pine_buckets.has(cid):
+					pine_buckets[cid] = {"xforms": [] as Array[Transform3D], "colors": [] as Array[Color]}
+				(pine_buckets[cid]["xforms"] as Array[Transform3D]).append(xf)
+				(pine_buckets[cid]["colors"] as Array[Color]).append(pine_palette[i % pine_palette.size()])
 
-	_spawn_tree_glb_multimesh("tree_oak", oak_xforms, oak_colors)
-	_spawn_tree_glb_multimesh("tree_pine", pine_xforms, pine_colors)
+	for cid in oak_buckets.keys():
+		var b: Dictionary = oak_buckets[cid] as Dictionary
+		_spawn_tree_glb_multimesh("tree_oak", b["xforms"] as Array[Transform3D], b["colors"] as Array[Color], int(cid))
+	for cid in pine_buckets.keys():
+		var b: Dictionary = pine_buckets[cid] as Dictionary
+		_spawn_tree_glb_multimesh("tree_pine", b["xforms"] as Array[Transform3D], b["colors"] as Array[Color], int(cid))
 
 func _spawn_tree_glb_multimesh(
 	model_key: String,
 	xforms: Array[Transform3D],
-	canopy_colors: Array[Color]
+	canopy_colors: Array[Color],
+	chunk_id: int = 0
 ) -> void:
 	if xforms.is_empty():
 		return
@@ -2356,8 +2548,10 @@ func _spawn_tree_glb_multimesh(
 		var sph := SphereMesh.new()
 		sph.radius = 2.1
 		sph.height = 3.6
-		_add_mm_batch(model_key + "_Trunk", cyl, trunk_mat, xforms, [], Transform3D(Basis.IDENTITY, Vector3(0.0, 1.6, 0.0)))
-		_add_mm_batch(model_key + "_Canopy", sph, canopy_mat, xforms, canopy_colors, Transform3D(Basis.IDENTITY, Vector3(0.0, 4.1, 0.0)))
+		var m_t: MultiMeshInstance3D = _add_mm_batch("%s_Trunk_C%d" % [model_key, chunk_id], cyl, trunk_mat, xforms, [], Transform3D(Basis.IDENTITY, Vector3(0.0, 1.6, 0.0)), 380.0, 28.0)
+		var m_c: MultiMeshInstance3D = _add_mm_batch("%s_Canopy_C%d" % [model_key, chunk_id], sph, canopy_mat, xforms, canopy_colors, Transform3D(Basis.IDENTITY, Vector3(0.0, 4.1, 0.0)), 380.0, 28.0)
+		m_t.gi_mode = GeometryInstance3D.GI_MODE_STATIC
+		m_c.gi_mode = GeometryInstance3D.GI_MODE_STATIC
 		return
 
 	var empty_cols: Array[Color] = []
@@ -2366,7 +2560,8 @@ func _spawn_tree_glb_multimesh(
 		var is_canopy: bool = pname.to_lower().find("canopy") != -1 or pname.to_lower().find("leaf") != -1
 		var mat := canopy_mat if is_canopy else trunk_mat
 		var cols: Array[Color] = canopy_colors if is_canopy else empty_cols
-		_add_mm_batch(model_key + "_" + pname, part["mesh"], mat, xforms, cols, part["xform"])
+		var mmi: MultiMeshInstance3D = _add_mm_batch("%s_%s_C%d" % [model_key, pname, chunk_id], part["mesh"], mat, xforms, cols, part["xform"], 380.0, 28.0)
+		mmi.gi_mode = GeometryInstance3D.GI_MODE_STATIC
 
 func _add_mm_batch(
 	batch_name: String,
@@ -2374,7 +2569,9 @@ func _add_mm_batch(
 	mat: Material,
 	xforms: Array[Transform3D],
 	colors: Array[Color],
-	sub_xform: Transform3D
+	sub_xform: Transform3D,
+	vis_end: float = 0.0,
+	vis_margin: float = 20.0
 ) -> MultiMeshInstance3D:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
@@ -2390,72 +2587,156 @@ func _add_mm_batch(
 	mmi.name = batch_name
 	mmi.multimesh = mm
 	mmi.material_override = mat
+	if vis_end > 0.0:
+		mmi.visibility_range_end = vis_end
+		mmi.visibility_range_end_margin = vis_margin
+		mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 	_track_root.add_child(mmi)
 	return mmi
 
+func _create_grass_tuft_mesh() -> ArrayMesh:
+	if _grass_tuft_mesh != null:
+		return _grass_tuft_mesh
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var blade_angles: Array[float] = [0.0, 2.0944, 4.1888]
+	var blade_heights: Array[float] = [0.58, 0.46, 0.52]
+	var blade_leans: Array[float] = [0.10, 0.13, 0.11]
+	for bi in range(3):
+		var a: float = blade_angles[bi]
+		var bh: float = blade_heights[bi]
+		var lean: float = blade_leans[bi]
+		var ox: float = cos(a) * 0.055
+		var oz: float = sin(a) * 0.055
+		var w_dir := Vector3(-sin(a), 0.0, cos(a))
+		var out_dir := Vector3(cos(a), 0.0, sin(a))
+		var nrm: Vector3 = (out_dir * 0.35 + Vector3.UP).normalized()
+		var segs: int = 2
+		for si in range(segs):
+			var u0: float = float(si) / float(segs)
+			var u1: float = float(si + 1) / float(segs)
+			var hw0: float = lerpf(0.052, 0.006, u0)
+			var hw1: float = lerpf(0.052, 0.006, u1)
+			var c0 := Vector3(ox, bh * u0, oz) + out_dir * (lean * u0 * u0)
+			var c1 := Vector3(ox, bh * u1, oz) + out_dir * (lean * u1 * u1)
+			var p00: Vector3 = c0 - w_dir * hw0
+			var p10: Vector3 = c0 + w_dir * hw0
+			var p01: Vector3 = c1 - w_dir * hw1
+			var p11: Vector3 = c1 + w_dir * hw1
+			st.set_normal(nrm); st.set_uv(Vector2(0.0, u0)); st.add_vertex(p00)
+			st.set_normal(nrm); st.set_uv(Vector2(1.0, u0)); st.add_vertex(p10)
+			st.set_normal(nrm); st.set_uv(Vector2(1.0, u1)); st.add_vertex(p11)
+			st.set_normal(nrm); st.set_uv(Vector2(0.0, u0)); st.add_vertex(p00)
+			st.set_normal(nrm); st.set_uv(Vector2(1.0, u1)); st.add_vertex(p11)
+			st.set_normal(nrm); st.set_uv(Vector2(0.0, u1)); st.add_vertex(p01)
+	_grass_tuft_mesh = st.commit()
+	return _grass_tuft_mesh
+
 func _build_swaying_grass(river_s: float) -> void:
-	# 4000 swaying 3D grass blades on meadow hillsides
-	var blade_count := 4000
-	var grass_xforms: Array[Transform3D] = []
-	var grass_cols: Array[Color] = []
+	# Chunked player-reactive 3-blade grass tufts on BOTH Classic Alpine & Grand Prix Canyon courses!
+	var is_gp: bool = (course_layout == "grand-prix")
+	var tuft_budget: int = 2400 if not is_gp else 1600
+	var grass_buckets: Dictionary = {} # chunk_id -> Array[Transform3D]
 
 	var rng := RandomNumberGenerator.new()
-	rng.seed = 42077
-	var c_light := Color("#8CE66E")
-	var c_deep := Color("#4CAF50")
+	rng.seed = 42077 if not is_gp else 88103
 
-	for _i in range(blade_count):
+	for _i in range(tuft_budget):
 		var s_val: float = rng.randf_range(16.0, track_length - 40.0)
-		if absf(s_val - river_s) < 16.0:
+		if not is_gp and absf(s_val - river_s) < 16.0:
 			continue
 		var side: float = -1.0 if rng.randf() < 0.5 else 1.0
-		var lat: float = road_half_width + rng.randf_range(2.2, 26.0)
+		var lat: float = road_half_width + rng.randf_range(2.2, 24.0 if not is_gp else 18.0)
 		var smp: Dictionary = sample_at(s_val)
 		var pos: Vector3 = smp["position"] + smp["right"] * (side * lat)
 		if _get_road_clearance_xz(pos.x, pos.z)["edge_clearance"] < 2.0:
 			continue
-		pos.y += maxf(0.0, (lat - road_half_width - 7.0) * 0.08)
-		var h_sc: float = rng.randf_range(0.65, 1.45)
+		pos.y += maxf(0.0, (lat - road_half_width - 6.0) * 0.08)
+		var xz_sc: float = rng.randf_range(0.85, 1.35)
+		var h_sc: float = rng.randf_range(0.75, 1.45) if not is_gp else rng.randf_range(0.65, 1.20)
 		var yaw: float = rng.randf_range(0.0, TAU)
-		grass_xforms.append(Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3(1.0, h_sc, 1.0)), pos))
-		grass_cols.append(c_light.lerp(c_deep, rng.randf()))
+		var cid: int = int(floor(s_val / CHUNK_LENGTH_M))
+		if not grass_buckets.has(cid):
+			grass_buckets[cid] = [] as Array[Transform3D]
+		(grass_buckets[cid] as Array[Transform3D]).append(
+			Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3(xz_sc, h_sc, xz_sc)), pos)
+		)
 
-	if grass_xforms.is_empty():
+	if grass_buckets.is_empty():
 		return
 
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var b0 := Vector3(-0.08, 0.0, 0.0)
-	var b1 := Vector3(0.08, 0.0, 0.0)
-	var tip := Vector3(0.0, 0.72, 0.04)
-	st.set_uv(Vector2(0.0, 1.0))
-	st.add_vertex(b0)
-	st.set_uv(Vector2(0.5, 0.0))
-	st.add_vertex(tip)
-	st.set_uv(Vector2(1.0, 1.0))
-	st.add_vertex(b1)
-	st.generate_normals()
-
+	var tuft_mesh: ArrayMesh = _create_grass_tuft_mesh()
 	var blade_shader := Shader.new()
 	blade_shader.code = """
 shader_type spatial;
-render_mode cull_disabled, diffuse_burley;
+render_mode cull_disabled, diffuse_burley, specular_schlick_ggx;
+
+uniform vec3 player_world_pos = vec3(0.0, -999.0, 0.0);
+uniform float wind_strength = 1.0;
+uniform vec3 root_tint : source_color = vec3(0.14, 0.48, 0.22);
+uniform vec3 tip_tint : source_color = vec3(0.56, 0.90, 0.34);
+
+varying float blade_h;
+varying float color_var;
+
 void vertex() {
-	float h = clamp(VERTEX.y * 1.4, 0.0, 1.0);
-	float sway = sin(TIME * 2.2 + NODE_POSITION_WORLD.x * 0.35 + NODE_POSITION_WORLD.z * 0.25) * 0.14 * h;
-	VERTEX.x += sway;
-	VERTEX.z += sway * 0.5;
+	vec3 inst_wp = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	blade_h = clamp(UV.y, 0.0, 1.0);
+	float bend_w = blade_h * blade_h;
+	color_var = fract(sin(dot(inst_wp.xz, vec2(12.9898, 78.233))) * 43758.5453);
+
+	float gust_a = sin(TIME * 2.15 + inst_wp.x * 0.26 + inst_wp.z * 0.20) * 0.12;
+	float gust_b = cos(TIME * 3.35 - inst_wp.x * 0.17 + inst_wp.z * 0.32) * 0.055;
+	vec2 wind_xz = vec2(gust_a + gust_b, (gust_a - gust_b) * 0.65) * wind_strength;
+
+	vec2 to_tuft = inst_wp.xz - player_world_pos.xz;
+	float dist2 = dot(to_tuft, to_tuft);
+	float dist_xz = sqrt(dist2);
+	float y_gate = smoothstep(3.5, 0.9, abs(inst_wp.y - player_world_pos.y));
+	float push_t = (1.0 - smoothstep(0.35, 3.25, dist_xz)) * y_gate;
+	vec2 push_dir = dist2 > 0.0004 ? normalize(to_tuft) : vec2(1.0, 0.0);
+
+	vec3 w_disp = vec3(
+		wind_xz.x + push_dir.x * push_t * 0.48,
+		-push_t * 0.20,
+		wind_xz.y + push_dir.y * push_t * 0.48
+	) * bend_w;
+
+	VERTEX += inverse(mat3(MODEL_MATRIX)) * w_disp;
 }
+
 void fragment() {
-	ALBEDO = COLOR.rgb;
-	ROUGHNESS = 0.78;
+	vec3 col = mix(root_tint, tip_tint, smoothstep(0.06, 0.96, blade_h));
+	col *= mix(0.88, 1.12, color_var);
+	ALBEDO = col;
+	ROUGHNESS = mix(0.84, 0.56, blade_h);
+	SPECULAR = 0.24;
+	BACKLIGHT = tip_tint * 0.28 * blade_h;
 }
 """
-	var grass_mat := ShaderMaterial.new()
-	grass_mat.shader = blade_shader
+	_grass_shader_mat = ShaderMaterial.new()
+	_grass_shader_mat.shader = blade_shader
+	if is_gp:
+		_grass_shader_mat.set_shader_parameter("root_tint", Color(0.28, 0.34, 0.16))
+		_grass_shader_mat.set_shader_parameter("tip_tint", Color(0.76, 0.72, 0.34))
+	else:
+		_grass_shader_mat.set_shader_parameter("root_tint", Color(0.14, 0.48, 0.22))
+		_grass_shader_mat.set_shader_parameter("tip_tint", Color(0.56, 0.90, 0.34))
 
-	var mmi := _add_mm_batch("MeadowGrassBlades", st.commit(), grass_mat, grass_xforms, grass_cols, Transform3D.IDENTITY)
-	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for cid in grass_buckets.keys():
+		var xfs: Array[Transform3D] = grass_buckets[cid] as Array[Transform3D]
+		var mmi: MultiMeshInstance3D = _add_mm_batch(
+			"GrassTufts_Chunk_%d" % int(cid),
+			tuft_mesh,
+			_grass_shader_mat,
+			xfs,
+			[],
+			Transform3D.IDENTITY,
+			135.0,
+			20.0
+		)
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mmi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 
 func _build_river_and_boardwalk_bridge(s: float) -> void:
 	var smp: Dictionary = sample_at(s)
@@ -2552,7 +2833,7 @@ func _build_corner_chevrons(river_s: float) -> void:
 	post_mat.albedo_color = Color("#475569")
 	post_mat.metallic = 0.55
 	post_mat.roughness = 0.45
-	_add_mm_batch("ChevronPosts", post_m, post_mat, post_xforms, [], Transform3D.IDENTITY)
+	_add_mm_batch("ChevronPosts", post_m, post_mat, post_xforms, [], Transform3D.IDENTITY, 280.0, 22.0)
 
 	var board_m := BoxMesh.new()
 	board_m.size = Vector3(2.2, 1.65, 0.14)
@@ -2562,7 +2843,7 @@ func _build_corner_chevrons(river_s: float) -> void:
 	board_mat.emission_texture = _chevron_tex
 	board_mat.emission_energy_multiplier = 0.32
 	board_mat.roughness = 0.35
-	_add_mm_batch("ChevronBoards", board_m, board_mat, board_xforms, [], Transform3D.IDENTITY)
+	_add_mm_batch("ChevronBoards", board_m, board_mat, board_xforms, [], Transform3D.IDENTITY, 280.0, 22.0)
 
 func _create_windmill(tower_hex: String, accent_hex: String) -> Node3D:
 	var mill := Node3D.new()
@@ -2617,26 +2898,36 @@ func _create_windmill(tower_hex: String, accent_hex: String) -> Node3D:
 	return mill
 
 func _build_trackside_cones() -> void:
-	var cone_xforms: Array[Transform3D] = []
+	_cone_chunk_meshes.clear()
+	var chunk_buckets: Dictionary = {} # chunk_id -> Array[Transform3D]
+	var chunk_order: Array[int] = []
 	var s_val: float = 72.0
 	var idx := 0
 	while s_val < track_length - 65.0:
 		var smp: Dictionary = sample_at(s_val)
+		var cid: int = int(floor(s_val / CHUNK_LENGTH_M))
+		if not chunk_buckets.has(cid):
+			chunk_buckets[cid] = [] as Array[Transform3D]
+			chunk_order.append(cid)
+		var bucket: Array[Transform3D] = chunk_buckets[cid] as Array[Transform3D]
+		var slot_idx: int = chunk_order.find(cid)
 		for side in [-1, 1]:
 			var pos: Vector3 = smp["position"] + smp["right"] * (float(side) * (road_half_width - 0.55)) + smp["up"] * 0.42
 			var basis := Basis(-smp["right"], smp["up"], smp["tangent"]).orthonormalized()
-			cone_xforms.append(Transform3D(basis, pos))
+			var local_idx: int = bucket.size()
+			bucket.append(Transform3D(basis, pos))
 			cones.append({
 				"id": "cone-%d" % idx,
 				"position": pos,
 				"radius": 0.65,
 				"hit": false,
-				"instance_index": idx,
+				"chunk_idx": slot_idx,
+				"instance_index": local_idx,
 			})
 			idx += 1
 		s_val += 34.0
 
-	if cone_xforms.is_empty():
+	if chunk_order.is_empty():
 		return
 
 	var cone_mesh := CylinderMesh.new()
@@ -2648,7 +2939,21 @@ func _build_trackside_cones() -> void:
 	var cone_mat := StandardMaterial3D.new()
 	cone_mat.albedo_color = Color("#FF6D00")
 	cone_mat.roughness = 0.28
-	_cones_multimesh = _add_mm_batch("TracksideCones", cone_mesh, cone_mat, cone_xforms, [], Transform3D.IDENTITY)
+	for cid in chunk_order:
+		var xfs: Array[Transform3D] = chunk_buckets[cid] as Array[Transform3D]
+		var mmi: MultiMeshInstance3D = _add_mm_batch(
+			"TracksideCones_Chunk_%d" % cid,
+			cone_mesh,
+			cone_mat,
+			xfs,
+			[],
+			Transform3D.IDENTITY,
+			220.0,
+			18.0
+		)
+		_cone_chunk_meshes.append(mmi)
+	if not _cone_chunk_meshes.is_empty():
+		_cones_multimesh = _cone_chunk_meshes[0]
 
 # ---------------------------------------------------------------------------
 # Mode Features (Count Cruise, Rally Math, Times Share, Rebuild Rally)
@@ -2657,6 +2962,7 @@ func _build_trackside_cones() -> void:
 func _register_feature(feat: Dictionary, node: Node3D) -> void:
 	features.append(feat)
 	if node != null:
+		_apply_visibility_range(node, 360.0, 24.0, false)
 		_track_root.add_child(node)
 		_feature_nodes[str(feat["id"])] = node
 
@@ -2732,7 +3038,8 @@ func _build_rally_math_features() -> void:
 	var is_long: bool = track_length >= 2200.0
 	var is_med: bool = (not is_long) and track_length >= 1400.0
 	var spawn_rocks: bool = bool(_options.get("split_obstacles", _options.get("splitObstacles", true)))
-	var all_ops: bool = str(_options.get("race_math_ops", _options.get("raceMathOps", "add-sub"))) == "all-ops"
+	var ops_setting: String = str(_options.get("race_math_ops", _options.get("raceMathOps", "add-sub")))
+	var all_ops: bool = ops_setting in ["all", "all-ops"]
 
 	if spawn_rocks:
 		var rocks := [
@@ -2922,26 +3229,39 @@ func _spawn_ramp(id: String, s: float, lane_x: float) -> void:
 		"value": 1, "label": "JUMP!", "triggered": false,
 	}, ramp)
 
-	# ConvexPolygonShape3D wedge collider on layer 8 (wheel-raycast only so chassis never clips side-walls)
-	var w: float = 2.68
-	var h: float = 1.38
-	var half_l: float = 2.75
-	var pts := PackedVector3Array([
-		Vector3(-w, 0.0, -half_l), Vector3(w, 0.0, -half_l),
-		Vector3(-w, 0.0, half_l), Vector3(w, 0.0, half_l),
-		Vector3(-w, h, half_l), Vector3(w, h, half_l),
-	])
-	var shape := ConvexPolygonShape3D.new()
-	shape.points = pts
+	# Segmented ConvexPolygonShape3D prisms matching the exact concave ramp visual curve y(t) = deck_h * t^1.55
+	# on collision_layer 8 (wheel-raycast only so chassis never clips side-walls).
+	var w: float = 2.52
+	var deck_h: float = 1.27
+	var half_l: float = 2.60
+	var seg_count: int = 6
 	var ramp_body := StaticBody3D.new()
 	ramp_body.name = id + "_RampBody"
 	ramp_body.collision_layer = 8
 	ramp_body.collision_mask = 0
 	ramp_body.transform = Transform3D(ramp.basis, ramp.position)
-	var col := CollisionShape3D.new()
-	col.name = id + "_Collider"
-	col.shape = shape
-	ramp_body.add_child(col)
+
+	for seg_i in range(seg_count):
+		var t0: float = float(seg_i) / float(seg_count)
+		var t1: float = float(seg_i + 1) / float(seg_count)
+		var z0: float = lerpf(-half_l, half_l, t0)
+		var z1: float = lerpf(-half_l, half_l, t1)
+		var y0: float = maxf(0.02, deck_h * pow(t0, 1.55)) if seg_i > 0 else 0.0
+		var y1: float = maxf(0.04, deck_h * pow(t1, 1.55))
+		var pts := PackedVector3Array([
+			Vector3(-w, 0.0, z0), Vector3(w, 0.0, z0),
+			Vector3(-w, 0.0, z1), Vector3(w, 0.0, z1),
+			Vector3(-w, y1, z1), Vector3(w, y1, z1),
+		])
+		if y0 > 0.005:
+			pts.append(Vector3(-w, y0, z0))
+			pts.append(Vector3(w, y0, z0))
+		var shape := ConvexPolygonShape3D.new()
+		shape.points = pts
+		var col := CollisionShape3D.new()
+		col.name = "%s_Collider_Seg%d" % [id, seg_i]
+		col.shape = shape
+		ramp_body.add_child(col)
 	_track_root.add_child(ramp_body)
 
 func _spawn_rock(id: String, s: float, lane_x: float, subtract_val: int) -> void:
@@ -3331,21 +3651,30 @@ func _create_ramp_node() -> Node3D:
 			ramp_glb.position = Vector3(-center.x * sx, -bb.position.y * sy, -center.z * sz)
 		g.add_child(ramp_glb)
 	else:
+		# Concave curved procedural fallback matching ramp_wedge.glb profile y(t) = deck_h * t^1.55
 		var st := SurfaceTool.new()
 		st.begin(Mesh.PRIMITIVE_TRIANGLES)
-		var w := 2.5
-		var h := 1.38
-		var l := 2.6
-		var fl := Vector3(-w, 0, -l)
-		var fr := Vector3(w, 0, -l)
-		var bl := Vector3(-w, h, l)
-		var br := Vector3(w, h, l)
-		st.add_vertex(fl)
-		st.add_vertex(bl)
-		st.add_vertex(br)
-		st.add_vertex(fl)
-		st.add_vertex(br)
-		st.add_vertex(fr)
+		var w: float = 2.50
+		var deck_h: float = 1.27
+		var l: float = 2.60
+		var segs: int = 8
+		for si in range(segs):
+			var t0: float = float(si) / float(segs)
+			var t1: float = float(si + 1) / float(segs)
+			var z0: float = lerpf(-l, l, t0)
+			var z1: float = lerpf(-l, l, t1)
+			var y0: float = deck_h * pow(t0, 1.55)
+			var y1: float = deck_h * pow(t1, 1.55)
+			var fl := Vector3(-w, y0, z0)
+			var fr := Vector3(w, y0, z0)
+			var bl := Vector3(-w, y1, z1)
+			var br := Vector3(w, y1, z1)
+			st.set_uv(Vector2(0.0, t0)); st.add_vertex(fl)
+			st.set_uv(Vector2(0.0, t1)); st.add_vertex(bl)
+			st.set_uv(Vector2(1.0, t1)); st.add_vertex(br)
+			st.set_uv(Vector2(0.0, t0)); st.add_vertex(fl)
+			st.set_uv(Vector2(1.0, t1)); st.add_vertex(br)
+			st.set_uv(Vector2(1.0, t0)); st.add_vertex(fr)
 		st.generate_normals()
 		var wedge := MeshInstance3D.new()
 		wedge.mesh = st.commit()

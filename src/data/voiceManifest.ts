@@ -27,6 +27,8 @@ export interface VoiceClipDefinition {
   /** Verbatim transcript with optional Gemini 3.8 inline vocal tags (<laugh>, <sigh>, <short pause>) */
   geminiText?: string;
   style?: string;
+  /** True for extended clips that gracefully fall back to Web Speech when not yet present in manifest.json */
+  optional?: boolean;
 }
 
 export interface FamilyVoiceSlot {
@@ -318,22 +320,22 @@ export const STUDIO_VOICE_CLIPS: VoiceClipDefinition[] = [
   { id: 'num_8', speaker: 8, text: 'Eight!', geminiText: 'Eight!' },
   { id: 'num_9', speaker: 9, text: 'Nine!', geminiText: 'Nine!' },
   { id: 'num_10', speaker: 10, text: 'Ten!', geminiText: 'Ten!' },
-  { id: 'num_11', speaker: 11, text: 'Eleven!', geminiText: 'Eleven!' },
-  { id: 'num_12', speaker: 12, text: 'Twelve!', geminiText: 'Twelve!' },
-  { id: 'num_13', speaker: 13, text: 'Thirteen!', geminiText: 'Thirteen!' },
-  { id: 'num_14', speaker: 14, text: 'Fourteen!', geminiText: 'Fourteen!' },
-  { id: 'num_15', speaker: 15, text: 'Fifteen!', geminiText: 'Fifteen!' },
-  { id: 'num_16', speaker: 16, text: 'Sixteen!', geminiText: 'Sixteen!' },
-  { id: 'num_17', speaker: 17, text: 'Seventeen!', geminiText: 'Seventeen!' },
-  { id: 'num_18', speaker: 18, text: 'Eighteen!', geminiText: 'Eighteen!' },
-  { id: 'num_19', speaker: 19, text: 'Nineteen!', geminiText: 'Nineteen!' },
-  { id: 'num_20', speaker: 20, text: 'Twenty!', geminiText: 'Twenty!' },
+  { id: 'num_11', speaker: 11, text: 'Eleven!', geminiText: 'Eleven!', optional: true },
+  { id: 'num_12', speaker: 12, text: 'Twelve!', geminiText: 'Twelve!', optional: true },
+  { id: 'num_13', speaker: 13, text: 'Thirteen!', geminiText: 'Thirteen!', optional: true },
+  { id: 'num_14', speaker: 14, text: 'Fourteen!', geminiText: 'Fourteen!', optional: true },
+  { id: 'num_15', speaker: 15, text: 'Fifteen!', geminiText: 'Fifteen!', optional: true },
+  { id: 'num_16', speaker: 16, text: 'Sixteen!', geminiText: 'Sixteen!', optional: true },
+  { id: 'num_17', speaker: 17, text: 'Seventeen!', geminiText: 'Seventeen!', optional: true },
+  { id: 'num_18', speaker: 18, text: 'Eighteen!', geminiText: 'Eighteen!', optional: true },
+  { id: 'num_19', speaker: 19, text: 'Nineteen!', geminiText: 'Nineteen!', optional: true },
+  { id: 'num_20', speaker: 20, text: 'Twenty!', geminiText: 'Twenty!', optional: true },
 
   // Modular equation words for dynamic stitching
   { id: 'op_plus', speaker: 'announcer', text: 'plus' },
   { id: 'op_minus', speaker: 'announcer', text: 'minus' },
-  { id: 'op_times', speaker: 'announcer', text: 'times' },
-  { id: 'op_divided_by', speaker: 'announcer', text: 'divided by' },
+  { id: 'op_times', speaker: 'announcer', text: 'times', optional: true },
+  { id: 'op_divided_by', speaker: 'announcer', text: 'divided by', optional: true },
   { id: 'op_equals', speaker: 'announcer', text: 'equals' },
 
   // Character catchphrases (Garage & selection)
@@ -347,16 +349,16 @@ export const STUDIO_VOICE_CLIPS: VoiceClipDefinition[] = [
   { id: 'char_8_catchphrase', speaker: 8, text: 'Eight! Octoblock, race!' },
   { id: 'char_9_catchphrase', speaker: 9, text: 'Nine! Nice day for it! Ah-choo!', geminiText: 'Nine! Nice day for it! <short pause> Ah-choo!' },
   { id: 'char_10_catchphrase', speaker: 10, text: 'Ten! Blast off to the finish line!' },
-  { id: 'char_11_catchphrase', speaker: 11, text: 'Eleven! Football fan, goal!' },
-  { id: 'char_12_catchphrase', speaker: 12, text: 'Twelve! Super rectangle, three by four!' },
-  { id: 'char_13_catchphrase', speaker: 13, text: 'Thirteen! Ten and three, woo-hoo!' },
-  { id: 'char_14_catchphrase', speaker: 14, text: 'Fourteen! Extreme double seven!' },
-  { id: 'char_15_catchphrase', speaker: 15, text: 'Fifteen! Super secret Step Squad!' },
-  { id: 'char_16_catchphrase', speaker: 16, text: 'Sixteen! Four by four big square!' },
-  { id: 'char_17_catchphrase', speaker: 17, text: 'Seventeen! Ten and seven, let us paint!' },
-  { id: 'char_18_catchphrase', speaker: 18, text: 'Eighteen! Super speedy rectangle!' },
-  { id: 'char_19_catchphrase', speaker: 19, text: 'Nineteen! Crazy shapes coming through!' },
-  { id: 'char_20_catchphrase', speaker: 20, text: 'Twenty! Two tens, let us dance!' },
+  { id: 'char_11_catchphrase', speaker: 11, text: 'Eleven! Football fan, goal!', optional: true },
+  { id: 'char_12_catchphrase', speaker: 12, text: 'Twelve! Super rectangle, three by four!', optional: true },
+  { id: 'char_13_catchphrase', speaker: 13, text: 'Thirteen! Ten and three, woo-hoo!', optional: true },
+  { id: 'char_14_catchphrase', speaker: 14, text: 'Fourteen! Extreme double seven!', optional: true },
+  { id: 'char_15_catchphrase', speaker: 15, text: 'Fifteen! Super secret Step Squad!', optional: true },
+  { id: 'char_16_catchphrase', speaker: 16, text: 'Sixteen! Four by four big square!', optional: true },
+  { id: 'char_17_catchphrase', speaker: 17, text: 'Seventeen! Ten and seven, let us paint!', optional: true },
+  { id: 'char_18_catchphrase', speaker: 18, text: 'Eighteen! Super speedy rectangle!', optional: true },
+  { id: 'char_19_catchphrase', speaker: 19, text: 'Nineteen! Crazy shapes coming through!', optional: true },
+  { id: 'char_20_catchphrase', speaker: 20, text: 'Twenty! Two tens, let us dance!', optional: true },
 
   // Iconic Episode Hero Equations (S3E12 Numberblock Rally)
   { id: 'eq_10_minus_1_9', speaker: 'announcer', text: 'Ten minus one equals nine!', style: 'excited and clear educational sports announcer' },
@@ -379,10 +381,48 @@ export const STUDIO_VOICE_CLIPS: VoiceClipDefinition[] = [
   { id: 'one_wins_trophy', speaker: 1, text: 'Only ONE can lift the trophy! Hooray!', geminiText: '<laugh> Only ONE can lift the trophy! Hooray!' },
   { id: 'finish_celebrate', speaker: 'announcer', text: 'What a fantastic Numberblock Rally! You did it!' },
   { id: 'pitstop_try_again', speaker: 'announcer', text: 'Good try! Let us count them together!' },
-  { id: 'rebuild_arch_prompt', speaker: 'announcer', text: 'Rebuild arch! How many more blocks do you need to get back?' },
-  { id: 'rebuild_perfect_dodge', speaker: 'announcer', text: 'Perfect dodge! All your blocks are still there! Super boost!' },
-  { id: 'rebuild_restored', speaker: 'announcer', text: 'You rebuilt your Numberblock! Back to full power!' },
+  { id: 'rebuild_arch_prompt', speaker: 'announcer', text: 'Rebuild arch! How many more blocks do you need to get back?', optional: true },
+  { id: 'rebuild_perfect_dodge', speaker: 'announcer', text: 'Perfect dodge! All your blocks are still there! Super boost!', optional: true },
+  { id: 'rebuild_restored', speaker: 'announcer', text: 'You rebuilt your Numberblock! Back to full power!', optional: true },
 ];
+
+/** Complete ordered list of all 66 declared studio voice clip IDs. */
+export const STUDIO_VOICE_CLIP_IDS: readonly string[] = STUDIO_VOICE_CLIPS.map(
+  (clip) => clip.id
+);
+
+/** Fast O(1) lookup table for all 66 voice clip definitions. */
+export const STUDIO_VOICE_CLIP_BY_ID: Readonly<Record<string, VoiceClipDefinition>> =
+  Object.freeze(
+    Object.fromEntries(STUDIO_VOICE_CLIPS.map((clip) => [clip.id, clip]))
+  );
+
+export function getVoiceClipDefinition(clipId: string): VoiceClipDefinition | undefined {
+  return STUDIO_VOICE_CLIP_BY_ID[clipId];
+}
+
+export function isOptionalVoiceClip(clipId: string): boolean {
+  return Boolean(STUDIO_VOICE_CLIP_BY_ID[clipId]?.optional);
+}
+
+/**
+ * Safely resolves a clip path from a loaded manifest, returning `null` without
+ * throwing when an extended/optional clip has not been generated into manifest.json yet.
+ */
+export function resolveManifestClipPath(
+  manifest: Partial<GeneratedVoiceManifest> | null | undefined,
+  clipId: string
+): string | null {
+  if (!manifest?.clips || typeof manifest.clips !== 'object') {
+    return null;
+  }
+  const raw = manifest.clips[clipId];
+  return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
+}
+
+export function getVoiceClipFallbackText(clipId: string): string | undefined {
+  return STUDIO_VOICE_CLIP_BY_ID[clipId]?.text;
+}
 
 export interface GeneratedVoiceManifest {
   generatedAt: string | null;

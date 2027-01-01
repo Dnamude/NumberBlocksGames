@@ -19,6 +19,9 @@ var _wheels_root: Node3D
 var _driver_mount: Node3D
 var _steering_pivot: Node3D
 var _shield_mesh: MeshInstance3D
+var _shield_mat: ShaderMaterial = null
+var _shield_ripple_t: float = 0.0
+var _shield_ripple_active: bool = false
 var _headlights: Array[SpotLight3D] = []
 var _taillight_mats: Array[StandardMaterial3D] = []
 var _drift_particles_l: GPUParticles3D
@@ -45,6 +48,11 @@ var _wheel_rim_mats: Array[StandardMaterial3D] = []
 var _smoothed_steer: float = 0.0
 var _smoothed_pitch: float = 0.0
 var _smoothed_roll: float = 0.0
+var weight_shift_pitch: float = 0.0
+var _squash_pos: float = 0.0
+var _squash_vel: float = 0.0
+var _prev_airborne: bool = false
+var _prev_speed_mps: float = 0.0
 var _pop_timer: float = 0.0
 var _night_lights_on: bool = false
 var _shield_active: bool = false
@@ -131,9 +139,10 @@ func build_kart(id: int) -> void:
 	# Drift Sparks + Turbo Flame GPUParticles3D
 	_build_particles(kart_c)
 
-	# Apply night headlight state
+	# Apply night headlight state & ensure ALL kart + driver meshes use GI_MODE_DYNAMIC
 	set_night_lights(_night_lights_on)
 	set_shield_active(_shield_active)
+	_set_dynamic_gi_recursive(self)
 
 
 var _pop_is_recoil: bool = false
@@ -188,7 +197,17 @@ func set_night_lights(enabled: bool) -> void:
 func set_shield_active(active: bool) -> void:
 	_shield_active = active
 	if is_instance_valid(_shield_mesh):
-		_shield_mesh.visible = active
+		_shield_mesh.visible = active or _shield_ripple_active
+
+
+func trigger_shield_impact(local_hit: Vector3 = Vector3(0.0, 0.0, 1.85)) -> void:
+	_shield_ripple_active = true
+	_shield_ripple_t = 0.001
+	if is_instance_valid(_shield_mesh):
+		_shield_mesh.visible = true
+	if _shield_mat != null:
+		_shield_mat.set_shader_parameter("impact_point", local_hit)
+		_shield_mat.set_shader_parameter("impact_ripple", _shield_ripple_t)
 
 
 func set_boost_visual(boosting: bool, dt: float = 0.016) -> void:
@@ -226,11 +245,13 @@ func set_drift_visual(tier: int, slipping: bool) -> void:
 	var active: bool = slipping and tier >= 0
 	var col: Color = Color("#90CAF9")
 	if tier == 1:
-		col = Color("#29B6F6") # Blue sparks
+		col = Color("#29B6F6") # Tier 1: Electric Blue sparks
 	elif tier == 2:
-		col = Color("#FF9100") # Orange sparks
+		col = Color("#FF9100") # Tier 2: Blazing Orange sparks
 	elif tier >= 3:
-		col = Color("#E040FB") # Purple ultra-mini-turbo sparks!
+		# Tier 3: Dazzling Rainbow Gold ultra-mini-turbo sparks!
+		var t_hue: float = fmod(float(Time.get_ticks_msec()) * 0.0018, 1.0)
+		col = Color.from_hsv(t_hue, 0.72, 1.0).lerp(Color("#FFD54F"), 0.50)
 
 	if is_instance_valid(_drift_mat):
 		_drift_mat.albedo_color = col
@@ -298,11 +319,49 @@ func update_visuals(
 	if is_instance_valid(_steering_pivot):
 		_steering_pivot.rotation.z = -_smoothed_steer * 0.65
 
-	# Per-wheel suspension compression & chassis pitch/roll
+	# Per-wheel suspension compression & chassis pitch/roll + brake/boost weight shift
+	var safe_dt: float = clampf(dt, 0.001, 0.05)
 	var target_pitch: float = float(suspension.get("pitch", 0.0))
 	var target_roll: float = float(suspension.get("roll", -_smoothed_steer * 0.065))
 	_smoothed_pitch = lerpf(_smoothed_pitch, clampf(target_pitch, -0.22, 0.22), damp_med)
 	_smoothed_roll = lerpf(_smoothed_roll, clampf(target_roll, -0.24, 0.24), damp_med)
+
+	# Longitudinal weight-shift pitch: nose squats/lifts on boost/accel (-X), dives forward on brake (+X)
+	var long_accel: float = float(suspension.get("longitudinal_accel", (speed_mps - _prev_speed_mps) / safe_dt))
+	_prev_speed_mps = speed_mps
+	var boost_flag: bool = bool(suspension.get("boost_active", anim_state == "boost"))
+	var brake_amt: float = float(suspension.get("brake_amount", 0.0))
+	var target_ws_pitch: float = clampf(-long_accel * 0.0065, -0.075, 0.085)
+	if boost_flag:
+		target_ws_pitch = minf(target_ws_pitch, -0.062)
+	if brake_amt > 0.05:
+		target_ws_pitch += brake_amt * 0.078
+	weight_shift_pitch = lerpf(weight_shift_pitch, clampf(target_ws_pitch, -0.11, 0.12), 1.0 - exp(-10.0 * safe_dt))
+
+	# Spring-driven squash-and-stretch from vertical acceleration (stretch on launch, squash on landing!)
+	var vert_accel: float = float(suspension.get("vertical_accel", 0.0))
+	if is_airborne and not _prev_airborne:
+		_squash_vel += 2.35
+	elif not is_airborne and _prev_airborne:
+		_squash_vel -= 3.25
+	_prev_airborne = is_airborne
+	_squash_vel += clampf(vert_accel * 0.042, -1.8, 1.8) * safe_dt * 15.0
+	var spring_acc: float = -140.0 * _squash_pos - 13.0 * _squash_vel
+	_squash_vel += spring_acc * safe_dt
+	_squash_pos = clampf(_squash_pos + _squash_vel * safe_dt, -0.24, 0.24)
+
+	# Animate shield impact shockwave ripple when triggered
+	if _shield_ripple_active:
+		_shield_ripple_t += safe_dt * 1.85
+		if _shield_ripple_t >= 1.0:
+			_shield_ripple_active = false
+			_shield_ripple_t = 0.0
+			if _shield_mat != null:
+				_shield_mat.set_shader_parameter("impact_ripple", 0.0)
+			if is_instance_valid(_shield_mesh):
+				_shield_mesh.visible = _shield_active
+		elif _shield_mat != null:
+			_shield_mat.set_shader_parameter("impact_ripple", _shield_ripple_t)
 
 	var compressions: Array = suspension.get("wheel_compressions", [])
 	for i in range(_wheel_pivots.size()):
@@ -336,31 +395,32 @@ func update_visuals(
 		var target_sy: float = base_h * clampf(1.0 - s_comp * 1.45, 0.66, 1.24)
 		sp_node.scale.y = lerpf(sp_node.scale.y, target_sy, damp_fast)
 
-	# Juicy Pixar squash-and-stretch transform animation!
-	var scale_vec := Vector3.ONE
+	# Combine continuous spring squash-and-stretch with transformation pop!
+	var sy_spring: float = 1.0 + _squash_pos * 0.55
+	var sxz_spring: float = 1.0 / sqrt(maxf(0.72, sy_spring))
+	var scale_vec := Vector3(sxz_spring, sy_spring, sxz_spring)
 	var recoil_pitch: float = 0.0
 	if _pop_timer > 0.0:
 		_pop_timer = maxf(0.0, _pop_timer - dt)
 		var u: float = 1.0 - (_pop_timer / 0.52)
 		var decay: float = exp(-u * 4.5)
 		if _pop_is_recoil:
-			# Crisp bump squash + pitch-back wobble when a block pops off
 			var sq: float = sin(u * PI * 2.5) * decay * 0.22
-			scale_vec = Vector3(1.0 + sq, 1.0 - sq * 1.15, 1.0 + sq)
+			scale_vec *= Vector3(1.0 + sq, 1.0 - sq * 1.15, 1.0 + sq)
 			recoil_pitch = -sin(u * PI * 2.0) * decay * 0.20
 		else:
-			# Joyful stretch-and-pop celebration when a block snaps on!
 			var bounce: float = sin(u * PI * 2.6) * decay * 0.26
-			scale_vec = Vector3(1.0 - bounce * 0.55, 1.0 + bounce * 1.15, 1.0 - bounce * 0.55)
+			scale_vec *= Vector3(1.0 - bounce * 0.55, 1.0 + bounce * 1.15, 1.0 - bounce * 0.55)
 
 	if is_instance_valid(_chassis_root):
-		_chassis_root.rotation.x = _smoothed_pitch + recoil_pitch
+		_chassis_root.rotation.x = _smoothed_pitch + weight_shift_pitch + recoil_pitch
 		_chassis_root.rotation.z = _smoothed_roll
 		_chassis_root.scale = scale_vec
 
 	if is_instance_valid(driver) and driver_occupied:
 		driver.set_anim_state(anim_state)
 		driver.update_anim(dt, clampf(speed_mps / 25.0, 0.0, 1.4), _smoothed_steer)
+		driver.apply_stack_motion(_squash_pos, -_smoothed_steer * 0.20, weight_shift_pitch)
 
 
 func _clear_all() -> void:
@@ -380,6 +440,14 @@ func _clear_all() -> void:
 	_afterburner_mat = null
 	_drift_smoke_l = null
 	_drift_smoke_r = null
+	_shield_mat = null
+	_shield_ripple_t = 0.0
+	_shield_ripple_active = false
+	_squash_pos = 0.0
+	_squash_vel = 0.0
+	weight_shift_pitch = 0.0
+	_prev_airborne = false
+	_prev_speed_mps = 0.0
 	_headlights.clear()
 	_taillight_mats.clear()
 	driver = null
@@ -742,11 +810,13 @@ func _build_shield() -> void:
 	_shield_mesh.position = Vector3(0.0, 1.25, 0.0)
 	_shield_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
+	_shield_mat = null
 	if ResourceLoader.exists("res://shaders/rainbow_shield.gdshader"):
 		var sh := load("res://shaders/rainbow_shield.gdshader") as Shader
 		if sh != null:
 			var smat := ShaderMaterial.new()
 			smat.shader = sh
+			_shield_mat = smat
 			_shield_mesh.material_override = smat
 	else:
 		var fb := StandardMaterial3D.new()
@@ -1016,6 +1086,7 @@ func _apply_materials_recursive(node: Node, mat_map: Dictionary) -> void:
 	if node is MeshInstance3D:
 		var mi := node as MeshInstance3D
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		mi.gi_mode = GeometryInstance3D.GI_MODE_DYNAMIC
 		if mi.mesh != null:
 			var sc: int = mi.mesh.get_surface_count()
 			for i in range(sc):
@@ -1028,6 +1099,13 @@ func _apply_materials_recursive(node: Node, mat_map: Dictionary) -> void:
 							break
 	for child in node.get_children():
 		_apply_materials_recursive(child, mat_map)
+
+
+func _set_dynamic_gi_recursive(node: Node) -> void:
+	if node is GeometryInstance3D:
+		(node as GeometryInstance3D).gi_mode = GeometryInstance3D.GI_MODE_DYNAMIC
+	for child in node.get_children():
+		_set_dynamic_gi_recursive(child)
 
 
 static var _prewarmed: bool = false
@@ -1146,13 +1224,13 @@ func _get_driver_block_size(id: int) -> float:
 
 
 func _get_spec_safe(id: int) -> Dictionary:
-	var gd = get_node_or_null("/root/GameData")
+	var gd: Node = get_node_or_null("/root/GameData")
 	if gd != null and gd.has_method("get_spec"):
-		return gd.get_spec(id)
+		return gd.call("get_spec", id) as Dictionary
 	return {"id": id, "primary_color": Color("#E53935"), "accent_color": Color("#FFFFFF"), "kart_color": Color("#EF5350"), "chassis_key": "chassis_cruiser", "wheel_key": "wheel_sport"}
 
 
-func _to_color(val) -> Color:
+func _to_color(val: Variant) -> Color:
 	if val is Color:
 		return val as Color
 	if val is String:
